@@ -1259,6 +1259,22 @@ index e008a3188ce81cc72b4e3fb75ff1e99d4a4ad6bb..1dfb4ab8d93f4861fa8726d7d31ebbfb
 +            const ScopedLock slotLock (asioSlotLock);
 +#endif
              auto freeSlot = findFreeSlot();
+diff --git a/modules/juce_audio_devices/native/juce_Audio_ios.cpp b/modules/juce_audio_devices/native/juce_Audio_ios.cpp
+--- a/modules/juce_audio_devices/native/juce_Audio_ios.cpp
++++ b/modules/juce_audio_devices/native/juce_Audio_ios.cpp
+@@ -341,10 +341,10 @@
+         JUCE_IOS_AUDIO_LOG ("Creating iOS audio device");
+ 
+-        // We need to activate the audio session here to obtain the available sample rates and buffer sizes,
+-        // but if we don't set a category first then background audio will always be stopped. This category
+-        // may be changed later.
+-        setAudioSessionCategory (AVAudioSessionCategoryPlayAndRecord);
++        // Activate a playback session so sample rates and buffer sizes can be
++        // queried without prompting for the microphone. open() switches to
++        // PlayAndRecord only when input channels are actually requested.
++        setAudioSessionCategory (AVAudioSessionCategoryPlayback);
+ 
+         setAudioSessionActive (true);
 diff --git a/modules/juce_audio_devices/native/juce_WASAPI_windows.cpp b/modules/juce_audio_devices/native/juce_WASAPI_windows.cpp
 index 6c85b989ff33b98ac9df2b972df02284592851de..5c882b476831d1413ae5790ccdc00e5c5210e3cf 100644
 --- a/modules/juce_audio_devices/native/juce_WASAPI_windows.cpp

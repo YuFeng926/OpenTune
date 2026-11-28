@@ -17,6 +17,7 @@ PATCHED_PATHS = {
     "modules/juce_audio_devices/audio_io/juce_AudioDeviceManager.cpp",
     "modules/juce_audio_devices/audio_io/juce_AudioDeviceManager.h",
     "modules/juce_audio_devices/native/juce_ASIO_windows.cpp",
+    "modules/juce_audio_devices/native/juce_Audio_ios.cpp",
     "modules/juce_audio_devices/native/juce_WASAPI_windows.cpp",
     "modules/juce_audio_plugin_client/Standalone/juce_StandaloneFilterWindow.h",
     "modules/juce_audio_plugin_client/juce_audio_plugin_client_ARA.cpp",
