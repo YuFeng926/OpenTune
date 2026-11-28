@@ -1262,7 +1262,7 @@ index e008a3188ce81cc72b4e3fb75ff1e99d4a4ad6bb..1dfb4ab8d93f4861fa8726d7d31ebbfb
 diff --git a/modules/juce_audio_devices/native/juce_Audio_ios.cpp b/modules/juce_audio_devices/native/juce_Audio_ios.cpp
 --- a/modules/juce_audio_devices/native/juce_Audio_ios.cpp
 +++ b/modules/juce_audio_devices/native/juce_Audio_ios.cpp
-@@ -341,10 +341,10 @@
+@@ -342,8 +342,8 @@
          JUCE_IOS_AUDIO_LOG ("Creating iOS audio device");
  
 -        // We need to activate the audio session here to obtain the available sample rates and buffer sizes,
