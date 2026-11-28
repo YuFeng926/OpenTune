@@ -277,9 +277,9 @@ if(WIN32)
     endif()
 
 elseif(OPENTUNE_IOS)
-    # ---- iPadOS: upstream ONNX Runtime 1.20.0 static xcframework (CoreML EP) ----
-    # scripts/github_actions/fetch-ios-onnxruntime.sh unpacks the official
-    # onnxruntime-c pod archive as include/ + onnxruntime.xcframework/.
+    # ---- iOS: upstream ONNX Runtime 1.20.0 static xcframework (CoreML EP) ----
+    # scripts/github_actions/fetch-ios-onnxruntime.sh unpacks the iOS xcframework
+    # from the official 1.20.0 NuGet package as include/ + onnxruntime.xcframework/.
     set(OPENTUNE_ONNXRUNTIME_VERSION "1.20.0")
     set(OPENTUNE_DEFAULT_ONNXRUNTIME_ROOT
         "${OPENTUNE_THIRDPARTY_DIR}/onnxruntime-ios-${OPENTUNE_ONNXRUNTIME_VERSION}")
