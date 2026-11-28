@@ -20,6 +20,7 @@
 #include "StandaloneArrangementHelpers.h"
 #include "Utils/ProjectSession.h"
 #include "Utils/PlatformFileDialogs.h"
+#include "Utils/IosFormFactor.h"
 #if JUCE_IOS
 #include "Utils/IosDocumentPicker.h"
 #endif
@@ -3225,6 +3226,11 @@ void OpenTuneAudioProcessorEditor::exportAudioRequested(MenuBarComponent::Export
                 if (safeThis == nullptr)
                     return;
 #if JUCE_IOS
+                if (currentIosFormFactor() == IosFormFactor::Phone)
+                {
+                    beginExport(true);
+                    return;
+                }
                 ConfirmDialogContent::launch(
                     new ConfirmDialogContent(
                         LOC_RAW("Save Exported Audio"),
@@ -3424,6 +3430,12 @@ void OpenTuneAudioProcessorEditor::openProjectRequested()
 void OpenTuneAudioProcessorEditor::launchOpenProjectChooser(bool discardUnsaved)
 {
 #if JUCE_IOS
+    // Phone 直接进系统文件面板；Pad 先列出本机已保存的工程。
+    if (currentIosFormFactor() == IosFormFactor::Phone)
+    {
+        launchOpenProjectFilePicker(discardUnsaved);
+        return;
+    }
     // 本机保存的工程都在 Documents 下。iPad 在应用内列出；系统文件选择器只作为浏览入口。
     juce::Component::SafePointer<OpenTuneAudioProcessorEditor> safeThis(this);
     auto projects = PlatformFileDialogs::getAppDocumentsDirectory()
@@ -3622,6 +3634,7 @@ void OpenTuneAudioProcessorEditor::helpRequested()
     if (helpFile.exists())
     {
 #if JUCE_IOS
+        webDrawer_.setPanelWidthRatio(currentIosFormFactor() == IosFormFactor::Phone ? 1.0f : 0.6f);
         webDrawer_.open(juce::URL(helpFile).toString(false),
                         LOC(kUserGuide).upToLastOccurrenceOf("...", false, false));
 #else

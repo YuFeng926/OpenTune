@@ -34,6 +34,9 @@ public:
         setVisible(false);
     }
 
+    // Pad 用侧栏宽度；Phone 铺满，避免在窄屏上再留一块点不到的遮罩。
+    void setPanelWidthRatio(float ratio) { panelWidthRatio_ = ratio; }
+
     void open(const juce::String& url, const juce::String& title)
     {
         title_ = title;
@@ -142,8 +145,10 @@ private:
 
     juce::Rectangle<int> panelBounds() const
     {
-        const int width = juce::jlimit(juce::jmin(360, getWidth()), getWidth(),
-                                       juce::jmax(720, getWidth() * 3 / 5));
+        const int preferred = juce::roundToInt(static_cast<float>(getWidth()) * panelWidthRatio_);
+        const int width = panelWidthRatio_ >= 0.99f
+            ? getWidth()
+            : juce::jlimit(juce::jmin(360, getWidth()), getWidth(), juce::jmax(720, preferred));
         return { getWidth() - width, 0, width, getHeight() };
     }
 
@@ -158,6 +163,7 @@ private:
         browser_.setBounds(bounds);
     }
 
+    float panelWidthRatio_ = 0.6f;
     juce::String title_;
     juce::Rectangle<int> titleArea_;
     int closeToken_ = 0;

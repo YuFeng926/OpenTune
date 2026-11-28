@@ -1,7 +1,12 @@
 #!/bin/bash
-# Generate the iPadOS Xcode project for running on a device and App Store submission.
+# Generate the iOS Xcode project. One app target covers iPhone and iPad.
 #
-#   ./scripts/makeXcodeProject.sh [--team TEAM_ID] [--bundle-id ID] [--build-number N] [--no-open]
+#   ./scripts/makeXcodeProject.sh [--simulator] [--team TEAM_ID] [--bundle-id ID] [--build-number N] [--no-open]
+#
+# --simulator builds for the iOS Simulator (Apple silicon, arm64). That run does
+# not load the pitch-correction vocoder, so corrected playback is silent; F0 and
+# note recognition still use fcpe.onnx. Archive for the App Store from the
+# device project, without --simulator.
 #
 # Downloads the dependencies (JUCE, SoundTouch, ARA headers, AI models, ONNX Runtime
 # iOS), then generates Build/ipados-xcode/OpenTune.xcodeproj (Build/ is git-ignored).
@@ -19,6 +24,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD_DIR="${ROOT}/Build/ipados-xcode"
+SIMULATOR=0
 TEAM_ID="${OPENTUNE_TEAM_ID:-}"
 BUNDLE_ID="${OPENTUNE_IOS_BUNDLE_ID:-}"
 BUILD_NUMBER="${OPENTUNE_IOS_BUILD_NUMBER:-$(date +%Y%m%d.%H%M)}"
@@ -33,6 +39,7 @@ usage() {
 
 while [ $# -gt 0 ]; do
     case "$1" in
+        --simulator)    SIMULATOR=1; shift ;;
         --team)         [ $# -ge 2 ] || usage 1; TEAM_ID="$2"; shift 2 ;;
         --bundle-id)    [ $# -ge 2 ] || usage 1; BUNDLE_ID="$2"; shift 2 ;;
         --build-number) [ $# -ge 2 ] || usage 1; BUILD_NUMBER="$2"; shift 2 ;;
@@ -53,6 +60,10 @@ xcrun --sdk iphoneos --show-sdk-path >/dev/null 2>&1 \
     || die "the iOS SDK is missing; run 'sudo xcode-select -s /Applications/Xcode.app' and install the iOS platform"
 [[ "${BUILD_NUMBER}" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] \
     || die "build number must be up to three dot-separated integers, got '${BUILD_NUMBER}'"
+
+if [ "${SIMULATOR}" -eq 1 ]; then
+    BUILD_DIR="${ROOT}/Build/ios-simulator-xcode"
+fi
 
 cd "${ROOT}"
 
@@ -91,6 +102,14 @@ cmake_args=(
     -DCMAKE_OSX_ARCHITECTURES=arm64
     -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0
     -DCMAKE_XCODE_GENERATE_SCHEME=ON
+)
+if [ "${SIMULATOR}" -eq 1 ]; then
+    cmake_args+=(
+        -DCMAKE_OSX_SYSROOT=iphonesimulator
+        -DOPENTUNE_IOS_SIMULATOR=ON
+    )
+fi
+cmake_args+=(
     # Archive installs only the app target (it overrides this to NO).
     -DCMAKE_XCODE_ATTRIBUTE_SKIP_INSTALL=YES
     -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGN_STYLE=Automatic
@@ -113,8 +132,9 @@ Xcode project: ${project}
   Build number: ${BUILD_NUMBER}
   Team:         ${team:-<choose in Xcode: target OpenTuneStandalone_Standalone > Signing & Capabilities>}
 
-Run on an iPad: select the scheme and your device, then Product > Run.
-App Store:      Product > Archive, then Distribute App > App Store Connect.
+Run:       select the scheme and an iPhone, iPad, or (with --simulator) a simulator, then Product > Run.
+             The simulator build leaves pitch-corrected audio silent and still runs note recognition.
+App Store: Product > Archive from the device project (do not pass --simulator), then Distribute App.
 Re-run this script for each upload so the build number increases.
 If Xcode already has this project open, close it first: it keeps the old file
 list in memory and fails with "Build input file cannot be found".

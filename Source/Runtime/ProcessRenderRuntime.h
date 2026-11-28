@@ -333,6 +333,8 @@ private:
     std::vector<std::weak_ptr<ContentRenderService>> backendListeners_; // backendListenersMutex_ protected
 
     std::unique_ptr<VocoderDomain> vocoderDomain_;
+    // iOS 模拟器不加载修音声码器。F0 / 音符识别仍初始化；读这个标志的线程不持 vocoderMutex_。
+    std::atomic<bool> vocoderOmitted_{false};
     mutable std::mutex vocoderMutex_;
     std::condition_variable domainSubmitCv_;
     int domainSubmitInFlight_{0}; // vocoderMutex_ protected

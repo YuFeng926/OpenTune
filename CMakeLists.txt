@@ -24,7 +24,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     if(CMAKE_OSX_ARCHITECTURES STREQUAL "")
         set(CMAKE_OSX_ARCHITECTURES "arm64" CACHE STRING "iPadOS architectures" FORCE)
     endif()
-    option(OPENTUNE_IOS_SIMULATOR "Link the ONNX Runtime iOS simulator slice" OFF)
+    option(OPENTUNE_IOS_SIMULATOR "Link the ONNX Runtime iOS simulator slice and omit the vocoder model" OFF)
 elseif(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
     set(OPENTUNE_IOS FALSE)
     set(OPENTUNE_MACOS TRUE)
@@ -325,7 +325,7 @@ elseif(APPLE)
     endif()
 
 else()
-    message(FATAL_ERROR "Unsupported platform. Only Windows, macOS and iPadOS are supported.")
+    message(FATAL_ERROR "Unsupported platform. Only Windows, macOS and iOS are supported.")
 endif()
 set(ONNXRUNTIME_INCLUDE_DIR "${ONNXRUNTIME_ROOT}/include")
 set(ONNXRUNTIME_LIB_DIR "${ONNXRUNTIME_ROOT}/lib")
@@ -452,9 +452,12 @@ set(OPENTUNE_PLUGIN_COMMON_ARGS
 )
 
 if(OPENTUNE_IOS)
-    # iPad only, landscape only: the editor needs at least 900x500 points.
-    # Files the user saves land in the app's Documents folder, which the
-    # Files app shows as "On My iPad > OpenTune".
+    # One Standalone target and one app. iPhone and iPad pick a shell at runtime
+    # (Source/Utils/IosFormFactor.h). The default family is iPad; set
+    # OPENTUNE_IOS_DEVICE_FAMILY to "1,2" before an iPhone upload.
+    # Files the user saves land in the app's Documents folder.
+    set(OPENTUNE_IOS_DEVICE_FAMILY "2" CACHE STRING
+        "UIDeviceFamily of the single iOS app: 2 = iPad, 1,2 = iPhone and iPad")
     # App Store builds (scripts/makeXcodeProject.sh) set their own registered
     # bundle ID and an increasing build number; the defaults match the desktop app.
     set(OPENTUNE_IOS_BUNDLE_ID "com.daya.opentune" CACHE STRING "iOS bundle identifier")
@@ -466,8 +469,9 @@ if(OPENTUNE_IOS)
         BUILD_VERSION "${OPENTUNE_IOS_BUILD_NUMBER}"
         FORMATS Standalone
         IS_ARA_EFFECT FALSE
-        TARGETED_DEVICE_FAMILY "2"
+        TARGETED_DEVICE_FAMILY "${OPENTUNE_IOS_DEVICE_FAMILY}"
         IPAD_SCREEN_ORIENTATIONS UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        IPHONE_SCREEN_ORIENTATIONS UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         REQUIRES_FULL_SCREEN TRUE
         STATUS_BAR_HIDDEN TRUE
         FILE_SHARING_ENABLED TRUE
@@ -1060,6 +1064,8 @@ if(OPENTUNE_IOS)
         Source/Utils/TouchInput_ios.mm
         Source/Utils/IosDocumentPicker.h
         Source/Utils/IosDocumentPicker.mm
+        Source/Utils/IosFormFactor.h
+        Source/Utils/IosFormFactor.mm
         Source/Standalone/UI/WebDrawer.h)
 endif()
 if(NOT OPENTUNE_IOS)
@@ -1087,6 +1093,8 @@ set(OPENTUNE_STANDALONE_APP_SOURCES
     Source/Editor/Preferences/StandalonePreferencePages.h
     Source/Utils/PlatformFileDialogs.cpp
     Source/Utils/PlatformFileDialogs.h
+    Source/Utils/IosFormFactor.h
+    Source/Utils/IosFormFactor.cpp
     Source/Utils/DemoProject.h
     Source/Utils/DemoProject.cpp
     Source/Utils/DemoTourGate.h
@@ -1495,8 +1503,13 @@ elseif(OPENTUNE_IOS)
     # CopyIntoIosBundle.cmake also targets the right bundle during Xcode Archive.
     set(OPENTUNE_IOS_BUNDLE_MANIFEST "${CMAKE_CURRENT_BINARY_DIR}/ios-bundle-resources.txt")
     set(_opentune_ios_resources
-        "${HIFIGAN_MODEL_COMMUNITY}\tmodels/hifigan.onnx"
-        "${FCPE_MODEL}\tmodels/fcpe.onnx"
+        "${FCPE_MODEL}\tmodels/fcpe.onnx")
+    # 模拟器不加载修音声码器（回放无声），音符识别仍需要 fcpe.onnx。
+    if(NOT OPENTUNE_IOS_SIMULATOR)
+        list(APPEND _opentune_ios_resources
+            "${HIFIGAN_MODEL_COMMUNITY}\tmodels/hifigan.onnx")
+    endif()
+    list(APPEND _opentune_ios_resources
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/Demo.otproj\tDemo/Demo.otproj"
         "${OPENTUNE_DEMO_AUDIO}\tDemo/Demo.wav")
     foreach(_opentune_guide UserGuide UserGuide_en UserGuide_ja UserGuide_ru UserGuide_es)
