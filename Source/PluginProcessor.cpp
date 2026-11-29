@@ -766,38 +766,26 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
             return proc_.commitPitchShiftEdit(key, newSettings);
         }
 
-        ContentEditCommitResult commitAutoTuneContentRangeUndoable(
+        ContentEditCommitResult commitAutoTuneRangesUndoable(
             ContentKey key,
-            int startFrame,
-            int endFrameExclusive,
+            const std::vector<F0FrameRange>& ranges,
             const NoteGeneratorParams& params,
             const std::optional<ScaleSnapConfig>& scaleSnap,
             const juce::String& description) override
         {
             const auto before = proc_.getContentSnapshot(key);
-            if (before == nullptr || before->pitchCurve == nullptr
-                || !proc_.autoTuneContentRangeByContentKey(key, startFrame, endFrameExclusive, params, scaleSnap))
+            if (before == nullptr || before->pitchCurve == nullptr)
+                return {};
+            auto plan = ContentEditCommands::planAutoTuneRanges(*before, ranges, params, scaleSnap);
+            if (!plan)
                 return {};
 
-            const auto after = proc_.getContentSnapshot(key);
-            if (after == nullptr || after->pitchCurve == nullptr)
-                return {};
-            // 撤销动作的受影响范围先扩展到完整覆盖相交的手工段（用编辑前快照的
-            // 段）：AUTO/NoteSplit 的撤销重放让手工段整体回写，不被范围边界切分。
-            const auto affected = expandRangeToCoverWholeManualSegments(
-                before->pitchCurve->getCorrectionSegments(),
-                PitchCurve::expandNoteBasedCorrectionRange(
-                    startFrame, endFrameExclusive, static_cast<int>(before->pitchCurve->size())));
-            auto action = createPianoRollEditAction(
-                key, before->notes, before->pitchCurve->getCorrectionSegments(), after,
-                std::vector<ContentEditRangeFrames>{
-                    {affected.startFrame, affected.endFrameExclusive}}, description);
-            if (action == nullptr)
-                return {};
-            auto* actionPtr = action.get();
-            proc_.getUndoManager().addAction(std::move(action));
-            proc_.notifyContentEditCompleted(key);
-            return {after, actionPtr};
+            std::vector<ContentEditRangeFrames> affectedRanges;
+            affectedRanges.reserve(plan->affectedRanges.size());
+            for (const auto& range : plan->affectedRanges)
+                affectedRanges.push_back(ContentEditRangeFrames{range.startFrame, range.endFrameExclusive});
+            return commitNotesAndSegmentsUndoableInRanges(
+                key, std::move(plan->notes), std::move(plan->segments), affectedRanges, description);
         }
 
         bool generateNotesOnly(ContentKey key, const NoteGeneratorParams& params) override
@@ -1141,45 +1129,6 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
             plan.correction.segments = std::move(segments);
             plan.correction.correctedCurve = corrected;
             return plan;
-        }
-
-        std::optional<std::vector<Note>> planAutoTuneContentRange(
-            const EditableContentSnapshot& snapshot,
-            int startFrame,
-            int endFrameExclusive,
-            const NoteGeneratorParams& params,
-            const std::optional<ScaleSnapConfig>& scaleSnap) const override
-        {
-            if (snapshot.pitchCurve == nullptr || endFrameExclusive <= startFrame)
-                return std::nullopt;
-            const auto& curve = *snapshot.pitchCurve;
-            const auto& f0 = curve.getOriginalF0();
-            const int count = static_cast<int>(f0.size());
-            if (startFrame < 0 || endFrameExclusive > count || count == 0)
-                return std::nullopt;
-            auto generated = LegacyNoteGenerator::generate(
-                f0.data(), count, nullptr, startFrame, endFrameExclusive,
-                curve.getHopSize(), curve.getSampleRate(), params);
-            if (!LegacyNoteGenerator::validate(generated))
-                return std::nullopt;
-            if (scaleSnap)
-                scaleSnap->applyToNotes(generated);
-            auto normalized = normalizeStoredNotes(std::move(generated));
-            if (normalized.empty())
-                return std::nullopt;
-
-            const F0Timeline timeline{curve.getHopSize(), curve.getSampleRate(), count};
-            const double rangeStart = timeline.timeAtFrame(startFrame);
-            const double rangeEnd = timeline.timeAtFrame(endFrameExclusive);
-            std::vector<Note> merged;
-            merged.reserve(snapshot.notes.size() + normalized.size());
-            for (const auto& note : snapshot.notes)
-                if (note.endTime <= rangeStart || note.startTime >= rangeEnd)
-                    merged.push_back(note);
-            merged.insert(merged.end(), normalized.begin(), normalized.end());
-            std::sort(merged.begin(), merged.end(),
-                      [](const Note& a, const Note& b) { return a.startTime < b.startTime; });
-            return normalizeStoredNotes(std::move(merged));
         }
 
         bool setTimeGrid(ContentKey key,
@@ -6692,99 +6641,6 @@ void OpenTuneAudioProcessor::notifyContentEditCompleted(ContentKey key)
 #else
     juce::ignoreUnused(key);
 #endif
-}
-
-bool OpenTuneAudioProcessor::autoTuneContentRangeByContentKey(
-    ContentKey key,
-    int startFrame,
-    int endFrameExclusive,
-    const NoteGeneratorParams& params,
-    const std::optional<ScaleSnapConfig>& scaleSnap)
-{
-    auto snap = getContentSnapshot(key);
-    if (snap == nullptr || snap->pitchCurve == nullptr || contentCommands_ == nullptr)
-        return false;
-    auto plannedNotes = contentCommands_->planAutoTuneContentRange(
-        *snap, startFrame, endFrameExclusive, params, scaleSnap);
-    if (!plannedNotes)
-        return false;
-    return commitAutoTunePlanByContentKey(
-        key, std::move(*plannedNotes), startFrame, endFrameExclusive,
-        params.retuneSpeed, params.vibratoDepth, params.vibratoRate);
-}
-
-bool OpenTuneAudioProcessor::commitAutoTunePlanByContentKey(ContentKey key,
-                                                             std::vector<Note> mergedNotes,
-                                                             int startFrame,
-                                                             int endFrameExclusive,
-                                                             float retuneSpeed,
-                                                             float vibratoDepth,
-                                                             float vibratoRate)
-{
-    auto snap = getContentSnapshot(key);
-    if (!snap || !snap->pitchCurve) return false;
-
-    if (endFrameExclusive <= startFrame || mergedNotes.empty()) return false;
-
-    auto derivedCurve = PitchCurve::fromSnapshot(snap->pitchCurve);
-    derivedCurve->applyCorrectionToRange(mergedNotes,
-                                         startFrame,
-                                         endFrameExclusive,
-                                         static_cast<float>(snap->pitchShiftSettings.getPitchRatio()),
-                                         retuneSpeed,
-                                         vibratoDepth,
-                                         vibratoRate);
-
-    bool ok = false;
-    switch (key.domainKind) {
-#if JucePlugin_Build_Standalone
-        case DomainKind::StandaloneClip: {
-            auto* clip = standaloneContentRepository_->findClip(key);
-            if (!clip) return false;
-            clip->applyNotes(std::move(mergedNotes));
-            clip->applyPitchCurve(std::move(derivedCurve));
-            ok = true;
-            break;
-        }
-#endif
-#if JucePlugin_Enable_ARA
-        case DomainKind::ARAAudioModification: {
-            auto* dc = getDocumentController();
-            if (!dc) return false;
-            if (!dc->applyNotesToModification(key, std::move(mergedNotes))) return false;
-            if (derivedCurve) dc->applyPitchCurveToModification(key, std::move(derivedCurve));
-            ok = true;
-            break;
-        }
-#endif
-#if !JucePlugin_Build_Standalone
-        case DomainKind::RegularVST3Capture: {
-            auto* session = getCaptureSession();
-            if (session == nullptr
-                || !session->applyAutoTuneGeneratedNotes(key, std::move(mergedNotes), std::move(derivedCurve))) {
-                return false;
-            }
-            ok = true;
-            break;
-        }
-#endif
-        default:
-            break;
-    }
-
-    if (!ok) return false;
-
-    notifyContentChanged(key);
-
-    // 渲染请求范围列表必须覆盖 applyCorrectionToRange 的 calculationRange（两侧各
-    // expand getCorrectedF0BoundaryContextFrames 帧），否则边界处 chunk 保留旧
-    // 音频，与新 correction segment 产生不连续 → click。
-    const int maxFrame = static_cast<int>(snap->pitchCurve->getOriginalF0().size());
-    const auto expandedRange = PitchCurve::expandNoteBasedCorrectionRange(
-        startFrame, endFrameExclusive, maxFrame);
-    onContentLocalMutationCompleted(
-        key, std::vector<ContentEditRangeFrames>{{expandedRange.startFrame, expandedRange.endFrameExclusive}});
-    return true;
 }
 
 // ============================================================================

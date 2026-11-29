@@ -936,28 +936,9 @@ private:
         std::optional<std::vector<F0FrameRange>> erasedRanges);
     // 调式检测唯一入口（F0 提交成功链调用）：origin==Manual 的内容永不自动覆盖
     void updateContentKeyFromOriginalF0(ContentKey key);
-    // AUTO 提交底层：计划后的完整音符 + 派生曲线一次性写回。
-    // 唯一核心调用方是 autoTuneContentRangeByContentKey；不创建 undo、不 mark dirty。
-    bool commitAutoTunePlanByContentKey(ContentKey key,
-                                        std::vector<Note> mergedNotes,
-                                        int startFrame,
-                                        int endFrameExclusive,
-                                        float retuneSpeed,
-                                        float vibratoDepth,
-                                        float vibratoRate);
 
 public:
-    // 普通 AUTO 唯一核心：ContentEditCommands 统一计划生成、吸附与范围合并，再提交完整结果。
-    // 不创建 undo、不 mark dirty——事务与 dirty 归属调用方。scaleSnap 为空表示不做音阶吸附。
-    bool autoTuneContentRangeByContentKey(
-        ContentKey key,
-        int startFrame,
-        int endFrameExclusive,
-        const NoteGeneratorParams& params,
-        const std::optional<ScaleSnapConfig>& scaleSnap);
-
     void initializeLocalNoteTopology(ContentKey key, const NoteGeneratorParams& params);
-public:
 
     ReferenceAnalysisPreheatStatus preheatReferenceFeatures(ContentKey key);
 

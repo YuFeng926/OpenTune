@@ -495,32 +495,6 @@ std::vector<F0FrameRange> frameRanges(const PitchCurveSnapshot& curve, const Aut
     return merged;
 }
 
-/** Merge requested ranges only when their pitch-correction boundary contexts meet. */
-std::vector<F0FrameRange> correctionPlanningRanges(const PitchCurveSnapshot& curve,
-                                                    const std::vector<F0FrameRange>& requestedRanges)
-{
-    std::vector<F0FrameRange> out;
-    const int frameCount = static_cast<int>(curve.size());
-    for (const auto& range : requestedRanges) {
-        const auto expanded = PitchCurve::expandNoteBasedCorrectionRange(
-            range.startFrame, range.endFrameExclusive, frameCount);
-        if (expanded.isEmpty())
-            continue;
-
-        if (!out.empty()) {
-            const auto previous = PitchCurve::expandNoteBasedCorrectionRange(
-                out.back().startFrame, out.back().endFrameExclusive, frameCount);
-            if (expanded.startFrame <= previous.endFrameExclusive) {
-                out.back().endFrameExclusive = std::max(out.back().endFrameExclusive,
-                                                        range.endFrameExclusive);
-                continue;
-            }
-        }
-        out.push_back(range);
-    }
-    return out;
-}
-
 Result<JsonValue> runRegenerate(ControlOpContext& context, const AutoTuneParams& params, const ControlContentRef& ref,
                                 const ControlContentVersions& versions, const DetectedKey& key)
 {
@@ -539,47 +513,19 @@ Result<JsonValue> runRegenerate(ControlOpContext& context, const AutoTuneParams&
 
     ControlWriteEnvelope envelope(context);
     envelope.touchContent(ref.contentId);
+    const juce::String description = autoTuneDescription();
+    const auto plan = ContentEditCommands::planAutoTuneRanges(*ref.snapshot, ranges, generator, scaleSnap);
+    // 未生成任何音符（例如全部请求段为空）时与基线一致：不提交、响应报告 noOp。
     std::vector<F0FrameRange> committed;
     std::vector<Note> afterNotes = beforeNotes;
-    const juce::String description = autoTuneDescription();
-    EditableContentSnapshot planning = *ref.snapshot;
-    for (const auto& range : ranges) {
-        planning.notes = afterNotes;
-        auto predicted = commands->planAutoTuneContentRange(
-            planning, range.startFrame, range.endFrameExclusive, generator, scaleSnap);
-        if (!predicted)
-            continue;
-        afterNotes = std::move(*predicted);
-        committed.push_back(range);
+    if (plan) {
+        committed = plan->generatedRanges;
+        afterNotes = plan->notes;
     }
-
-    const auto correctionPlanRanges = correctionPlanningRanges(curve, committed);
-    std::vector<ContentEditRangeFrames> affectedRanges;
-    for (const auto& range : correctionPlanRanges) {
-        planning.notes = afterNotes;
-        const auto correction = commands->planNoteCorrection(planning, afterNotes, range, generator);
-        if (!correction)
-            return controlOpError("INTERNAL", "", "OpenTune did not plan the generated notes");
-
-        afterNotes = correction->notes;
-        planning.notes = afterNotes;
-        planning.pitchCurve = correction->correctedCurve;
-        affectedRanges.push_back({correction->affectedRange.startFrame,
-                                  correction->affectedRange.endFrameExclusive});
-    }
-
-    std::vector<PitchCorrectionSegment> segments;
-    for (const auto& segment : planning.pitchCurve->getCorrectionSegments())
-        if (std::any_of(affectedRanges.begin(), affectedRanges.end(), [&segment](const auto& range) {
-                return segment.startFrame < range.endFrameExclusive
-                    && segment.endFrame > range.startFrame;
-            }))
-            segments.push_back(segment);
 
     std::string revisionAfter = versions.revision();
-    if (!affectedRanges.empty() && !params.dryRun) {
-        auto edit = commands->commitNotesAndSegmentsUndoableInRanges(
-            ref.key, afterNotes, segments, affectedRanges, description);
+    if (!params.dryRun && plan) {
+        auto edit = commands->commitAutoTuneRangesUndoable(ref.key, ranges, generator, scaleSnap, description);
         if (edit.snapshot == nullptr || edit.undoAction == nullptr)
             return controlOpError("INTERNAL", "", "OpenTune did not commit the generated notes");
         afterNotes = edit.snapshot->notes;

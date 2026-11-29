@@ -3408,39 +3408,34 @@ AudioEditingScheme::ParameterEditResult PianoRollComponent::editParameter(AudioE
     }
 
     // NoteSplit 是区段属性，不按音符存储：更新创建默认值（策略阈值）后，
-    // 有选中范围时对范围并集重新分割（复用 AUTO 范围重生成路径，含修正曲线重建），
+    // 有选中范围时对每个选中范围重新分割（复用 AUTO 逐段重生成路径，含修正曲线重建），
     // 无选中范围时仅更新默认值（由编辑器回落 setCreationDefault）。
     if (id == AudioEditingScheme::ParameterId::NoteSplit) {
         segmentationPolicy_.transitionThresholdCents = value;
 
-        F0FrameRange requestedRange{0, 0};
+        std::vector<F0FrameRange> ranges;
         if (target == AudioEditingScheme::ParameterTarget::SelectedNotes) {
             interactionState_.noteSelection.trimToNoteCount(static_cast<int>(notes.size()));
-            double selStartTime = 1e30;
-            double selEndTime = -1e30;
-            for (int noteIndex : interactionState_.noteSelection.selectedIndices) {
-                const auto& n = notes[static_cast<size_t>(noteIndex)];
-                selStartTime = std::min(selStartTime, n.startTime);
-                selEndTime = std::max(selEndTime, n.endTime);
+            for (const int noteIndex : interactionState_.noteSelection.selectedIndices) {
+                const auto& note = notes[static_cast<std::size_t>(noteIndex)];
+                const auto noteFrames = f0tl.rangeForTimes(note.startTime, note.endTime);
+                if (!noteFrames.isEmpty())
+                    ranges.push_back(noteFrames);
             }
-            if (selEndTime > selStartTime)
-                requestedRange = f0tl.rangeForTimes(selStartTime, selEndTime);
-        } else if (target == AudioEditingScheme::ParameterTarget::FrameSelection
-                   && !interactionState_.frameSelection.ranges.empty()) {
-            requestedRange = { interactionState_.frameSelection.ranges.front().first,
-                               interactionState_.frameSelection.ranges.back().second };
+        } else if (target == AudioEditingScheme::ParameterTarget::FrameSelection) {
+            for (const auto& [startFrame, endFrameExclusive] : interactionState_.frameSelection.ranges)
+                ranges.push_back({startFrame, endFrameExclusive});
         }
 
-        if (requestedRange.endFrameExclusive <= requestedRange.startFrame) {
+        if (ranges.empty()) {
             // 无可分割范围：仅更新创建默认值（与 NoTarget 同语义）
             result.status = AudioEditingScheme::ParameterEditStatus::NoTarget;
             return result;
         }
 
         const auto postSnapCfg = makeScaleSnapConfigFromUi(scaleRootNote_, scaleType_);
-        auto edit = contentCommands_->commitAutoTuneContentRangeUndoable(
-            editedContentKey_, requestedRange.startFrame, requestedRange.endFrameExclusive,
-            getCurrentAutoTuneParams(), postSnapCfg, LOC_RAW("Split note"));
+        auto edit = contentCommands_->commitAutoTuneRangesUndoable(
+            editedContentKey_, ranges, getCurrentAutoTuneParams(), postSnapCfg, LOC_RAW("Split note"));
         if (edit.snapshot == nullptr) {
             result.status = AudioEditingScheme::ParameterEditStatus::Failed;
             return result;
@@ -6496,35 +6491,37 @@ PianoRollComponent::AutoTuneApplyResult PianoRollComponent::applyAutoTuneToSelec
 
     // ── OpenDyne：AUTO 按钮 = Auto Snap 一键吸附（Melodyne 语义）──
     // 有选中音符时只吸附选中音符；未选中任何音符时才对全量吸附。
-    // 分流位于选区解析（collectSelectedFrameRanges）之前，目标集合由 applyAutoSnapToAllNotes 内部决定
+    // 分流位于 AUTO 逐段规划之前，目标集合由 applyAutoSnapToAllNotes 内部决定
     if (AudioEditingScheme::usesNotesPrimaryScheme(audioEditingScheme_)) {
         return applyAutoSnapToAllNotes(snap);
     }
 
-    // ── OpenTune：选区解析 + autoTuneContentRange 逻辑 ──
-    // auto-tune 是连续吸附操作：作用于选中范围的并集（包围区间）。
-    // 无任何选择时保持既有行为：整段吸附（WholeClip）。
-    const auto sel = toolHandler_->collectSelectedFrameRanges(snap.get());
-    F0FrameRange requestedRange;
-    if (!sel.empty()) {
-        requestedRange = { sel.ranges.front().first, sel.ranges.back().second };
-    } else {
-        requestedRange = { 0, f0tl.endFrameExclusive() };
+    // ── OpenTune：逐段 AUTO ──
+    // 只在实际选中的范围内生成音符：音符选区逐音符取精确帧界，帧选区直接使用帧区间。
+    // 无任何选择时对全量生成。
+    std::vector<F0FrameRange> ranges;
+    const auto& noteSel = interactionState_.noteSelection.selectedIndices;
+    for (const int index : noteSel) {
+        if (index < 0 || index >= static_cast<int>(snap->notes.size()))
+            continue;
+        const auto& note = snap->notes[static_cast<std::size_t>(index)];
+        const auto noteFrames = f0tl.rangeForTimes(note.startTime, note.endTime);
+        if (!noteFrames.isEmpty())
+            ranges.push_back(noteFrames);
     }
-
-    const auto targetRange = f0tl.rangeForFrames(requestedRange.startFrame,
-                                                 requestedRange.endFrameExclusive);
-    if (targetRange.isEmpty()) {
-        return { AutoTuneApplyStatus::EmptyTargetRange };
+    for (const auto& [startFrame, endFrameExclusive] : interactionState_.frameSelection.ranges)
+        ranges.push_back({startFrame, endFrameExclusive});
+    if (ranges.empty()) {
+        if (noteSel.empty() && interactionState_.frameSelection.empty())
+            ranges.push_back({0, f0tl.endFrameExclusive()});
+        else
+            return { AutoTuneApplyStatus::EmptyTargetRange };
     }
-
-    const int startFrame = targetRange.startFrame;
-    const int endFrame = targetRange.endFrameExclusive - 1;
 
     const std::optional<ScaleSnapConfig> postSnapCfg = makeScaleSnapConfigFromUi(scaleRootNote_, scaleType_);
 
-    auto edit = contentCommands_->commitAutoTuneContentRangeUndoable(
-        editedContentKey_, startFrame, endFrame + 1, getCurrentAutoTuneParams(), postSnapCfg,
+    auto edit = contentCommands_->commitAutoTuneRangesUndoable(
+        editedContentKey_, ranges, getCurrentAutoTuneParams(), postSnapCfg,
         LOC_RAW("AUTO correction"));
     if (edit.snapshot == nullptr) {
         return { AutoTuneApplyStatus::NoContent };

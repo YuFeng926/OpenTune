@@ -1086,6 +1086,305 @@ bool testControlAutoTunePreservesUnrequestedCorrectionGap()
                   "multi-range AUTO redo must restore requested edits and preserve the gap correction");
 }
 
+constexpr int kAutoRangeFrames = 2400;   // 24 s: 160-sample hop at 16 kHz
+constexpr int kAutoRangeHop = 160;
+constexpr double kAutoRangeSampleRate = 16000.0;
+
+bool sameNoteFields(const OpenTune::Note& lhs, const OpenTune::Note& rhs)
+{
+    return lhs.startTime == rhs.startTime && lhs.endTime == rhs.endTime
+        && lhs.pitch == rhs.pitch && lhs.originalPitch == rhs.originalPitch
+        && lhs.pitchOffset == rhs.pitchOffset && lhs.retuneSpeed == rhs.retuneSpeed
+        && lhs.vibratoDepth == rhs.vibratoDepth && lhs.vibratoRate == rhs.vibratoRate
+        && lhs.outputGainDb == rhs.outputGainDb && lhs.pitchDriftScale == rhs.pitchDriftScale
+        && lhs.isVoiced == rhs.isVoiced && lhs.eq == rhs.eq;
+}
+
+bool sameSegmentFields(const OpenTune::PitchCorrectionSegment& lhs,
+                       const OpenTune::PitchCorrectionSegment& rhs)
+{
+    return lhs.startFrame == rhs.startFrame && lhs.endFrame == rhs.endFrame
+        && lhs.source == rhs.source && lhs.f0Data == rhs.f0Data && lhs.baseF0Data == rhs.baseF0Data
+        && lhs.parameterSnapshot.retuneSpeed == rhs.parameterSnapshot.retuneSpeed
+        && lhs.parameterSnapshot.vibratoDepth == rhs.parameterSnapshot.vibratoDepth
+        && lhs.parameterSnapshot.vibratoRate == rhs.parameterSnapshot.vibratoRate
+        && lhs.parameterSnapshot.pitchDriftScale == rhs.parameterSnapshot.pitchDriftScale;
+}
+
+std::vector<OpenTune::PitchCorrectionSegment> segmentsOverlapping(
+    const std::vector<OpenTune::PitchCorrectionSegment>& segments, int startFrame, int endFrameExclusive)
+{
+    std::vector<OpenTune::PitchCorrectionSegment> out;
+    for (const auto& segment : segments)
+        if (segment.startFrame < endFrameExclusive && segment.endFrame > startFrame)
+            out.push_back(segment);
+    return out;
+}
+
+const OpenTune::Note* noteWithTimes(const std::vector<OpenTune::Note>& notes, double startTime, double endTime)
+{
+    for (const auto& note : notes)
+        if (note.startTime == startTime && note.endTime == endTime)
+            return &note;
+    return nullptr;
+}
+
+bool hasNotePitchInRange(const std::vector<OpenTune::Note>& notes, double startTime, double endTime, float pitch)
+{
+    return std::any_of(notes.begin(), notes.end(), [=](const OpenTune::Note& note) {
+        return note.endTime > startTime && note.startTime < endTime && std::abs(note.pitch - pitch) <= 0.01f;
+    });
+}
+
+OpenTune::Note makeAutoRangeNote(double startTime, double endTime, float pitch)
+{
+    OpenTune::Note note;
+    note.startTime = startTime;
+    note.endTime = endTime;
+    note.pitch = pitch;
+    note.originalPitch = pitch;
+    note.pitchOffset = 0.125f;
+    note.retuneSpeed = 0.63f;
+    note.vibratoDepth = 21.0f;
+    note.vibratoRate = 5.5f;
+    note.pitchDriftScale = 0.35f;
+    note.isVoiced = true;
+    OpenTune::EqSettings eq;
+    eq.active = false;
+    note.eq = eq;
+    return note;
+}
+
+OpenTune::ContentKey createAutoRangeContent(OpenTune::OpenTuneAudioProcessor& processor,
+                                            const std::vector<OpenTune::Note>& notes,
+                                            int manualStartFrame, int manualEndFrame)
+{
+    auto* repository = processor.getStandaloneContentRepository();
+    if (repository == nullptr)
+        return {};
+    const auto key = repository->createClip();
+    auto* content = repository->findClip(key);
+    if (content == nullptr)
+        return {};
+    auto curve = std::make_shared<OpenTune::PitchCurve>();
+    curve->replaceOriginalAnalysis(std::vector<float>(kAutoRangeFrames, 220.0f), {},
+                                   kAutoRangeHop, kAutoRangeSampleRate);
+    if (manualEndFrame > manualStartFrame)
+        curve->setManualCorrectionRange(
+            manualStartFrame, manualEndFrame,
+            std::vector<float>(static_cast<std::size_t>(manualEndFrame - manualStartFrame), 330.0f),
+            OpenTune::PitchCorrectionSegment::Source::HandDraw);
+    content->applyOriginalF0(std::move(curve));
+    content->applyNotes(notes);
+    return key;
+}
+
+bool requestAutoTuneRegenerate(OpenTune::OpenTuneAudioProcessor& processor, OpenTune::ContentKey key,
+                               const std::vector<std::pair<double, double>>& ranges, bool sendRanges,
+                               OpenTune::JsonValue& response)
+{
+    ArrangementUndoBridge bridge(processor);
+    OpenTune::ControlInstanceFacts facts;
+    facts.instanceId = "0123456789abcdef0123456789abcdef";
+    auto history = std::make_shared<OpenTune::ControlHistory>();
+    OpenTune::ControlOpContext context(processor, &bridge, facts, nullptr, {}, history);
+    const auto snapshot = processor.getContentSnapshot(key);
+    if (snapshot == nullptr)
+        return false;
+    const auto contentId = OpenTune::controlContentId(context, key);
+    auto params = OpenTune::JsonValue::object();
+    params.appendMember("contentId", OpenTune::JsonValue::string(contentId));
+    params.appendMember("mode", OpenTune::JsonValue::string("regenerate"));
+    params.appendMember("expectedRevision", OpenTune::JsonValue::string(
+        OpenTune::controlContentVersions(context, contentId, *snapshot).revision()));
+    auto tuneKey = OpenTune::JsonValue::object();
+    tuneKey.appendMember("root", OpenTune::JsonValue::integer(0));
+    tuneKey.appendMember("scale", OpenTune::JsonValue::string("major"));
+    params.appendMember("key", std::move(tuneKey));
+    if (sendRanges) {
+        auto jsonRanges = OpenTune::JsonValue::array();
+        for (const auto& [start, end] : ranges) {
+            auto range = OpenTune::JsonValue::object();
+            range.appendMember("startContentSec", OpenTune::JsonValue::number(std::to_string(start), start));
+            range.appendMember("endContentSec", OpenTune::JsonValue::number(std::to_string(end), end));
+            jsonRanges.append(std::move(range));
+        }
+        params.appendMember("ranges", std::move(jsonRanges));
+    }
+    OpenTune::ControlMethodTable methods;
+    OpenTune::registerContentTuneOps(methods);
+    return runControlMethod(methods, "content.autoTune", context, params, response);
+}
+
+bool testControlAutoTuneKeepsUnrequestedNotesAndCurve()
+{
+    ProcessorFixture fixture;
+    auto& processor = fixture.processor;
+    const auto key = createAutoRangeContent(
+        processor,
+        {makeAutoRangeNote(1.0, 3.0, 330.0f), makeAutoRangeNote(10.0, 10.1, 440.0f),
+         makeAutoRangeNote(20.0, 22.0, 330.0f)},
+        1002, 1008);
+    if (!expect(key.isValid(), "AUTO range fixture must create a clip"))
+        return false;
+    const auto before = processor.getContentSnapshot(key);
+    if (!expect(before != nullptr && before->pitchCurve != nullptr,
+                "AUTO range fixture must publish notes and a curve"))
+        return false;
+    const auto* gapNoteBefore = noteWithTimes(before->notes, 10.0, 10.1);
+    const auto gapSegmentsBefore = segmentsOverlapping(before->pitchCurve->getCorrectionSegments(), 995, 1015);
+    if (!expect(gapNoteBefore != nullptr && gapSegmentsBefore.size() == 1,
+                "AUTO range fixture must own the note and the hand-drawn segment between the ranges"))
+        return false;
+
+    OpenTune::JsonValue response;
+    if (!requestAutoTuneRegenerate(processor, key, {{1.0, 3.0}, {20.0, 22.0}}, true, response))
+        return false;
+
+    const auto after = processor.getContentSnapshot(key);
+    if (!expect(after != nullptr && after->pitchCurve != nullptr
+                    && after->notesRevision > before->notesRevision,
+                "two-range AUTO must commit one edit"))
+        return false;
+    const auto* gapNoteAfter = noteWithTimes(after->notes, 10.0, 10.1);
+    const auto gapSegmentsAfter = segmentsOverlapping(after->pitchCurve->getCorrectionSegments(), 995, 1015);
+    if (!expect(gapNoteAfter != nullptr && sameNoteFields(*gapNoteBefore, *gapNoteAfter),
+                "two-range AUTO must keep every field of the note between the ranges"))
+        return false;
+    if (!expect(gapSegmentsAfter.size() == gapSegmentsBefore.size(),
+                "two-range AUTO must keep the curve segment between the ranges"))
+        return false;
+    for (std::size_t index = 0; index < gapSegmentsBefore.size(); ++index)
+        if (!expect(sameSegmentFields(gapSegmentsBefore[index], gapSegmentsAfter[index]),
+                    "two-range AUTO must keep every field of the curve segment between the ranges"))
+            return false;
+    return expect(hasNotePitchInRange(after->notes, 0.5, 3.5, 220.0f)
+                      && hasNotePitchInRange(after->notes, 19.5, 22.5, 220.0f)
+                      && !hasNotePitchInRange(after->notes, 1.0, 3.0, 330.0f)
+                      && !hasNotePitchInRange(after->notes, 20.0, 22.0, 330.0f),
+                  "two-range AUTO must regenerate only the requested ranges");
+}
+
+bool testControlAutoTuneKeepsAdjacentUnrequestedNote()
+{
+    ProcessorFixture fixture;
+    auto& processor = fixture.processor;
+    // C starts 10 frames (100 ms) after A ends: closer than the 20-frame boundary context.
+    const auto key = createAutoRangeContent(
+        processor, {makeAutoRangeNote(1.0, 3.0, 330.0f), makeAutoRangeNote(3.1, 3.2, 440.0f)}, 305, 325);
+    if (!expect(key.isValid(), "adjacent AUTO range fixture must create a clip"))
+        return false;
+    const auto before = processor.getContentSnapshot(key);
+    if (!expect(before != nullptr && before->pitchCurve != nullptr,
+                "adjacent AUTO range fixture must publish notes and a curve"))
+        return false;
+    const auto* adjacentNoteBefore = noteWithTimes(before->notes, 3.1, 3.2);
+    const auto adjacentSegmentsBefore = segmentsOverlapping(before->pitchCurve->getCorrectionSegments(), 305, 325);
+    if (!expect(adjacentNoteBefore != nullptr && adjacentSegmentsBefore.size() == 1,
+                "adjacent AUTO range fixture must own the note and the hand-drawn segment after the range"))
+        return false;
+
+    OpenTune::JsonValue response;
+    if (!requestAutoTuneRegenerate(processor, key, {{1.0, 3.0}}, true, response))
+        return false;
+
+    const auto after = processor.getContentSnapshot(key);
+    if (!expect(after != nullptr && after->pitchCurve != nullptr,
+                "adjacent AUTO must publish a new snapshot"))
+        return false;
+    const auto* adjacentNoteAfter = noteWithTimes(after->notes, 3.1, 3.2);
+    const auto adjacentSegmentsAfter = segmentsOverlapping(after->pitchCurve->getCorrectionSegments(), 305, 325);
+    if (!expect(adjacentNoteAfter != nullptr && sameNoteFields(*adjacentNoteBefore, *adjacentNoteAfter),
+                "adjacent AUTO must keep every field of the unrequested note"))
+        return false;
+    if (!expect(adjacentSegmentsAfter.size() == adjacentSegmentsBefore.size(),
+                "adjacent AUTO must keep the curve segment after the range"))
+        return false;
+    for (std::size_t index = 0; index < adjacentSegmentsBefore.size(); ++index)
+        if (!expect(sameSegmentFields(adjacentSegmentsBefore[index], adjacentSegmentsAfter[index]),
+                    "adjacent AUTO must keep every field of the curve segment after the range"))
+            return false;
+    return expect(hasNotePitchInRange(after->notes, 0.5, 3.5, 220.0f)
+                      && !hasNotePitchInRange(after->notes, 1.0, 3.0, 330.0f),
+                  "adjacent AUTO must regenerate only the requested range");
+}
+
+bool testControlAutoTuneWithoutRangesRegeneratesAllNotes()
+{
+    ProcessorFixture fixture;
+    auto& processor = fixture.processor;
+    const auto key = createAutoRangeContent(
+        processor,
+        {makeAutoRangeNote(1.0, 3.0, 330.0f), makeAutoRangeNote(10.0, 10.1, 440.0f),
+         makeAutoRangeNote(20.0, 22.0, 330.0f)},
+        1002, 1008);
+    if (!expect(key.isValid(), "whole-content AUTO fixture must create a clip"))
+        return false;
+    const auto before = processor.getContentSnapshot(key);
+    if (!expect(before != nullptr && before->pitchCurve != nullptr && before->notes.size() == 3,
+                "whole-content AUTO fixture must publish its three notes"))
+        return false;
+
+    OpenTune::JsonValue response;
+    if (!requestAutoTuneRegenerate(processor, key, {}, false, response))
+        return false;
+
+    const auto after = processor.getContentSnapshot(key);
+    if (!expect(after != nullptr && after->pitchCurve != nullptr, "whole-content AUTO must publish a new snapshot"))
+        return false;
+    return expect(after->notes.size() == 1
+                      && near(after->notes[0].startTime, 0.0) && near(after->notes[0].endTime, 24.0)
+                      && std::abs(after->notes[0].pitch - 220.0f) <= 0.01f
+                      && std::none_of(before->notes.begin(), before->notes.end(),
+                                      [&after](const OpenTune::Note& oldNote) {
+                                          const auto* found =
+                                              noteWithTimes(after->notes, oldNote.startTime, oldNote.endTime);
+                                          return found != nullptr && sameNoteFields(oldNote, *found);
+                                      }),
+                  "AUTO without ranges must regenerate every note of the content");
+}
+
+bool testPlanAutoTuneRangesKeepsRequestedRanges()
+{
+    ProcessorFixture fixture;
+    auto& processor = fixture.processor;
+    const auto key = createAutoRangeContent(processor, {}, 1002, 1008);
+    if (!expect(key.isValid(), "range planner fixture must create a clip"))
+        return false;
+    const auto before = processor.getContentSnapshot(key);
+    if (!expect(before != nullptr && before->pitchCurve != nullptr,
+                "range planner fixture must publish a curve"))
+        return false;
+
+    const std::vector<OpenTune::F0FrameRange> ranges{{100, 300}, {2000, 2200}};
+    const auto plan = OpenTune::ContentEditCommands::planAutoTuneRanges(
+        *before, ranges, OpenTune::NoteGeneratorParams{}, std::nullopt);
+    if (!expect(plan.has_value(), "the range planner must plan two generated ranges"))
+        return false;
+    const auto& generated = plan->generatedRanges;
+    const auto& affected = plan->affectedRanges;
+    const bool generatedMatches = generated.size() == 2
+        && generated[0].startFrame == 100 && generated[0].endFrameExclusive == 300
+        && generated[1].startFrame == 2000 && generated[1].endFrameExclusive == 2200;
+    const auto covers = [&affected](const OpenTune::F0FrameRange& range) {
+        return std::any_of(affected.begin(), affected.end(), [&range](const OpenTune::F0FrameRange& candidate) {
+            return candidate.startFrame <= range.startFrame
+                && candidate.endFrameExclusive >= range.endFrameExclusive;
+        });
+    };
+    const auto coversFrame = [&affected](int frame) {
+        return std::any_of(affected.begin(), affected.end(), [frame](const OpenTune::F0FrameRange& candidate) {
+            return frame >= candidate.startFrame && frame < candidate.endFrameExclusive;
+        });
+    };
+    return expect(generatedMatches,
+                  "the range planner must report exactly the requested generated ranges")
+        && expect(affected.size() == 2 && covers(ranges[0]) && covers(ranges[1]),
+                  "the range planner's affected ranges must cover the requested ranges")
+        && expect(!coversFrame(500) && !coversFrame(1000),
+                  "the range planner's affected ranges must not cover the gap between requested ranges");
+}
+
 bool runTrackSet(const OpenTune::ControlMethod& method, OpenTune::ControlOpContext& context,
                  const char* field, const char* value, OpenTune::JsonValue& response)
 {
@@ -1213,6 +1512,14 @@ int main()
     passed = passed && expect(testNotesOnlyMenuAndControlParity(), "Regenerate Notes menu and Control parity failed");
     passed = passed && expect(testControlAutoTunePreservesUnrequestedCorrectionGap(),
                               "Control multi-range AUTO correction regression failed");
+    passed = passed && expect(testControlAutoTuneKeepsUnrequestedNotesAndCurve(),
+                              "Control two-range AUTO note/curve preservation failed");
+    passed = passed && expect(testControlAutoTuneKeepsAdjacentUnrequestedNote(),
+                              "Control adjacent AUTO note/curve preservation failed");
+    passed = passed && expect(testControlAutoTuneWithoutRangesRegeneratesAllNotes(),
+                              "Control whole-content AUTO regeneration failed");
+    passed = passed && expect(testPlanAutoTuneRangesKeepsRequestedRanges(),
+                              "AUTO range planner scope failed");
 #endif
     if (!passed)
         std::cerr << "StandaloneArrangementMoveTests failed\n";

@@ -79,6 +79,15 @@ struct ContentEditCommitResult {
     PianoRollEditAction* undoAction = nullptr;
 };
 
+// 逐段 AUTO 规划的完整结果：notes 是规划后的全量音符，segments 是
+// affectedRanges 内的曲线段，generatedRanges 是真正生成出音符的请求段。
+struct ContentAutoTuneRangesPlan {
+    std::vector<Note> notes;
+    std::vector<PitchCorrectionSegment> segments;
+    std::vector<F0FrameRange> generatedRanges;
+    std::vector<F0FrameRange> affectedRanges;
+};
+
 struct ContentDetectedKeyEditResult {
     DetectedKey before;
     bool changed = false;
@@ -157,12 +166,11 @@ public:
         const ScaleSnapConfig& scaleSnap,
         const NoteGeneratorParams& params) const = 0;
 
-    virtual std::optional<std::vector<Note>> planAutoTuneContentRange(
+    static std::optional<ContentAutoTuneRangesPlan> planAutoTuneRanges(
         const EditableContentSnapshot& snapshot,
-        int startFrame,
-        int endFrameExclusive,
+        const std::vector<F0FrameRange>& ranges,
         const NoteGeneratorParams& params,
-        const std::optional<ScaleSnapConfig>& scaleSnap) const = 0;
+        const std::optional<ScaleSnapConfig>& scaleSnap);
 
     static bool canGenerateNotesOnly(const EditableContentSnapshot& snapshot);
     static std::optional<ContentNoteRangePatch> planGenerateNotesOnly(
@@ -192,10 +200,9 @@ public:
         const PitchShiftSettings& newSettings) = 0;
 
     // AUTO regenerate 的完整内容提交、owner 入栈原生 action 与编辑完成通知。
-    virtual ContentEditCommitResult commitAutoTuneContentRangeUndoable(
+    virtual ContentEditCommitResult commitAutoTuneRangesUndoable(
         ContentKey key,
-        int startFrame,
-        int endFrameExclusive,
+        const std::vector<F0FrameRange>& ranges,
         const NoteGeneratorParams& params,
         const std::optional<ScaleSnapConfig>& scaleSnap,
         const juce::String& description) = 0;
