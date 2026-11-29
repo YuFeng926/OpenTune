@@ -54,7 +54,6 @@ void ContentRenderService::publishPlaybackSource(ContentKey key, PlaybackReadSou
     source.renderCache->setCanonicalSource(
         source.canonicalBuffer, source.firstCanonicalSample, source.nativeSource);
     playbackSources_.publish(key, source);
-    ProcessRenderRuntime::getInstance().renderQueueCapacityAvailable();
 }
 
 bool ContentRenderService::republishPlaybackSource(
@@ -80,52 +79,6 @@ bool ContentRenderService::getPlaybackReadSource(ContentKey key, PlaybackReadSou
     return playbackSources_.get(key, out);
 }
 
-ContentRenderService::DeferredSourceStatus ContentRenderService::restoreDeferredRenderJob(
-    RenderJob& job, uint64_t expectedAudioRevision,
-    int expectedAudioSamples, int expectedAudioChannels) const
-{
-    if (!isCurrentRenderCache(job.contentKey, job.renderCache))
-        return DeferredSourceStatus::Stale;
-
-    RenderCache::RunningChunkSnapshot running;
-    if (!job.renderCache->getRunningChunk(job.startSample, running)
-        || running.startSample != job.startSample
-        || running.endSampleExclusive != job.endSampleExclusive
-        || running.runningRevision != job.targetRevision)
-        return DeferredSourceStatus::Stale;
-
-    PlaybackReadSource source;
-    if (!getPlaybackReadSource(job.contentKey, source))
-        return DeferredSourceStatus::SourceUnavailable;
-    if (source.renderCache != job.renderCache)
-        return DeferredSourceStatus::Stale;
-    if (source.contentSnapshot == nullptr)
-        return DeferredSourceStatus::SourceUnavailable;
-    if (running.lastRequestedContentRevision != source.contentSnapshot->contentRevision)
-        return DeferredSourceStatus::PlanNotSynchronized;
-    if (source.canonicalBuffer == nullptr
-        || source.contentSnapshot->audioRevision != expectedAudioRevision
-        || source.canonicalSampleRate != job.audioSampleRate
-        || source.canonicalBuffer->getNumSamples() != expectedAudioSamples
-        || source.canonicalBuffer->getNumChannels() != expectedAudioChannels
-        || job.startSample < 0
-        || job.endSampleExclusive > source.canonicalBuffer->getNumSamples()
-        || job.endSampleExclusive <= job.startSample)
-        return DeferredSourceStatus::Stale;
-
-    job.contentSnapshot = std::move(source.contentSnapshot);
-    job.audioBuffer = std::move(source.canonicalBuffer);
-    job.audioSampleRate = source.canonicalSampleRate;
-    job.contentRevision = job.contentSnapshot->contentRevision;
-    return DeferredSourceStatus::Ready;
-}
-
-bool ContentRenderService::isCurrentRenderCache(
-    ContentKey key, const std::shared_ptr<RenderCache>& cache) const
-{
-    return cache != nullptr && renderCaches_.get(key) == cache;
-}
-
 void ContentRenderService::removePlaybackSource(ContentKey key)
 {
     playbackSources_.remove(key);
@@ -144,13 +97,9 @@ std::shared_ptr<RenderCache> ContentRenderService::getRenderCache(ContentKey key
 void ContentRenderService::removeRenderCache(ContentKey key)
 {
     auto cache = renderCaches_.get(key);
-    if (cache != nullptr) {
-        ProcessRenderRuntime::getInstance().pruneDeferredJobsForCache(cache);
-        renderWorker_.discardStage1Queue(cache.get());
-    }
-    renderCaches_.remove(key);
     if (cache != nullptr)
-        ProcessRenderRuntime::getInstance().pruneDeferredJobsForCache(cache);
+        renderWorker_.discardStage1Queue(cache.get());
+    renderCaches_.remove(key);
     collectPlaybackSnapshots();
 }
 
@@ -163,7 +112,10 @@ void ContentRenderService::collectPlaybackSnapshots()
 
 void ContentRenderService::attachExecutionLease(ExecutionLease lease)
 {
+    lease.crs = this;
     renderWorker_.attachExecutionLease(std::move(lease));
+    // 先装 lease 再推进代际：安装之后产生的 job 才带新代际。
+    ProcessRenderRuntime::getInstance().advanceLeaseLane(leaseEpoch_);
     if (auto service = weak_from_this().lock())
     {
         ProcessRenderRuntime::getInstance().registerBackendChangeListener(service);
@@ -171,14 +123,28 @@ void ContentRenderService::attachExecutionLease(ExecutionLease lease)
     }
 }
 
-void ContentRenderService::detachExecutionLease(void* owner)
+void ContentRenderService::revokeExecutionLease(void* owner)
 {
+    // 先关准入：worker 锁下清 lease 与队列，此后不可能再复制出新 token 的旧 lease。
+    renderWorker_.revokeExecutionLease(owner);
+    // 再推进 lane 代际并唤醒域等待者。
+    ProcessRenderRuntime::getInstance().advanceLeaseLane(leaseEpoch_);
     if (backendListenerRegistered_)
     {
         ProcessRenderRuntime::getInstance().unregisterBackendChangeListener(this);
         backendListenerRegistered_ = false;
     }
-    renderWorker_.detachExecutionLease(owner);
+}
+
+void ContentRenderService::waitExecutionLeaseSettled()
+{
+    renderWorker_.waitExecutionLeaseSettled();
+}
+
+void ContentRenderService::detachExecutionLease(void* owner)
+{
+    revokeExecutionLease(owner);
+    waitExecutionLeaseSettled();
 }
 
 void ContentRenderService::setStateChangedCallback(std::function<void()> callback)
@@ -259,39 +225,6 @@ void ContentRenderService::enqueueRender(
         if (reconcileResult.stateChanged)
             timeStretchCache_.invalidate(job.contentKey);
     });
-    ProcessRenderRuntime::getInstance().pruneStaleDeferredJobsForCache(job.renderCache);
-    ProcessRenderRuntime::getInstance().renderQueueCapacityAvailable();
-}
-
-RenderWorker::RequeueResult ContentRenderService::requeueRenderChunk(const RenderJob& job)
-{
-    jassert(job.kind == RenderJob::Kind::Stage1Render && job.renderCache != nullptr);
-
-    // Cache state transition and physical insertion share RenderWorker's
-    // queue mutex with owner detach.  A detached lease therefore rejects the
-    // requeue before it can turn Running into an orphaned Pending chunk.
-    return renderWorker_.requeueStage1Chunk(job);
-}
-
-std::vector<RenderWorker::RequeueResult> ContentRenderService::requeueRenderChunks(
-    const std::vector<RenderJob>& jobs)
-{
-    return renderWorker_.requeueStage1Chunks(jobs);
-}
-
-void ContentRenderService::setDeferredRetryCapacityCallback(std::function<void()> callback)
-{
-    renderWorker_.setStage1CapacityCallback(std::move(callback));
-}
-
-std::shared_ptr<RenderWorker::AsyncState> ContentRenderService::beginAsyncRenderJob()
-{
-    return renderWorker_.beginAsyncJob();
-}
-
-void ContentRenderService::completeAsyncRenderJob(const std::shared_ptr<RenderWorker::AsyncState>& state) noexcept
-{
-    RenderWorker::completeAsyncJob(state);
 }
 
 void ContentRenderService::pauseRenderWorker()
@@ -310,27 +243,6 @@ void ContentRenderService::drainRenderWorker()
     collectPlaybackSnapshots();
 }
 
-bool ContentRenderService::drainRenderWorkerForExport()
-{
-    auto& runtime = ProcessRenderRuntime::getInstance();
-    for (;;)
-    {
-        renderWorker_.drain();
-        collectPlaybackSnapshots();
-        if (!runtime.hasDeferredRetriesForService(this))
-            return true;
-        if (!runtime.flushDeferredRetriesForService(this)
-            && runtime.hasDeferredRetriesForService(this))
-            return false;
-    }
-}
-
-void ContentRenderService::waitAsyncRenderJobs()
-{
-    renderWorker_.waitAsyncIdle();
-    collectPlaybackSnapshots();
-}
-
 std::size_t ContentRenderService::renderQueueDepth() const noexcept
 {
     return renderWorker_.queueDepth();
@@ -339,11 +251,6 @@ std::size_t ContentRenderService::renderQueueDepth() const noexcept
 int ContentRenderService::renderInFlight() const noexcept
 {
     return renderWorker_.inFlight();
-}
-
-int ContentRenderService::renderAsyncInFlight() const noexcept
-{
-    return renderWorker_.asyncInFlight();
 }
 
 std::shared_ptr<SoundTouchStretcher> ContentRenderService::getStretcher(
@@ -359,11 +266,9 @@ void ContentRenderService::removeStretcher(ContentKey key)
 
 void ContentRenderService::clearAll()
 {
-    ProcessRenderRuntime::getInstance().pruneDeferredJobsForService(this);
     playbackSources_.clear();
     renderWorker_.discardAllStage1Queue();
     renderCaches_.clear();
-    ProcessRenderRuntime::getInstance().pruneDeferredJobsForService(this);
     stretchers_.clear();
     timeStretchCache_.clear();
     collectPlaybackSnapshots();

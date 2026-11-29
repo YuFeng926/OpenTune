@@ -11,8 +11,9 @@ namespace Ort { struct Env; struct RunOptions; }
 
 namespace OpenTune {
 
-/** Thread-safety: synthesize() is only called by VocoderRenderScheduler's
- *  single worker thread. initialize/shutdown must not race with synthesize. */
+/** Thread-safety: synthesize() is only called by the thread holding
+ *  ProcessRenderRuntime::vocoderRunMutex_. initialize/shutdown must not race
+ *  with synthesize. */
 class VocoderInferenceService {
 public:
     VocoderInferenceService(std::shared_ptr<Ort::Env> env);
@@ -30,7 +31,6 @@ public:
 
     static Error mapInferenceException(const std::string& message);
 
-    int getVocoderHopSize() const;
     int getConditioningBins() const;
     VocoderConditioningType getConditioningType() const;
     float getFMax() const;

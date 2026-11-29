@@ -211,8 +211,6 @@ OpenTuneDocumentController::~OpenTuneDocumentController()
     // 等待同步回调和异步 completion 全部归还）。
     if (contentRenderService_)
         contentRenderService_->detachExecutionLease(contentRenderService_.get());
-    ProcessRenderRuntime::getInstance().detachDeferredJobs(
-        contentRenderService_.get(), renderCompletionGate_);
 
     // Owner-driven detach: before clearing playbackRenderers_, walk the list
     // and call detachDocumentController(*this) on each renderer.

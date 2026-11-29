@@ -723,7 +723,7 @@ RenderCache::ReconcileResult RenderCache::reconcileFullPlanAndRequest(
                     else if (contentUnchanged && newChunk.status == Chunk::Status::Failed)
                     {
                         // Same revision retry: re-queue
-                        ++newChunk.desiredRevision;
+                        newChunk.desiredRevision = nextTargetRevision_++;
                         newChunk.status = Chunk::Status::Pending;
                         newChunk.runningRevision = 0;
                         newChunk.publishedRevision = 0;
@@ -733,7 +733,7 @@ RenderCache::ReconcileResult RenderCache::reconcileFullPlanAndRequest(
                     }
                     else
                     {
-                        ++newChunk.desiredRevision;
+                        newChunk.desiredRevision = nextTargetRevision_++;
                         newChunk.lastRequestedContentRevision = contentRevision;
                         newChunk.audioRevision = ++audioRevisionCounter_;
                         if (newChunk.status == Chunk::Status::Pending)
@@ -759,15 +759,9 @@ RenderCache::ReconcileResult RenderCache::reconcileFullPlanAndRequest(
                 geometryChanged = true;
 
                 if (oldIt != oldChunksToRelease.end() && oldIt->first == startSample)
-                {
-                    newChunk.desiredRevision = oldIt->second.desiredRevision + 1;
                     ++oldIt;
-                }
-                else
-                {
-                    newChunk.desiredRevision = 1;
-                }
 
+                newChunk.desiredRevision = nextTargetRevision_++;
                 newChunk.status = Chunk::Status::Pending;
                 newChunk.runningRevision = 0;
                 newChunk.publishedRevision = 0;
@@ -993,7 +987,8 @@ RenderCache::ChunkRenderResult RenderCache::completeChunkRenderWithAudio(int64_t
     return ChunkRenderResult::Published;
 }
 
-bool RenderCache::completeChunkRenderFailure(int64_t startSample, uint64_t revision) {
+bool RenderCache::completeChunkRenderFailure(int64_t startSample, uint64_t revision,
+                                             FailureMatch match) {
     collectPlaybackSnapshots();
     const double startSeconds = projectRenderSeconds(startSample);
     std::shared_ptr<const std::vector<float>> oldAudio;
@@ -1007,13 +1002,14 @@ bool RenderCache::completeChunkRenderFailure(int64_t startSample, uint64_t revis
 
         auto& chunk = it->second;
 
-        const bool runningMatch = chunk.status == Chunk::Status::Running
-            && chunk.runningRevision == revision;
-        const bool pendingMatch = chunk.status == Chunk::Status::Pending
-            && chunk.desiredRevision == revision;
-        if (!runningMatch && !pendingMatch) {
-            AppLogger::log("RenderCache::completeChunkRenderFailure STALE runningRevision="
-                + juce::String(static_cast<juce::int64>(chunk.runningRevision))
+        const bool matched = match == FailureMatch::ClaimedChunk
+            ? (chunk.status == Chunk::Status::Running && chunk.runningRevision == revision)
+            : (chunk.status == Chunk::Status::Pending && chunk.desiredRevision == revision);
+        if (!matched) {
+            AppLogger::log("RenderCache::completeChunkRenderFailure STALE match="
+                + juce::String(match == FailureMatch::ClaimedChunk ? "claimed" : "rejected")
+                + " runningRevision=" + juce::String(static_cast<juce::int64>(chunk.runningRevision))
+                + " desired=" + juce::String(static_cast<juce::int64>(chunk.desiredRevision))
                 + " != completionRev=" + juce::String(static_cast<juce::int64>(revision))
                 + " -> ignore");
             return false;
@@ -1034,30 +1030,6 @@ bool RenderCache::completeChunkRenderFailure(int64_t startSample, uint64_t revis
 
     // Failure must NOT trigger rebuildPrepared: the old snapshot stays visible.
     collectPlaybackSnapshots();
-    return true;
-}
-
-bool RenderCache::requeueRunningChunk(int64_t startSample, uint64_t runningRevision) {
-    const juce::SpinLock::ScopedLockType guard(lock_);
-    const double startSeconds = projectRenderSeconds(startSample);
-    auto it = chunks_.find(startSample);
-    if (it == chunks_.end())
-        return false;
-
-    auto& chunk = it->second;
-    if (chunk.startSample != startSample
-        || chunk.status != Chunk::Status::Running
-        || chunk.runningRevision != runningRevision)
-        return false;
-
-    // 仅 Running→Pending 状态回退：不 bump desired、不改几何、不发布快照。
-    // worker 下轮经 claimPendingJob 重拉 span/revision。
-    chunk.status = Chunk::Status::Pending;
-    chunk.runningRevision = 0;
-    pendingChunks_.insert(startSample);
-
-    AppLogger::log("RenderCache::requeueRunningChunk start=" + juce::String(startSeconds, 3)
-        + " revision=" + juce::String(static_cast<juce::int64>(runningRevision)));
     return true;
 }
 

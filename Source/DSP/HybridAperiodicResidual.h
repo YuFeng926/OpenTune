@@ -20,8 +20,6 @@ struct HybridRenderPayload
     int64_t globalSampleOffset{0};
     size_t synthesisOffsetSamples{0};
     size_t publishSampleCount{0};
-
-    size_t retainedBytes() const noexcept;
 };
 
 HybridAperiodicResult extractAperiodicHigh(const float* audio,

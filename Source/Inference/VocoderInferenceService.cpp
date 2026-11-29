@@ -82,10 +82,6 @@ public:
         }
     }
 
-    int getVocoderHopSize() const {
-        return currentVocoder_ ? currentVocoder_->getHopSize() : 512;
-    }
-
     int getConditioningBins() const {
         return currentVocoder_ ? currentVocoder_->getConditioningBins() : 128;
     }
@@ -139,10 +135,6 @@ Result<std::vector<float>> VocoderInferenceService::synthesize(
     Ort::RunOptions& runOptions)
 {
     return pImpl_->synthesize(f0, uv, conditioning, conditioningSize, runOptions);
-}
-
-int VocoderInferenceService::getVocoderHopSize() const {
-    return pImpl_->getVocoderHopSize();
 }
 
 int VocoderInferenceService::getConditioningBins() const {

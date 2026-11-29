@@ -21,16 +21,11 @@ namespace OpenTune {
 class ProcessRenderRuntime
 {
 public:
-    static constexpr std::size_t kDeferredSnapshotBudgetBytes =
-        static_cast<std::size_t>(6) * 1024 * 1024 * 1024;
-
     enum class ControlResult : uint8_t { Changed, Unchanged, Failed };
     using ControlCompletion = std::function<void(ControlResult, juce::String)>;
-    enum class VocoderSubmitResult : uint8_t {
-        Submitted,
-        PayloadTooLarge,
-        Retryable
-    };
+
+    /** Vocoder 域状态机：control worker 是唯一写者，vocoderMutex_ 保护。 */
+    enum class VocoderState : uint8_t { NotLoaded, Loading, Ready, Failed };
 
     struct CompletionGate
     {
@@ -119,7 +114,6 @@ public:
         std::condition_variable cv;
         std::atomic<bool> finishing{false};
         std::atomic<bool> acked{false};
-        std::atomic<bool> paused{false};
     };
 
     static ProcessRenderRuntime& getInstance();
@@ -130,8 +124,7 @@ public:
                                                 uint64_t targetRevision,
                                                 const juce::String& reason,
                                                 std::shared_ptr<RenderCache> renderCache,
-                                                std::shared_ptr<CompletionGate> gate,
-                                                std::shared_ptr<std::atomic<bool>> reconfigurationNotificationClaim = {});
+                                                std::shared_ptr<CompletionGate> gate);
     void retainOwner();
     void releaseOwner() noexcept;
 
@@ -141,9 +134,9 @@ public:
      *
      * shutdownAsync closes command acceptance, appends the single Stop behind
      * every accepted command, and returns. The control worker executes all
-     * accepted commands, tears down Domain/Scheduler/DML, then posts one
-     * message completion; that callback waits for the worker exit predicate,
-     * unlocks, joins and cleans up before invoking completion.
+     * accepted commands, retires Domain/DML inside its own execution right,
+     * then posts one message completion; that callback waits for the worker
+     * exit predicate, unlocks, joins and cleans up before invoking completion.
      *
      * shutdownAndJoin uses the same Stop path without a message completion;
      * it waits on the mutex-paired worker-exit predicate, unlocks, joins, then
@@ -182,35 +175,24 @@ public:
                                std::shared_ptr<CompletionGate> completionGate);
     void resetVocoder(std::shared_ptr<ContentRenderService> crs,
                       ControlCompletion completion);
-    void detachDeferredJobs(void* owner,
-                            const std::shared_ptr<CompletionGate>& gate);
-    void pruneDeferredJobsForCache(const std::shared_ptr<RenderCache>& cache);
-    void pruneStaleDeferredJobsForCache(const std::shared_ptr<RenderCache>& cache);
-    void pruneDeferredJobsForService(ContentRenderService* service);
-    void renderQueueCapacityAvailable();
-    bool hasDeferredRetriesForService(const ContentRenderService* service) const;
-    bool flushDeferredRetriesForService(const ContentRenderService* service);
-
     /**
-     * Vocoder submission / query entry points. All accesses to the underlying
-     * VocoderDomain go through these (each locks vocoderMutex_), so a
-     * concurrent control-worker reset/rebuild can never destroy the domain
-     * while it is being used (no raw pointer escapes).
-     *
-     * submitVocoderJob requires expectedGeneration to match the current domain
-     * generation: the caller captures the full configuration
-     * (generation/conditioningBins/conditioningType/fMax) in a single locked
-     * snapshot via acquireVocoderConfig(), so a job is never submitted to a
-     * domain rebuilt since then with stale configuration.
+     * Vocoder 查询入口。全部访问都经 vocoderMutex_：control worker 是域的唯一
+     * owner，worker 线程只在持有 vocoderRunMutex_ 的区间内借用裸指针。
      */
-    VocoderSubmitResult submitVocoderJob(VocoderDomain::Job job,
-                                          uint64_t expectedGeneration,
-                                          juce::String& rejectionReason);
     bool isVocoderReady() const noexcept;
     bool isVocoderReconfiguring() const noexcept;
 
     std::size_t controlQueueDepth() const noexcept;
     bool hasActiveTransaction() const noexcept;
+
+    // lane 撤租：在 vocoderMutex_ 内推进该 CRS 的租约代际后再广播，与域等待者
+    // 的谓词共用同一把锁，杜绝「谓词读旧值 → 计数推进并广播 → 进入 wait」的
+    // 丢失唤醒窗口。
+    void advanceLeaseLane(std::atomic<uint64_t>& epoch);
+
+    // 退出前置：中止本 lane 的在途 vocoder Run，取得执行权后清除中止标志。
+    // 其它 lane 正在 Run 时不中止，避免误伤共享域上的他人产物。
+    void abortInFlightVocoderRun(const ContentRenderService* lane);
 
 private:
     friend struct ProcessRenderRuntimeTestAccess;
@@ -218,10 +200,7 @@ private:
     // Production code reads only controlQueueDepth/hasActiveTransaction
     // (Control PrefsModels). The remaining probes exist for the runtime
     // contract tests and stay reachable through ProcessRenderRuntimeTestAccess.
-    std::size_t deferredRetryCount() const noexcept;
-    std::size_t deferredRetrySnapshotBytes() const;
-    int domainSubmitInFlight() const noexcept;
-    uint64_t vocoderGeneration() const noexcept;
+    uint64_t vocoderEpoch() const noexcept;
     int ownerCount() const noexcept;
     bool isControlWorkerJoinable() const noexcept;
 
@@ -230,11 +209,10 @@ private:
 
     std::unique_ptr<VocoderDomain> createVocoderDomain(juce::String& errorMessage);
 
-    // 一次锁内“确保 domain 并返回 generation/conditioningBins/fMax”：配置与
-    // domain 同代生成，杜绝跨域混用（旧 generation 配置配新 domain 等）。
+    // 域配置快照：只在 state == Ready 且 epoch 匹配时读取，杜绝跨域混用
+    // （旧配置配新 domain 等）。
     struct VocoderConfig
     {
-        uint64_t generation{0};
         int conditioningBins{0};
         VocoderConditioningType conditioningType{VocoderConditioningType::LogMel};
         float fMax{16000.0f};
@@ -242,7 +220,19 @@ private:
         float melLogEps{1.0e-5f};
         bool needsHighFrequencyOriginal{false};
     };
-    bool acquireVocoderConfig(VocoderConfig& out);
+
+    // 不持 vocoderRunMutex_ 调用。谓词：域可用、关停、域不可用、或该 CRS 的
+    // lease epoch 已推进。返回就绪时的 epoch；0 表示关停、域不可用或本 lane 已撤租。
+    // 冷启动时由首个调用者在锁内置 Loading 并投递唯一的 EnsureVocoder。
+    uint64_t waitVocoderReadyEpoch(const ContentRenderService* crs, uint64_t laneEpoch);
+    juce::String vocoderFailureReason() const;
+    bool acquireVocoderConfigForEpoch(uint64_t epoch, VocoderConfig& out) const;
+    // 已持 vocoderMutex_ 的版本。
+    bool isVocoderEpochCurrentLocked(uint64_t epoch) const noexcept;
+    bool vocoderDomainReadyLocked() const noexcept;
+    // 退役前缀：置 Loading + 广播 → terminateRun → 取执行权 → 销毁旧域。
+    // Stop 与重建共用；返回时旧域已销毁且执行权已释放。
+    void retireVocoderDomain();
 
     // ---- 进程寿命 control worker：推理后端重置的唯一执行者 ----
     struct ControlCommand
@@ -262,24 +252,18 @@ private:
         std::shared_ptr<CompletionGate> completionGate;
         bool shutdownPostCompletion{false};
         uint64_t shutdownGeneration{0};
+        // EnsureVocoder 置 Loading 时的域 epoch；投递被拒绝时据此结算那次 Loading，
+        // 重新配置时据此证明冷启动身份（入队时的开关会过期）。
+        uint64_t requestEpoch{0};
     };
 
-    struct DeferredFailureNotification
-    {
-        ContentKey contentKey;
-        uint64_t contentRevision{0};
-        uint64_t targetRevision{0};
-        juce::String reason;
-        std::shared_ptr<RenderCache> renderCache;
-        std::shared_ptr<CompletionGate> gate;
-    };
+    // 投递被拒绝时按 epoch 结算：只结束自己发起的那次 Loading，不劣化已 Ready 的域。
+    void failRejectedControlCommand(const ControlCommand& command);
 
-    // control worker 唯一重配入口：短锁内摘除旧 domain 并推进 generation，
-    // 锁外销毁旧 Session，随后锁外创建新 Session，最后短锁发布。
+    // control worker 唯一重配入口：退役旧域 → 锁外创建 → 持执行权发布新域。
     ControlResult reconfigureVocoder(
         const ControlCommand& command,
-        juce::String& errorMessage,
-        std::vector<DeferredFailureNotification>& deferredFailureNotifications);
+        juce::String& errorMessage);
 
     void controlWorkerLoop();
     bool postControlCommand(ControlCommand command);
@@ -312,7 +296,6 @@ private:
     bool ensureVocoderQueued_{false}; // controlMutex_ protected
     bool acceptingCommands_{true}; // controlMutex_ protected
     bool stopQueued_{false}; // controlMutex_ protected
-    std::atomic<bool> deferredEnsureRetryPending_{false};
     std::atomic<bool> shuttingDown_{false};
     std::atomic<uint64_t> shutdownGeneration_{0};
     bool workerExited_{false}; // shutdownMutex_ protected
@@ -332,53 +315,22 @@ private:
     std::mutex backendListenersMutex_;
     std::vector<std::weak_ptr<ContentRenderService>> backendListeners_; // backendListenersMutex_ protected
 
+    // control worker 是域的唯一 owner；worker 线程只在持有 vocoderRunMutex_ 的
+    // 区间内借用裸指针。锁序固定为 vocoderRunMutex_ → vocoderMutex_。
     std::unique_ptr<VocoderDomain> vocoderDomain_;
+    // 当前占用 vocoderRunMutex_ 执行 Run 的 lane；退出前置据此只中止自己的 Run。
+    std::atomic<const ContentRenderService*> activeRunLane_{nullptr};
+    // 域被 terminate 后为真（vocoderMutex_ 保护）：下一次准入在域锁内清除标记并
+    // 调用 unsetTerminate，清除责任归真正使用 RunOptions 的线程。
+    std::atomic<bool> vocoderRunTerminated_{false};
     mutable std::mutex vocoderMutex_;
-    std::condition_variable domainSubmitCv_;
-    int domainSubmitInFlight_{0}; // vocoderMutex_ protected
-    bool vocoderReconfiguring_{false}; // vocoderMutex_ 保护：control worker 已摘除旧 domain
-    uint64_t vocoderGeneration_{0};  // vocoderMutex_ 保护
+    std::condition_variable domainCv_;
+    VocoderState vocoderState_{VocoderState::NotLoaded}; // vocoderMutex_ 保护
+    juce::String vocoderUnavailableReason_; // vocoderMutex_ 保护：空串表示无失败记录
+    uint64_t vocoderEpoch_{0}; // vocoderMutex_ 保护：每次域跃迁自增
+    std::mutex vocoderRunMutex_;
 
-    // Deferred retry list: retains the latest retry per cache/chunk until it is
-    // atomically admitted by RenderWorker or pruned as stale.
-    struct DeferredRetry {
-        std::weak_ptr<ContentRenderService> crs;
-        RenderJob job;
-        CompletionContext completion;
-        void* ownerIdentity{nullptr};
-        const ContentRenderService* serviceIdentity{nullptr};
-        uint64_t audioRevision{0};
-        int audioSamples{0};
-        int audioChannels{0};
-        juce::String reason;
-        struct PayloadAllocation {
-            const void* identity{nullptr};
-            std::size_t bytes{0};
-        };
-        std::vector<PayloadAllocation> payloads;
-    };
-
-    bool deferredSnapshotFitsLocked(const DeferredRetry& retry,
-                                    std::size_t budgetBytes) const;
-    void retainDeferredPayloadsLocked(const DeferredRetry& retry);
-    void releaseDeferredPayloadsLocked(const DeferredRetry& retry);
-    bool resumeDeferredRetries(const ContentRenderService* serviceIdentity = nullptr);
-    void postDeferredRetryEvent();
-    std::vector<DeferredRetry> deferredRetries_; // vocoderMutex_ protected
-    struct DeferredPayloadReference {
-        std::size_t bytes{0};
-        std::size_t references{0};
-    };
-    std::unordered_map<const void*, DeferredPayloadReference> deferredPayloads_; // vocoderMutex_ protected
-    std::size_t deferredSnapshotBytes_{0}; // unique payload bytes; vocoderMutex_ protected
     static constexpr std::size_t kMaxControlQueueDepth = 100;
-    std::atomic<bool> deferredRetryEventPosted_{false};
-
-    void deferOrRequeue(std::shared_ptr<ContentRenderService> crs,
-                        RenderJob job,
-                        CompletionContext completion,
-                        juce::String reason,
-                        std::size_t snapshotBudgetBytes = kDeferredSnapshotBudgetBytes);
 
     ProcessRenderRuntime(const ProcessRenderRuntime&) = delete;
     ProcessRenderRuntime& operator=(const ProcessRenderRuntime&) = delete;

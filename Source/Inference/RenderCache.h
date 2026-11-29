@@ -84,20 +84,22 @@ public:
         MemoryLimitExceeded
     };
 
+    /** completeChunkRenderFailure 的匹配身份：
+     *  ClaimedChunk —— 作业已经 claim，chunk 处于 Running 且 runningRevision 匹配；
+     *  RejectedBeforeClaim —— 作业从未 claim，chunk 仍为 Pending 且 desiredRevision 匹配。 */
+    enum class FailureMatch : uint8_t {
+        ClaimedChunk,
+        RejectedBeforeClaim
+    };
+
     ChunkRenderResult completeChunkRenderWithAudio(int64_t startSample,
                                                     int64_t endSampleExclusive,
                                                     std::vector<float>&& audio,
                                                     uint64_t revision);
 
-    bool completeChunkRenderFailure(int64_t startSample, uint64_t revision);
+    bool completeChunkRenderFailure(int64_t startSample, uint64_t revision,
+                                    FailureMatch match = FailureMatch::ClaimedChunk);
     bool markFailureNotificationForContentRevision(uint64_t contentRevision);
-
-    /**
-     * stale-generation 回退：仅当 chunk 仍正处 Running 且 runningRevision 匹配时，
-     * 把 Running→Pending 并插入待拉取集合、runningRevision 清零。不 bump desired、
-     * 不改几何、不发布快照。返回是否实际回退。
-     */
-    bool requeueRunningChunk(int64_t startSample, uint64_t runningRevision);
 
     ChunkRenderResult markChunkAsBlank(int64_t startSample, uint64_t revision);
 
@@ -229,6 +231,9 @@ private:
     std::set<int64_t> pendingChunks_;
     uint64_t renderGeneration_{0};
     uint64_t audioRevisionCounter_{0};
+    // 全缓存单调的目标版本计数器：clear() 与 chunk 表重建都不复位，
+    // 任何 chunk 的 desiredRevision 都从它取唯一值。
+    uint64_t nextTargetRevision_{1};
     uint64_t notifiedFailureContentRevision_{0};
     bool hasNotifiedFailureContentRevision_{false};
 

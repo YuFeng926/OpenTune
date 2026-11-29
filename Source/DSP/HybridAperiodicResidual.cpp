@@ -590,13 +590,6 @@ void applyShortUvTriangle(std::vector<float>& weights,
 
 } // namespace
 
-size_t HybridRenderPayload::retainedBytes() const noexcept
-{
-    return sourceAudio.capacity() * sizeof(float)
-        + residual.capacity() * sizeof(float)
-        + voicedSamples.capacity() * sizeof(uint8_t);
-}
-
 HybridAperiodicResult extractAperiodicHigh(const float* audio,
                                            size_t audioSamples,
                                            const std::vector<float>& f0,

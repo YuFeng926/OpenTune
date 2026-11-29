@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 
 #if defined(__APPLE__)
 #include <CoreFoundation/CoreFoundation.h>
@@ -40,22 +41,17 @@ void ProcessRenderRuntime::notifyApplicationRenderFailure(ContentKey key,
                                                            uint64_t targetRevision,
                                                            const juce::String& reason,
                                                            std::shared_ptr<RenderCache> renderCache,
-                                                           std::shared_ptr<CompletionGate> gate,
-                                                           std::shared_ptr<std::atomic<bool>> reconfigurationNotificationClaim)
+                                                           std::shared_ptr<CompletionGate> gate)
 {
     const auto failureReason = reason;
     const bool posted = postAsyncCallback(
         [key, contentRevision, targetRevision, failureReason,
-         renderCache = std::move(renderCache), gate,
-         reconfigurationNotificationClaim = std::move(reconfigurationNotificationClaim)]()
+         renderCache = std::move(renderCache), gate]()
     {
         const auto displayFailure = [&]() {
             juce::ignoreUnused(targetRevision);
             if (renderCache != nullptr
                 && !renderCache->markFailureNotificationForContentRevision(contentRevision))
-                return;
-            if (reconfigurationNotificationClaim != nullptr
-                && reconfigurationNotificationClaim->exchange(true, std::memory_order_acq_rel))
                 return;
 
             const auto displayedReason = failureReason.isNotEmpty()
@@ -80,89 +76,9 @@ void ProcessRenderRuntime::notifyApplicationRenderFailure(ContentKey key,
 
 namespace {
 
-using PayloadFootprint = std::vector<std::pair<const void*, std::size_t>>;
-
 // Tracks whether the current thread is executing a process-runtime delivery.
 // Final shutdown must never run inside the message batch it has to drain.
 thread_local int t_activeAsyncDeliveries = 0;
-
-template <typename T>
-void addVectorPayload(const std::vector<T>& values,
-                      std::unordered_map<const void*, std::size_t>& allocations)
-{
-    if (values.capacity() > 0)
-        allocations.emplace(values.data(), values.capacity() * sizeof(T));
-}
-
-void addNotePayload(const std::vector<Note>& notes,
-                    std::unordered_map<const void*, std::size_t>& allocations)
-{
-    addVectorPayload(notes, allocations);
-    for (const auto& note : notes)
-        if (note.eq)
-            addVectorPayload(note.eq->filters, allocations);
-}
-
-void addPitchCurvePayload(const std::shared_ptr<const PitchCurveSnapshot>& curve,
-                          std::unordered_map<const void*, std::size_t>& allocations)
-{
-    if (curve == nullptr)
-        return;
-    addVectorPayload(curve->getOriginalF0(), allocations);
-    addVectorPayload(curve->getOriginalEnergy(), allocations);
-    addVectorPayload(curve->getErasedRanges(), allocations);
-    const auto& segments = curve->getCorrectionSegments();
-    addVectorPayload(segments, allocations);
-    for (const auto& segment : segments)
-    {
-        addVectorPayload(segment.f0Data, allocations);
-        addVectorPayload(segment.baseF0Data, allocations);
-    }
-    if (curve->getVocoderMaskPayloadBytes() > 0)
-        allocations.emplace(curve.get(), curve->getVocoderMaskPayloadBytes());
-    // JUCE String and allocator/control-block metadata have no portable
-    // payload-capacity API.
-}
-
-PayloadFootprint snapshotPayloadFootprint(
-    const std::shared_ptr<const EditableContentSnapshot>& snapshot,
-    const std::shared_ptr<const juce::AudioBuffer<float>>& jobAudio)
-{
-    std::unordered_map<const void*, std::size_t> allocations;
-    const auto addAudio = [&allocations](
-        const std::shared_ptr<const juce::AudioBuffer<float>>& audio) {
-        if (audio != nullptr)
-        {
-            // JUCE allocates each channel for getNumSamples(); its allocation
-            // capacity is not exposed. Count actual sample payload, not PCM cache data.
-            const auto channelBytes = static_cast<std::size_t>(audio->getNumSamples())
-                * sizeof(float);
-            for (int channel = 0; channel < audio->getNumChannels(); ++channel)
-                allocations.emplace(audio->getReadPointer(channel), channelBytes);
-        }
-    };
-    addAudio(jobAudio);
-    if (snapshot != nullptr)
-    {
-        addAudio(snapshot->audioBuffer);
-        addNotePayload(snapshot->notes, allocations);
-        addVectorPayload(snapshot->silentGaps, allocations);
-        addVectorPayload(snapshot->volumeEnvelope.points(), allocations);
-        addNotePayload(snapshot->referenceFeatures.pitch.notes, allocations);
-        addVectorPayload(snapshot->referenceFeatures.timing.anchors, allocations);
-        addPitchCurvePayload(snapshot->pitchCurve, allocations);
-        if (snapshot->timeGrid != nullptr)
-            addVectorPayload(snapshot->timeGrid->handles(), allocations);
-        if (snapshot->originalF0FailureReason.capacity() > 0)
-            allocations.emplace(snapshot.get(), snapshot->originalF0FailureReason.capacity() + 1);
-    }
-
-    PayloadFootprint footprint;
-    footprint.reserve(allocations.size());
-    for (const auto& allocation : allocations)
-        footprint.emplace_back(allocation.first, allocation.second);
-    return footprint;
-}
 
 // ==============================================================================
 // Effective F0 Materialization
@@ -185,17 +101,6 @@ std::vector<float> materializeEffectiveF0Range(
     return effectiveF0;
 }
 
-struct ContentSampleRange
-{
-    int64_t startSample{0};
-    int64_t endSampleExclusive{0};
-
-    bool isValid() const noexcept
-    {
-        return endSampleExclusive > startSample;
-    }
-};
-
 struct FrozenRenderBoundaries
 {
     int64_t trueStartSample{0};
@@ -207,7 +112,9 @@ struct FrozenRenderBoundaries
     int hopSize{0};
 };
 
-bool freezeRenderBoundaries(const ContentSampleRange& contentRange,
+// claim 的样本范围必须原样落在音频内：不做裁剪，越界即视为该 claim 无效，
+// 由调用方以原始 claim 身份结算失败。
+bool freezeRenderBoundaries(int64_t audioNumSamples,
                             int64_t startSample,
                             int64_t endSampleExclusive,
                             int hopSize,
@@ -215,19 +122,15 @@ bool freezeRenderBoundaries(const ContentSampleRange& contentRange,
 {
     out = FrozenRenderBoundaries{};
 
-    if (!contentRange.isValid() || hopSize <= 0)
+    if (hopSize <= 0 || startSample < 0 || endSampleExclusive > audioNumSamples
+        || endSampleExclusive <= startSample)
         return false;
 
-    out.trueStartSample = juce::jlimit(contentRange.startSample, contentRange.endSampleExclusive, startSample);
-    out.trueEndSample = juce::jlimit(out.trueStartSample, contentRange.endSampleExclusive, endSampleExclusive);
+    out.trueStartSample = startSample;
+    out.trueEndSample = endSampleExclusive;
     out.publishSampleCount = out.trueEndSample - out.trueStartSample;
-    if (out.publishSampleCount <= 0)
-    {
-        out = FrozenRenderBoundaries{};
-        return false;
-    }
 
-    const bool isLastChunk = out.trueEndSample == contentRange.endSampleExclusive;
+    const bool isLastChunk = out.trueEndSample == audioNumSamples;
     if (!isLastChunk && (out.publishSampleCount % hopSize) != 0)
     {
         out = FrozenRenderBoundaries{};
@@ -330,32 +233,45 @@ void notifyChunkFailed(const ProcessRenderRuntime::CompletionContext& completion
         AppLogger::error("[ProcessRenderRuntime] failed completion dispatcher rejected; hard lifecycle failure");
 }
 
+// 退休不是产品错误：代际切换 / lane 撤租 / 关停导致的失败只结算缓存状态，
+// 不发产品失败通知（后端变更事件或对应的编辑事件会接管重渲）。
+enum class FailureSettlement : uint8_t { Notify, Silent };
+
 void failChunk(const ProcessRenderRuntime::CompletionContext& completion,
                RenderCache* cache,
                int64_t startSample,
                uint64_t revision,
                ContentKey key,
-               const juce::String& reason)
+               const juce::String& reason,
+               FailureSettlement mode = FailureSettlement::Notify)
 {
     if (cache == nullptr)
     {
-        notifyChunkFailed(completion, key, revision, reason);
+        if (mode == FailureSettlement::Notify)
+            notifyChunkFailed(completion, key, revision, reason);
         return;
     }
-    if (cache->completeChunkRenderFailure(startSample, revision))
+    if (!cache->completeChunkRenderFailure(startSample, revision))
+        return;
+    if (mode == FailureSettlement::Notify)
         notifyChunkFailed(completion, key, revision, reason);
 }
 
+
 // ==============================================================================
-// Per-note EQ 唯一发布（契约 §4/§6/§7）
+// 路由决策与 per-note EQ
 // ==============================================================================
-// 所有 Stage1 最终 Note 音频结果（轻量、原始、Vocoder）在写入缓存前统一经
-// 应用 per-note EQ，位于音量包络前（包络只在播放端
-// applyAutomationGain 应用）。notes 只在本调用栈内读取，不复制、不存储。
-// 每个 active Note 使用局部 NoteEqProcessor，prepare 按固定渲染率计算系数并从
-// Note 起点重置状态，只处理该 Note 在完整 chunk 内的精确样本范围。
+// 一个 chunk 的终态只有 Blank 与发布音频两条出口，发布音频的来源由路由决定。
+// 五类"无修音需求"早退条件收敛为 decideRoute 的一条判据（契约 §6）。所有
+// Stage1 最终 Note 音频结果（原始、轻量、Vocoder）在写入缓存前统一经
+// applyPerNoteEq，位于音量包络前（包络只在播放端 applyAutomationGain 应用）。
+// notes 只在本调用栈内读取，不复制、不存储。每个 active Note 使用局部
+// NoteEqProcessor，prepare 按固定渲染率计算系数并从 Note 起点重置状态，只处理
+// 该 Note 在完整 chunk 内的精确样本范围。
 // RenderChunkPlanner 已保证 active-EQ Note 不跨 chunk；Stage1 音频固定 44.1kHz。
 constexpr int kNoteEqBoundaryFadeSamples = 12;
+
+enum class RenderRoute : uint8_t { Blank, Raw, AutoTune, Vocoder };
 
 // chunk 发布范围 [trueStartSample, trueEndSample) 是否与任何 active-EQ Note
 // 相交（用于原始路径 Blank/失败条件中的 EQ 排除，契约 §6）。
@@ -381,12 +297,133 @@ bool chunkIntersectsActiveEqNote(const std::vector<Note>& notes,
     return false;
 }
 
-RenderCache::ChunkRenderResult publishChunkWithPerNoteEq(
-    RenderCache& renderCache,
-    const FrozenRenderBoundaries& boundaries,
-    std::vector<float> audio,
-    uint64_t revision,
-    const std::vector<Note>& notes)
+struct RenderRouteDecision
+{
+    RenderRoute route{RenderRoute::Blank};
+    int f0StartFrame{0};
+    int numF0Frames{0};
+    double f0FrameRate{0.0};
+    double firstSampleFramePhase{0.0};
+    double trueStartSeconds{0.0};
+    double trueEndSeconds{0.0};
+    double hopDuration{0.0};
+    juce::String failureReason;  // 非空 = 决策阶段失败，不是路由值
+};
+
+// 纯函数：内容快照 + 已冻结边界 + 轻量开关 → 路由。决策阶段同时验证 F0 坐标
+// 并产出后续两个渲染分支共用的窗口与时间几何，失败原因由调用方以唯一失败
+// 结账点结算。
+RenderRouteDecision decideRoute(const EditableContentSnapshot& contentSnap,
+                                const FrozenRenderBoundaries& boundaries,
+                                bool lightPitchEnabled)
+{
+    RenderRouteDecision decision;
+    const auto& pitchCurve = contentSnap.pitchCurve;
+    const bool intersectsActiveEqNote = chunkIntersectsActiveEqNote(contentSnap.notes, boundaries);
+    const auto rawOrBlank = [intersectsActiveEqNote]() {
+        return intersectsActiveEqNote ? RenderRoute::Raw : RenderRoute::Blank;
+    };
+
+    decision.trueStartSeconds = TimeCoordinate::samplesToSeconds(
+        boundaries.trueStartSample, TimeCoordinate::kRenderSampleRate);
+    decision.trueEndSeconds = TimeCoordinate::samplesToSeconds(
+        boundaries.trueEndSample, TimeCoordinate::kRenderSampleRate);
+    decision.hopDuration = static_cast<double>(boundaries.hopSize) / RenderCache::kSampleRate;
+
+    if (pitchCurve == nullptr)
+    {
+        if (intersectsActiveEqNote)
+        {
+            decision.route = RenderRoute::Raw;
+            return decision;
+        }
+        decision.failureReason =
+            "Render input has no pitch curve and the chunk contains no active-EQ Note";
+        return decision;
+    }
+
+    if (!pitchCurve->hasOriginalF0Data())
+    {
+        decision.route = rawOrBlank();
+        return decision;
+    }
+
+    const int f0HopSize = pitchCurve->getHopSize();
+    const double f0SampleRate = pitchCurve->getSampleRate();
+    if (f0HopSize <= 0 || !std::isfinite(f0SampleRate) || f0SampleRate <= 0.0)
+    {
+        decision.failureReason = "OriginalF0 coordinates are invalid (hopSize="
+            + juce::String(f0HopSize) + ", sampleRate=" + juce::String(f0SampleRate, 6) + ")";
+        return decision;
+    }
+
+    const int originalF0Size = static_cast<int>(pitchCurve->getOriginalF0().size());
+    const double f0FrameRate = f0SampleRate / static_cast<double>(f0HopSize);
+    const F0Timeline f0Timeline(f0HopSize, f0SampleRate, originalF0Size);
+    const double f0TimelineEndSeconds = f0Timeline.timeAtFrame(originalF0Size);
+    if (decision.trueEndSeconds <= 0.0 || decision.trueStartSeconds >= f0TimelineEndSeconds)
+    {
+        decision.route = rawOrBlank();
+        return decision;
+    }
+
+    const auto contentF0Range = f0Timeline.rangeForTimes(
+        decision.trueStartSeconds, decision.trueEndSeconds);
+    const int f0StartFrame = contentF0Range.startFrame;
+    // One extra frame is operational interpolation context. It is not part of
+    // the chunk's absolute content range or published output length.
+    const int f0EndFrame = std::min(originalF0Size, contentF0Range.endFrameExclusive + 1);
+    const int numF0Frames = std::max(1, f0EndFrame - f0StartFrame);
+
+    // Blank 判定：仅当全局移调为恒等（effectiveF0 与 originalF0 一致，无差异可
+    // 合成）且该 chunk 帧范围内无任何 correction segment 时，才 Blank 回退原始
+    // 音频缓存播放。非恒等全局移调即使无 correction 也必须进入 vocoder 全量渲染，
+    // 否则移调不生效。带 active EQ 的 Note 不得走 Blank：改为发布原始音频并应用 EQ。
+    if (contentSnap.pitchShiftSettings.isIdentity()
+        && !pitchCurve->hasCorrectionInRange(f0StartFrame, f0EndFrame))
+    {
+        decision.route = rawOrBlank();
+        return decision;
+    }
+
+    const auto effectiveF0 = materializeEffectiveF0Range(contentSnap, f0StartFrame, f0EndFrame);
+    const bool hasValidF0 = std::any_of(effectiveF0.begin(), effectiveF0.end(),
+                                        [](float f) { return f > 0.0f; });
+    if (!hasValidF0)
+    {
+        decision.route = rawOrBlank();
+        return decision;
+    }
+
+    decision.f0StartFrame = f0StartFrame;
+    decision.numF0Frames = numF0Frames;
+    decision.f0FrameRate = f0FrameRate;
+    decision.firstSampleFramePhase =
+        decision.trueStartSeconds * f0FrameRate - static_cast<double>(f0StartFrame);
+
+    // 轻量路由只在恒等移调且掩码未命中时成立。声码器掩码已涵盖轻量合同的
+    // 全部判定：NoteBased 修正帧按 ±75 音分阈值标记，手工段有声帧无条件标记，
+    // 间隙与无声帧均不标记。掩码命中即整段 AutoTune 分支不执行（目标轨道不再
+    // 物化），沿既有 fall-through 进入 vocoder。
+    if (lightPitchEnabled && contentSnap.pitchShiftSettings.isIdentity()
+        && f0StartFrame >= 0 && f0StartFrame < originalF0Size)
+    {
+        const int safeNumF0Frames = std::min(numF0Frames, originalF0Size - f0StartFrame);
+        if (!pitchCurve->rangeNeedsVocoder(f0StartFrame, f0StartFrame + safeNumF0Frames))
+        {
+            decision.route = RenderRoute::AutoTune;
+            return decision;
+        }
+    }
+
+    decision.route = RenderRoute::Vocoder;
+    return decision;
+}
+
+// 发布前唯一后处理：per-note EQ。输入产出音频，返回处理后的音频。
+std::vector<float> applyPerNoteEq(const std::vector<Note>& notes,
+                                  const FrozenRenderBoundaries& boundaries,
+                                  std::vector<float> audio)
 {
     for (const auto& note : notes)
     {
@@ -456,9 +493,7 @@ RenderCache::ChunkRenderResult publishChunkWithPerNoteEq(
         }
     }
 
-    return renderCache.completeChunkRenderWithAudio(
-        boundaries.trueStartSample, boundaries.trueEndSample,
-        std::move(audio), revision);
+    return audio;
 }
 
 } // namespace
@@ -647,7 +682,6 @@ void ProcessRenderRuntime::retainOwner()
         {
             std::lock_guard<std::mutex> controlLock(controlMutex_);
             ensureVocoderQueued_ = false;
-            deferredEnsureRetryPending_.store(false, std::memory_order_release);
             activeTransaction_.reset();
             acceptingCommands_ = true;
             stopQueued_ = false;
@@ -865,9 +899,6 @@ void ProcessRenderRuntime::completeClaimedControlTransaction(
 {
     if (!transaction)
         return;
-    if (transaction->crs
-        && transaction->paused.exchange(false, std::memory_order_acq_rel))
-        transaction->crs->resumeRenderWorker();
     if (transaction->crs)
         transaction->crs->notifyWorkStateChanged();
     transaction->crs.reset();
@@ -932,20 +963,6 @@ void ProcessRenderRuntime::finishShutdown(uint64_t generation)
         }
         worker.join();
     }
-    std::vector<DeferredRetry> deferred;
-    {
-        std::lock_guard<std::mutex> lock(vocoderMutex_);
-        for (const auto& retry : deferredRetries_)
-            releaseDeferredPayloadsLocked(retry);
-        deferred = std::move(deferredRetries_);
-        vocoderReconfiguring_ = false;
-    }
-    if (!deferred.empty())
-    {
-        AppLogger::error("[ProcessRenderRuntime] shutdown left deferred retries");
-        std::terminate();
-    }
-
     bool controlStateClear = false;
     {
         std::lock_guard<std::mutex> lock(controlMutex_);
@@ -966,7 +983,7 @@ void ProcessRenderRuntime::finishShutdown(uint64_t generation)
     }
     {
         std::lock_guard<std::mutex> lock(vocoderMutex_);
-        if (vocoderDomain_ != nullptr || domainSubmitInFlight_ != 0 || !controlStateClear)
+        if (vocoderDomain_ != nullptr || !controlStateClear)
         {
             AppLogger::error("[ProcessRenderRuntime] shutdown resource state did not converge");
             std::terminate();
@@ -1018,87 +1035,197 @@ std::unique_ptr<VocoderDomain> ProcessRenderRuntime::createVocoderDomain(juce::S
     return domain;
 }
 
+bool ProcessRenderRuntime::vocoderDomainReadyLocked() const noexcept
+{
+    return vocoderState_ == VocoderState::Ready && vocoderDomain_ != nullptr;
+}
+
+uint64_t ProcessRenderRuntime::waitVocoderReadyEpoch(const ContentRenderService* crs,
+                                                     uint64_t laneEpoch)
+{
+    uint64_t ensureEpoch = 0;
+    {
+        std::lock_guard<std::mutex> lock(vocoderMutex_);
+        if (vocoderState_ == VocoderState::NotLoaded)
+        {
+            // 冷启动首位触发：锁内守卫保证多个 worker 只投递一次 Ensure。
+            vocoderState_ = VocoderState::Loading;
+            ensureEpoch = ++vocoderEpoch_;
+        }
+    }
+    if (ensureEpoch != 0)
+    {
+        ControlCommand command;
+        command.type = ControlCommand::Type::EnsureVocoder;
+        command.requestEpoch = ensureEpoch;
+        if (!postControlCommand(std::move(command)))
+            return 0;
+    }
+
+    std::unique_lock<std::mutex> lock(vocoderMutex_);
+    domainCv_.wait(lock, [this, crs, laneEpoch] {
+        return vocoderState_ == VocoderState::Ready
+            || vocoderState_ == VocoderState::Failed
+            || shuttingDown_.load(std::memory_order_acquire)
+            || crs->leaseEpoch() != laneEpoch;
+    });
+    // 关停优先于一切：域恰好仍 Ready 也不得进入渲染。
+    if (shuttingDown_.load(std::memory_order_acquire)
+        || vocoderState_ != VocoderState::Ready
+        || crs->leaseEpoch() != laneEpoch)
+        return 0;
+    return vocoderEpoch_;
+}
+
+juce::String ProcessRenderRuntime::vocoderFailureReason() const
+{
+    std::lock_guard<std::mutex> lock(vocoderMutex_);
+    if (vocoderUnavailableReason_.isNotEmpty())
+        return vocoderUnavailableReason_;
+    if (shuttingDown_.load(std::memory_order_acquire))
+        return "Vocoder domain is unavailable because the render runtime is shutting down";
+    return "Vocoder domain is unavailable";
+}
+
+bool ProcessRenderRuntime::acquireVocoderConfigForEpoch(uint64_t epoch, VocoderConfig& out) const
+{
+    std::lock_guard<std::mutex> lock(vocoderMutex_);
+    if (!vocoderDomainReadyLocked() || vocoderEpoch_ != epoch)
+        return false;
+    out.conditioningBins = vocoderDomain_->getConditioningBins();
+    out.conditioningType = vocoderDomain_->getConditioningType();
+    out.fMax = vocoderDomain_->getFMax();
+    out.melFilterbank = vocoderDomain_->getMelFilterbankSpec();
+    out.melLogEps = vocoderDomain_->getMelLogEps();
+    out.needsHighFrequencyOriginal = vocoderDomain_->needsHighFrequencyOriginal();
+    return true;
+}
+
+bool ProcessRenderRuntime::isVocoderEpochCurrentLocked(uint64_t epoch) const noexcept
+{
+    return vocoderEpoch_ == epoch && vocoderDomainReadyLocked();
+}
+
+void ProcessRenderRuntime::retireVocoderDomain()
+{
+    {
+        std::lock_guard<std::mutex> lock(vocoderMutex_);
+        vocoderState_ = VocoderState::Loading;
+        ++vocoderEpoch_;
+        // 中止在途 Run：terminateRun 只置 RunOptions 的终止标志，在域锁内调用，
+        // 域不会被并发搬走；执行权在下一段取得，此处不等待 Run 结束。
+        if (vocoderDomain_ != nullptr)
+        {
+            vocoderDomain_->terminateRun();
+            // 清除由下一次准入在域锁内完成，退出方不抢执行锁。
+            vocoderRunTerminated_.store(true, std::memory_order_release);
+        }
+    }
+    domainCv_.notify_all();
+
+    // 执行权内销毁：此刻没有 worker 在 Run，旧 Session 先于新 Session 释放，
+    // 销毁发生在 control 线程。
+    std::unique_lock<std::mutex> runLock(vocoderRunMutex_);
+    {
+        std::unique_ptr<VocoderDomain> retired;
+        {
+            std::lock_guard<std::mutex> lock(vocoderMutex_);
+            retired = std::move(vocoderDomain_);
+        }
+        retired.reset();
+    }
+}
+
+void ProcessRenderRuntime::advanceLeaseLane(std::atomic<uint64_t>& epoch)
+{
+    {
+        std::lock_guard<std::mutex> lock(vocoderMutex_);
+        epoch.fetch_add(1, std::memory_order_acq_rel);
+    }
+    domainCv_.notify_all();
+}
+
+void ProcessRenderRuntime::abortInFlightVocoderRun(const ContentRenderService* lane)
+{
+    // 只置终止标志，不取执行权、不清标志。清除由下一次准入在域锁内完成，
+    // 因此本方法不会阻塞在别人的 Run 上，也不会让排队者继承终止标志。
+    std::lock_guard<std::mutex> lock(vocoderMutex_);
+    if (vocoderDomain_ == nullptr)
+        return;
+    if (activeRunLane_.load(std::memory_order_acquire) != lane)
+        return; // 空 = 没有 Run 在跑；别的 lane = 不属于本 lane
+    vocoderDomain_->terminateRun();
+    vocoderRunTerminated_.store(true, std::memory_order_release);
+}
+
 ProcessRenderRuntime::ControlResult ProcessRenderRuntime::reconfigureVocoder(
     const ControlCommand& command,
-    juce::String& errorMessage,
-    std::vector<DeferredFailureNotification>& deferredFailureNotifications)
+    juce::String& errorMessage)
 {
-    std::unique_ptr<VocoderDomain> retiredDomain;
-
+    VocoderState previousState = VocoderState::NotLoaded;
+    uint64_t vocoderEpochAtEntry = 0;
     {
-        std::unique_lock<std::mutex> lock(vocoderMutex_);
-
+        std::lock_guard<std::mutex> lock(vocoderMutex_);
         if (command.type == ControlCommand::Type::EnsureVocoder
-            && vocoderDomain_ != nullptr)
+            && vocoderState_ == VocoderState::Ready)
             return ControlResult::Unchanged;
-
-        vocoderReconfiguring_ = true;
-        retiredDomain = std::move(vocoderDomain_); // O(1)：锁内只摘除所有权
-        ++vocoderGeneration_;                      // 立即拒绝全部旧配置快照
+        // 在退役前缀之前采样：此后 retireVocoderDomain 会改写状态与 epoch。
+        previousState = vocoderState_;
+        vocoderEpochAtEntry = vocoderEpoch_;
     }
 
-    // 唯一可能无界的路径：只阻塞进程寿命 control worker，不持任何 runtime 锁。
-    {
-        std::unique_lock<std::mutex> lock(vocoderMutex_);
-        domainSubmitCv_.wait(lock, [this] { return domainSubmitInFlight_ == 0; });
-    }
-    retiredDomain.reset();
+    // 退役前缀：置 Loading + 广播 → 中止在途 Run → 取执行权 → 销毁旧域。
+    retireVocoderDomain();
 
     if (command.type == ControlCommand::Type::ResetInferenceBackend) {
         auto& detector = AccelerationDetector::getInstance();
         detector.resetAndDetect(command.forceCpu);
     }
 
-    // 严格先销毁旧 Session，再创建新 Session；新旧显存不并存。
+    // 创建在锁外：worker 在 Loading 上等待。旧域已销毁，新旧显存不并存。
     auto newDomain = createVocoderDomain(errorMessage);
 
-    {
-        std::lock_guard<std::mutex> lock(vocoderMutex_);
-        vocoderDomain_ = std::move(newDomain);
-        if (vocoderDomain_ != nullptr)
-            ++vocoderGeneration_; // 新 domain 获得独立代际
-        vocoderReconfiguring_ = false;
-    }
     bool domainAvailable = false;
     {
+        // 发布在执行权内：此刻没有 worker 借用旧指针。
+        std::unique_lock<std::mutex> runLock(vocoderRunMutex_);
         std::lock_guard<std::mutex> lock(vocoderMutex_);
+        vocoderDomain_ = std::move(newDomain);
         domainAvailable = vocoderDomain_ != nullptr;
+        if (domainAvailable)
+        {
+            vocoderState_ = VocoderState::Ready;
+            vocoderUnavailableReason_ = {};
+            // 新域的 RunOptions 从未 terminate，标志随新域发布清零。
+            vocoderRunTerminated_.store(false, std::memory_order_release);
+        }
+        else
+        {
+            vocoderState_ = VocoderState::Failed;
+            vocoderUnavailableReason_ = errorMessage.isNotEmpty()
+                ? errorMessage
+                : juce::String("Vocoder domain initialization failed without an error detail");
+        }
+        ++vocoderEpoch_;
     }
-    if (domainAvailable)
-        resumeDeferredRetries();
-    else
+    domainCv_.notify_all();
+
+    if (!domainAvailable)
     {
-        std::vector<DeferredRetry> failedRetries;
-        {
-            std::lock_guard<std::mutex> lock(vocoderMutex_);
-            for (const auto& retry : deferredRetries_)
-                releaseDeferredPayloadsLocked(retry);
-            failedRetries = std::move(deferredRetries_);
-        }
-        for (const auto& retry : failedRetries)
-        {
-            const auto reason = errorMessage.isNotEmpty()
-                ? errorMessage + "; deferred task: " + retry.reason
-                : retry.reason;
-            if (retry.job.renderCache != nullptr
-                && retry.job.renderCache->completeChunkRenderFailure(
-                    retry.job.startSample, retry.job.targetRevision))
-            {
-                notifyChunkFailed(retry.completion, retry.job.contentKey,
-                                  retry.job.targetRevision, reason, false);
-                deferredFailureNotifications.push_back({
-                    retry.job.contentKey,
-                    retry.completion.contentRevision,
-                    retry.job.targetRevision,
-                    reason,
-                    retry.job.renderCache,
-                    retry.completion.gate});
-            }
-        }
+        if (errorMessage.isEmpty())
+            errorMessage = "Vocoder became unavailable during reconfiguration";
+        return ControlResult::Failed;
     }
-    if (!domainAvailable && errorMessage.isEmpty())
-        errorMessage = "Vocoder became unavailable during reconfiguration";
-    return domainAvailable ? ControlResult::Changed : ControlResult::Failed;
+
+    // 冷启动身份由状态证明：只有本次 Ensure 置 Loading 时记录的 epoch 仍未被
+    // 任何状态跃迁覆盖，才算冷启动首位，不广播后端变更。入队时的开关会过期。
+    const bool coldStart =
+        command.type == ControlCommand::Type::EnsureVocoder
+        && command.requestEpoch != 0
+        && previousState == VocoderState::Loading
+        && vocoderEpochAtEntry == command.requestEpoch;
+
+    return coldStart ? ControlResult::Unchanged : ControlResult::Changed;
 }
 
 bool ProcessRenderRuntime::postControlCommand(ControlCommand command)
@@ -1122,8 +1249,6 @@ bool ProcessRenderRuntime::postControlCommand(ControlCommand command)
             {
                 AppLogger::error("[ProcessRenderRuntime] control queue full; Failed");
                 rejected = true;
-                if (command.type == ControlCommand::Type::EnsureVocoder)
-                    deferredEnsureRetryPending_.store(true, std::memory_order_release);
             }
             else if (command.type == ControlCommand::Type::EnsureVocoder)
             {
@@ -1138,6 +1263,8 @@ bool ProcessRenderRuntime::postControlCommand(ControlCommand command)
 
     if (rejected)
     {
+        if (!lifecycleRejected && command.type != ControlCommand::Type::Stop)
+            failRejectedControlCommand(command);
         auto transaction = std::move(command.transaction);
         auto completion = std::move(command.completion);
         auto completionGate = std::move(command.completionGate);
@@ -1182,6 +1309,30 @@ bool ProcessRenderRuntime::postControlCommand(ControlCommand command)
     return true;
 }
 
+void ProcessRenderRuntime::failRejectedControlCommand(const ControlCommand& command)
+{
+    // 只有冷启动首位 Ensure 参与了 Loading 阶段；其余被拒命令只回 completion，
+    // 域状态与 epoch 都不动，避免结算他人置的 Loading。
+    if (command.type != ControlCommand::Type::EnsureVocoder || command.requestEpoch == 0)
+        return;
+    bool failed = false;
+    {
+        std::lock_guard<std::mutex> lock(vocoderMutex_);
+        // 只结束自己发起的那次 Loading：已 Ready 的域不因被拒的请求降级，
+        // 过期请求也不覆盖后来的成功。
+        if (vocoderEpoch_ == command.requestEpoch
+            && vocoderState_ == VocoderState::Loading)
+        {
+            vocoderState_ = VocoderState::Failed;
+            vocoderUnavailableReason_ = "Vocoder control command was rejected by the control queue";
+            ++vocoderEpoch_;
+            failed = true;
+        }
+    }
+    if (failed)
+        domainCv_.notify_all();
+}
+
 void ProcessRenderRuntime::controlWorkerLoop()
 {
     while (true)
@@ -1199,27 +1350,15 @@ void ProcessRenderRuntime::controlWorkerLoop()
         }
         if (command.type == ControlCommand::Type::Stop)
         {
-            std::vector<DeferredRetry> deferred;
-            std::unique_ptr<VocoderDomain> domain;
+            // 与重建共用退役前缀：置非 Ready 并广播 → terminateRun → 执行权内销毁。
+            retireVocoderDomain();
             {
                 std::lock_guard<std::mutex> lock(vocoderMutex_);
-                for (const auto& retry : deferredRetries_)
-                    releaseDeferredPayloadsLocked(retry);
-                deferred = std::move(deferredRetries_);
-                domain = std::move(vocoderDomain_);
-                vocoderReconfiguring_ = false;
+                vocoderState_ = VocoderState::NotLoaded;
+                vocoderUnavailableReason_ = {};
+                ++vocoderEpoch_;
             }
-
-            // Stop uses the same submit-drain contract as reconfiguration.
-            // The raw domain pointer in submitVocoderJob is only valid while
-            // its in-flight counter is held.
-            {
-                std::unique_lock<std::mutex> lock(vocoderMutex_);
-                domainSubmitCv_.wait(lock, [this]() {
-                    return domainSubmitInFlight_ == 0;
-                });
-            }
-            domain.reset();
+            domainCv_.notify_all();
 
             bool posted = false;
             if (command.shutdownPostCompletion)
@@ -1248,17 +1387,9 @@ void ProcessRenderRuntime::controlWorkerLoop()
 
         ControlResult result = ControlResult::Failed;
         juce::String errorMessage;
-        std::vector<DeferredFailureNotification> deferredFailureNotifications;
         try
         {
-            if (command.transaction && command.transaction->crs)
-            {
-                command.transaction->crs->pauseRenderWorker();
-                command.transaction->paused.store(true, std::memory_order_release);
-            }
-            result = reconfigureVocoder(command, errorMessage, deferredFailureNotifications);
-            if (command.transaction && command.transaction->crs)
-                command.transaction->crs->waitAsyncRenderJobs();
+            result = reconfigureVocoder(command, errorMessage);
         }
         catch (const std::exception& e)
         {
@@ -1274,20 +1405,32 @@ void ProcessRenderRuntime::controlWorkerLoop()
             result = ControlResult::Failed;
         }
 
-        if (command.type == ControlCommand::Type::EnsureVocoder)
-            deferredEnsureRetryPending_.store(false, std::memory_order_release);
-        else if (deferredEnsureRetryPending_.exchange(false, std::memory_order_acq_rel))
-            postDeferredRetryEvent();
+        if (result == ControlResult::Failed)
+        {
+            // 控制路径异常中断了 Loading：结算为 Failed 并唤醒域等待者。
+            bool failed = false;
+            {
+                std::lock_guard<std::mutex> lock(vocoderMutex_);
+                if (vocoderState_ == VocoderState::Loading)
+                {
+                    vocoderState_ = VocoderState::Failed;
+                    vocoderUnavailableReason_ = errorMessage.isNotEmpty()
+                        ? errorMessage
+                        : juce::String("Vocoder control command failed without an error detail");
+                    ++vocoderEpoch_;
+                    failed = true;
+                }
+            }
+            if (failed)
+                domainCv_.notify_all();
+        }
 
         auto transaction = std::move(command.transaction);
         auto completion = std::move(command.completion);
         auto completionGate = std::move(command.completionGate);
-        const bool rootCompletionCanNotify = result == ControlResult::Failed
-            && command.type == ControlCommand::Type::ResetInferenceBackend
-            && static_cast<bool>(completion);
 
-        // The worker owns pause/resume, the CRS strong reference release and the
-        // single ack. Settlement happens before any message completion.
+        // The worker owns the CRS strong reference release and the single ack.
+        // Settlement happens before any message completion.
         finishControlTransaction(transaction, result == ControlResult::Changed
             ? "worker changed backend"
             : "worker completed command");
@@ -1300,34 +1443,15 @@ void ProcessRenderRuntime::controlWorkerLoop()
         if (result == ControlResult::Changed)
             postBackendChangeNotification();
 
-        const auto notifyDeferredFailures = [](std::vector<DeferredFailureNotification>& failures) {
-            if (failures.empty())
-                return;
-            auto notificationClaim = std::make_shared<std::atomic<bool>>(false);
-            for (auto& failure : failures)
-                notifyApplicationRenderFailure(
-                    failure.contentKey, failure.contentRevision, failure.targetRevision,
-                    failure.reason, std::move(failure.renderCache), std::move(failure.gate),
-                    notificationClaim);
-        };
-
         if (!completion)
-        {
-            notifyDeferredFailures(deferredFailureNotifications);
             continue;
-        }
 
-        auto deferredFailures = std::make_shared<std::vector<DeferredFailureNotification>>(
-            std::move(deferredFailureNotifications));
         const bool posted = postAsyncCallback(
-            [completion = std::move(completion), result, errorMessage,
-             completionGate, rootCompletionCanNotify, deferredFailures]() mutable {
-                bool rootCompletionDisplayed = false;
+            [completion = std::move(completion), result, errorMessage, completionGate]() mutable {
                 const auto invokeCompletion = [&]() {
                     try
                     {
                         completion(result, errorMessage);
-                        rootCompletionDisplayed = rootCompletionCanNotify;
                     }
                     catch (const std::exception& e)
                     {
@@ -1349,20 +1473,9 @@ void ProcessRenderRuntime::controlWorkerLoop()
                 {
                     invokeCompletion();
                 }
-                if (rootCompletionDisplayed || deferredFailures->empty())
-                    return;
-                auto notificationClaim = std::make_shared<std::atomic<bool>>(false);
-                for (auto& failure : *deferredFailures)
-                    notifyApplicationRenderFailure(
-                        failure.contentKey, failure.contentRevision, failure.targetRevision,
-                        failure.reason, std::move(failure.renderCache), std::move(failure.gate),
-                        notificationClaim);
             });
         if (!posted)
-        {
             AppLogger::error("[ProcessRenderRuntime] control completion dispatcher rejected");
-            notifyDeferredFailures(*deferredFailures);
-        }
     }
 }
 
@@ -1392,128 +1505,16 @@ void ProcessRenderRuntime::resetVocoder(std::shared_ptr<ContentRenderService> cr
     postControlCommand(std::move(command));
 }
 
-void ProcessRenderRuntime::detachDeferredJobs(
-    void* owner, const std::shared_ptr<CompletionGate>& gate)
-{
-    std::vector<DeferredRetry> detached;
-    std::unique_lock<std::mutex> gateLock;
-    if (gate != nullptr)
-        gateLock = std::unique_lock<std::mutex>(gate->mutex);
-
-    {
-        std::lock_guard<std::mutex> lock(vocoderMutex_);
-        auto it = std::remove_if(deferredRetries_.begin(), deferredRetries_.end(),
-            [this, owner, &detached](DeferredRetry& retry) {
-                if (retry.ownerIdentity != owner)
-                    return false;
-                releaseDeferredPayloadsLocked(retry);
-                detached.push_back(std::move(retry));
-                return true;
-            });
-        deferredRetries_.erase(it, deferredRetries_.end());
-    }
-
-    if (gateLock.owns_lock())
-        gateLock.unlock();
-    const bool removed = !detached.empty();
-    detached.clear();
-    if (removed)
-        postDeferredRetryEvent();
-}
-
-ProcessRenderRuntime::VocoderSubmitResult ProcessRenderRuntime::submitVocoderJob(
-    VocoderDomain::Job job, uint64_t expectedGeneration, juce::String& rejectionReason)
-{
-    VocoderDomain* domain = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(vocoderMutex_);
-        if (vocoderDomain_ == nullptr || vocoderGeneration_ != expectedGeneration) {
-            rejectionReason = "Vocoder submission rejected because the domain generation changed (expected="
-                + juce::String(static_cast<juce::int64>(expectedGeneration))
-                + ", actual=" + juce::String(static_cast<juce::int64>(vocoderGeneration_))
-                + ", domainAvailable=" + juce::String(vocoderDomain_ != nullptr ? "true" : "false") + ")";
-            return VocoderSubmitResult::Retryable;
-        }
-        ++domainSubmitInFlight_;
-        domain = vocoderDomain_.get();
-    }
-
-    const size_t retainedBytes = job.hybridPayload != nullptr
-        ? job.hybridPayload->retainedBytes() : 0;
-    if (!VocoderRenderScheduler::isJobPayloadWithinLimit(
-            job.f0.capacity(), job.uv.capacity(), job.conditioning.capacity(), retainedBytes))
-    {
-        {
-            std::lock_guard<std::mutex> lock(vocoderMutex_);
-            --domainSubmitInFlight_;
-        }
-        domainSubmitCv_.notify_all();
-        return VocoderSubmitResult::PayloadTooLarge;
-    }
-
-    bool submitted = false;
-    std::string submitError;
-    try
-    {
-        submitted = domain->submit(std::move(job), &submitError);
-    }
-    catch (const std::exception& e)
-    {
-        submitError = "Vocoder domain submission threw std::exception: " + std::string(e.what());
-    }
-    catch (...)
-    {
-        submitError = "Vocoder domain submission threw an unknown exception";
-    }
-
-    {
-        std::lock_guard<std::mutex> lock(vocoderMutex_);
-        --domainSubmitInFlight_;
-    }
-    domainSubmitCv_.notify_all();
-    if (!submitted)
-        rejectionReason = submitError.empty()
-            ? "Vocoder domain rejected the job without an error detail"
-            : juce::String(submitError);
-    return submitted ? VocoderSubmitResult::Submitted : VocoderSubmitResult::Retryable;
-}
-
-bool ProcessRenderRuntime::acquireVocoderConfig(VocoderConfig& out)
-{
-    {
-        std::lock_guard<std::mutex> lock(vocoderMutex_);
-        if (vocoderDomain_ != nullptr)
-        {
-            out.generation = vocoderGeneration_;
-            out.conditioningBins = vocoderDomain_->getConditioningBins();
-            out.conditioningType = vocoderDomain_->getConditioningType();
-            out.fMax = vocoderDomain_->getFMax();
-            out.melFilterbank = vocoderDomain_->getMelFilterbankSpec();
-            out.melLogEps = vocoderDomain_->getMelLogEps();
-            out.needsHighFrequencyOriginal = vocoderDomain_->needsHighFrequencyOriginal();
-            return true;
-        }
-
-        if (vocoderReconfiguring_)
-            return false;
-    }
-
-    ControlCommand command;
-    command.type = ControlCommand::Type::EnsureVocoder;
-    postControlCommand(std::move(command));
-    return false;
-}
-
 bool ProcessRenderRuntime::isVocoderReady() const noexcept
 {
     std::lock_guard<std::mutex> lock(vocoderMutex_);
-    return vocoderDomain_ != nullptr;
+    return vocoderState_ == VocoderState::Ready;
 }
 
 bool ProcessRenderRuntime::isVocoderReconfiguring() const noexcept
 {
     std::lock_guard<std::mutex> lock(vocoderMutex_);
-    return vocoderReconfiguring_;
+    return vocoderState_ == VocoderState::Loading;
 }
 
 std::size_t ProcessRenderRuntime::controlQueueDepth() const noexcept
@@ -1522,359 +1523,16 @@ std::size_t ProcessRenderRuntime::controlQueueDepth() const noexcept
     return controlQueue_.size();
 }
 
-std::size_t ProcessRenderRuntime::deferredRetryCount() const noexcept
-{
-    std::lock_guard<std::mutex> lock(vocoderMutex_);
-    return deferredRetries_.size();
-}
-
-bool ProcessRenderRuntime::hasDeferredRetriesForService(
-    const ContentRenderService* service) const
-{
-    std::lock_guard<std::mutex> lock(vocoderMutex_);
-    return std::any_of(deferredRetries_.begin(), deferredRetries_.end(),
-        [service](const DeferredRetry& retry) {
-            return retry.serviceIdentity == service;
-        });
-}
-
-bool ProcessRenderRuntime::flushDeferredRetriesForService(
-    const ContentRenderService* service)
-{
-    if (!hasDeferredRetriesForService(service))
-        return true;
-    return resumeDeferredRetries(service);
-}
-
-std::size_t ProcessRenderRuntime::deferredRetrySnapshotBytes() const
-{
-    std::lock_guard<std::mutex> lock(vocoderMutex_);
-    return deferredSnapshotBytes_;
-}
-
-bool ProcessRenderRuntime::deferredSnapshotFitsLocked(
-    const DeferredRetry& retry, std::size_t budgetBytes) const
-{
-    const auto limit = std::min(budgetBytes, kDeferredSnapshotBudgetBytes);
-    if (deferredSnapshotBytes_ > limit)
-        return false;
-    std::size_t projected = deferredSnapshotBytes_;
-    for (const auto& allocation : retry.payloads)
-    {
-        if (deferredPayloads_.find(allocation.identity) != deferredPayloads_.end())
-            continue;
-        if (allocation.bytes > limit - projected)
-            return false;
-        projected += allocation.bytes;
-    }
-    return true;
-}
-
-void ProcessRenderRuntime::retainDeferredPayloadsLocked(const DeferredRetry& retry)
-{
-    for (const auto& allocation : retry.payloads)
-    {
-        auto it = deferredPayloads_.try_emplace(
-            allocation.identity, DeferredPayloadReference{allocation.bytes, 0}).first;
-        if (it->second.references == 0)
-            deferredSnapshotBytes_ += it->second.bytes;
-        ++it->second.references;
-    }
-}
-
-void ProcessRenderRuntime::releaseDeferredPayloadsLocked(const DeferredRetry& retry)
-{
-    for (const auto& allocation : retry.payloads)
-    {
-        const auto it = deferredPayloads_.find(allocation.identity);
-        jassert(it != deferredPayloads_.end() && it->second.references > 0);
-        if (--it->second.references == 0)
-        {
-            deferredSnapshotBytes_ -= it->second.bytes;
-            deferredPayloads_.erase(it);
-        }
-    }
-}
-
-void ProcessRenderRuntime::postDeferredRetryEvent()
-{
-    {
-        std::lock_guard<std::mutex> lock(vocoderMutex_);
-        if (deferredRetries_.empty())
-            return;
-    }
-    if (deferredRetryEventPosted_.exchange(true, std::memory_order_acq_rel))
-        return;
-    const bool posted = postAsyncCallback([this]() {
-        deferredRetryEventPosted_.store(false, std::memory_order_release);
-        resumeDeferredRetries();
-    });
-    if (!posted)
-        deferredRetryEventPosted_.store(false, std::memory_order_release);
-}
-
-void ProcessRenderRuntime::renderQueueCapacityAvailable()
-{
-    postDeferredRetryEvent();
-}
-
-void ProcessRenderRuntime::pruneDeferredJobsForCache(
-    const std::shared_ptr<RenderCache>& cache)
-{
-    if (cache == nullptr)
-        return;
-    std::vector<DeferredRetry> released;
-    {
-        std::lock_guard<std::mutex> lock(vocoderMutex_);
-        auto it = std::remove_if(deferredRetries_.begin(), deferredRetries_.end(),
-            [this, &released, cache](DeferredRetry& retry) {
-                if (retry.job.renderCache != cache)
-                    return false;
-                releaseDeferredPayloadsLocked(retry);
-                released.push_back(std::move(retry));
-                return true;
-            });
-        deferredRetries_.erase(it, deferredRetries_.end());
-    }
-    const bool removed = !released.empty();
-    if (removed)
-        for (const auto& retry : released)
-            if (auto service = retry.crs.lock())
-                service->notifyWorkStateChanged();
-    released.clear();
-    if (removed)
-        postDeferredRetryEvent();
-}
-
-void ProcessRenderRuntime::pruneStaleDeferredJobsForCache(
-    const std::shared_ptr<RenderCache>& cache)
-{
-    if (cache == nullptr)
-        return;
-    std::vector<DeferredRetry> released;
-    {
-        std::lock_guard<std::mutex> lock(vocoderMutex_);
-        auto it = std::remove_if(deferredRetries_.begin(), deferredRetries_.end(),
-            [this, &released, &cache](DeferredRetry& retry) {
-                if (retry.job.renderCache != cache)
-                    return false;
-                RenderCache::RunningChunkSnapshot running;
-                if (cache->getRunningChunk(retry.job.startSample, running)
-                    && running.startSample == retry.job.startSample
-                    && running.endSampleExclusive == retry.job.endSampleExclusive
-                    && running.runningRevision == retry.job.targetRevision)
-                    return false;
-                releaseDeferredPayloadsLocked(retry);
-                released.push_back(std::move(retry));
-                return true;
-            });
-        deferredRetries_.erase(it, deferredRetries_.end());
-    }
-    const bool removed = !released.empty();
-    if (removed)
-        for (const auto& retry : released)
-            if (auto service = retry.crs.lock())
-                service->notifyWorkStateChanged();
-    released.clear();
-    if (removed)
-        postDeferredRetryEvent();
-}
-
-void ProcessRenderRuntime::pruneDeferredJobsForService(ContentRenderService* service)
-{
-    std::vector<DeferredRetry> released;
-    {
-        std::lock_guard<std::mutex> lock(vocoderMutex_);
-        auto it = std::remove_if(deferredRetries_.begin(), deferredRetries_.end(),
-            [this, &released, service](DeferredRetry& retry) {
-                if (retry.serviceIdentity != service)
-                    return false;
-                releaseDeferredPayloadsLocked(retry);
-                released.push_back(std::move(retry));
-                return true;
-            });
-        deferredRetries_.erase(it, deferredRetries_.end());
-    }
-    const bool removed = !released.empty();
-    released.clear();
-    if (removed) {
-        if (service != nullptr)
-            service->notifyWorkStateChanged();
-        postDeferredRetryEvent();
-    }
-}
-
-bool ProcessRenderRuntime::resumeDeferredRetries(
-    const ContentRenderService* serviceIdentity)
-{
-    struct DeferredCandidate {
-        std::weak_ptr<ContentRenderService> crs;
-        RenderJob job;
-        CompletionContext completion;
-        const ContentRenderService* serviceIdentity{nullptr};
-        uint64_t audioRevision{0};
-        int audioSamples{0};
-        int audioChannels{0};
-    };
-    std::vector<DeferredCandidate> snapshot;
-    bool domainAvailable = false;
-    {
-        std::lock_guard<std::mutex> lock(vocoderMutex_);
-        if (shuttingDown_.load(std::memory_order_acquire) || vocoderReconfiguring_)
-            return false;
-        if (deferredRetries_.empty())
-            return false;
-        domainAvailable = vocoderDomain_ != nullptr;
-        if (domainAvailable)
-        {
-            snapshot.reserve(deferredRetries_.size());
-            for (const auto& retry : deferredRetries_)
-            {
-                if (serviceIdentity != nullptr && retry.serviceIdentity != serviceIdentity)
-                    continue;
-                DeferredCandidate candidate;
-                candidate.crs = retry.crs;
-                candidate.job.kind = retry.job.kind;
-                candidate.job.contentKey = retry.job.contentKey;
-                candidate.job.renderCache = retry.job.renderCache;
-                candidate.job.audioSampleRate = retry.job.audioSampleRate;
-                candidate.job.startSample = retry.job.startSample;
-                candidate.job.endSampleExclusive = retry.job.endSampleExclusive;
-                candidate.job.queuedChunkStartSample = retry.job.queuedChunkStartSample;
-                candidate.job.contentRevision = retry.job.contentRevision;
-                candidate.job.targetRevision = retry.job.targetRevision;
-                candidate.completion = retry.completion;
-                candidate.serviceIdentity = retry.serviceIdentity;
-                candidate.audioRevision = retry.audioRevision;
-                candidate.audioSamples = retry.audioSamples;
-                candidate.audioChannels = retry.audioChannels;
-                snapshot.push_back(std::move(candidate));
-            }
-        }
-    }
-    if (!domainAvailable)
-    {
-        ControlCommand command;
-        command.type = ControlCommand::Type::EnsureVocoder;
-        postControlCommand(std::move(command));
-        return false;
-    }
-
-    bool removedAny = false;
-    bool admittedAny = false;
-    for (const auto& candidate : snapshot)
-    {
-        auto crs = candidate.crs.lock();
-        std::vector<DeferredRetry> released;
-        std::vector<RenderJob> readyJobs;
-        std::unique_lock<std::mutex> gateLock;
-        bool removedCandidate = false;
-        if (candidate.completion.gate != nullptr)
-            gateLock = std::unique_lock<std::mutex>(candidate.completion.gate->mutex);
-        const bool gateClosed = candidate.completion.gate != nullptr
-            && candidate.completion.gate->closed;
-        auto job = candidate.job;
-
-        {
-            std::unique_lock<std::mutex> stateLock(vocoderMutex_);
-            if (shuttingDown_.load(std::memory_order_acquire)
-                || vocoderReconfiguring_ || vocoderDomain_ == nullptr)
-                continue;
-
-            const auto removeMatching = [&]() {
-                auto it = std::find_if(deferredRetries_.begin(), deferredRetries_.end(),
-                    [&candidate](const DeferredRetry& current) {
-                        return current.serviceIdentity == candidate.serviceIdentity
-                            && current.job.renderCache == candidate.job.renderCache
-                            && current.job.startSample == candidate.job.startSample
-                            && current.job.targetRevision == candidate.job.targetRevision;
-                    });
-                if (it != deferredRetries_.end()) {
-                    releaseDeferredPayloadsLocked(*it);
-                    released.push_back(std::move(*it));
-                    deferredRetries_.erase(it);
-                    removedAny = true;
-                    removedCandidate = true;
-                }
-            };
-
-            if (gateClosed || crs == nullptr)
-            {
-                removeMatching();
-            }
-            else
-            {
-                auto it = std::find_if(deferredRetries_.begin(), deferredRetries_.end(),
-                    [&candidate](const DeferredRetry& current) {
-                        return current.serviceIdentity == candidate.serviceIdentity
-                            && current.job.renderCache == candidate.job.renderCache
-                            && current.job.startSample == candidate.job.startSample
-                            && current.job.targetRevision == candidate.job.targetRevision;
-                    });
-                if (it != deferredRetries_.end())
-                {
-                    const auto sourceStatus = crs->restoreDeferredRenderJob(
-                        job, candidate.audioRevision, candidate.audioSamples, candidate.audioChannels);
-                    if (sourceStatus == ContentRenderService::DeferredSourceStatus::Stale)
-                    {
-                        removeMatching();
-                    }
-                    else if (sourceStatus == ContentRenderService::DeferredSourceStatus::Ready)
-                    {
-                        it->completion.contentRevision = job.contentRevision;
-
-                        DeferredRetry restoredPayloads;
-                        for (const auto& allocation : snapshotPayloadFootprint(
-                                 job.contentSnapshot, job.audioBuffer))
-                            restoredPayloads.payloads.push_back(
-                                {allocation.first, allocation.second});
-                        if (deferredSnapshotFitsLocked(
-                                restoredPayloads, kDeferredSnapshotBudgetBytes))
-                        {
-                            retainDeferredPayloadsLocked(restoredPayloads);
-                            readyJobs.push_back(job);
-                            const auto results = crs->requeueRenderChunks(readyJobs);
-                            const auto result = results.front();
-                            admittedAny = result == RenderWorker::RequeueResult::Requeued
-                                || admittedAny;
-                            if (result != RenderWorker::RequeueResult::QueueFull
-                                && result != RenderWorker::RequeueResult::LeaseUnavailable)
-                                removeMatching();
-                            releaseDeferredPayloadsLocked(restoredPayloads);
-                        }
-                    }
-                }
-            }
-        }
-        if (gateLock.owns_lock())
-            gateLock.unlock();
-        released.clear();
-        readyJobs.clear();
-        if (removedCandidate && crs != nullptr)
-            crs->notifyWorkStateChanged();
-    }
-    snapshot.clear();
-    if (removedAny)
-        postDeferredRetryEvent();
-    return removedAny || admittedAny;
-}
-
 bool ProcessRenderRuntime::hasActiveTransaction() const noexcept
 {
     std::lock_guard<std::mutex> lock(controlMutex_);
     return activeTransaction_ != nullptr;
 }
 
-int ProcessRenderRuntime::domainSubmitInFlight() const noexcept
+uint64_t ProcessRenderRuntime::vocoderEpoch() const noexcept
 {
     std::lock_guard<std::mutex> lock(vocoderMutex_);
-    return domainSubmitInFlight_;
-}
-
-uint64_t ProcessRenderRuntime::vocoderGeneration() const noexcept
-{
-    std::lock_guard<std::mutex> lock(vocoderMutex_);
-    return vocoderGeneration_;
+    return vocoderEpoch_;
 }
 
 int ProcessRenderRuntime::ownerCount() const noexcept
@@ -1889,165 +1547,6 @@ bool ProcessRenderRuntime::isControlWorkerJoinable() const noexcept
     return controlWorker_.joinable();
 }
 
-void ProcessRenderRuntime::deferOrRequeue(
-    std::shared_ptr<ContentRenderService> crs,
-    RenderJob job,
-    CompletionContext completion,
-    juce::String reason,
-    std::size_t snapshotBudgetBytes)
-{
-    if (crs == nullptr || job.renderCache == nullptr)
-        return;
-
-    const auto audioRevision = job.contentSnapshot != nullptr
-        ? job.contentSnapshot->audioRevision : 0;
-    const int audioSamples = job.audioBuffer != nullptr
-        ? job.audioBuffer->getNumSamples()
-        : (job.contentSnapshot != nullptr && job.contentSnapshot->audioBuffer != nullptr
-            ? job.contentSnapshot->audioBuffer->getNumSamples() : 0);
-    const int audioChannels = job.audioBuffer != nullptr
-        ? job.audioBuffer->getNumChannels()
-        : (job.contentSnapshot != nullptr && job.contentSnapshot->audioBuffer != nullptr
-            ? job.contentSnapshot->audioBuffer->getNumChannels() : 0);
-    auto sourceStatus = crs->restoreDeferredRenderJob(
-        job, audioRevision, audioSamples, audioChannels);
-    if (sourceStatus == ContentRenderService::DeferredSourceStatus::Stale)
-        return;
-
-    crs->setDeferredRetryCapacityCallback([this]() { renderQueueCapacityAvailable(); });
-    std::unique_lock<std::mutex> gateLock;
-    if (completion.gate != nullptr)
-    {
-        gateLock = std::unique_lock<std::mutex>(completion.gate->mutex);
-        if (completion.gate->closed)
-            return;
-    }
-
-    DeferredRetry retry;
-    retry.crs = crs;
-    retry.job = std::move(job);
-    retry.completion = std::move(completion);
-    retry.ownerIdentity = crs.get();
-    retry.serviceIdentity = crs.get();
-    retry.audioRevision = audioRevision;
-    retry.audioSamples = audioSamples;
-    retry.audioChannels = audioChannels;
-    retry.reason = std::move(reason);
-    if (sourceStatus == ContentRenderService::DeferredSourceStatus::Ready)
-        retry.completion.contentRevision = retry.job.contentRevision;
-    for (const auto& allocation : snapshotPayloadFootprint(
-             retry.job.contentSnapshot, retry.job.audioBuffer))
-        retry.payloads.push_back({allocation.first, allocation.second});
-
-    std::vector<DeferredRetry> released;
-    std::shared_ptr<const EditableContentSnapshot> droppedSnapshot;
-    std::shared_ptr<const juce::AudioBuffer<float>> droppedAudio;
-    bool shouldEnsureVocoder = false;
-    bool shouldPostRetry = false;
-    bool releasedDeferredEntry = false;
-    {
-        std::unique_lock<std::mutex> lock(vocoderMutex_);
-        if (shuttingDown_.load(std::memory_order_acquire))
-            return;
-        if (!crs->isCurrentRenderCache(retry.job.contentKey, retry.job.renderCache))
-            return;
-
-        RenderCache::RunningChunkSnapshot running;
-        if (!retry.job.renderCache->getRunningChunk(retry.job.startSample, running)
-            || running.endSampleExclusive != retry.job.endSampleExclusive
-            || running.runningRevision != retry.job.targetRevision)
-            return;
-
-        const bool domainAvailable = vocoderDomain_ != nullptr && !vocoderReconfiguring_;
-        if (domainAvailable && sourceStatus == ContentRenderService::DeferredSourceStatus::Ready)
-        {
-            if (gateLock.owns_lock())
-                gateLock.unlock();
-            const auto result = crs->requeueRenderChunk(retry.job);
-            if (result == RenderWorker::RequeueResult::Requeued)
-            {
-                const auto previous = std::find_if(deferredRetries_.begin(), deferredRetries_.end(),
-                    [&retry](const DeferredRetry& current) {
-                        return current.job.renderCache == retry.job.renderCache
-                            && current.job.startSample == retry.job.startSample;
-                    });
-                if (previous != deferredRetries_.end())
-                {
-                    releaseDeferredPayloadsLocked(*previous);
-                    released.push_back(std::move(*previous));
-                    deferredRetries_.erase(previous);
-                    releasedDeferredEntry = true;
-                }
-                lock.unlock();
-                released.clear();
-                if (releasedDeferredEntry)
-                    postDeferredRetryEvent();
-                return;
-            }
-            if (result != RenderWorker::RequeueResult::QueueFull
-                && result != RenderWorker::RequeueResult::LeaseUnavailable)
-            {
-                const auto stale = std::find_if(deferredRetries_.begin(), deferredRetries_.end(),
-                    [&retry](const DeferredRetry& current) {
-                        return current.job.renderCache == retry.job.renderCache
-                            && current.job.startSample == retry.job.startSample
-                            && current.job.targetRevision == retry.job.targetRevision;
-                    });
-                if (stale != deferredRetries_.end())
-                {
-                    releaseDeferredPayloadsLocked(*stale);
-                    released.push_back(std::move(*stale));
-                    deferredRetries_.erase(stale);
-                    releasedDeferredEntry = true;
-                }
-                lock.unlock();
-                released.clear();
-                if (releasedDeferredEntry)
-                    postDeferredRetryEvent();
-                return;
-            }
-        }
-
-        const auto existing = std::find_if(deferredRetries_.begin(), deferredRetries_.end(),
-            [&retry](const DeferredRetry& current) {
-                return current.job.renderCache == retry.job.renderCache
-                    && current.job.startSample == retry.job.startSample;
-            });
-        if (existing != deferredRetries_.end())
-        {
-            releaseDeferredPayloadsLocked(*existing);
-            released.push_back(std::move(*existing));
-            deferredRetries_.erase(existing);
-        }
-
-        if (!deferredSnapshotFitsLocked(retry, snapshotBudgetBytes))
-        {
-            droppedSnapshot = std::move(retry.job.contentSnapshot);
-            droppedAudio = std::move(retry.job.audioBuffer);
-            retry.payloads.clear();
-        }
-        else
-            retainDeferredPayloadsLocked(retry);
-        deferredRetries_.push_back(std::move(retry));
-        shouldEnsureVocoder = vocoderDomain_ == nullptr && !vocoderReconfiguring_;
-        shouldPostRetry = !vocoderReconfiguring_ && !shouldEnsureVocoder
-            && sourceStatus == ContentRenderService::DeferredSourceStatus::Ready;
-    }
-    if (gateLock.owns_lock())
-        gateLock.unlock();
-    released.clear();
-    droppedSnapshot.reset();
-    droppedAudio.reset();
-    if (shouldEnsureVocoder)
-    {
-        ControlCommand command;
-        command.type = ControlCommand::Type::EnsureVocoder;
-        postControlCommand(std::move(command));
-    }
-    else if (shouldPostRetry)
-        postDeferredRetryEvent();
-}
-
 void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderService> crs,
                                                   RenderJob& job,
                                                   bool lightPitchEnabled,
@@ -2059,26 +1558,24 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
     const auto failureStartSample = job.startSample;
     const auto failureRevision = job.targetRevision;
     const auto failureContentKey = job.contentKey;
-    const auto failFrozen = [&](const juce::String& reason) {
+    const auto failFrozen = [&](const juce::String& reason,
+                                FailureSettlement mode = FailureSettlement::Notify) {
         failChunk(completion, failureCache.get(), failureStartSample,
-                  failureRevision, failureContentKey, reason);
+                  failureRevision, failureContentKey, reason, mode);
     };
 
     if (shuttingDown_.load(std::memory_order_acquire))
     {
-        if (failureCache != nullptr)
-            failureCache->completeChunkRenderFailure(failureStartSample, failureRevision);
+        failFrozen("Render runtime is shutting down", FailureSettlement::Silent);
         return;
     }
 
-    std::shared_ptr<RenderWorker::AsyncState> asyncCounter;
-    bool asyncSubmitted = false;
+    const uint64_t laneEpoch = job.leaseEpochAtClaim;
     try
     {
-    if (crs == nullptr || job.renderCache == nullptr || !job.contentSnapshot || !job.audioBuffer)
+    if (job.renderCache == nullptr || !job.contentSnapshot || !job.audioBuffer)
     {
         failFrozen("Render precondition failed: "
-            + juce::String(crs == nullptr ? "ContentRenderService is unavailable; " : "")
             + juce::String(job.renderCache == nullptr ? "RenderCache is unavailable; " : "")
             + juce::String(!job.contentSnapshot ? "content snapshot is unavailable; " : "")
             + juce::String(!job.audioBuffer ? "audio buffer is unavailable" : ""));
@@ -2090,7 +1587,6 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
     auto pitchCurve = contentSnap->pitchCurve;
 
     std::vector<float> monoAudio;
-    std::vector<float> effectiveF0;
     std::vector<float> vocoderF0;
     std::vector<float> vocoderUv;
 
@@ -2101,7 +1597,6 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
     int numFrames = 0;
     bool clipFound = false;
     bool boundariesFrozen = false;
-    VocoderConfig vocoderCfg;
 
     if (coreJob.audioBuffer != nullptr)
     {
@@ -2110,8 +1605,7 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
         const int audioNumSamples = coreJob.audioBuffer->getNumSamples();
         const int audioNumChannels = coreJob.audioBuffer->getNumChannels();
 
-        ContentSampleRange contentRange{0, audioNumSamples};
-        if (freezeRenderBoundaries(contentRange,
+        if (freezeRenderBoundaries(audioNumSamples,
                                    coreJob.startSample,
                                    coreJob.endSampleExclusive,
                                    RenderChunkPlanner::kRenderHopSize,
@@ -2134,768 +1628,559 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
     }
     if (!boundariesFrozen)
     {
-        failChunk(completion, coreJob.renderCache.get(), coreJob.startSample,
-                  coreJob.targetRevision, coreJob.contentKey,
-                  "Render chunk boundaries could not be frozen (startSample="
-                    + juce::String(coreJob.startSample)
-                    + ", endSampleExclusive=" + juce::String(coreJob.endSampleExclusive)
-                    + ", audioSamples=" + juce::String(coreJob.audioBuffer->getNumSamples())
-                    + ", hopSize=" + juce::String(RenderChunkPlanner::kRenderHopSize) + ")");
+        // claim 身份不成立：以原始 claim 结算失败，不推诿给其他代际。
+        failFrozen("Render chunk boundaries could not be frozen (startSample="
+                   + juce::String(coreJob.startSample)
+                   + ", endSampleExclusive=" + juce::String(coreJob.endSampleExclusive)
+                   + ", audioSamples=" + juce::String(coreJob.audioBuffer->getNumSamples())
+                   + ", hopSize=" + juce::String(RenderChunkPlanner::kRenderHopSize) + ")");
         return;
     }
-    if (coreJob.audioBuffer->getNumChannels() <= 0)
-    {
-        failChunk(completion, coreJob.renderCache.get(), coreJob.startSample,
-                  coreJob.targetRevision, coreJob.contentKey,
-                  "Render audio buffer has no channels (channels=0)");
-        return;
-    }
-
-    // 契约 §6：边界冻结后立即计算当前 chunk 是否与 active-EQ Note 相交。
-    // 带 active EQ 的 Note 不得走 Blank：原 Blank/失败条件中若相交则发布原始
-    // monoAudio 的 publishSampleCount 部分并应用 EQ。
-    const bool intersectsActiveEqNote = chunkIntersectsActiveEqNote(
-        contentSnap->notes, boundaries);
-
-    // 原始路径发布：monoAudio 的 publishSampleCount 部分 + per-note EQ（契约 §6）
-    const auto publishRawWithEq = [&]() {
-        std::vector<float> rawAudio(
-            monoAudio.begin(),
-            monoAudio.begin() + static_cast<size_t>(boundaries.publishSampleCount));
-        const auto rawAudioSamples = rawAudio.size();
-        const auto result = publishChunkWithPerNoteEq(
-            *coreJob.renderCache, boundaries, std::move(rawAudio),
-            coreJob.targetRevision, contentSnap->notes);
-        if (result == RenderCache::ChunkRenderResult::InvalidInput
-            || result == RenderCache::ChunkRenderResult::MemoryLimitExceeded) {
-            failChunk(completion, coreJob.renderCache.get(), coreJob.startSample,
-                      coreJob.targetRevision, coreJob.contentKey,
-                      result == RenderCache::ChunkRenderResult::InvalidInput
-                          ? "RenderCache rejected raw audio as invalid input (startSample="
-                              + juce::String(boundaries.trueStartSample) + ", endSampleExclusive="
-                              + juce::String(boundaries.trueEndSample) + ", expectedSamples="
-                              + juce::String(boundaries.publishSampleCount) + ", actualSamples="
-                              + juce::String(static_cast<juce::int64>(rawAudioSamples))
-                              + ", revision=" + juce::String(static_cast<juce::int64>(coreJob.targetRevision)) + ")"
-                          : "RenderCache could not publish raw audio because its memory limit was exceeded (samples="
-                              + juce::String(static_cast<juce::int64>(rawAudioSamples)) + ")");
-        } else if (result == RenderCache::ChunkRenderResult::Published)
-            notifyChunkSettled(completion, coreJob);
-    };
-    const auto settleBlankChunk = [&]() {
-        const auto result = coreJob.renderCache->markChunkAsBlank(
-            coreJob.startSample, coreJob.targetRevision);
-        if (result == RenderCache::ChunkRenderResult::Published)
-            notifyChunkSettled(completion, coreJob);
-        else if (result == RenderCache::ChunkRenderResult::MemoryLimitExceeded)
-            failChunk(completion, coreJob.renderCache.get(), coreJob.startSample,
-                      coreJob.targetRevision, coreJob.contentKey,
-                      "RenderCache could not publish the blank-settled state because its memory limit was exceeded");
-    };
-
     if (!clipFound || monoAudio.empty() || numFrames <= 0)
     {
         // 无原始音频可发布：保持既有失败语义
-        failChunk(completion, coreJob.renderCache.get(), coreJob.startSample,
-                  coreJob.targetRevision, coreJob.contentKey,
-                  "Render audio chunk could not be prepared for publication (clipFound="
-                    + juce::String(clipFound ? "true" : "false")
-                    + ", monoSamples=" + juce::String(static_cast<juce::int64>(monoAudio.size()))
-                    + ", frames=" + juce::String(numFrames) + ")");
+        failFrozen("Render audio chunk could not be prepared for publication (clipFound="
+                   + juce::String(clipFound ? "true" : "false")
+                   + ", monoSamples=" + juce::String(static_cast<juce::int64>(monoAudio.size()))
+                   + ", frames=" + juce::String(numFrames) + ")");
         return;
     }
 
-    if (pitchCurve == nullptr)
+    const auto decision = decideRoute(*contentSnap, boundaries, lightPitchEnabled);
+    if (decision.failureReason.isNotEmpty())
     {
-        if (intersectsActiveEqNote)
-            publishRawWithEq();
-        else
-            failChunk(completion, coreJob.renderCache.get(), coreJob.startSample,
-                      coreJob.targetRevision, coreJob.contentKey,
-                      "Render input has no pitch curve and the chunk contains no active-EQ Note");
+        failFrozen(decision.failureReason);
         return;
     }
 
-    const double trueStartSeconds = TimeCoordinate::samplesToSeconds(boundaries.trueStartSample,
-                                                                     TimeCoordinate::kRenderSampleRate);
-    const double trueEndSeconds = TimeCoordinate::samplesToSeconds(boundaries.trueEndSample,
-                                                                   TimeCoordinate::kRenderSampleRate);
-    const double hopDuration = static_cast<double>(boundaries.hopSize) / RenderCache::kSampleRate;
+    RenderRoute route = decision.route;
+    std::vector<float> publishedAudio;
+    uint64_t vocoderEpoch = 0;
+    const double trueStartSeconds = decision.trueStartSeconds;
+    const double hopDuration = decision.hopDuration;
+    const int f0StartFrame = decision.f0StartFrame;
+    const int numF0Frames = decision.numF0Frames;
+    const double f0FrameRate = decision.f0FrameRate;
+    const double firstSampleFramePhase = decision.firstSampleFramePhase;
 
-    if (!pitchCurve->hasOriginalF0Data())
-    {
-        if (!intersectsActiveEqNote)
-            settleBlankChunk();
-        else
-        {
-            publishRawWithEq();
-        }
-        return;
-    }
+    if (route == RenderRoute::Raw)
+        publishedAudio.assign(monoAudio.begin(),
+                              monoAudio.begin() + static_cast<size_t>(boundaries.publishSampleCount));
 
-    const int f0HopSize = pitchCurve->getHopSize();
-    const double f0SampleRate = pitchCurve->getSampleRate();
-    if (f0HopSize <= 0 || !std::isfinite(f0SampleRate) || f0SampleRate <= 0.0)
-    {
-        failChunk(completion, coreJob.renderCache.get(), coreJob.startSample,
-                  coreJob.targetRevision, coreJob.contentKey,
-                  "OriginalF0 coordinates are invalid (hopSize=" + juce::String(f0HopSize)
-                    + ", sampleRate=" + juce::String(f0SampleRate, 6) + ")");
-        return;
-    }
-
-    const double f0FrameRate = f0SampleRate / static_cast<double>(f0HopSize);
-    const F0Timeline f0Timeline(f0HopSize,
-                                f0SampleRate,
-                                static_cast<int>(pitchCurve->getOriginalF0().size()));
-    const double f0TimelineEndSeconds = f0Timeline.timeAtFrame(
-        static_cast<int>(pitchCurve->getOriginalF0().size()));
-    if (trueEndSeconds <= 0.0 || trueStartSeconds >= f0TimelineEndSeconds)
-    {
-        if (!intersectsActiveEqNote)
-            settleBlankChunk();
-        else
-        {
-            publishRawWithEq();
-        }
-        return;
-    }
-    const auto contentF0Range = f0Timeline.rangeForTimes(trueStartSeconds, trueEndSeconds);
-    const int f0StartFrame = contentF0Range.startFrame;
-    // One extra frame is operational interpolation context. It is not part of
-    // the chunk's absolute content range or published output length.
-    const int f0EndFrame = std::min(
-        static_cast<int>(pitchCurve->getOriginalF0().size()),
-        contentF0Range.endFrameExclusive + 1);
-    const int numF0Frames = std::max(1, f0EndFrame - f0StartFrame);
-    const double firstSampleFramePhase = trueStartSeconds * f0FrameRate - static_cast<double>(f0StartFrame);
-
-    // Blank 判定：仅当全局移调为恒等（effectiveF0 与 originalF0 一致，无差异可
-    // 合成）且该 chunk 帧范围内无任何 correction segment 时，才 Blank 回退原始
-    // 音频缓存播放。非恒等全局移调即使无 correction 也必须进入 vocoder 全量渲染，
-    // 否则移调不生效。带 active EQ 的 Note 不得走 Blank：改为发布原始音频并应用 EQ。
-    if (contentSnap->pitchShiftSettings.isIdentity() && !pitchCurve->hasCorrectionInRange(f0StartFrame, f0EndFrame))
-    {
-        if (!intersectsActiveEqNote)
-            settleBlankChunk();
-        else
-        {
-            publishRawWithEq();
-        }
-        return;
-    }
-
-    effectiveF0 = materializeEffectiveF0Range(*contentSnap, f0StartFrame, f0EndFrame);
-
-    bool hasValidF0 = false;
-    for (float f : effectiveF0)
-    {
-        if (f > 0.0f)
-        {
-            hasValidF0 = true;
-            break;
-        }
-    }
-
-    if (!hasValidF0)
-    {
-        if (!intersectsActiveEqNote)
-            settleBlankChunk();
-        else
-        {
-            publishRawWithEq();
-        }
-        return;
-    }
-
-    if (lightPitchEnabled && contentSnap->pitchShiftSettings.isIdentity())
+    if (route == RenderRoute::AutoTune)
     {
         const auto& originalF0Full = pitchCurve->getOriginalF0();
         const int originalF0Size = static_cast<int>(originalF0Full.size());
-        if (f0StartFrame >= 0 && f0StartFrame < originalF0Size)
-        {
-            const int safeNumF0Frames = std::min(numF0Frames, originalF0Size - f0StartFrame);
+        const int safeNumF0Frames = std::min(numF0Frames, originalF0Size - f0StartFrame);
+        AutoTunePitchShifter autoTuneShifter(RenderCache::kSampleRate);
 
-            // 声码器掩码已涵盖轻量合同的全部判定：NoteBased 修正帧按 ±75 音分阈值
-            // 标记，手工段有声帧无条件标记，间隙与无声帧均不标记。掩码命中即整段
-            // AutoTune 分支不执行（目标轨道不再物化），沿既有 fall-through 进入
-            // vocoder。
-            if (!pitchCurve->rangeNeedsVocoder(f0StartFrame, f0StartFrame + safeNumF0Frames))
+        // Lightweight target track: explicit correction frames carry
+        // their absolute corrected F0, unedited frames stay 0 (no
+        // correction request => rate 1). The detector period remains
+        // the only source measure, so an FCPE octave error cannot be
+        // published as a transposition in unedited regions.
+        std::vector<float> autoTuneTargetF0(
+            static_cast<size_t>(safeNumF0Frames), 0.0f);
+        pitchCurve->forEachCorrectionF0Span(
+            f0StartFrame, f0StartFrame + safeNumF0Frames,
+            [&autoTuneTargetF0, f0StartFrame](
+                int frameIndex, const float* values, int spanLength)
             {
-                AutoTunePitchShifter autoTuneShifter(RenderCache::kSampleRate);
-
-                // Lightweight target track: explicit correction frames carry
-                // their absolute corrected F0, unedited frames stay 0 (no
-                // correction request => rate 1). The detector period remains
-                // the only source measure, so an FCPE octave error cannot be
-                // published as a transposition in unedited regions.
-                std::vector<float> autoTuneTargetF0(
-                    static_cast<size_t>(safeNumF0Frames), 0.0f);
-                pitchCurve->forEachCorrectionF0Span(
-                    f0StartFrame, f0StartFrame + safeNumF0Frames,
-                    [&autoTuneTargetF0, f0StartFrame](
-                        int frameIndex, const float* values, int spanLength)
-                    {
-                        if (values == nullptr)
-                            return;
-                        const int offset = frameIndex - f0StartFrame;
-                        for (int k = 0; k < spanLength; ++k)
-                            autoTuneTargetF0[static_cast<size_t>(offset + k)] =
-                                values[static_cast<size_t>(k)];
-                    });
-                // Supply the source context needed by the pitch resampler:
-                // preceding waveform history for cycle transitions and future
-                // samples for aligned band-limited interpolation.
-                float shifterLookahead[AutoTunePitchShifter::kLookaheadSamples] = {};
-                int shifterLookaheadSamples = 0;
-                const float* shifterLookbehind = nullptr;
-                int shifterLookbehindSamples = 0;
-                {
-                    const int64_t clipNumSamples = coreJob.audioBuffer->getNumSamples();
-                    const int64_t tailStart = boundaries.trueStartSample + boundaries.publishSampleCount;
-                    const float* clipCh0 = coreJob.audioBuffer->getReadPointer(0);
-                    const int64_t avail = std::clamp<int64_t>(
-                        clipNumSamples - tailStart, 0, AutoTunePitchShifter::kLookaheadSamples);
-                    shifterLookaheadSamples = static_cast<int>(avail);
-                    for (int64_t i = 0; i < avail; ++i)
-                        shifterLookahead[i] = clipCh0[tailStart + i];
-
-                    // 周期检测器需要完整 coarse window 及其因果 FIR 历史，
-                    // 其固定上下文长度由 detector 自身声明。
-                    const int lookbehindCapacity =
-                        AutoTunePeriodDetector::kRequiredLookbehindSamples
-                        + AutoTunePitchShifter::kLookaheadSamples + 2;
-                    const int64_t lookbehindStart = std::max<int64_t>(
-                        0, boundaries.trueStartSample - lookbehindCapacity);
-                    shifterLookbehind = clipCh0 + lookbehindStart;
-                    shifterLookbehindSamples = static_cast<int>(
-                        boundaries.trueStartSample - lookbehindStart);
-                }
-
-                // Chunk-local 双阶段周期检测：downsampled lag 粗搜 + full-rate
-                // V=E-2H 局部精搜，逐样本输出 period/valid 影子源交给 shifter。
-                // FCPE hint 覆盖完整 originalF0 轨道；phase 把 input[0] 定位到
-                // 该全局帧网格，使真实 lookbehind 落到它所属的 hint 帧。
-                const int detectorNumSamples =
-                    static_cast<int>(boundaries.publishSampleCount);
-                // UV/V is decided by the waveform detector itself.  RMVPE's
-                // originalF0 remains the editable source/target track, but it
-                // must not gate the AutoTune detector's periodicity analysis.
-                const std::vector<AutoTunePeriodDetector::DetectedPeriod>
-                    detectorFrames = AutoTunePeriodDetector::analyze(
-                        shifterLookbehind, shifterLookbehindSamples,
-                        monoAudio.data(), detectorNumSamples,
-                        RenderCache::kSampleRate,
-                        originalF0Full.data(), originalF0Size, f0FrameRate,
-                        static_cast<double>(f0StartFrame) + firstSampleFramePhase);
-
-                // snapMode：所有音符 retuneSpeed 均为 1.0 时，DSP 跳过 EMA 直接锁定
-                bool snapMode = true;
-                for (const auto& n : contentSnap->notes) {
-                    if (n.retuneSpeed < 1.0f) { snapMode = false; break; }
-                }
-
-                auto repair = autoTuneShifter.shiftChunkWithOctaveRepair(
-                    monoAudio.data(),
-                    detectorNumSamples,
-                    originalF0Full.data() + f0StartFrame,
-                    autoTuneTargetF0.data(),
-                    safeNumF0Frames,
-                    f0FrameRate,
-                    firstSampleFramePhase,
-                    shifterLookahead,
-                    shifterLookaheadSamples,
-                    shifterLookbehind,
-                    shifterLookbehindSamples,
-                    detectorFrames.data(),
-                    detectorNumSamples,
-                    snapMode);
-
-                // 轻量移调未满足 ±75 音分合同或输出长度不符时，记录失败
-                // 并沿自然 fall-through 进入 vocoder 全量渲染，不发布空音频。
-                const auto shiftedAudioSamples = repair.audio.size();
-                if (!repair.success
-                    || shiftedAudioSamples != static_cast<size_t>(boundaries.publishSampleCount))
-                {
-                    AppLogger::warn("RenderWorker: AutoTune pitch-shift contract not met, falling through to vocoder (startSample="
-                        + juce::String(boundaries.trueStartSample)
-                        + ", expectedSamples=" + juce::String(boundaries.publishSampleCount)
-                        + ", bestOctave=" + juce::String(repair.octave)
-                        + ", targetErrorCents=" + juce::String(repair.targetErrorCents, 3)
-                        + ", continuityCents=" + juce::String(repair.continuityCents, 3)
-                        + ", actualSamples=" + juce::String(static_cast<juce::int64>(shiftedAudioSamples))
-                        + ", revision=" + juce::String(static_cast<juce::int64>(coreJob.targetRevision)) + ")");
-                }
-                else
-                {
-                    const uint64_t objectId = coreJob.contentKey.objectId;
-                    const auto result = publishChunkWithPerNoteEq(
-                        *coreJob.renderCache, boundaries, std::move(repair.audio),
-                        coreJob.targetRevision, contentSnap->notes);
-
-                    if (result == RenderCache::ChunkRenderResult::InvalidInput
-                        || result == RenderCache::ChunkRenderResult::MemoryLimitExceeded)
-                    {
-                        failChunk(completion, coreJob.renderCache.get(), coreJob.startSample,
-                                  coreJob.targetRevision, coreJob.contentKey,
-                                  result == RenderCache::ChunkRenderResult::InvalidInput
-                                      ? "RenderCache rejected AutoTune audio as invalid input (startSample="
-                                          + juce::String(boundaries.trueStartSample) + ", endSampleExclusive="
-                                          + juce::String(boundaries.trueEndSample) + ", expectedSamples="
-                                          + juce::String(boundaries.publishSampleCount) + ", actualSamples="
-                                          + juce::String(static_cast<juce::int64>(shiftedAudioSamples))
-                                          + ", revision=" + juce::String(static_cast<juce::int64>(coreJob.targetRevision)) + ")"
-                                      : "RenderCache could not publish AutoTune audio because its memory limit was exceeded (samples="
-                                          + juce::String(static_cast<juce::int64>(shiftedAudioSamples)) + ")");
-                    }
-                    else if (result == RenderCache::ChunkRenderResult::Published)
-                    {
-                        notifyChunkSettled(completion, coreJob);
-                    }
-
-                    AppLogger::debug("RenderWorker: AutoTune pitch-shift chunk objId="
-                        + juce::String(static_cast<juce::int64>(objectId))
-                        + " start=" + juce::String(relChunkStartSec, 3));
+                if (values == nullptr)
                     return;
+                const int offset = frameIndex - f0StartFrame;
+                for (int k = 0; k < spanLength; ++k)
+                    autoTuneTargetF0[static_cast<size_t>(offset + k)] =
+                        values[static_cast<size_t>(k)];
+            });
+        // Supply the source context needed by the pitch resampler:
+        // preceding waveform history for cycle transitions and future
+        // samples for aligned band-limited interpolation.
+        float shifterLookahead[AutoTunePitchShifter::kLookaheadSamples] = {};
+        int shifterLookaheadSamples = 0;
+        const float* shifterLookbehind = nullptr;
+        int shifterLookbehindSamples = 0;
+        {
+            const int64_t clipNumSamples = coreJob.audioBuffer->getNumSamples();
+            const int64_t tailStart = boundaries.trueStartSample + boundaries.publishSampleCount;
+            const float* clipCh0 = coreJob.audioBuffer->getReadPointer(0);
+            const int64_t avail = std::clamp<int64_t>(
+                clipNumSamples - tailStart, 0, AutoTunePitchShifter::kLookaheadSamples);
+            shifterLookaheadSamples = static_cast<int>(avail);
+            for (int64_t i = 0; i < avail; ++i)
+                shifterLookahead[i] = clipCh0[tailStart + i];
+
+            // 周期检测器需要完整 coarse window 及其因果 FIR 历史，
+            // 其固定上下文长度由 detector 自身声明。
+            const int lookbehindCapacity =
+                AutoTunePeriodDetector::kRequiredLookbehindSamples
+                + AutoTunePitchShifter::kLookaheadSamples + 2;
+            const int64_t lookbehindStart = std::max<int64_t>(
+                0, boundaries.trueStartSample - lookbehindCapacity);
+            shifterLookbehind = clipCh0 + lookbehindStart;
+            shifterLookbehindSamples = static_cast<int>(
+                boundaries.trueStartSample - lookbehindStart);
+        }
+
+        // Chunk-local 双阶段周期检测：downsampled lag 粗搜 + full-rate
+        // V=E-2H 局部精搜，逐样本输出 period/valid 影子源交给 shifter。
+        // FCPE hint 覆盖完整 originalF0 轨道；phase 把 input[0] 定位到
+        // 该全局帧网格，使真实 lookbehind 落到它所属的 hint 帧。
+        const int detectorNumSamples = static_cast<int>(boundaries.publishSampleCount);
+        // UV/V is decided by the waveform detector itself.  RMVPE's
+        // originalF0 remains the editable source/target track, but it
+        // must not gate the AutoTune detector's periodicity analysis.
+        const std::vector<AutoTunePeriodDetector::DetectedPeriod>
+            detectorFrames = AutoTunePeriodDetector::analyze(
+                shifterLookbehind, shifterLookbehindSamples,
+                monoAudio.data(), detectorNumSamples,
+                RenderCache::kSampleRate,
+                originalF0Full.data(), originalF0Size, f0FrameRate,
+                static_cast<double>(f0StartFrame) + firstSampleFramePhase);
+
+        // snapMode：所有音符 retuneSpeed 均为 1.0 时，DSP 跳过 EMA 直接锁定
+        bool snapMode = true;
+        for (const auto& n : contentSnap->notes) {
+            if (n.retuneSpeed < 1.0f) { snapMode = false; break; }
+        }
+
+        auto repair = autoTuneShifter.shiftChunkWithOctaveRepair(
+            monoAudio.data(),
+            detectorNumSamples,
+            originalF0Full.data() + f0StartFrame,
+            autoTuneTargetF0.data(),
+            safeNumF0Frames,
+            f0FrameRate,
+            firstSampleFramePhase,
+            shifterLookahead,
+            shifterLookaheadSamples,
+            shifterLookbehind,
+            shifterLookbehindSamples,
+            detectorFrames.data(),
+            detectorNumSamples,
+            snapMode);
+
+        // 轻量移调未满足 ±75 音分合同或输出长度不符时，记录失败
+        // 并沿自然 fall-through 进入 vocoder 全量渲染，不发布空音频。
+        const auto shiftedAudioSamples = repair.audio.size();
+        if (!repair.success
+            || shiftedAudioSamples != static_cast<size_t>(boundaries.publishSampleCount))
+        {
+            AppLogger::warn("RenderWorker: AutoTune pitch-shift contract not met, falling through to vocoder (startSample="
+                + juce::String(boundaries.trueStartSample)
+                + ", expectedSamples=" + juce::String(boundaries.publishSampleCount)
+                + ", bestOctave=" + juce::String(repair.octave)
+                + ", targetErrorCents=" + juce::String(repair.targetErrorCents, 3)
+                + ", continuityCents=" + juce::String(repair.continuityCents, 3)
+                + ", actualSamples=" + juce::String(static_cast<juce::int64>(shiftedAudioSamples))
+                + ", revision=" + juce::String(static_cast<juce::int64>(coreJob.targetRevision)) + ")");
+            route = RenderRoute::Vocoder;
+        }
+        else
+        {
+            publishedAudio = std::move(repair.audio);
+        }
+    }
+
+    if (route == RenderRoute::Vocoder)
+    {
+        // 域就绪等待：Raw/Blank 与轻量产物已在上方产出，绝不触发模型加载。
+        // 冷启动时由本次等待触发唯一的 EnsureVocoder。
+        vocoderEpoch = waitVocoderReadyEpoch(crs.get(), laneEpoch);
+        if (vocoderEpoch == 0)
+        {
+            if (crs->leaseEpoch() != laneEpoch)
+                failFrozen("Render lane retired while waiting for the vocoder domain",
+                           FailureSettlement::Silent);
+            else if (shuttingDown_.load(std::memory_order_acquire))
+                failFrozen(vocoderFailureReason(), FailureSettlement::Silent);
+            else
+                failFrozen(vocoderFailureReason());
+            return;
+        }
+
+        // 配置从同代域快照读取：与随后的 Run 属于同一 domain，不存在跨域混用。
+        VocoderConfig vocoderCfg;
+        if (!acquireVocoderConfigForEpoch(vocoderEpoch, vocoderCfg))
+        {
+            failFrozen("Vocoder domain changed before the conditioning was computed",
+                       FailureSettlement::Silent);
+            return;
+        }
+
+        const int conditioningBins = vocoderCfg.conditioningBins;
+        const float fMax = vocoderCfg.fMax;
+        if (conditioningBins <= 0)
+        {
+            failFrozen("Vocoder conditioning bin count is invalid (bins="
+                       + juce::String(conditioningBins) + ")");
+            return;
+        }
+
+        MelSpectrogramConfig conditioningConfig;
+        conditioningConfig.sampleRate = static_cast<int>(RenderCache::kSampleRate);
+        conditioningConfig.nMels = conditioningBins;
+        conditioningConfig.fMax = fMax;
+        conditioningConfig.melFilterbank = vocoderCfg.melFilterbank;
+        conditioningConfig.logEps = vocoderCfg.melLogEps;
+
+        const bool linearSpec = vocoderCfg.conditioningType == VocoderConditioningType::LogLinearSpec;
+        std::vector<float> conditioning;
+        int actualFrames = 0;
+        std::optional<HybridRenderPayload> hybridPayload;
+        if (vocoderCfg.needsHighFrequencyOriginal)
+        {
+            if (linearSpec)
+            {
+                failFrozen("High-frequency original rendering requires a LogMel vocoder");
+                return;
+            }
+
+            // Hybrid model, current-training-config estimate: ~14 mel-frame convolutional
+            // receptive-field radius (conv_pre + five upsampling ResBlock1 stages).
+            constexpr int hybridContextFrames = 15;
+            const auto& originalF0 = pitchCurve->getOriginalF0();
+            auto sourceF0Track = originalF0;
+            OpenTune::fillF0GapsForVocoder(sourceF0Track);
+            auto effectiveTrack = materializeEffectiveF0Range(
+                *contentSnap, 0, static_cast<int>(originalF0.size()));
+            OpenTune::fillF0GapsForVocoder(effectiveTrack, pitchCurve->getErasedRanges());
+
+            const int64_t clipSamples = coreJob.audioBuffer->getNumSamples();
+            const int64_t clipFrames = (clipSamples + RenderChunkPlanner::kRenderHopSize - 1)
+                / RenderChunkPlanner::kRenderHopSize;
+            const int64_t contextStartFrame = std::max<int64_t>(0,
+                boundaries.trueStartSample / RenderChunkPlanner::kRenderHopSize - hybridContextFrames);
+            const int64_t contextEndFrame = std::min<int64_t>(clipFrames,
+                (boundaries.trueEndSample + RenderChunkPlanner::kRenderHopSize - 1)
+                    / RenderChunkPlanner::kRenderHopSize + hybridContextFrames);
+            const int contextFrames = static_cast<int>(contextEndFrame - contextStartFrame);
+            const auto& erasedRanges = pitchCurve->getErasedRanges();
+            const auto isErased = [&erasedRanges](int frame) {
+                return std::any_of(erasedRanges.begin(), erasedRanges.end(),
+                    [frame](const F0FrameRange& range) {
+                        return frame >= range.startFrame && frame < range.endFrameExclusive;
+                    });
+            };
+            const auto interpolateTrack = [](const std::vector<float>& track, double position) {
+                if (position < 0.0)
+                    return 0.0f;
+                const int first = static_cast<int>(position);
+                if (first >= static_cast<int>(track.size()))
+                    return 0.0f;
+                const int second = std::min(first + 1, static_cast<int>(track.size()) - 1);
+                const float value0 = track[static_cast<size_t>(first)];
+                const float value1 = track[static_cast<size_t>(second)];
+                if (value0 > 0.0f && value1 > 0.0f)
+                {
+                    const double fraction = position - first;
+                    return static_cast<float>(std::exp(
+                        std::log(value0) * (1.0 - fraction) + std::log(value1) * fraction));
+                }
+                return value0 > 0.0f ? value0 : value1;
+            };
+
+            const int64_t contextStartSample = contextStartFrame * RenderChunkPlanner::kRenderHopSize;
+
+            std::vector<float> sourceF0(static_cast<size_t>(contextFrames), 0.0f);
+            std::vector<uint8_t> voicedFrames(static_cast<size_t>(contextFrames), 0);
+            vocoderF0.assign(static_cast<size_t>(contextFrames), 0.0f);
+            vocoderUv.assign(static_cast<size_t>(contextFrames), 0.0f);
+            for (int i = 0; i < contextFrames; ++i)
+            {
+                const int64_t globalMelFrame = contextStartFrame + i;
+                const double framePosition = static_cast<double>(globalMelFrame)
+                    * RenderChunkPlanner::kRenderHopSize / RenderCache::kSampleRate * f0FrameRate;
+                if (framePosition < 0.0)
+                    continue;
+                const int first = static_cast<int>(framePosition);
+                if (first >= static_cast<int>(originalF0.size()))
+                    continue;
+                const int second = std::min(first + 1, static_cast<int>(originalF0.size()) - 1);
+                const int nearest = static_cast<int>(std::nearbyint(framePosition));
+                const bool voiced = nearest >= 0 && nearest < static_cast<int>(originalF0.size())
+                    && originalF0[static_cast<size_t>(nearest)] > 0.0f
+                    && !isErased(nearest);
+                voicedFrames[static_cast<size_t>(i)] = voiced ? 1 : 0;
+                vocoderUv[static_cast<size_t>(i)] = voiced ? 1.0f : 0.0f;
+                sourceF0[static_cast<size_t>(i)] = interpolateTrack(sourceF0Track, framePosition);
+                const bool erasedFirst = isErased(first);
+                const bool erasedSecond = isErased(second);
+                if (erasedFirst || erasedSecond)
+                    continue;
+
+                vocoderF0[static_cast<size_t>(i)] = interpolateTrack(effectiveTrack, framePosition);
+            }
+
+            std::vector<float> cleanAudio;
+            hybridPayload.emplace();
+            const float* sourceAudio = coreJob.audioBuffer->getReadPointer(0);
+            auto extracted = extractAperiodicHigh(
+                sourceAudio, static_cast<size_t>(clipSamples), sourceF0, voicedFrames,
+                static_cast<size_t>(contextStartFrame), static_cast<size_t>(clipFrames));
+            cleanAudio.resize(extracted.alignedAudio.size());
+            for (size_t i = 0; i < cleanAudio.size(); ++i)
+                cleanAudio[i] = extracted.alignedAudio[i] - extracted.residual[i];
+            hybridPayload->sourceAudio = std::move(extracted.alignedAudio);
+            hybridPayload->residual = std::move(extracted.residual);
+            auto cleanConditioning = computeLogMelSpectrogram(
+                cleanAudio.data(), static_cast<int>(cleanAudio.size()), contextFrames,
+                conditioningConfig);
+            if (!cleanConditioning.ok())
+            {
+                failFrozen(juce::String(cleanConditioning.error().fullMessage()));
+                return;
+            }
+            conditioning = std::move(cleanConditioning).value();
+            actualFrames = static_cast<int>(conditioning.size() / conditioningConfig.nMels);
+
+            hybridPayload->voicedSamples.resize(hybridPayload->sourceAudio.size(), 0);
+            for (size_t i = 0; i < hybridPayload->voicedSamples.size(); ++i)
+            {
+                const int64_t globalSample = contextStartSample + static_cast<int64_t>(i);
+                const double framePosition = static_cast<double>(globalSample)
+                    / RenderCache::kSampleRate * f0FrameRate;
+                const int nearest = static_cast<int>(std::nearbyint(framePosition));
+                const bool voiced = globalSample < clipSamples
+                    && nearest >= 0 && nearest < static_cast<int>(originalF0.size())
+                    && originalF0[static_cast<size_t>(nearest)] > 0.0f
+                    && !isErased(nearest);
+                hybridPayload->voicedSamples[i] = voiced ? 1 : 0;
+            }
+            hybridPayload->globalSampleOffset = contextStartSample;
+            hybridPayload->synthesisOffsetSamples = static_cast<size_t>(
+                boundaries.trueStartSample - contextStartSample);
+            hybridPayload->publishSampleCount = static_cast<size_t>(boundaries.publishSampleCount);
+        }
+        else
+        {
+            auto conditioningResult = linearSpec
+                ? computeLogLinearSpectrogram(monoAudio.data(),
+                                              static_cast<int>(monoAudio.size()),
+                                              numFrames,
+                                              conditioningConfig)
+                : computeLogMelSpectrogram(monoAudio.data(),
+                                           static_cast<int>(monoAudio.size()),
+                                           numFrames,
+                                           conditioningConfig);
+            if (!conditioningResult.ok())
+            {
+                failFrozen(juce::String(conditioningResult.error().fullMessage()));
+                return;
+            }
+
+            conditioning = std::move(conditioningResult).value();
+            actualFrames = static_cast<int>(conditioning.size() / conditioningConfig.nMels);
+
+            // Gap filling remains the ordinary vocoder's complete-timeline conditioning rule.
+            const auto& originalF0 = pitchCurve->getOriginalF0();
+            auto vocoderSourceF0 = materializeEffectiveF0Range(
+                *contentSnap, 0, static_cast<int>(originalF0.size()));
+            const auto preFillF0 = vocoderSourceF0;
+            OpenTune::fillF0GapsForVocoder(vocoderSourceF0, pitchCurve->getErasedRanges());
+
+            vocoderF0.assign(static_cast<size_t>(actualFrames), 0.0f);
+            vocoderUv.assign(static_cast<size_t>(actualFrames), 0.0f);
+            for (int i = 0; i < actualFrames; ++i)
+            {
+                const double melTimeSec = trueStartSeconds + i * hopDuration;
+                const double srcPos = melTimeSec * f0FrameRate - static_cast<double>(f0StartFrame);
+                if (srcPos < 0.0)
+                    continue;
+                const int srcIdx0 = static_cast<int>(srcPos);
+                if (srcIdx0 >= numF0Frames)
+                    continue;
+                const int srcIdx1 = std::min(srcIdx0 + 1, numF0Frames - 1);
+                const double frac = srcPos - static_cast<double>(srcIdx0);
+                const int globalIdx0 = f0StartFrame + srcIdx0;
+                const int globalIdx1 = f0StartFrame + srcIdx1;
+                const auto isErased = [&](int frame) {
+                    return std::any_of(pitchCurve->getErasedRanges().begin(), pitchCurve->getErasedRanges().end(),
+                        [frame](const F0FrameRange& range) { return frame >= range.startFrame && frame < range.endFrameExclusive; });
+                };
+                const bool erased0 = isErased(globalIdx0);
+                const bool erased1 = isErased(globalIdx1);
+                const float f0_0 = erased0 ? 0.0f : (globalIdx0 >= 0
+                    && globalIdx0 < static_cast<int>(vocoderSourceF0.size())
+                    ? vocoderSourceF0[static_cast<size_t>(globalIdx0)] : 0.0f);
+                const float f0_1 = erased1 ? 0.0f : (globalIdx1 >= 0
+                    && globalIdx1 < static_cast<int>(vocoderSourceF0.size())
+                    ? vocoderSourceF0[static_cast<size_t>(globalIdx1)] : 0.0f);
+                if (erased0 || erased1)
+                    vocoderF0[static_cast<size_t>(i)] = 0.0f;
+                else if (f0_0 > 0.0f && f0_1 > 0.0f)
+                    vocoderF0[static_cast<size_t>(i)] =
+                        static_cast<float>(std::exp(std::log(f0_0) * (1.0 - frac) + std::log(f0_1) * frac));
+                else if (f0_0 > 0.0f)
+                    vocoderF0[static_cast<size_t>(i)] = f0_0;
+                else if (f0_1 > 0.0f)
+                    vocoderF0[static_cast<size_t>(i)] = f0_1;
+
+                const bool voiced0 = globalIdx0 >= 0
+                    && globalIdx0 < static_cast<int>(preFillF0.size())
+                    && preFillF0[static_cast<size_t>(globalIdx0)] > 0.0f;
+                const bool voiced1 = globalIdx1 >= 0
+                    && globalIdx1 < static_cast<int>(preFillF0.size())
+                    && preFillF0[static_cast<size_t>(globalIdx1)] > 0.0f;
+                vocoderUv[static_cast<size_t>(i)] = (erased0 || erased1) ? 0.0f : ((voiced0 || voiced1) ? 1.0f : 0.0f);
+            }
+        }
+
+        // ---- 阶段 A：执行（持执行权；此处不做任何逐样本后处理）----
+        std::vector<float> synthAudio;
+        {
+            std::unique_lock<std::mutex> runLock(vocoderRunMutex_);
+            VocoderDomain* domain = nullptr;
+            bool admitted = false;
+            {
+                std::lock_guard<std::mutex> lock(vocoderMutex_);
+                // 域代际与 lane 代际必须同时有效：撤租后到达的 job 不得进入 Run。
+                admitted = isVocoderEpochCurrentLocked(vocoderEpoch)
+                    && crs->leaseEpoch() == laneEpoch;
+                if (admitted)
+                {
+                    domain = vocoderDomain_.get();
+                    // 上一次退役或退出中止留下的终止标志由本次准入负责清除：
+                    // 让"清除"发生在真正要使用 options 的线程上，避免退出方与下一个
+                    // 准入者抢执行锁、以及排队者继承粘性标志。
+                    if (vocoderRunTerminated_.load(std::memory_order_acquire))
+                    {
+                        domain->unsetTerminate();
+                        vocoderRunTerminated_.store(false, std::memory_order_release);
+                    }
+                    activeRunLane_.store(crs.get(), std::memory_order_release);
                 }
             }
-        }
-    }
-
-    // 真实条件谱/vocoder 分支前唯一一次锁内获取 domain 配置
-    // （generation/conditioningBins/conditioningType/fMax）：raw 四分支与 light
-    // 路径已在上方早退，绝不触发模型加载。配置与提交校验的 generation 同属一个
-    // domain，不存在跨域混用。
-    if (!acquireVocoderConfig(vocoderCfg))
-    {
-        RenderJob requeueJob;
-        requeueJob.kind = RenderJob::Kind::Stage1Render;
-        requeueJob.contentKey = coreJob.contentKey;
-        requeueJob.renderCache = coreJob.renderCache;
-        requeueJob.contentSnapshot = contentSnap;
-        requeueJob.contentRevision = coreJob.contentRevision;
-        requeueJob.audioBuffer = coreJob.audioBuffer;
-        requeueJob.audioSampleRate = coreJob.audioSampleRate;
-        requeueJob.startSample = coreJob.startSample;
-        requeueJob.endSampleExclusive = coreJob.endSampleExclusive;
-        requeueJob.queuedChunkStartSample = coreJob.startSample;
-        requeueJob.targetRevision = coreJob.targetRevision;
-        deferOrRequeue(crs, std::move(requeueJob), completion,
-            "Vocoder configuration is unavailable because the domain is initializing or being reconfigured");
-        return;
-    }
-
-    const int conditioningBins = vocoderCfg.conditioningBins;
-    const float fMax = vocoderCfg.fMax;
-    if (conditioningBins <= 0)
-    {
-        failChunk(completion, coreJob.renderCache.get(), coreJob.startSample,
-                  coreJob.targetRevision, coreJob.contentKey,
-                  "Vocoder conditioning bin count is invalid (bins="
-                    + juce::String(conditioningBins) + ")");
-        return;
-    }
-
-    MelSpectrogramConfig conditioningConfig;
-    conditioningConfig.sampleRate = static_cast<int>(RenderCache::kSampleRate);
-    conditioningConfig.nMels = conditioningBins;
-    conditioningConfig.fMax = fMax;
-    conditioningConfig.melFilterbank = vocoderCfg.melFilterbank;
-    conditioningConfig.logEps = vocoderCfg.melLogEps;
-
-    const bool linearSpec = vocoderCfg.conditioningType == VocoderConditioningType::LogLinearSpec;
-    std::vector<float> conditioning;
-    int actualFrames = 0;
-    std::shared_ptr<const HybridRenderPayload> hybridPayload;
-    if (vocoderCfg.needsHighFrequencyOriginal)
-    {
-        if (linearSpec)
-        {
-            failChunk(completion, coreJob.renderCache.get(), coreJob.startSample,
-                      coreJob.targetRevision, coreJob.contentKey,
-                      "High-frequency original rendering requires a LogMel vocoder");
-            return;
-        }
-
-        // Hybrid model, current-training-config estimate: ~14 mel-frame convolutional
-        // receptive-field radius (conv_pre + five upsampling ResBlock1 stages).
-        constexpr int hybridContextFrames = 15;
-        const auto& originalF0 = pitchCurve->getOriginalF0();
-        auto sourceF0Track = originalF0;
-        OpenTune::fillF0GapsForVocoder(sourceF0Track);
-        auto effectiveTrack = materializeEffectiveF0Range(
-            *contentSnap, 0, static_cast<int>(originalF0.size()));
-        OpenTune::fillF0GapsForVocoder(effectiveTrack, pitchCurve->getErasedRanges());
-
-        const int64_t clipSamples = coreJob.audioBuffer->getNumSamples();
-        const int64_t clipFrames = (clipSamples + RenderChunkPlanner::kRenderHopSize - 1)
-            / RenderChunkPlanner::kRenderHopSize;
-        const int64_t contextStartFrame = std::max<int64_t>(0,
-            boundaries.trueStartSample / RenderChunkPlanner::kRenderHopSize - hybridContextFrames);
-        const int64_t contextEndFrame = std::min<int64_t>(clipFrames,
-            (boundaries.trueEndSample + RenderChunkPlanner::kRenderHopSize - 1)
-                / RenderChunkPlanner::kRenderHopSize + hybridContextFrames);
-        const int contextFrames = static_cast<int>(contextEndFrame - contextStartFrame);
-        const auto& erasedRanges = pitchCurve->getErasedRanges();
-        const auto isErased = [&erasedRanges](int frame) {
-            return std::any_of(erasedRanges.begin(), erasedRanges.end(),
-                [frame](const F0FrameRange& range) {
-                    return frame >= range.startFrame && frame < range.endFrameExclusive;
-                });
-        };
-        const auto interpolateTrack = [](const std::vector<float>& track, double position) {
-            if (position < 0.0)
-                return 0.0f;
-            const int first = static_cast<int>(position);
-            if (first >= static_cast<int>(track.size()))
-                return 0.0f;
-            const int second = std::min(first + 1, static_cast<int>(track.size()) - 1);
-            const float value0 = track[static_cast<size_t>(first)];
-            const float value1 = track[static_cast<size_t>(second)];
-            if (value0 > 0.0f && value1 > 0.0f)
+            if (!admitted)
             {
-                const double fraction = position - first;
-                return static_cast<float>(std::exp(
-                    std::log(value0) * (1.0 - fraction) + std::log(value1) * fraction));
-            }
-            return value0 > 0.0f ? value0 : value1;
-        };
-
-        const int64_t contextStartSample = contextStartFrame * RenderChunkPlanner::kRenderHopSize;
-
-        std::vector<float> sourceF0(static_cast<size_t>(contextFrames), 0.0f);
-        std::vector<uint8_t> voicedFrames(static_cast<size_t>(contextFrames), 0);
-        vocoderF0.assign(static_cast<size_t>(contextFrames), 0.0f);
-        vocoderUv.assign(static_cast<size_t>(contextFrames), 0.0f);
-        for (int i = 0; i < contextFrames; ++i)
-        {
-            const int64_t globalMelFrame = contextStartFrame + i;
-            const double framePosition = static_cast<double>(globalMelFrame)
-                * RenderChunkPlanner::kRenderHopSize / RenderCache::kSampleRate * f0FrameRate;
-            if (framePosition < 0.0)
-                continue;
-            const int first = static_cast<int>(framePosition);
-            if (first >= static_cast<int>(originalF0.size()))
-                continue;
-            const int second = std::min(first + 1, static_cast<int>(originalF0.size()) - 1);
-            const int nearest = static_cast<int>(std::nearbyint(framePosition));
-            const bool voiced = nearest >= 0 && nearest < static_cast<int>(originalF0.size())
-                && originalF0[static_cast<size_t>(nearest)] > 0.0f
-                && !isErased(nearest);
-            voicedFrames[static_cast<size_t>(i)] = voiced ? 1 : 0;
-            vocoderUv[static_cast<size_t>(i)] = voiced ? 1.0f : 0.0f;
-            sourceF0[static_cast<size_t>(i)] = interpolateTrack(sourceF0Track, framePosition);
-            const bool erasedFirst = isErased(first);
-            const bool erasedSecond = isErased(second);
-            if (erasedFirst || erasedSecond)
-                continue;
-
-            vocoderF0[static_cast<size_t>(i)] = interpolateTrack(effectiveTrack, framePosition);
-        }
-
-        std::vector<float> cleanAudio;
-        auto payload = std::make_shared<HybridRenderPayload>();
-        const float* sourceAudio = coreJob.audioBuffer->getReadPointer(0);
-        auto extracted = extractAperiodicHigh(
-            sourceAudio, static_cast<size_t>(clipSamples), sourceF0, voicedFrames,
-            static_cast<size_t>(contextStartFrame), static_cast<size_t>(clipFrames));
-        cleanAudio.resize(extracted.alignedAudio.size());
-        for (size_t i = 0; i < cleanAudio.size(); ++i)
-            cleanAudio[i] = extracted.alignedAudio[i] - extracted.residual[i];
-        payload->sourceAudio = std::move(extracted.alignedAudio);
-        payload->residual = std::move(extracted.residual);
-        auto cleanConditioning = computeLogMelSpectrogram(
-            cleanAudio.data(), static_cast<int>(cleanAudio.size()), contextFrames,
-            conditioningConfig);
-        if (!cleanConditioning.ok() || cleanConditioning.value().empty())
-        {
-            failChunk(completion, coreJob.renderCache.get(), coreJob.startSample,
-                      coreJob.targetRevision, coreJob.contentKey,
-                      !cleanConditioning.ok()
-                          ? juce::String(cleanConditioning.error().fullMessage())
-                          : juce::String("Clean mel conditioning calculation returned an empty result"));
-            return;
-        }
-        conditioning = std::move(cleanConditioning).value();
-        actualFrames = static_cast<int>(conditioning.size() / conditioningConfig.nMels);
-
-        payload->voicedSamples.resize(payload->sourceAudio.size(), 0);
-        for (size_t i = 0; i < payload->voicedSamples.size(); ++i)
-        {
-            const int64_t globalSample = contextStartSample + static_cast<int64_t>(i);
-            const double framePosition = static_cast<double>(globalSample)
-                / RenderCache::kSampleRate * f0FrameRate;
-            const int nearest = static_cast<int>(std::nearbyint(framePosition));
-            const bool voiced = globalSample < clipSamples
-                && nearest >= 0 && nearest < static_cast<int>(originalF0.size())
-                && originalF0[static_cast<size_t>(nearest)] > 0.0f
-                && !isErased(nearest);
-            payload->voicedSamples[i] = voiced ? 1 : 0;
-        }
-        payload->globalSampleOffset = contextStartSample;
-        payload->synthesisOffsetSamples = static_cast<size_t>(
-            boundaries.trueStartSample - contextStartSample);
-        payload->publishSampleCount = static_cast<size_t>(boundaries.publishSampleCount);
-        hybridPayload = std::move(payload);
-    }
-    else
-    {
-        auto conditioningResult = linearSpec
-            ? computeLogLinearSpectrogram(monoAudio.data(),
-                                          static_cast<int>(monoAudio.size()),
-                                          numFrames,
-                                          conditioningConfig)
-            : computeLogMelSpectrogram(monoAudio.data(),
-                                       static_cast<int>(monoAudio.size()),
-                                       numFrames,
-                                       conditioningConfig);
-        if (!conditioningResult.ok() || conditioningResult.value().empty())
-        {
-            failChunk(completion, coreJob.renderCache.get(), coreJob.startSample,
-                      coreJob.targetRevision, coreJob.contentKey,
-                      !conditioningResult.ok()
-                          ? juce::String(conditioningResult.error().fullMessage())
-                          : juce::String("Mel conditioning calculation returned an empty result"));
-            return;
-        }
-
-        conditioning = std::move(conditioningResult).value();
-        actualFrames = static_cast<int>(conditioning.size() / conditioningConfig.nMels);
-
-        // Gap filling remains the ordinary vocoder's complete-timeline conditioning rule.
-        const auto& originalF0 = pitchCurve->getOriginalF0();
-        auto vocoderSourceF0 = materializeEffectiveF0Range(
-            *contentSnap, 0, static_cast<int>(originalF0.size()));
-        const auto preFillF0 = vocoderSourceF0;
-        OpenTune::fillF0GapsForVocoder(vocoderSourceF0, pitchCurve->getErasedRanges());
-
-        vocoderF0.assign(static_cast<size_t>(actualFrames), 0.0f);
-        vocoderUv.assign(static_cast<size_t>(actualFrames), 0.0f);
-        for (int i = 0; i < actualFrames; ++i)
-        {
-            const double melTimeSec = trueStartSeconds + i * hopDuration;
-            const double srcPos = melTimeSec * f0FrameRate - static_cast<double>(f0StartFrame);
-            if (srcPos < 0.0)
-                continue;
-            const int srcIdx0 = static_cast<int>(srcPos);
-            if (srcIdx0 >= numF0Frames)
-                continue;
-            const int srcIdx1 = std::min(srcIdx0 + 1, numF0Frames - 1);
-            const double frac = srcPos - static_cast<double>(srcIdx0);
-            const int globalIdx0 = f0StartFrame + srcIdx0;
-            const int globalIdx1 = f0StartFrame + srcIdx1;
-            const auto isErased = [&](int frame) {
-                return std::any_of(pitchCurve->getErasedRanges().begin(), pitchCurve->getErasedRanges().end(),
-                    [frame](const F0FrameRange& range) { return frame >= range.startFrame && frame < range.endFrameExclusive; });
-            };
-            const bool erased0 = isErased(globalIdx0);
-            const bool erased1 = isErased(globalIdx1);
-            const float f0_0 = erased0 ? 0.0f : (globalIdx0 >= 0
-                && globalIdx0 < static_cast<int>(vocoderSourceF0.size())
-                ? vocoderSourceF0[static_cast<size_t>(globalIdx0)] : 0.0f);
-            const float f0_1 = erased1 ? 0.0f : (globalIdx1 >= 0
-                && globalIdx1 < static_cast<int>(vocoderSourceF0.size())
-                ? vocoderSourceF0[static_cast<size_t>(globalIdx1)] : 0.0f);
-            if (erased0 || erased1)
-                vocoderF0[static_cast<size_t>(i)] = 0.0f;
-            else if (f0_0 > 0.0f && f0_1 > 0.0f)
-                vocoderF0[static_cast<size_t>(i)] =
-                    static_cast<float>(std::exp(std::log(f0_0) * (1.0 - frac) + std::log(f0_1) * frac));
-            else if (f0_0 > 0.0f)
-                vocoderF0[static_cast<size_t>(i)] = f0_0;
-            else if (f0_1 > 0.0f)
-                vocoderF0[static_cast<size_t>(i)] = f0_1;
-
-            const bool voiced0 = globalIdx0 >= 0
-                && globalIdx0 < static_cast<int>(preFillF0.size())
-                && preFillF0[static_cast<size_t>(globalIdx0)] > 0.0f;
-            const bool voiced1 = globalIdx1 >= 0
-                && globalIdx1 < static_cast<int>(preFillF0.size())
-                && preFillF0[static_cast<size_t>(globalIdx1)] > 0.0f;
-            vocoderUv[static_cast<size_t>(i)] = (erased0 || erased1) ? 0.0f : ((voiced0 || voiced1) ? 1.0f : 0.0f);
-        }
-    }
-
-    VocoderDomain::Job vocoderJob;
-    vocoderJob.f0 = std::move(vocoderF0);
-    vocoderJob.uv = std::move(vocoderUv);
-    vocoderJob.conditioning = std::move(conditioning);
-    vocoderJob.hybridPayload = hybridPayload;
-
-    auto renderCache = coreJob.renderCache;
-    auto targetRevision = coreJob.targetRevision;
-    auto requeueAudioBuffer = coreJob.audioBuffer;
-    const double requeueAudioSampleRate = coreJob.audioSampleRate;
-    const ContentKey captureContentKey = coreJob.contentKey;
-    const uint64_t chunkObjId = captureContentKey.objectId;
-    const int64_t jobStartSample = boundaries.trueStartSample;
-    const FrozenRenderBoundaries frozenBoundaries = boundaries;
-
-    asyncCounter = crs->beginAsyncRenderJob();
-    if (asyncCounter == nullptr)
-    {
-        failFrozen("AsyncRenderJob registration failed: RenderWorker rejected the job because its async execution is closed");
-        return;
-    }
-    vocoderJob.onComplete = [this, weakCrs = std::weak_ptr<ContentRenderService>(crs),
-                              asyncCounter, renderCache, targetRevision,
-                             requeueAudioBuffer, requeueAudioSampleRate,
-                              captureContentKey, chunkObjId,
-                              jobStartSample, frozenBoundaries, contentSnap,
-                              hybridPayload,
-                              completion](
-                                 VocoderRenderScheduler::JobResult result,
-                                 const juce::String& error,
-                                 const std::vector<float>& audio)
-    {
-        struct AsyncRenderCompletion final
-        {
-            std::shared_ptr<RenderWorker::AsyncState> state;
-            ~AsyncRenderCompletion() noexcept { RenderWorker::completeAsyncJob(state); }
-        } asyncCompletion{asyncCounter};
-
-        const auto& boundaries = frozenBoundaries;
-
-        if (RenderWorker::isAsyncJobClosed(asyncCounter))
-        {
-            if (renderCache != nullptr)
-                renderCache->completeChunkRenderFailure(jobStartSample, targetRevision);
-            return;
-        }
-
-        if (result == VocoderRenderScheduler::JobResult::Succeeded)
-        {
-            std::vector<float> publishedAudio;
-            const bool prepared = hybridPayload != nullptr
-                ? ((publishedAudio = mixHybridRender(audio, *hybridPayload)),
-                   publishedAudio.size() == static_cast<size_t>(boundaries.publishSampleCount))
-                : preparePublishedAudioFromSynthesis(boundaries, audio, publishedAudio);
-            if (!prepared)
-            {
-                AppLogger::error("ChunkRender: synthesis length mismatch for RenderCache publish objId="
-                    + juce::String(static_cast<juce::int64>(chunkObjId)));
-                failChunk(completion, renderCache.get(), jobStartSample,
-                          targetRevision, captureContentKey,
-                          (hybridPayload != nullptr
-                            ? juce::String("Hybrid vocoder synthesis context or crop length mismatch (expectedSamples=")
-                            : juce::String("Vocoder synthesis output length mismatch (expected="))
-                            + juce::String(hybridPayload != nullptr
-                                ? boundaries.publishSampleCount : boundaries.synthSampleCount)
-                            + ", actual=" + juce::String(static_cast<juce::int64>(audio.size())) + ")");
+                runLock.unlock();
+                failFrozen("Vocoder domain or render lane changed before the run",
+                           FailureSettlement::Silent);
                 return;
             }
 
-            const auto publishResult = publishChunkWithPerNoteEq(
-                *renderCache, boundaries, std::move(publishedAudio), targetRevision,
-                contentSnap->notes);
-
-            if (publishResult == RenderCache::ChunkRenderResult::InvalidInput
-                || publishResult == RenderCache::ChunkRenderResult::MemoryLimitExceeded)
+            AppLogger::log("VocoderTrace: run start f0_frames=" + juce::String(vocoderF0.size()));
+            auto synth = domain->synthesize(
+                vocoderF0, vocoderUv,
+                conditioning.empty() ? nullptr : conditioning.data(), conditioning.size());
+            AppLogger::log("VocoderTrace: run end samples="
+                + juce::String(static_cast<juce::int64>(synth.ok() ? synth.value().size() : 0)));
             {
-                failChunk(completion, renderCache.get(), jobStartSample,
-                          targetRevision, captureContentKey,
-                          publishResult == RenderCache::ChunkRenderResult::InvalidInput
-                              ? "RenderCache rejected synthesized audio as invalid input (startSample="
-                                  + juce::String(boundaries.trueStartSample) + ", endSampleExclusive="
-                                  + juce::String(boundaries.trueEndSample) + ", expectedSamples="
-                                  + juce::String(boundaries.publishSampleCount) + ", actualSamples="
-                                  + juce::String(static_cast<juce::int64>(boundaries.publishSampleCount))
-                                  + ", revision=" + juce::String(static_cast<juce::int64>(targetRevision)) + ")"
-                              : "RenderCache could not publish synthesized audio because its memory limit was exceeded (samples="
-                                  + juce::String(boundaries.publishSampleCount) + ")");
+                std::lock_guard<std::mutex> lock(vocoderMutex_);
+                activeRunLane_.store(nullptr, std::memory_order_release);
+            }
+            runLock.unlock();
+            if (!synth.ok())
+            {
+                // SetTerminate 让 Run 以 OperationCancelled 返回：后端切换与退出期的
+                // 中止不是产品失败，按 Silent 结算，宿主不会把 segment 永久置 Failed。
+                const auto& error = synth.error();
+                const bool cancelled = error.code == ErrorCode::OperationCancelled;
+                AppLogger::error("ChunkRender: vocoder failed objId="
+                    + juce::String(static_cast<juce::int64>(coreJob.contentKey.objectId))
+                    + " error=" + juce::String(error.fullMessage()));
+                failFrozen(juce::String(error.fullMessage()),
+                           cancelled ? FailureSettlement::Silent : FailureSettlement::Notify);
                 return;
             }
-
-            if (publishResult == RenderCache::ChunkRenderResult::Stale)
-            {
-                return;
-            }
-
-            notifyChunkSettled(completion,
-                               captureContentKey,
-                               contentSnap,
-                               requeueAudioBuffer,
-                               requeueAudioSampleRate);
+            synthAudio = std::move(synth).value();
         }
-        else if (result == VocoderRenderScheduler::JobResult::Cancelled)
+
+        // ---- 阶段 B：混音与裁剪（不持锁）----
+        bool prepared = false;
+        if (hybridPayload.has_value())
         {
-            AppLogger::warn("ChunkRender: vocoder inference cancelled objId="
-                + juce::String(static_cast<juce::int64>(chunkObjId))
-                + " reason=" + error);
-            RenderJob requeueJob;
-            requeueJob.kind = RenderJob::Kind::Stage1Render;
-            requeueJob.contentKey = captureContentKey;
-            requeueJob.renderCache = renderCache;
-            requeueJob.contentSnapshot = contentSnap;
-            requeueJob.contentRevision = completion.contentRevision;
-            requeueJob.audioBuffer = requeueAudioBuffer;
-            requeueJob.audioSampleRate = requeueAudioSampleRate;
-            requeueJob.startSample = jobStartSample;
-            requeueJob.endSampleExclusive = frozenBoundaries.trueEndSample;
-            requeueJob.queuedChunkStartSample = jobStartSample;
-            requeueJob.targetRevision = targetRevision;
-            if (RenderWorker::isAsyncJobClosed(asyncCounter))
-            {
-                if (renderCache != nullptr)
-                    renderCache->completeChunkRenderFailure(jobStartSample, targetRevision);
-            }
-            else if (auto crs = weakCrs.lock())
-                deferOrRequeue(std::move(crs), std::move(requeueJob), completion,
-                    "Vocoder inference cancellation could not be requeued: "
-                        + (error.isNotEmpty() ? error : juce::String("scheduler supplied no cancellation reason")));
-            else if (renderCache != nullptr)
-                renderCache->completeChunkRenderFailure(jobStartSample, targetRevision);
+            publishedAudio = mixHybridRender(synthAudio, *hybridPayload);
+            prepared = publishedAudio.size() == static_cast<size_t>(boundaries.publishSampleCount);
         }
         else
         {
-            // Failed: real inference error
-            const auto inferenceError = error.isNotEmpty()
-                ? error
-                : juce::String("Vocoder inference failed without an error detail");
-            AppLogger::error("ChunkRender: vocoder failed objId="
-                + juce::String(static_cast<juce::int64>(chunkObjId))
-                + " error=" + inferenceError);
-            failChunk(completion, renderCache.get(), jobStartSample,
-                      targetRevision, captureContentKey, inferenceError);
+            prepared = preparePublishedAudioFromSynthesis(boundaries, synthAudio, publishedAudio);
         }
-    };
+        if (!prepared)
+        {
+            failFrozen((hybridPayload.has_value()
+                ? juce::String("Hybrid vocoder synthesis context or crop length mismatch (expectedSamples=")
+                : juce::String("Vocoder synthesis output length mismatch (expected="))
+                + juce::String(hybridPayload.has_value()
+                    ? boundaries.publishSampleCount : boundaries.synthSampleCount)
+                + ", actual=" + juce::String(static_cast<juce::int64>(synthAudio.size())) + ")");
+            return;
+        }
+    }
 
-    const auto f0Capacity = vocoderJob.f0.capacity();
-    const auto uvCapacity = vocoderJob.uv.capacity();
-    const auto conditioningCapacity = vocoderJob.conditioning.capacity();
-    const size_t hybridPayloadBytes = vocoderJob.hybridPayload != nullptr
-        ? vocoderJob.hybridPayload->retainedBytes() : 0;
-    juce::String submissionError;
-    const auto submitResult = submitVocoderJob(
-        std::move(vocoderJob), vocoderCfg.generation, submissionError);
-    if (submitResult != VocoderSubmitResult::Submitted)
+    // 阶段 B（续）：per-note EQ 是发布前唯一后处理，位于音量包络之前。
+    if (route != RenderRoute::Blank)
+        publishedAudio = applyPerNoteEq(contentSnap->notes, boundaries, std::move(publishedAudio));
+
+    // ---- 阶段 C：裁决 + 提交（持执行权与域锁；只做提交）----
+    bool retired = false;
+    RenderCache::ChunkRenderResult publishResult = RenderCache::ChunkRenderResult::Stale;
+    const std::size_t publishedAudioSamples = publishedAudio.size();
     {
-        if (submitResult == VocoderSubmitResult::PayloadTooLarge)
-            failFrozen("Vocoder submission payload exceeded the scheduler memory limit (F0="
-                + juce::String(static_cast<juce::int64>(f0Capacity)) + ", UV="
-                + juce::String(static_cast<juce::int64>(uvCapacity)) + ", conditioning="
-                + juce::String(static_cast<juce::int64>(conditioningCapacity)) + " floats, hybrid="
-                + juce::String(static_cast<juce::int64>(hybridPayloadBytes)) + " bytes)");
-        else
-            deferOrRequeue(crs, std::move(coreJob), completion,
-                submissionError.isNotEmpty()
-                    ? submissionError
-                    : juce::String("Vocoder job submission was rejected without an error detail"));
-        RenderWorker::completeAsyncJob(asyncCounter);
+        std::unique_lock<std::mutex> runLock(vocoderRunMutex_, std::defer_lock);
+        std::unique_lock<std::mutex> domainLock(vocoderMutex_, std::defer_lock);
+        if (route == RenderRoute::Vocoder)
+        {
+            runLock.lock();
+            domainLock.lock();
+            retired = !isVocoderEpochCurrentLocked(vocoderEpoch)
+                || crs->leaseEpoch() != laneEpoch;
+        }
+        if (!retired)
+        {
+            if (route == RenderRoute::Blank)
+                publishResult = coreJob.renderCache->markChunkAsBlank(
+                    coreJob.startSample, coreJob.targetRevision);
+            else
+                publishResult = coreJob.renderCache->completeChunkRenderWithAudio(
+                    boundaries.trueStartSample, boundaries.trueEndSample,
+                    std::move(publishedAudio), coreJob.targetRevision);
+        }
+    }
+
+    if (route == RenderRoute::AutoTune)
+        AppLogger::debug("RenderWorker: AutoTune pitch-shift chunk objId="
+            + juce::String(static_cast<juce::int64>(coreJob.contentKey.objectId))
+            + " start=" + juce::String(relChunkStartSec, 3));
+
+    if (retired)
+    {
+        failFrozen("Vocoder domain retired during run", FailureSettlement::Silent);
         return;
     }
-    asyncSubmitted = true;
+    if (publishResult == RenderCache::ChunkRenderResult::Stale)
+        return;
+    if (publishResult != RenderCache::ChunkRenderResult::Published)
+    {
+        const auto source = route == RenderRoute::Raw ? juce::String("raw")
+            : route == RenderRoute::AutoTune ? juce::String("AutoTune")
+            : juce::String("synthesized");
+        const auto publishFailureReason =
+            route == RenderRoute::Blank
+                ? juce::String("RenderCache could not publish the blank-settled state because its memory limit was exceeded")
+                : publishResult == RenderCache::ChunkRenderResult::InvalidInput
+                ? juce::String("RenderCache rejected ") + source
+                    + " audio as invalid input (startSample="
+                    + juce::String(boundaries.trueStartSample) + ", endSampleExclusive="
+                    + juce::String(boundaries.trueEndSample) + ", expectedSamples="
+                    + juce::String(boundaries.publishSampleCount) + ", actualSamples="
+                    + juce::String(static_cast<juce::int64>(publishedAudioSamples))
+                    + ", revision=" + juce::String(static_cast<juce::int64>(coreJob.targetRevision)) + ")"
+                : juce::String("RenderCache could not publish ") + source
+                    + " audio because its memory limit was exceeded (samples="
+                    + juce::String(static_cast<juce::int64>(publishedAudioSamples)) + ")";
+        failFrozen(publishFailureReason);
+        return;
+    }
+    notifyChunkSettled(completion, coreJob);
     }
     catch (const std::exception& e)
     {
-        if (asyncCounter != nullptr && !asyncSubmitted)
-            RenderWorker::completeAsyncJob(asyncCounter);
         failFrozen("Render processing threw std::exception: " + juce::String(e.what()));
     }
     catch (...)
     {
-        if (asyncCounter != nullptr && !asyncSubmitted)
-            RenderWorker::completeAsyncJob(asyncCounter);
         failFrozen("Render processing threw an unknown exception");
     }
 }

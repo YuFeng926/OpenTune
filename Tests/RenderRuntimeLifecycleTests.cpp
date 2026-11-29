@@ -1,8 +1,8 @@
 #include "../Source/Render/ContentRenderService.h"
+#include "../Source/Render/RenderChunkPlanner.h"
 #include "../Source/Inference/TimeStretchCache.h"
 #include "../Source/Inference/VocoderInferenceService.h"
 #include "../Source/Inference/VocoderInterface.h"
-#include "../Source/Inference/VocoderRenderScheduler.h"
 #include "../Source/Inference/VocoderSidecarMetadata.h"
 #include "../Source/Runtime/ProcessRenderRuntime.h"
 #include "LifecycleTestTrace.h"
@@ -18,19 +18,9 @@ namespace OpenTune
 {
 struct ProcessRenderRuntimeTestAccess
 {
-    static std::size_t deferredRetryCount(ProcessRenderRuntime& runtime)
+    static uint64_t vocoderEpoch(ProcessRenderRuntime& runtime)
     {
-        return runtime.deferredRetryCount();
-    }
-
-    static int domainSubmitInFlight(ProcessRenderRuntime& runtime)
-    {
-        return runtime.domainSubmitInFlight();
-    }
-
-    static uint64_t vocoderGeneration(ProcessRenderRuntime& runtime)
-    {
-        return runtime.vocoderGeneration();
+        return runtime.vocoderEpoch();
     }
 
     static int ownerCount(ProcessRenderRuntime& runtime)
@@ -41,6 +31,24 @@ struct ProcessRenderRuntimeTestAccess
     static bool isControlWorkerJoinable(ProcessRenderRuntime& runtime)
     {
         return runtime.isControlWorkerJoinable();
+    }
+
+    static void processChunk(ProcessRenderRuntime& runtime,
+                             const std::shared_ptr<ContentRenderService>& crs,
+                             RenderJob& job,
+                             juce::String* failureReason = nullptr)
+    {
+        ProcessRenderRuntime::CompletionContext completion;
+        if (failureReason != nullptr)
+        {
+            // applicationFailure 同步回调，测试无需驱动消息循环即可读到失败文本。
+            completion.applicationFailure = [failureReason](
+                ContentKey, uint64_t, uint64_t, const juce::String& reason,
+                std::shared_ptr<RenderCache>) {
+                *failureReason = reason;
+            };
+        }
+        runtime.processChunkRenderJob(crs, job, false, std::move(completion));
     }
 };
 }
@@ -159,7 +167,7 @@ bool runHighFrequencyMetadataContract()
         "high_frequency_original_metadata_contract_regressed");
 }
 
-bool runVocoderErrorContract()
+bool runVocoderInferenceErrorMappingContract()
 {
     const std::string ortTermination =
         "Exiting due to terminate flag being set to true.";
@@ -168,33 +176,15 @@ bool runVocoderErrorContract()
     if (!checkRenderContract(cancelledError.code == OpenTune::ErrorCode::OperationCancelled,
                              "ort_termination_not_cancelled")
         || !checkRenderContract(cancelledError.message == ortTermination,
-                                "ort_termination_reason_lost")
-        || !checkRenderContract(
-            OpenTune::VocoderRenderScheduler::classifyInferenceError(cancelledError).result
-                == OpenTune::VocoderRenderScheduler::JobResult::Cancelled,
-            "cancelled_error_classification_failed")
-        || !checkRenderContract(
-            OpenTune::VocoderRenderScheduler::classifyInferenceError(cancelledError).reason
-                == juce::String(ortTermination),
-            "cancelled_error_reason_not_preserved"))
+                                "ort_termination_reason_lost"))
         return false;
 
     const auto failedError = OpenTune::VocoderInferenceService::mapInferenceException(
         "DirectML device execution failed");
-    if (!checkRenderContract(failedError.code == OpenTune::ErrorCode::ModelInferenceFailed,
-                             "ordinary_error_classified_cancelled")
-        || !checkRenderContract(failedError.message == "DirectML device execution failed",
-                                "ordinary_error_reason_lost")
-        || !checkRenderContract(
-            OpenTune::VocoderRenderScheduler::classifyInferenceError(failedError).result
-                == OpenTune::VocoderRenderScheduler::JobResult::Failed,
-            "ordinary_error_classification_failed")
-        || !checkRenderContract(
-            OpenTune::VocoderRenderScheduler::classifyInferenceError(failedError).reason
-                == juce::String("DirectML device execution failed"),
-            "ordinary_error_not_preserved_by_scheduler"))
-        return false;
-    return true;
+    return checkRenderContract(failedError.code == OpenTune::ErrorCode::ModelInferenceFailed,
+                               "ordinary_error_classified_cancelled")
+        && checkRenderContract(failedError.message == "DirectML device execution failed",
+                               "ordinary_error_reason_lost");
 }
 
 bool runTimeStretchCacheInvalidationContract()
@@ -494,79 +484,206 @@ bool runRenderCacheCapacityContract()
     return passed;
 }
 
-bool runRenderWorkerRequeueContract()
+// 队列满（kMaxQueueDepth）时，新 revision 的 reconcile 必须原地替换排队项并让
+// worker 执行最新 revision，不产生 failed chunk。
+bool runQueuedRevisionReplacementAtCapacityContract()
+{
+    using namespace OpenTune;
+    RenderWorker worker;
+    int owner = 0;
+    std::atomic<uint64_t> executedRevision{0};
+    worker.attachExecutionLease({&owner, nullptr, [&executedRevision](RenderJob& job) {
+        if (job.kind != RenderJob::Kind::Stage1Render)
+            return;
+        executedRevision.store(job.targetRevision, std::memory_order_release);
+        job.renderCache->completeChunkRenderWithAudio(
+            job.startSample, job.endSampleExclusive,
+            std::vector<float>(static_cast<std::size_t>(job.endSampleExclusive - job.startSample), 1.0f),
+            job.targetRevision);
+    }});
+    worker.pause();
+
+    for (std::size_t i = 0; i + 1 < RenderWorker::kMaxQueueDepth; ++i)
+    {
+        RenderJob queued;
+        queued.kind = RenderJob::Kind::Stage2Rebuild;
+        if (!worker.enqueue(std::move(queued)))
+            return checkRenderContract(false, "revision_replacement_queue_fill_failed");
+    }
+
+    auto cache = std::make_shared<RenderCache>();
+    const std::vector<RenderCache::PlannedChunk> plan{{0, 256}};
+    const std::vector<PlaybackSampleGeometry::SampleSpan> ranges{{0, 256}};
+    auto firstSnapshot = std::make_shared<EditableContentSnapshot>();
+    firstSnapshot->contentRevision = 1;
+    RenderJob templateJob;
+    templateJob.kind = RenderJob::Kind::Stage1Render;
+    templateJob.contentSnapshot = firstSnapshot;
+    templateJob.renderCache = cache;
+    templateJob.audioBuffer = std::make_shared<juce::AudioBuffer<float>>(1, 256);
+    templateJob.audioSampleRate = 44100.0;
+    templateJob.contentRevision = firstSnapshot->contentRevision;
+
+    worker.reconcileAndSyncStage1Queue(templateJob, [&] {
+        cache->reconcileFullPlanAndRequest(plan, ranges, firstSnapshot->contentRevision);
+    });
+    const auto firstPending = cache->getPendingJobs();
+    if (!checkRenderContract(worker.queueDepth() == RenderWorker::kMaxQueueDepth
+                   && firstPending.size() == 1 && firstPending.front().targetRevision == 1,
+               "initial_chunk_queued_at_full_capacity"))
+    {
+        worker.detachExecutionLease(&owner);
+        return false;
+    }
+
+    auto latestSnapshot = std::make_shared<EditableContentSnapshot>(*firstSnapshot);
+    latestSnapshot->contentRevision = 2;
+    templateJob.contentSnapshot = latestSnapshot;
+    templateJob.contentRevision = latestSnapshot->contentRevision;
+    worker.reconcileAndSyncStage1Queue(templateJob, [&] {
+        cache->reconcileFullPlanAndRequest(plan, ranges, latestSnapshot->contentRevision);
+    });
+
+    const auto updatedPending = cache->getPendingJobs();
+    const auto updatedStats = cache->getChunkStats();
+    const bool updatedAtCapacity = checkRenderContract(
+        worker.queueDepth() == RenderWorker::kMaxQueueDepth
+            && updatedPending.size() == 1 && updatedPending.front().targetRevision == 2
+            && updatedStats.pending == 1 && updatedStats.failed == 0,
+        "updated_revision_replaces_queued_chunk_at_full_capacity");
+    worker.resume();
+    worker.drain();
+    const auto settledStats = cache->getChunkStats();
+    const bool executedLatestRevision = checkRenderContract(
+        executedRevision.load(std::memory_order_acquire) == 2
+            && cache->isCanonicalSettled() && settledStats.idle == 1 && settledStats.failed == 0,
+        "full_queue_worker_executes_latest_chunk_revision");
+    worker.detachExecutionLease(&owner);
+    return updatedAtCapacity && executedLatestRevision;
+}
+
+std::shared_ptr<OpenTune::EditableContentSnapshot> makeBoundaryIdentitySnapshot()
+{
+    auto snapshot = std::make_shared<OpenTune::EditableContentSnapshot>();
+    snapshot->contentRevision = 1;
+    snapshot->timeGrid = OpenTune::TimeGridSnapshot::makeIdentity(1.0);
+    // F0 时轴恰好覆盖一个 render hop，并带一个与该 hop 完全相交的 active-EQ Note：
+    // 决策走 Raw，发布必须原样使用 claim 的 [0, 512)。
+    snapshot->pitchCurve = std::make_shared<const OpenTune::PitchCurveSnapshot>(
+        std::vector<float>(1, 220.0f), std::vector<float>(1, 1.0f),
+        std::vector<OpenTune::PitchCorrectionSegment>{},
+        OpenTune::RenderChunkPlanner::kRenderHopSize,
+        OpenTune::RenderCache::kSampleRate);
+    OpenTune::Note eqNote;
+    eqNote.startTime = 0.0;
+    eqNote.endTime = static_cast<double>(OpenTune::RenderChunkPlanner::kRenderHopSize)
+        / OpenTune::RenderCache::kSampleRate;
+    eqNote.pitch = 220.0f;
+    eqNote.originalPitch = 220.0f;
+    eqNote.eq = OpenTune::EqSettings{};
+    snapshot->notes.push_back(eqNote);
+    return snapshot;
+}
+
+// claim [0, 512) 与 512 样本 PCM 完全对齐：边界身份成立时应发布 Raw 音频。
+// HEAD 的 jlimit 裁剪会把发布范围裁成 [0, 500)，发布返回 Stale，chunk 留在
+// Running（published==0 && running==1）。
+bool runBoundaryIdentityPublishesRawContract()
 {
     auto service = std::make_shared<OpenTune::ContentRenderService>();
-    const OpenTune::ContentKey key{OpenTune::DomainKind::StandaloneClip, 902, 0};
+    const OpenTune::ContentKey key{OpenTune::DomainKind::StandaloneClip, 905, 0};
     auto cache = service->getOrCreateRenderCache(key);
-    cache->reconcileFullPlanAndRequest({{0, 256}}, {{0, 256}}, 1);
+    cache->reconcileFullPlanAndRequest({{0, 512}}, {{0, 512}}, 1);
     const auto pending = cache->getPendingJobs();
-    if (!checkRenderContract(pending.size() == 1 && cache->claimPendingJob(pending.front()),
-                             "requeue_initial_claim_failed"))
+    if (!checkRenderContract(pending.size() == 1, "boundary_identity_setup_failed"))
         return false;
 
-    std::atomic<int> claimed{0};
+    auto audio = std::make_shared<juce::AudioBuffer<float>>(1, 512);
+    audio->clear();
+
+    OpenTune::RenderJob job;
+    job.kind = OpenTune::RenderJob::Kind::Stage1Render;
+    job.contentKey = key;
+    job.renderCache = cache;
+    job.contentSnapshot = makeBoundaryIdentitySnapshot();
+    job.contentRevision = job.contentSnapshot->contentRevision;
+    job.audioBuffer = audio;
+    job.audioSampleRate = 44100.0;
+    job.startSample = pending.front().startSample;
+    job.endSampleExclusive = pending.front().endSampleExclusive;
+    job.queuedChunkStartSample = pending.front().startSample;
+    job.targetRevision = pending.front().targetRevision;
+
+    auto& runtime = OpenTune::ProcessRenderRuntime::getInstance();
+    OpenTune::RenderWorker worker;
     int owner = 0;
-    service->attachExecutionLease({&owner, [&claimed](OpenTune::RenderJob&) {
-        ++claimed;
+    std::atomic<int> processed{0};
+    worker.attachExecutionLease({&owner, service.get(), [&](OpenTune::RenderJob& claimed) {
+        ++processed;
+        OpenTune::ProcessRenderRuntimeTestAccess::processChunk(runtime, service, claimed);
     }});
+    const bool accepted = worker.enqueue(std::move(job));
+    worker.drain();
+    worker.detachExecutionLease(&owner);
 
-    OpenTune::RenderJob retry;
-    retry.kind = OpenTune::RenderJob::Kind::Stage1Render;
-    retry.contentKey = key;
-    retry.renderCache = cache;
-    retry.startSample = 0;
-    retry.endSampleExclusive = 256;
-    retry.queuedChunkStartSample = 0;
-    retry.targetRevision = pending.front().targetRevision;
-    if (!checkRenderContract(
-            service->requeueRenderChunk(retry) == OpenTune::RenderWorker::RequeueResult::Requeued,
-            "requeue_submit_failed"))
+    const auto state = cache->getStateSnapshot();
+    const auto stats = state.chunkStats;
+    return checkRenderContract(accepted && processed.load() == 1,
+                               "boundary_identity_not_processed")
+        && checkRenderContract(stats.idle == 1 && stats.failed == 0 && stats.running == 0
+                                   && state.hasPublishedAudio && state.hasNonBlankChunks,
+                               "boundary_identity_did_not_publish_raw");
+}
+
+// claim 声明 [0, 512) 而 PCM 只有 500 样本：边界冻结拒绝该 claim，失败必须按
+// 原始 claim 身份结算，原因是边界身份校验，cache 中不残留 Running。
+bool runClaimBeyondAudioSettlesFailureContract()
+{
+    auto service = std::make_shared<OpenTune::ContentRenderService>();
+    const OpenTune::ContentKey key{OpenTune::DomainKind::StandaloneClip, 904, 0};
+    auto cache = service->getOrCreateRenderCache(key);
+    cache->reconcileFullPlanAndRequest({{0, 512}}, {{0, 512}}, 1);
+    const auto pending = cache->getPendingJobs();
+    if (!checkRenderContract(pending.size() == 1, "claim_beyond_audio_setup_failed"))
         return false;
 
-    service->drainRenderWorker();
-    const bool passed = checkRenderContract(claimed.load() == 1,
-                                            "requeue_worker_not_woken")
-        && checkRenderContract(cache->completeChunkRenderFailure(0, retry.targetRevision),
-                               "requeue_failure_convergence_failed");
-    service->detachExecutionLease(&owner);
+    auto audio = std::make_shared<juce::AudioBuffer<float>>(1, 500);
+    audio->clear();
 
-    const OpenTune::ContentKey detachedKey{OpenTune::DomainKind::StandaloneClip, 903, 0};
-    auto detachedCache = service->getOrCreateRenderCache(detachedKey);
-    detachedCache->reconcileFullPlanAndRequest({{0, 256}}, {{0, 256}}, 1);
-    const auto detachedPending = detachedCache->getPendingJobs();
-    if (!checkRenderContract(detachedPending.size() == 1
-                                 && detachedCache->claimPendingJob(detachedPending.front()),
-                             "detached_requeue_claim_failed"))
-        return false;
-    retry.contentKey = detachedKey;
-    retry.renderCache = detachedCache;
-    retry.targetRevision = detachedPending.front().targetRevision;
-    if (!checkRenderContract(
-                                 service->requeueRenderChunk(retry)
-                                     != OpenTune::RenderWorker::RequeueResult::Requeued,
-                             "detached_requeue_was_accepted")
-        || !checkRenderContract(detachedCache->completeChunkRenderFailure(
-                                    retry.startSample, retry.targetRevision),
-                                "detached_requeue_failure_not_settleable"))
-        return false;
+    OpenTune::RenderJob job;
+    job.kind = OpenTune::RenderJob::Kind::Stage1Render;
+    job.contentKey = key;
+    job.renderCache = cache;
+    job.contentSnapshot = makeBoundaryIdentitySnapshot();
+    job.contentRevision = job.contentSnapshot->contentRevision;
+    job.audioBuffer = audio;
+    job.audioSampleRate = 44100.0;
+    job.startSample = pending.front().startSample;
+    job.endSampleExclusive = pending.front().endSampleExclusive;
+    job.queuedChunkStartSample = pending.front().startSample;
+    job.targetRevision = pending.front().targetRevision;
 
-    auto detachedSnapshot = std::make_shared<OpenTune::EditableContentSnapshot>();
-    detachedSnapshot->contentRevision = 2;
-    auto detachedAudio = std::make_shared<juce::AudioBuffer<float>>(1, 256);
-    detachedAudio->clear();
-    OpenTune::RenderJob detachedJob;
-    detachedJob.kind = OpenTune::RenderJob::Kind::Stage1Render;
-    detachedJob.contentKey = key;
-    detachedJob.contentSnapshot = detachedSnapshot;
-    detachedJob.renderCache = cache;
-    detachedJob.audioBuffer = detachedAudio;
-    detachedJob.audioSampleRate = 44100.0;
-    service->enqueueRender(std::move(detachedJob), {{0, detachedAudio->getNumSamples()}});
-    const auto detachedStats = cache->getChunkStats();
-    return passed
-        && checkRenderContract(detachedStats.pending == 0 && detachedStats.failed == 1,
-                               "enqueue_after_detach_not_failed");
+    auto& runtime = OpenTune::ProcessRenderRuntime::getInstance();
+    OpenTune::RenderWorker worker;
+    int owner = 0;
+    std::atomic<int> processed{0};
+    juce::String failureReason;
+    worker.attachExecutionLease({&owner, service.get(), [&](OpenTune::RenderJob& claimed) {
+        ++processed;
+        OpenTune::ProcessRenderRuntimeTestAccess::processChunk(runtime, service, claimed,
+                                                               &failureReason);
+    }});
+    const bool accepted = worker.enqueue(std::move(job));
+    worker.drain();
+    worker.detachExecutionLease(&owner);
+
+    const auto stats = cache->getChunkStats();
+    return checkRenderContract(accepted && processed.load() == 1,
+                               "claim_beyond_audio_not_processed")
+        && checkRenderContract(stats.failed == 1 && stats.running == 0,
+                               "claim_beyond_audio_left_running")
+        && checkRenderContract(failureReason.startsWith("Render chunk boundaries could not be frozen"),
+                               "claim_beyond_audio_reason_is_boundary_identity");
 }
 
 int runChild(int argc, char** argv)
@@ -576,18 +693,6 @@ int runChild(int argc, char** argv)
         {"watchdogMs", OpenTuneTest::jsonNumber(OpenTuneTest::lifecycleWatchdogApprovalTimeoutMs)}
     });
     juce::ScopedJuceInitialiser_GUI juceInitialiser;
-    constexpr std::size_t payloadFloats =
-        OpenTune::VocoderRenderScheduler::kMaxJobPayloadBytes / sizeof(float);
-    if (!OpenTune::VocoderRenderScheduler::isJobPayloadWithinLimit(payloadFloats, 0, 0)
-        || OpenTune::VocoderRenderScheduler::isJobPayloadWithinLimit(payloadFloats + 1, 0, 0)
-        || !OpenTune::VocoderRenderScheduler::isJobPayloadWithinLimit(0, 0, 0,
-            OpenTune::VocoderRenderScheduler::kMaxJobPayloadBytes)
-        || OpenTune::VocoderRenderScheduler::isJobPayloadWithinLimit(0, 0, 0,
-            OpenTune::VocoderRenderScheduler::kMaxJobPayloadBytes + 1))
-    {
-        std::fprintf(stderr, "{\"event\":\"vocoder_payload_capacity\",\"result\":\"failure\"}\n");
-        return 1;
-    }
     if (!runHighFrequencyMetadataContract())
         return 1;
     if (!runRenderCacheCapacityContract())
@@ -599,9 +704,13 @@ int runChild(int argc, char** argv)
         return 1;
     if (! runRenderCacheCompletionContract())
         return 1;
-    if (!runVocoderErrorContract())
+    if (!runVocoderInferenceErrorMappingContract())
         return 1;
-    if (!runRenderWorkerRequeueContract())
+    if (!runQueuedRevisionReplacementAtCapacityContract())
+        return 1;
+    if (!runBoundaryIdentityPublishesRawContract())
+        return 1;
+    if (!runClaimBeyondAudioSettlesFailureContract())
         return 1;
     OpenTuneTest::trace("RenderRuntimeLifecycleTests", "render_cache_capacity_passed", {
         {"renderCacheBytes", OpenTuneTest::jsonNumber(static_cast<long long>(
@@ -624,7 +733,7 @@ int runChild(int argc, char** argv)
     juce::String failureReason;
     const auto weakService = std::weak_ptr<OpenTune::ContentRenderService>(service);
     int owner = 0;
-    service->attachExecutionLease({&owner, [weakService, &runtime, completionGate, &settled,
+    service->attachExecutionLease({&owner, nullptr, [weakService, &runtime, completionGate, &settled,
                                             &failed, &applicationFailures, &failedContentKey,
                                             &failureReason](OpenTune::RenderJob& job) {
         OpenTuneTest::trace("RenderRuntimeLifecycleTests", "job_claim", {
@@ -694,13 +803,10 @@ int runChild(int argc, char** argv)
     OpenTuneTest::trace("RenderRuntimeLifecycleTests", "zero_owner_runtime_persisted", {
         {"ownerCount", OpenTuneTest::jsonNumber(OpenTune::ProcessRenderRuntimeTestAccess::ownerCount(runtime))},
         {"controlQueueDepth", OpenTuneTest::jsonNumber(static_cast<long long>(runtime.controlQueueDepth()))},
-        {"deferredRetryCount", OpenTuneTest::jsonNumber(static_cast<long long>(OpenTune::ProcessRenderRuntimeTestAccess::deferredRetryCount(runtime)))},
         {"activeTransaction", runtime.hasActiveTransaction() ? "true" : "false"},
-        {"domainSubmitInFlight", OpenTuneTest::jsonNumber(OpenTune::ProcessRenderRuntimeTestAccess::domainSubmitInFlight(runtime))},
-        {"domainGeneration", OpenTuneTest::jsonNumber(static_cast<long long>(OpenTune::ProcessRenderRuntimeTestAccess::vocoderGeneration(runtime)))},
+        {"domainEpoch", OpenTuneTest::jsonNumber(static_cast<long long>(OpenTune::ProcessRenderRuntimeTestAccess::vocoderEpoch(runtime)))},
         {"renderQueueDepth", OpenTuneTest::jsonNumber(static_cast<long long>(service->renderQueueDepth()))},
         {"renderInFlight", OpenTuneTest::jsonNumber(service->renderInFlight())},
-        {"renderAsyncInFlight", OpenTuneTest::jsonNumber(service->renderAsyncInFlight())},
         {"controlWorkerJoinable", OpenTune::ProcessRenderRuntimeTestAccess::isControlWorkerJoinable(runtime) ? "true" : "false"}
     });
 

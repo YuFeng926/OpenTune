@@ -1,4 +1,5 @@
 #include "RenderWorker.h"
+#include "ContentRenderService.h"
 #include "../Runtime/ProcessRenderRuntime.h"
 #include "../Utils/AppLogger.h"
 #include <algorithm>
@@ -9,27 +10,18 @@ namespace OpenTune {
 
 RenderWorker::RenderWorker()
 {
-    asyncControl_ = std::make_shared<AsyncState::Control>();
-    asyncControl_->workerCv = &cv_;
     thread_ = std::thread([this] { loop(); });
 }
 
 RenderWorker::~RenderWorker()
 {
     stop();
-    {
-        std::lock_guard<std::mutex> lk(asyncControl_->mutex);
-        asyncControl_->workerCv = nullptr;
-    }
 }
 
 void RenderWorker::stop()
 {
     if (!thread_.joinable())
-    {
-        waitAsyncIdle();
         return;
-    }
 
     if (thread_.get_id() == std::this_thread::get_id())
     {
@@ -38,10 +30,6 @@ void RenderWorker::stop()
     }
 
     stopping_.store(true);
-    {
-        std::lock_guard<std::mutex> lk(asyncControl_->mutex);
-        asyncControl_->closed = true;
-    }
     std::deque<RenderJob> discarded;
     {
         std::lock_guard<std::mutex> lk(mutex_);
@@ -49,10 +37,11 @@ void RenderWorker::stop()
     }
     for (const auto& job : discarded)
         if (job.kind == RenderJob::Kind::Stage1Render && job.renderCache != nullptr)
-            job.renderCache->completeChunkRenderFailure(job.startSample, job.targetRevision);
+            job.renderCache->completeChunkRenderFailure(
+                job.startSample, job.targetRevision,
+                RenderCache::FailureMatch::RejectedBeforeClaim);
     cv_.notify_all();
     thread_.join();
-    waitAsyncIdle();
 }
 
 // ============================================================
@@ -66,30 +55,13 @@ void RenderWorker::attachExecutionLease(RenderExecutionLease lease)
         std::lock_guard<std::mutex> lk(mutex_);
         lease_ = std::move(lease);
     }
-    {
-        std::lock_guard<std::mutex> lk(asyncControl_->mutex);
-        asyncControl_->closed = false;
-    }
     resume();
-    std::function<void()> capacityCallback;
-    {
-        std::lock_guard<std::mutex> lk(mutex_);
-        capacityCallback = stage1CapacityCallback_;
-    }
-    if (capacityCallback)
-        capacityCallback();
 }
 
 void RenderWorker::setStateChangedCallback(std::function<void()> callback)
 {
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        stateChangedCallback_ = callback;
-    }
-    {
-        std::lock_guard<std::mutex> lock(asyncControl_->mutex);
-        asyncControl_->stateChangedCallback = std::move(callback);
-    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    stateChangedCallback_ = std::move(callback);
 }
 
 void RenderWorker::notifyStateChanged() const
@@ -103,7 +75,7 @@ void RenderWorker::notifyStateChanged() const
         changed();
 }
 
-void RenderWorker::detachExecutionLease(void* owner)
+void RenderWorker::revokeExecutionLease(void* owner)
 {
     std::deque<RenderJob> discardedJobs;
     {
@@ -113,21 +85,28 @@ void RenderWorker::detachExecutionLease(void* owner)
         lease_ = RenderExecutionLease{};
         discardedJobs = std::move(queue_);
     }
-    {
-        std::lock_guard<std::mutex> lk(asyncControl_->mutex);
-        asyncControl_->closed = true;
-    }
+    // 撤租：CRS 已推进自己的 lease epoch 并唤醒域等待者，在途 chunk 以 Silent
+    // 结算后 inFlight_ 才能归零。
     cv_.notify_all();
     for (const auto& job : discardedJobs)
     {
         if (job.kind == RenderJob::Kind::Stage1Render && job.renderCache != nullptr)
-            job.renderCache->completeChunkRenderFailure(job.startSample, job.targetRevision);
+            job.renderCache->completeChunkRenderFailure(
+                job.startSample, job.targetRevision,
+                RenderCache::FailureMatch::RejectedBeforeClaim);
     }
+}
 
+void RenderWorker::waitExecutionLeaseSettled()
+{
     std::unique_lock<std::mutex> lk(mutex_);
-    cv_.wait(lk, [this] {
-        return inFlight_ == 0 && asyncControl_->count.load(std::memory_order_acquire) == 0;
-    });
+    cv_.wait(lk, [this] { return inFlight_ == 0; });
+}
+
+void RenderWorker::detachExecutionLease(void* owner)
+{
+    revokeExecutionLease(owner);
+    waitExecutionLeaseSettled();
 }
 
 void RenderWorker::notifyBackendChanged()
@@ -150,7 +129,6 @@ void RenderWorker::reconcileAndSyncStage1Queue(const RenderJob& templateJob,
 {
     std::vector<RenderWorker::RejectedStage1Job> rejectedJobs;
     RenderExecutionLease failureLease;
-    std::function<void()> capacityCallback;
     {
         std::lock_guard<std::mutex> lk(mutex_);
         // 与 worker loop 的 claim 共用同一临界区：reconcile 产生的 revision
@@ -158,12 +136,12 @@ void RenderWorker::reconcileAndSyncStage1Queue(const RenderJob& templateJob,
         reconcile();
         syncStage1QueueLocked(templateJob, rejectedJobs);
         failureLease = lease_;
-        capacityCallback = stage1CapacityCallback_;
     }
     for (const auto& failure : rejectedJobs)
     {
         if (!templateJob.renderCache->completeChunkRenderFailure(
-                failure.pending.startSample, failure.pending.targetRevision))
+                failure.pending.startSample, failure.pending.targetRevision,
+                RenderCache::FailureMatch::RejectedBeforeClaim))
             continue;
         if (failureLease.renderFailureCallback)
         {
@@ -175,8 +153,6 @@ void RenderWorker::reconcileAndSyncStage1Queue(const RenderJob& templateJob,
             failureLease.renderFailureCallback(failedJob, failure.reason);
         }
     }
-    if (capacityCallback)
-        capacityCallback();
     cv_.notify_all();
 }
 
@@ -253,10 +229,8 @@ void RenderWorker::syncStage1QueueLocked(
 void RenderWorker::discardStage1Queue(RenderCache* cache)
 {
     std::deque<RenderJob> discarded;
-    std::function<void()> capacityCallback;
     {
         std::lock_guard<std::mutex> lk(mutex_);
-        const auto oldSize = queue_.size();
         auto it = std::stable_partition(queue_.begin(), queue_.end(),
             [cache](const RenderJob& queued) {
                 return !(queued.kind == RenderJob::Kind::Stage1Render
@@ -265,24 +239,20 @@ void RenderWorker::discardStage1Queue(RenderCache* cache)
         discarded.insert(discarded.end(), std::make_move_iterator(it),
                          std::make_move_iterator(queue_.end()));
         queue_.erase(it, queue_.end());
-        if (queue_.size() != oldSize)
-            capacityCallback = stage1CapacityCallback_;
     }
     for (const auto& job : discarded)
         if (job.renderCache != nullptr)
-            job.renderCache->completeChunkRenderFailure(job.startSample, job.targetRevision);
+            job.renderCache->completeChunkRenderFailure(
+                job.startSample, job.targetRevision,
+                RenderCache::FailureMatch::RejectedBeforeClaim);
     cv_.notify_all();
-    if (capacityCallback)
-        capacityCallback();
 }
 
 void RenderWorker::discardAllStage1Queue()
 {
     std::deque<RenderJob> discarded;
-    std::function<void()> capacityCallback;
     {
         std::lock_guard<std::mutex> lk(mutex_);
-        const auto oldSize = queue_.size();
         auto it = std::stable_partition(queue_.begin(), queue_.end(),
             [](const RenderJob& queued) {
                 return queued.kind != RenderJob::Kind::Stage1Render;
@@ -290,15 +260,13 @@ void RenderWorker::discardAllStage1Queue()
         discarded.insert(discarded.end(), std::make_move_iterator(it),
                          std::make_move_iterator(queue_.end()));
         queue_.erase(it, queue_.end());
-        if (queue_.size() != oldSize)
-            capacityCallback = stage1CapacityCallback_;
     }
     for (const auto& job : discarded)
         if (job.renderCache != nullptr)
-            job.renderCache->completeChunkRenderFailure(job.startSample, job.targetRevision);
+            job.renderCache->completeChunkRenderFailure(
+                job.startSample, job.targetRevision,
+                RenderCache::FailureMatch::RejectedBeforeClaim);
     cv_.notify_all();
-    if (capacityCallback)
-        capacityCallback();
 }
 
 bool RenderWorker::enqueue(RenderJob job)
@@ -355,97 +323,13 @@ bool RenderWorker::enqueue(RenderJob job)
         }
     }
     if (failureCache != nullptr)
-        failureCache->completeChunkRenderFailure(failureStartSample, failureRevision);
+        failureCache->completeChunkRenderFailure(
+            failureStartSample, failureRevision,
+            RenderCache::FailureMatch::RejectedBeforeClaim);
     if (!accepted)
         return false;
     cv_.notify_one();
     return true;
-}
-
-RenderWorker::RequeueResult RenderWorker::requeueStage1Chunk(const RenderJob& job)
-{
-    if (job.kind != RenderJob::Kind::Stage1Render
-        || job.renderCache == nullptr
-        || job.queuedChunkStartSample < 0)
-        return RequeueResult::InvalidJob;
-
-    {
-        std::lock_guard<std::mutex> lk(mutex_);
-        if (!lease_.isValid())
-            return RequeueResult::LeaseUnavailable;
-        if (queue_.size() >= RenderWorker::kMaxQueueDepth)
-            return RequeueResult::QueueFull;
-        if (!job.renderCache->requeueRunningChunk(job.startSample, job.targetRevision))
-            return RequeueResult::CacheRejected;
-
-        RenderJob queued = job;
-        queued.queuedChunkStartSample = job.startSample;
-        const auto* cache = queued.renderCache.get();
-        const auto insertIt = std::find_if(queue_.begin(), queue_.end(),
-            [cache, &queued](const RenderJob& existing) {
-                return existing.kind == RenderJob::Kind::Stage1Render
-                    && existing.renderCache.get() == cache
-                    && existing.queuedChunkStartSample > queued.queuedChunkStartSample;
-            });
-        queue_.insert(insertIt, std::move(queued));
-    }
-    cv_.notify_one();
-    return RequeueResult::Requeued;
-}
-
-std::vector<RenderWorker::RequeueResult> RenderWorker::requeueStage1Chunks(
-    const std::vector<RenderJob>& jobs)
-{
-    std::vector<RequeueResult> results(jobs.size(), RequeueResult::InvalidJob);
-    bool inserted = false;
-    {
-        std::lock_guard<std::mutex> lk(mutex_);
-        bool queueFull = false;
-        for (std::size_t i = 0; i < jobs.size(); ++i)
-        {
-            const auto& job = jobs[i];
-            if (job.kind != RenderJob::Kind::Stage1Render
-                || job.renderCache == nullptr || job.queuedChunkStartSample < 0)
-                continue;
-            if (!lease_.isValid())
-            {
-                results[i] = RequeueResult::LeaseUnavailable;
-                continue;
-            }
-            if (queueFull || queue_.size() >= RenderWorker::kMaxQueueDepth)
-            {
-                queueFull = true;
-                results[i] = RequeueResult::QueueFull;
-                continue;
-            }
-            if (!job.renderCache->requeueRunningChunk(job.startSample, job.targetRevision))
-            {
-                results[i] = RequeueResult::CacheRejected;
-                continue;
-            }
-            RenderJob queued = job;
-            queued.queuedChunkStartSample = job.startSample;
-            const auto* cache = queued.renderCache.get();
-            const auto insertIt = std::find_if(queue_.begin(), queue_.end(),
-                [cache, &queued](const RenderJob& existing) {
-                    return existing.kind == RenderJob::Kind::Stage1Render
-                        && existing.renderCache.get() == cache
-                        && existing.queuedChunkStartSample > queued.queuedChunkStartSample;
-                });
-            queue_.insert(insertIt, std::move(queued));
-            results[i] = RequeueResult::Requeued;
-            inserted = true;
-        }
-    }
-    if (inserted)
-        cv_.notify_one();
-    return results;
-}
-
-void RenderWorker::setStage1CapacityCallback(std::function<void()> callback)
-{
-    std::lock_guard<std::mutex> lk(mutex_);
-    stage1CapacityCallback_ = std::move(callback);
 }
 
 bool RenderWorker::enqueueLocked(RenderJob job)
@@ -469,49 +353,6 @@ bool RenderWorker::enqueueLocked(RenderJob job)
     return true;
 }
 
-std::shared_ptr<RenderWorker::AsyncState> RenderWorker::beginAsyncJob()
-{
-    auto state = std::make_shared<AsyncState>();
-    state->control = asyncControl_;
-    std::lock_guard<std::mutex> lk(state->control->mutex);
-    if (state->control->closed)
-        return {};
-    state->control->count.fetch_add(1, std::memory_order_acq_rel);
-    return state;
-}
-
-void RenderWorker::completeAsyncJob(const std::shared_ptr<AsyncState>& state) noexcept
-{
-    if (state == nullptr)
-        return;
-    if (state->control == nullptr)
-        return;
-    std::condition_variable* workerCv = nullptr;
-    std::function<void()> changed;
-    {
-        std::lock_guard<std::mutex> lk(state->control->mutex);
-        auto count = state->control->count.load(std::memory_order_acquire);
-        if (count <= 0)
-            return;
-        state->control->count.store(count - 1, std::memory_order_release);
-        workerCv = state->control->workerCv;
-        changed = state->control->stateChangedCallback;
-    }
-    if (workerCv != nullptr)
-        workerCv->notify_all();
-    state->control->cv.notify_all();
-    if (changed)
-        changed();
-}
-
-bool RenderWorker::isAsyncJobClosed(const std::shared_ptr<AsyncState>& state) noexcept
-{
-    if (state == nullptr || state->control == nullptr)
-        return true;
-    std::lock_guard<std::mutex> lk(state->control->mutex);
-    return state->control->closed;
-}
-
 // ============================================================
 // 暂停 / 恢复 / 排空
 // ============================================================
@@ -520,9 +361,8 @@ void RenderWorker::pause()
 {
     std::unique_lock<std::mutex> lk(mutex_);
     paused_ = true;
-    // 只等待正在执行的 renderJobCallback 完成（inFlight_ 归零），绝不等待
-    // 异步 vocoder 推理：卡住的 DML Run 由随后 resetVocoder / resetInferenceBackend
-    // 的 SetTerminate + join 终止，onComplete 经 shared_ptr 回调归还计数。
+    // 只等待正在执行的 chunk 结算（inFlight_ 归零）。inFlight_ 覆盖整个 chunk
+    // 端到端：产出、per-note EQ 与缓存发布。
     // paused_ 保证等待期间不取新 job，resume() 再放行。
     cv_.wait(lk, [this] { return inFlight_ == 0; });
 }
@@ -538,22 +378,10 @@ void RenderWorker::resume()
 
 void RenderWorker::drain()
 {
-    // 完整合同：等待队列空、同步与异步渲染全部完成。
-    // 导出路径依赖此语义（导出前确保最新完整数据已落盘）。
-    // enqueue/worker 循环/completeAsyncJob 在状态变化后 notify，谓词等待无忙等。
+    // 完整合同：等待队列空且正在执行的 chunk 结算完成。
+    // enqueue/worker 循环在状态变化后 notify，谓词等待无忙等。
     std::unique_lock<std::mutex> lk(mutex_);
-    cv_.wait(lk, [this] {
-        return queue_.empty() && inFlight_ == 0
-            && asyncControl_->count.load(std::memory_order_acquire) == 0;
-    });
-}
-
-void RenderWorker::waitAsyncIdle()
-{
-    std::unique_lock<std::mutex> lk(asyncControl_->mutex);
-    asyncControl_->cv.wait(lk, [this] {
-        return asyncControl_->count.load(std::memory_order_acquire) == 0;
-    });
+    cv_.wait(lk, [this] { return queue_.empty() && inFlight_ == 0; });
 }
 
 std::size_t RenderWorker::queueDepth() const noexcept
@@ -566,11 +394,6 @@ int RenderWorker::inFlight() const noexcept
 {
     std::lock_guard<std::mutex> lk(mutex_);
     return inFlight_;
-}
-
-int RenderWorker::asyncInFlight() const noexcept
-{
-    return asyncControl_->count.load(std::memory_order_acquire);
 }
 
 bool RenderWorker::isPaused() const noexcept
@@ -595,29 +418,24 @@ void RenderWorker::loop()
     {
         RenderJob job;
         RenderExecutionLease leaseCopy;
-        std::function<void()> capacityCallback;
         bool hasJob = false;
 
         {
             std::unique_lock<std::mutex> lk(mutex_);
             cv_.wait(lk, [this] {
-                return stopping_.load()
-                    || (!paused_
-                        && asyncControl_->count.load(std::memory_order_acquire) == 0
-                        && !queue_.empty());
+                return stopping_.load() || (!paused_ && !queue_.empty());
             });
 
             if (stopping_.load())
                 break;
 
-            if (!paused_
-                && asyncControl_->count.load(std::memory_order_acquire) == 0
-                && !queue_.empty())
+            if (!paused_ && !queue_.empty())
             {
                 job = std::move(queue_.front());
                 queue_.pop_front();
                 leaseCopy = lease_;
-                capacityCallback = stage1CapacityCallback_;
+                // 领取瞬间确定 lane 代际：撤租后到达的旧 job 不得用新代际冒充发布资格。
+                job.leaseEpochAtClaim = leaseCopy.crs != nullptr ? leaseCopy.crs->leaseEpoch() : 0;
                 ++inFlight_;
 
                 if (leaseCopy.isValid())
@@ -640,9 +458,6 @@ void RenderWorker::loop()
                 }
             }
         }
-
-        if (capacityCallback)
-            capacityCallback();
 
         struct InFlightGuard final
         {

@@ -721,7 +721,6 @@ set(OPENTUNE_COMMON_SOURCES
         Source/Runtime/ProcessRenderRuntime.cpp
         Source/Inference/VocoderDomain.cpp
         Source/Inference/VocoderInferenceService.cpp
-        Source/Inference/VocoderRenderScheduler.cpp
 
         # DSP
         Source/DSP/ResamplingManager.cpp
@@ -2325,7 +2324,6 @@ if(OPENTUNE_BUILD_TESTS)
     # providing test doubles for the render backends.
     foreach(render_contract IN ITEMS
             RenderRuntimeLifecycleTests
-            RenderRuntimeDeferredRetryTests
             ARALifecycleContractTests)
         add_executable(${render_contract} Tests/${render_contract}.cpp)
         target_include_directories(${render_contract} PRIVATE
@@ -2359,22 +2357,14 @@ if(OPENTUNE_BUILD_TESTS)
         endif()
     endforeach()
 
-    # Deferred retry contracts exercise more than one hundred cache entries and
-    # deliberately run outside the short Lifecycle watchdog scenarios.
-    set_tests_properties(RenderRuntimeDeferredRetryTests PROPERTIES TIMEOUT 120)
-
     # Linking the production SharedCode into the runtime lifecycle tests pulls
     # the JUCE ARA model object implementations.  Keep the SDK plug-in side
     # dispatch test-only, just as for the dedicated ARA host harness.
-    foreach(_runtime_contract IN ITEMS
-            RenderRuntimeLifecycleTests
-            RenderRuntimeDeferredRetryTests)
-        target_sources(${_runtime_contract} PRIVATE
-            "${ARA_SDK_PATH}/ARA_Library/Dispatch/ARAPlugInDispatch.cpp"
-            "${ara_plugin_source}"
-            "${ARA_SDK_PATH}/ARA_Library/Utilities/ARAPitchInterpretation.cpp"
-            "${ARA_SDK_PATH}/ARA_Library/Utilities/ARAChannelFormat.cpp")
-    endforeach()
+    target_sources(RenderRuntimeLifecycleTests PRIVATE
+        "${ARA_SDK_PATH}/ARA_Library/Dispatch/ARAPlugInDispatch.cpp"
+        "${ara_plugin_source}"
+        "${ARA_SDK_PATH}/ARA_Library/Utilities/ARAPitchInterpretation.cpp"
+        "${ARA_SDK_PATH}/ARA_Library/Utilities/ARAChannelFormat.cpp")
 
     # Real SDK host/plugin-dispatch lifecycle harness.  This is deliberately a
     # test-only link; the shipping targets do not enable JUCE_PLUGINHOST_ARA or

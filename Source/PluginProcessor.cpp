@@ -1593,12 +1593,16 @@ OpenTuneAudioProcessor::~OpenTuneAudioProcessor() {
     f0ExtractionService_->shutdown();
     referenceAnalysisService_->shutdown();
 
-    // Phase 2: 解除 CRS execution lease，取消 pending render jobs
+    // Phase 2: 撤销准入 → 中止本 lane 在途 Run → 等在途归零
     if (contentRenderService_) {
-        contentRenderService_->detachExecutionLease(this);
+        // 先撤销准入：此后不再领新 job，在途 chunk 的发布资格被 leaseEpoch 挡住。
+        contentRenderService_->revokeExecutionLease(this);
+        // 再中止本 lane 的在途 Run：run 就在 render worker 线程上，detach 的
+        // inFlight_ == 0 等待需要它先返回。terminate 只作用于本 lane 的活跃 Run。
+        ProcessRenderRuntime::getInstance().abortInFlightVocoderRun(contentRenderService_.get());
+        // 最后等在途归零。
+        contentRenderService_->waitExecutionLeaseSettled();
     }
-    ProcessRenderRuntime::getInstance().detachDeferredJobs(
-        contentRenderService_.get(), completionGate_);
 
     // Phase 4: 内部清理
 #if JucePlugin_Build_Standalone
@@ -2066,8 +2070,6 @@ void OpenTuneAudioProcessor::didBindToARA() noexcept
         // time-stretch cache。
         contentRenderService_->clearAll();
     }
-    ProcessRenderRuntime::getInstance().detachDeferredJobs(
-        contentRenderService_.get(), completionGate_);
 #if !JucePlugin_Build_Standalone
     captureSession_.reset();
 #endif

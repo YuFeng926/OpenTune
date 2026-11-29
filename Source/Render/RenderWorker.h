@@ -14,6 +14,8 @@
 
 namespace OpenTune {
 
+class ContentRenderService;
+
 /**
  * RenderExecutionLease — 渲染执行租约。
  * 
@@ -24,6 +26,8 @@ namespace OpenTune {
 struct RenderExecutionLease
 {
     void* owner{nullptr};
+    // 租约所属 CRS：worker 在领取 job 的临界区内用它把 lane 代际写进 job。
+    const ContentRenderService* crs{nullptr};
     std::function<void(RenderJob&)> renderJobCallback;
     std::function<void(const RenderJob&, const juce::String&)> renderFailureCallback;
     // Called on the message thread once per shared backend change. The owner
@@ -47,30 +51,6 @@ class RenderWorker
 public:
     static constexpr std::size_t kMaxQueueDepth = 1000;
 
-    enum class RequeueResult : uint8_t
-    {
-        Requeued,
-        LeaseUnavailable,
-        QueueFull,
-        CacheRejected,
-        InvalidJob
-    };
-
-    struct AsyncState
-    {
-        struct Control
-        {
-            std::mutex mutex;
-            std::atomic<int> count{0};
-            bool closed{false};
-            std::condition_variable cv;
-            std::condition_variable* workerCv{nullptr};
-            std::function<void()> stateChangedCallback;
-        };
-
-        std::shared_ptr<Control> control;
-    };
-
     RenderWorker();
     ~RenderWorker();
 
@@ -81,10 +61,18 @@ public:
     void setStateChangedCallback(std::function<void()> callback);
     void notifyStateChanged() const;
     /**
-     * detachExecutionLease — 终止执行租约（析构路径专用）。
-     * 立即清空 lease 与排队 job，并等待正在执行的 renderJobCallback 和
-     * owner-free async completion 全部归还。这样 CRS/Domain 析构不会与仍在
-     * 使用其 session 的 vocoder completion 并行。
+     * revokeExecutionLease — 撤销执行准入：清空 lease 与排队 job（按未 claim 身份
+     * 结算失败）并唤醒等待者，不等待在途 chunk。
+     */
+    void revokeExecutionLease(void* owner);
+    /**
+     * waitExecutionLeaseSettled — 等待在途 chunk 归零（inFlight_ == 0）。
+     * inFlight_ 覆盖整个 chunk 端到端：产出、per-note EQ 与缓存提交。
+     */
+    void waitExecutionLeaseSettled();
+    /**
+     * detachExecutionLease — revokeExecutionLease + waitExecutionLeaseSettled。
+     * 析构路径不得用 drain()/pause() 编排：只通过本函数收敛。
      */
     void detachExecutionLease(void* owner);
     // Message thread: informs the current lease owner that shared backend state
@@ -100,37 +88,20 @@ public:
     void discardStage1Queue(RenderCache* cache);
     void discardAllStage1Queue();
     bool enqueue(RenderJob job);
-    // Atomically checks the execution lease, returns the chunk to Pending and
-    // inserts its frozen job while holding the worker queue mutex.  Owner
-    // detach uses the same mutex, so detach and deferred requeue cannot leave
-    // a Pending chunk behind an empty lease. On rejection the caller owns
-    // failure settlement and notification.
-    RequeueResult requeueStage1Chunk(const RenderJob& job);
-    std::vector<RequeueResult> requeueStage1Chunks(const std::vector<RenderJob>& jobs);
-    void setStage1CapacityCallback(std::function<void()> callback);
-    std::shared_ptr<AsyncState> beginAsyncJob();
-    static void completeAsyncJob(const std::shared_ptr<AsyncState>& state) noexcept;
-    static bool isAsyncJobClosed(const std::shared_ptr<AsyncState>& state) noexcept;
 
     /**
-     * pause() 暂停取新同步 job 并等待正在执行的 render callback 完成
-     * （inFlight_ == 0），绝不等待异步 vocoder 推理（推理后端重置或内部会话重建前调用）：
-     * 卡住的推理由调用方 resetVocoder / resetInferenceBackend 的 SetTerminate + join 终止，
-     * onComplete 回调归还计数。
-     * drain() 完整合同：等待 queue_ 空且 inFlight_ == 0 && asyncInFlight_ == 0。
-     * 导出路径在读取渲染结果前必须调用，保证最新完整数据已落盘。
-     * 析构路径不得使用 drain()/pause() 编排：只通过
-     * detachExecutionLease() 统一收敛同步和异步 lease。
+     * pause() 暂停取新 job 并等待正在执行的 chunk 结算完成（inFlight_ == 0）。
+     * inFlight_ 覆盖整个 chunk 端到端：产出、per-note EQ 与缓存提交。
+     * drain() 完整合同：等待 queue_ 空且 inFlight_ == 0。
+     * 析构路径不得使用 drain()/pause() 编排：只通过 detachExecutionLease() 收敛。
      */
     void pause();
     void resume();
     void drain();
-    void waitAsyncIdle();
     void stop();
 
     std::size_t queueDepth() const noexcept;
     int inFlight() const noexcept;
-    int asyncInFlight() const noexcept;
     bool isPaused() const noexcept;
     bool isJoinable() const noexcept;
 
@@ -159,8 +130,6 @@ private:
     std::atomic<bool> stopping_{false};
     bool paused_{false};
     int inFlight_{0};
-    std::shared_ptr<AsyncState::Control> asyncControl_;
-    std::function<void()> stage1CapacityCallback_;
     std::function<void()> stateChangedCallback_;
 };
 

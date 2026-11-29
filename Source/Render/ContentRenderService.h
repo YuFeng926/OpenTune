@@ -12,6 +12,7 @@
 #include "../Inference/RenderCache.h"
 #include "../Inference/TimeStretchCache.h"
 #include <juce_core/juce_core.h>
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -45,17 +46,6 @@ public:
         ContentKey key,
         std::shared_ptr<const EditableContentSnapshot> contentSnapshot);
     bool getPlaybackReadSource(ContentKey key, PlaybackReadSource& out) const;
-    enum class DeferredSourceStatus : uint8_t {
-        Ready,
-        SourceUnavailable,
-        PlanNotSynchronized,
-        Stale
-    };
-    DeferredSourceStatus restoreDeferredRenderJob(RenderJob& job,
-                                                   uint64_t expectedAudioRevision,
-                                                   int expectedAudioSamples,
-                                                   int expectedAudioChannels) const;
-    bool isCurrentRenderCache(ContentKey key, const std::shared_ptr<RenderCache>& cache) const;
     void removePlaybackSource(ContentKey key);
 
     std::shared_ptr<RenderCache> getOrCreateRenderCache(ContentKey key);
@@ -63,7 +53,14 @@ public:
     void removeRenderCache(ContentKey key);
 
     void attachExecutionLease(ExecutionLease lease);
+    /** 撤销执行准入：清 lease、清排队 job、推进 lease epoch 并唤醒域等待者；不等待在途。 */
+    void revokeExecutionLease(void* owner);
+    /** 等待在途 chunk 归零（inFlight_ == 0）。 */
+    void waitExecutionLeaseSettled();
+    /** revokeExecutionLease + waitExecutionLeaseSettled。 */
     void detachExecutionLease(void* owner);
+    /** 本 CRS 的租约代际：attach/detach 各推进一次，域等待者据此放弃所属 lane 的发布资格。 */
+    uint64_t leaseEpoch() const noexcept { return leaseEpoch_.load(std::memory_order_acquire); }
     void setStateChangedCallback(std::function<void()> callback);
     void notifyWorkStateChanged();
     // Message thread: forwards a shared backend change to the attached lease.
@@ -71,22 +68,12 @@ public:
     // notes/silentGaps 从 job.contentSnapshot 读取，不复制、不额外传参。
     void enqueueRender(RenderJob job,
                        const std::vector<PlaybackSampleGeometry::SampleSpan>& requestRanges);
-    // stale-generation 回退：只回退 RenderCache 状态机（Running→Pending）并投递
-    // 一个带 chunk 身份的队列项，不重算几何/快照、不 bump desired。
-    RenderWorker::RequeueResult requeueRenderChunk(const RenderJob& job);
-    std::vector<RenderWorker::RequeueResult> requeueRenderChunks(const std::vector<RenderJob>& jobs);
-    void setDeferredRetryCapacityCallback(std::function<void()> callback);
-    std::shared_ptr<RenderWorker::AsyncState> beginAsyncRenderJob();
-    static void completeAsyncRenderJob(const std::shared_ptr<RenderWorker::AsyncState>& state) noexcept;
     void pauseRenderWorker();
     void resumeRenderWorker();
     void drainRenderWorker();
-    bool drainRenderWorkerForExport();
-    void waitAsyncRenderJobs();
 
     std::size_t renderQueueDepth() const noexcept;
     int renderInFlight() const noexcept;
-    int renderAsyncInFlight() const noexcept;
 
     std::shared_ptr<SoundTouchStretcher> getStretcher(
         ContentKey key, double sampleRate, int channels);
@@ -100,6 +87,7 @@ public:
     void collectPlaybackSnapshots();
 
 private:
+    std::atomic<uint64_t> leaseEpoch_{0};
     PlaybackSourcePublisher playbackSources_;
     RenderCacheRegistry renderCaches_;
     StretcherPool stretchers_;
