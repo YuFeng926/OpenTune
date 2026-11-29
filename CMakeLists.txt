@@ -1305,12 +1305,9 @@ if(WIN32)
         foreach(_opentune_target IN LISTS OPENTUNE_SHARED_CODE_TARGETS)
             target_compile_options(${_opentune_target} PRIVATE /utf-8 /MP /wd4100 /wd4127)
         endforeach()
-        # AVX2 仅对 SIMD 热点文件开启，避免影响 JUCE 编译单元和老 CPU 兼容性
-        set_source_files_properties(
-            Source/Utils/SimdAccelerator.cpp
-            Source/DSP/MelSpectrogram.cpp
-            PROPERTIES COMPILE_FLAGS "/arch:AVX2"
-        )
+        # MelSpectrogram/SimdAccelerator 保持基线指令集：/arch:AVX2 会把 vmovaps 等指令
+        # 编进 pre-Haswell CPU 无法执行的代码路径，触发 0xC000001D 闪退；
+        # FFT 性能由 juce::dsp::FFT 自身实现保证，与编译旗标无关
         # Delay load the renamed ONNX Runtime DLL for the Standalone application
         target_link_options(OpenTuneStandalone_Standalone PRIVATE "/DELAYLOAD:${OPENTUNE_ORT_DLL_NAME}")
         target_link_libraries(OpenTuneStandalone_Standalone PRIVATE delayimp)
