@@ -15,6 +15,7 @@ struct NoteDraftEditPlan
     NoteDraftEditStatus status = NoteDraftEditStatus::NoChange;
     ContentNoteRangePatch beforePatch;
     ContentNoteRangePatch afterPatch;
+    std::vector<NoteRangeSeconds> noteRanges;
 };
 
 // Inputs are sorted by startTime; startTime is the note match key.

@@ -22,9 +22,9 @@ struct EraserStrokeEditPlan
 {
     EraserStrokeEditStatus status = EraserStrokeEditStatus::InvalidRange;
     F0FrameRange affectedRange;
+    std::vector<NoteRangeSeconds> noteRanges;
     std::vector<Note> beforeNotes;
     std::vector<Note> afterNotes;
-    std::vector<PitchCorrectionSegment> beforeSegments;
     std::vector<PitchCorrectionSegment> afterSegments;
     std::vector<float> beforeOriginalF0;
     std::vector<float> afterOriginalF0;

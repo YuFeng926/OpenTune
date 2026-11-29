@@ -68,7 +68,6 @@ test('mutual exclusions, required revisions and protocol boundaries reject inval
     ['content.getNotes', { contentId, limit: 501 }],
     ['content.getPitchCurve', { contentId, stepFrame: 1001 }],
     ['content.autoTune', { contentId, mode: 'notesOnly', expectedRevision: revision, key: 'clipKey' }],
-    ['content.autoTune', { contentId, mode: 'snapNotes', expectedRevision: revision, key: { root: 0, scale: 'major' }, params: {} }],
     ['content.editNotes', { contentId, expectedRevision: revision, ops: [{ op: 'shiftCents', select: { indices: [0, 0] }, deltaCents: 1 }] }],
     ['content.editNotes', { contentId, expectedRevision: revision, ops: [{ op: 'snapToScale', select: { all: true }, key: 'clipKey' }] }],
     ['content.setPitchShift', { contentId, pitchShift: { semitones: 25, cents: 0 } }],

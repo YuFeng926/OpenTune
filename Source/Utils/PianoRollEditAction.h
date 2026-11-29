@@ -23,11 +23,14 @@ public:
                         std::vector<Note> afterNotesInRange,
                         std::vector<PitchCorrectionSegment> beforeSegments,
                         std::vector<PitchCorrectionSegment> afterSegments,
+                        std::vector<NoteRangeSeconds> affectedNoteRanges,
                         std::vector<ContentEditRangeFrames> affectedRanges,
                         std::vector<float> beforeOriginalF0InRange = {},
                         std::vector<float> afterOriginalF0InRange = {},
                         std::vector<F0FrameRange> beforeErasedRanges = {},
-                        std::vector<F0FrameRange> afterErasedRanges = {});
+                        std::vector<F0FrameRange> afterErasedRanges = {},
+                         std::vector<int> beforeJoinAt = {},
+                         std::vector<int> afterJoinAt = {});
 
     void undo() override;
     void redo() override;
@@ -41,8 +44,10 @@ private:
     juce::String description_;
     std::vector<Note> beforeNotes_, afterNotes_;
     std::vector<PitchCorrectionSegment> beforeSegments_, afterSegments_;
+    std::vector<NoteRangeSeconds> affectedNoteRanges_;
     std::vector<float> beforeOriginalF0_, afterOriginalF0_;
     std::vector<F0FrameRange> beforeErasedRanges_, afterErasedRanges_;
+    std::vector<int> beforeJoinAt_, afterJoinAt_;
     bool hasErasedRangePatch_ = false;
     std::vector<ContentEditRangeFrames> affectedRanges_;
 };

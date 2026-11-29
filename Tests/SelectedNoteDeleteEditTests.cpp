@@ -1,5 +1,6 @@
 #include "ContentEditCommandsStub.h"
 #include "Content/EditableContentSnapshot.h"
+#include "Content/ContentPatchGeometry.h"
 #include "Utils/PianoRollEditAction.h"
 #include "Utils/PianoRollNotePatchAction.h"
 #include "Utils/SelectedNoteDeleteEdit.h"
@@ -94,7 +95,7 @@ EditableContentSnapshot makeSnapshot(bool withCurve)
         std::vector<float> baseF0(70);
         for (size_t i = 0; i < correctedF0.size(); ++i) {
             correctedF0[i] = 300.0f + static_cast<float>(i);
-            baseF0[i] = 200.0f + static_cast<float>(i);
+            baseF0[i] = 210.0f + static_cast<float>(i);
         }
         PitchCorrectionSegment segment(
             0, 70, std::move(correctedF0), PitchCorrectionSegment::Source::HandDraw);
@@ -131,26 +132,24 @@ bool checkPitchCurveDelete()
     const auto snapshot = makeSnapshot(true);
     const auto plan = planSelectedNoteDelete(snapshot, { 0, 2 }, snapshot.notesRevision);
     const auto* edit = std::get_if<SelectedNotePitchCurveDelete>(&plan.edit);
+    std::vector<float> expectedPreservedBase;
+    for (int frame = 20; frame < 40; ++frame)
+        expectedPreservedBase.push_back(210.0f + static_cast<float>(frame));
     if (plan.status != SelectedNoteDeleteStatus::Ready || edit == nullptr
         || edit->affectedRange.startFrame != 10
         || edit->affectedRange.endFrameExclusive != 50
-        || !sameNotes(edit->beforeNotes, { snapshot.notes[0], snapshot.notes[1], snapshot.notes[2] })
-        || !sameNotes(edit->afterNotes, { snapshot.notes[1] })
-        || edit->beforeSegments.size() != 1
-        || edit->beforeSegments[0].startFrame != 10
-        || edit->beforeSegments[0].endFrame != 50
-        || edit->beforeSegments[0].f0Data.size() != 40
-        || edit->afterSegments.size() != 1
-        || edit->afterSegments[0].startFrame != 20
-        || edit->afterSegments[0].endFrame != 40
-        || edit->afterSegments[0].f0Data.size() != 20
-        || edit->afterSegments[0].f0Data.front() != 320.0f
-        || edit->afterSegments[0].f0Data.back() != 339.0f
-        // 共享切片原语：baseF0Data 与 f0Data 同偏移对齐裁切（切片 [20,40)），
-        // 递增 base 的首尾取样锁定切片偏移。
-        || edit->afterSegments[0].baseF0Data.size() != 20
-        || edit->afterSegments[0].baseF0Data.front() != 220.0f
-        || edit->afterSegments[0].baseF0Data.back() != 239.0f)
+        || edit->writes.size() != 2
+        || edit->writes[0].startFrame != 10 || edit->writes[0].endFrameExclusive != 20
+        || edit->writes[1].startFrame != 40 || edit->writes[1].endFrameExclusive != 50
+        || !sameNotes(edit->afterNotes, { snapshot.notes[1], snapshot.notes[3] })
+        || edit->afterSegments.size() != 3
+        || edit->afterSegments[0].startFrame != 0 || edit->afterSegments[0].endFrame != 10
+        || edit->afterSegments[1].startFrame != 20 || edit->afterSegments[1].endFrame != 40
+        || edit->afterSegments[2].startFrame != 50 || edit->afterSegments[2].endFrame != 70
+        || edit->afterSegments[1].f0Data.size() != 20
+        || edit->afterSegments[1].f0Data.front() != 320.0f
+        || edit->afterSegments[1].f0Data.back() != 339.0f
+        || edit->afterSegments[1].baseF0Data != expectedPreservedBase)
         return false;
 
     const F0Timeline timeline(10, 1000.0, 100);
@@ -187,7 +186,8 @@ public:
         ContentKey key;
         std::vector<Note> notes;
         std::vector<PitchCorrectionSegment> segments;
-        ContentEditRangeFrames range;
+        std::vector<ContentEditRangeFrames> ranges;
+        std::vector<NoteRangeSeconds> noteRanges;
     };
 
     ContentKey lastKey;
@@ -203,25 +203,28 @@ public:
     }
     ContentCommitSnapshot commitNotesAndSegments(
         ContentKey key, std::vector<Note> notes,
-        std::vector<PitchCorrectionSegment> segments, ContentEditRangeFrames range) override
+        std::vector<PitchCorrectionSegment> segments, ContentEditRangeFrames range,
+        const std::vector<NoteRangeSeconds>& noteRanges) override
     {
         lastKey = key;
-        segmentCommits.push_back({ key, std::move(notes), std::move(segments), range });
+        segmentCommits.push_back({ key, std::move(notes), std::move(segments), {range}, noteRanges });
         return {};
     }
     ContentCommitSnapshot commitNotesAndSegmentsInRanges(
         ContentKey key, std::vector<Note> notes,
         std::vector<PitchCorrectionSegment> segments,
-        const std::vector<ContentEditRangeFrames>& ranges) override
+        const std::vector<ContentEditRangeFrames>& ranges,
+        const std::vector<NoteRangeSeconds>& noteRanges,
+        const std::vector<int>&) override
     {
         lastKey = key;
-        for (const auto& range : ranges)
-            segmentCommits.push_back({ key, notes, segments, range });
+        segmentCommits.push_back({ key, std::move(notes), std::move(segments), ranges, noteRanges });
         return {};
     }
     ContentCommitSnapshot commitNotesAndSegmentsWithOriginalF0(
         ContentKey, std::vector<Note>, std::vector<PitchCorrectionSegment>, ContentEditRangeFrames,
-        std::vector<float>, std::optional<std::vector<F0FrameRange>>) override { return {}; }
+        const std::vector<NoteRangeSeconds>&, std::vector<float>,
+        std::optional<std::vector<F0FrameRange>>, const std::vector<int>&) override { return {}; }
     bool setTimeGrid(ContentKey, std::shared_ptr<const TimeGridSnapshot>) override { return false; }
     bool applyPitchShiftState(ContentKey, const PitchShiftEditState&) override { return false; }
 };
@@ -249,27 +252,34 @@ bool checkUndoActionsUseBoundKey()
     const auto curveSnapshot = makeSnapshot(true);
     const auto curvePlan = planSelectedNoteDelete(curveSnapshot, { 0, 2 }, curveSnapshot.notesRevision);
     const auto& curve = std::get<SelectedNotePitchCurveDelete>(curvePlan.edit);
-    const ContentEditRangeFrames range{
-        curve.affectedRange.startFrame, curve.affectedRange.endFrameExclusive
-    };
+    const std::vector<ContentEditRangeFrames> writes = curve.writes;
+    const auto beforePatch = captureSegments(
+        curveSnapshot.pitchCurve->getCorrectionSegments(), writes);
+    const auto afterPatch = captureSegments(curve.afterSegments, writes);
     PianoRollEditAction curveAction(
-        commands, key, "Delete note", curve.beforeNotes, curve.afterNotes,
-        curve.beforeSegments, curve.afterSegments, { range });
+        commands, key, "Delete note", {curveSnapshot.notes[0], curveSnapshot.notes[2]}, {},
+        beforePatch.segments, afterPatch.segments,
+        std::vector<NoteRangeSeconds>{{curveSnapshot.notes[0].startTime, curveSnapshot.notes[0].endTime},
+                                      {curveSnapshot.notes[2].startTime, curveSnapshot.notes[2].endTime}},
+        writes,
+        std::vector<float>{}, std::vector<float>{}, std::vector<F0FrameRange>{},
+        std::vector<F0FrameRange>{}, beforePatch.joinAt, afterPatch.joinAt);
 
     curveAction.undo();
     const auto& before = commands->segmentCommits.back();
-    if (before.key != key || before.range.startFrame != range.startFrame
-        || before.range.endFrameExclusive != range.endFrameExclusive
-        || !sameNotes(before.notes, curve.beforeNotes)
-        || !sameSegments(before.segments, curve.beforeSegments))
+    if (before.key != key || before.ranges.size() != 2
+        || before.ranges[0].startFrame != 10 || before.ranges[0].endFrameExclusive != 20
+        || before.ranges[1].startFrame != 40 || before.ranges[1].endFrameExclusive != 50
+        || !sameNotes(before.notes, {curveSnapshot.notes[0], curveSnapshot.notes[2]})
+        || !sameSegments(before.segments, beforePatch.segments))
         return false;
     curveAction.redo();
     const auto& after = commands->segmentCommits.back();
-    return after.key == key
-        && after.range.startFrame == range.startFrame
-        && after.range.endFrameExclusive == range.endFrameExclusive
-        && sameNotes(after.notes, curve.afterNotes)
-        && sameSegments(after.segments, curve.afterSegments);
+    return commands->segmentCommits.size() == 2
+        && after.key == key && after.ranges.size() == 2
+        && after.ranges[0].startFrame == 10 && after.ranges[0].endFrameExclusive == 20
+        && after.ranges[1].startFrame == 40 && after.ranges[1].endFrameExclusive == 50
+        && after.notes.empty() && after.segments.empty();
 }
 
 } // namespace

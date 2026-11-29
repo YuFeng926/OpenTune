@@ -1,5 +1,8 @@
 #include "../Source/StandaloneArrangement.h"
 #include "../Source/PluginProcessor.h"
+#include "../Source/DSP/AutoTunePitchShifter.h"
+#include "../Source/Standalone/UI/PianoRoll/PianoRollToolHandler.h"
+#include "../Source/Standalone/UI/ViewMapper.h"
 #include "../Source/Utils/PlacementActions.h"
 #include "../Source/Utils/UndoManager.h"
 
@@ -50,6 +53,20 @@ StandaloneArrangement::Placement makePlacement(uint64_t contentId, double start)
 bool near(double lhs, double rhs)
 {
     return std::abs(lhs - rhs) < 1.0e-9;
+}
+
+float correctionAtFrame(const OpenTune::EditableContentSnapshot& snapshot, int frame)
+{
+    for (const auto& segment : snapshot.pitchCurve->getCorrectionSegments()) {
+        if (frame >= segment.startFrame && frame < segment.endFrame)
+            return segment.f0Data[static_cast<std::size_t>(frame - segment.startFrame)];
+    }
+    return -1.0f;
+}
+
+bool nearF(float lhs, float rhs)
+{
+    return std::abs(lhs - rhs) < 0.001f;
 }
 
 bool expect(bool condition, const char* message)
@@ -886,6 +903,1094 @@ bool testNotesOnlyMenuAndControlParity()
     return passed;
 }
 
+#endif
+
+bool testSelectedParameterSubmitPreservesCorrectionEdges()
+{
+    ProcessorFixture fixture;
+    auto& processor = fixture.processor;
+    auto* repository = processor.getStandaloneContentRepository();
+    if (repository == nullptr)
+        return false;
+    const auto key = repository->createClip();
+    auto* clip = repository->findClip(key);
+    if (clip == nullptr)
+        return false;
+
+    const OpenTune::F0Timeline timeline(1, 1.0, 216);
+    std::vector<OpenTune::Note> notes;
+    const std::vector<std::pair<int, int>> noteFrames{{32, 64}, {64, 96}, {96, 120},
+                                                       {120, 152}, {152, 184}};
+    for (std::size_t i = 0; i < noteFrames.size(); ++i) {
+        OpenTune::Note note;
+        note.startTime = timeline.timeAtFrame(noteFrames[i].first);
+        note.endTime = timeline.timeAtFrame(noteFrames[i].second);
+        note.pitch = note.originalPitch = 220.0f;
+        note.pitchOffset = static_cast<float>(i * 2);
+        note.retuneSpeed = 0.2f;
+        notes.push_back(note);
+    }
+
+    OpenTune::PitchCorrectionSegment left(92, 101, {}, OpenTune::PitchCorrectionSegment::Source::HandDraw);
+    OpenTune::PitchCorrectionSegment center(106, 111, {}, OpenTune::PitchCorrectionSegment::Source::HandDraw);
+    OpenTune::PitchCorrectionSegment right(116, 124, {}, OpenTune::PitchCorrectionSegment::Source::LineAnchor);
+    for (auto* segment : {&left, &center, &right}) {
+        for (int frame = segment->startFrame; frame < segment->endFrame; ++frame) {
+            segment->f0Data.push_back(400.0f + static_cast<float>(frame));
+            segment->baseF0Data.push_back(600.0f + static_cast<float>(frame));
+        }
+        segment->parameterSnapshot = {0.37f, 17.0f, 8.5f, 1.4f};
+    }
+    auto curveSnapshot = std::make_shared<const OpenTune::PitchCurveSnapshot>(
+        std::vector<float>(216, 220.0f), std::vector<float>(216, 1.0f),
+        std::vector<OpenTune::PitchCorrectionSegment>{left, center, right}, 1, 1.0);
+    clip->applyPitchCurve(OpenTune::PitchCurve::fromSnapshot(curveSnapshot));
+    clip->applyNotes(notes);
+
+    const auto frameState = [](const OpenTune::EditableContentSnapshot& snapshot, int frame) {
+        struct State {
+            bool covered = false;
+            float f0 = 0.0f;
+            float base = 0.0f;
+            OpenTune::PitchCorrectionSegment::Source source = OpenTune::PitchCorrectionSegment::Source::None;
+        } state;
+        for (const auto& segment : snapshot.pitchCurve->getCorrectionSegments()) {
+            if (frame < segment.startFrame || frame >= segment.endFrame)
+                continue;
+            const auto offset = static_cast<std::size_t>(frame - segment.startFrame);
+            state.covered = true;
+            state.f0 = segment.f0Data[offset];
+            state.base = segment.baseF0Data[offset];
+            state.source = segment.source;
+            break;
+        }
+        return state;
+    };
+    const auto before = processor.getContentSnapshot(key);
+    if (before == nullptr)
+        return false;
+    const auto leftBefore = frameState(*before, 96);
+    const auto rightBefore = frameState(*before, 119);
+    const auto edit = processor.editSelectedNoteParameter(
+        key, {0, 1, 3, 4}, before->notesRevision,
+        OpenTune::AudioEditingScheme::ParameterId::RetuneSpeed,
+        0.8f, 0.8f, 17.0f, 8.5f, "Edit note");
+    if (edit.status != OpenTune::AudioEditingScheme::ParameterEditStatus::Applied || !edit.changed
+        || processor.getUndoManager().size() != 1)
+        return false;
+
+    const auto hasNoteBasedAt = [](const OpenTune::EditableContentSnapshot& snapshot, int frame) {
+        return std::any_of(snapshot.pitchCurve->getCorrectionSegments().begin(),
+                           snapshot.pitchCurve->getCorrectionSegments().end(), [frame](const auto& segment) {
+            return segment.startFrame <= frame && frame < segment.endFrame
+                && segment.source == OpenTune::PitchCorrectionSegment::Source::NoteBased;
+        });
+    };
+    const auto after = processor.getContentSnapshot(key);
+    if (after == nullptr)
+        return false;
+    const auto leftAfter = frameState(*after, 96);
+    const auto rightAfter = frameState(*after, 119);
+    const auto unchangedEdges = leftBefore.covered && leftAfter.covered
+        && leftBefore.f0 == 496.0f && leftAfter.f0 == 496.0f
+        && leftBefore.base == 696.0f && leftAfter.base == 696.0f
+        && leftBefore.source == OpenTune::PitchCorrectionSegment::Source::HandDraw
+        && leftAfter.source == leftBefore.source
+        && rightBefore.covered && rightAfter.covered
+        && rightBefore.f0 == 519.0f && rightAfter.f0 == 519.0f
+        && rightBefore.base == 719.0f && rightAfter.base == 719.0f
+        && rightBefore.source == OpenTune::PitchCorrectionSegment::Source::LineAnchor
+        && rightAfter.source == rightBefore.source;
+    if (!expect(unchangedEdges && hasNoteBasedAt(*after, 40) && hasNoteBasedAt(*after, 130),
+                "processor parameter commit must preserve C edge frames and write both selected bodies"))
+        return false;
+
+    const auto segmentListsEqual = [](const std::vector<OpenTune::PitchCorrectionSegment>& left,
+                                      const std::vector<OpenTune::PitchCorrectionSegment>& right) {
+        if (left.size() != right.size())
+            return false;
+        for (std::size_t i = 0; i < left.size(); ++i) {
+            const auto& a = left[i];
+            const auto& b = right[i];
+            if (a.startFrame != b.startFrame || a.endFrame != b.endFrame
+                || a.f0Data != b.f0Data || a.baseF0Data != b.baseF0Data
+                || a.source != b.source
+                || a.parameterSnapshot.retuneSpeed != b.parameterSnapshot.retuneSpeed
+                || a.parameterSnapshot.vibratoDepth != b.parameterSnapshot.vibratoDepth
+                || a.parameterSnapshot.vibratoRate != b.parameterSnapshot.vibratoRate
+                || a.parameterSnapshot.pitchDriftScale != b.parameterSnapshot.pitchDriftScale)
+                return false;
+        }
+        return true;
+    };
+    auto& history = processor.getUndoManager();
+    if (history.undo() == nullptr)
+        return false;
+    auto undone = processor.getContentSnapshot(key);
+    if (undone == nullptr || !segmentListsEqual(undone->pitchCurve->getCorrectionSegments(),
+                                                before->pitchCurve->getCorrectionSegments()))
+        return expect(false, "processor parameter undo must restore the complete curve segment list");
+    if (history.redo() == nullptr)
+        return false;
+    auto redone = processor.getContentSnapshot(key);
+    return expect(redone != nullptr && unchangedEdges
+                      && hasNoteBasedAt(*redone, 40) && hasNoteBasedAt(*redone, 130)
+                      && segmentListsEqual(redone->pitchCurve->getCorrectionSegments(),
+                                           after->pitchCurve->getCorrectionSegments()),
+                  "processor parameter redo must preserve context and restore both writes");
+}
+
+bool testProtectedNeighborUsesRealSecondBoundary()
+{
+    ProcessorFixture fixture;
+    auto& processor = fixture.processor;
+    auto* repository = processor.getStandaloneContentRepository();
+    if (repository == nullptr)
+        return false;
+    const auto key = repository->createClip();
+    auto* clip = repository->findClip(key);
+    if (clip == nullptr)
+        return false;
+
+    auto curve = std::make_shared<OpenTune::PitchCurve>();
+    curve->setHopSize(10);
+    curve->setSampleRate(1000.0);
+    curve->setOriginalF0(std::vector<float>(150, 220.0f));
+    OpenTune::Note neighbor;
+    neighbor.startTime = 0.955;
+    neighbor.endTime = 1.2;
+    neighbor.pitch = neighbor.originalPitch = 220.0f;
+    clip->applyPitchCurve(std::move(curve));
+    clip->applyNotes({neighbor});
+
+    const auto before = processor.getContentSnapshot(key);
+    const std::vector<OpenTune::ContentEditRangeFrames> writes{{0, 96}};
+    const auto plan = processor.getContentCommands()->planRegenerate(
+        *before, writes, OpenTune::NoteGeneratorParams{}, std::nullopt);
+    if (!expect(plan.has_value(), "protected-boundary regenerate plan must produce notes"))
+        return false;
+    const auto generatedAtBoundary = std::find_if(plan->notes.begin(), plan->notes.end(), [](const auto& note) {
+        return note.endTime == 0.955;
+    });
+    if (!expect(generatedAtBoundary != plan->notes.end()
+                    && std::find_if(plan->notes.begin(), plan->notes.end(), [&neighbor](const auto& note) {
+                           return note.startTime == neighbor.startTime && note.endTime == neighbor.endTime;
+                       }) != plan->notes.end(),
+                "DSP plan must clip the generated note to the protected neighbor's exact second"))
+        return false;
+
+    const auto edit = processor.getContentCommands()->commitNotesAndSegmentsUndoableInRanges(
+        key, plan->notes, plan->segments, plan->writes, plan->noteRanges, "AUTO correction");
+    if (edit.snapshot == nullptr)
+        return false;
+    if (!expect(std::any_of(edit.snapshot->notes.begin(), edit.snapshot->notes.end(), [](const auto& note) {
+                       return note.endTime == 0.955;
+                   })
+                       && std::any_of(edit.snapshot->notes.begin(), edit.snapshot->notes.end(), [&neighbor](const auto& note) {
+                              return note.startTime == neighbor.startTime && note.endTime == neighbor.endTime;
+                          }),
+                  "stored regenerate topology must match the DSP plan at the real-second boundary"))
+        return false;
+
+    const auto shortKey = repository->createClip();
+    auto* shortClip = repository->findClip(shortKey);
+    if (shortClip == nullptr)
+        return false;
+    auto shortCurve = std::make_shared<OpenTune::PitchCurve>();
+    shortCurve->setHopSize(10);
+    shortCurve->setSampleRate(1000.0);
+    shortCurve->setOriginalF0(std::vector<float>(150, 220.0f));
+    OpenTune::Note shortNote;
+    shortNote.startTime = 0.201;
+    shortNote.endTime = 0.204;
+    shortNote.pitch = shortNote.originalPitch = 220.0f;
+    shortClip->applyPitchCurve(std::move(shortCurve));
+    shortClip->applyNotes({shortNote});
+    const auto shortSnapshot = processor.getContentSnapshot(shortKey);
+    const std::vector<OpenTune::ContentEditRangeFrames> shortWrites{{21, 96}};
+    const auto shortPlan = processor.getContentCommands()->planRegenerate(
+        *shortSnapshot, shortWrites, OpenTune::NoteGeneratorParams{}, std::nullopt);
+    if (!expect(shortPlan.has_value()
+                    && std::find_if(shortPlan->notes.begin(), shortPlan->notes.end(), [&shortNote](const auto& note) {
+                           return note.startTime == shortNote.startTime && note.endTime == shortNote.endTime;
+                       }) != shortPlan->notes.end()
+                    && std::none_of(shortPlan->noteRanges.begin(), shortPlan->noteRanges.end(), [&shortNote](const auto& range) {
+                           return range.startSeconds <= shortNote.startTime
+                               && range.endSeconds >= shortNote.endTime;
+                       }),
+                "AUTO must preserve a frame-empty unselected note inside a later write range"))
+        return false;
+
+    const auto multiKey = repository->createClip();
+    auto* multiClip = repository->findClip(multiKey);
+    if (multiClip == nullptr)
+        return false;
+    auto multiCurve = std::make_shared<OpenTune::PitchCurve>();
+    multiCurve->setHopSize(10);
+    multiCurve->setSampleRate(1000.0);
+    multiCurve->setOriginalF0(std::vector<float>(150, 220.0f));
+    multiClip->applyPitchCurve(std::move(multiCurve));
+    multiClip->applyNotes({neighbor});
+    const auto multiSnapshot = processor.getContentSnapshot(multiKey);
+    const std::vector<OpenTune::ContentEditRangeFrames> multiWrites{{0, 96}, {100, 140}};
+    const auto multiPlan = processor.getContentCommands()->planRegenerate(
+        *multiSnapshot, multiWrites, OpenTune::NoteGeneratorParams{}, std::nullopt);
+    if (!expect(multiPlan.has_value() && multiPlan->writes.size() == 2
+                    && std::any_of(multiPlan->notes.begin(), multiPlan->notes.end(), [](const auto& note) {
+                           return note.startTime == 0.0 && note.endTime == 0.96;
+                       })
+                    && std::none_of(multiPlan->notes.begin(), multiPlan->notes.end(), [](const auto& note) {
+                           return note.endTime == 0.955;
+                       })
+                    && std::none_of(multiPlan->notes.begin(), multiPlan->notes.end(), [&neighbor](const auto& note) {
+                           return note.startTime == neighbor.startTime && note.endTime == neighbor.endTime;
+                       }),
+                "a later successful write must remove the old note before all-window boundary clipping"))
+        return false;
+    const auto multiEdit = processor.getContentCommands()->commitNotesAndSegmentsUndoableInRanges(
+        multiKey, multiPlan->notes, multiPlan->segments, multiPlan->writes,
+        multiPlan->noteRanges, "AUTO correction");
+    return expect(multiEdit.snapshot != nullptr
+                      && std::any_of(multiEdit.snapshot->notes.begin(), multiEdit.snapshot->notes.end(), [](const auto& note) {
+                             return note.startTime == 0.0 && note.endTime == 0.96;
+                         })
+                      && std::none_of(multiEdit.snapshot->notes.begin(), multiEdit.snapshot->notes.end(), [](const auto& note) {
+                             return note.endTime == 0.955;
+                         })
+                      && std::none_of(multiEdit.snapshot->notes.begin(), multiEdit.snapshot->notes.end(), [&neighbor](const auto& note) {
+                             return note.startTime == neighbor.startTime && note.endTime == neighbor.endTime;
+                         }),
+                  "multi-window stored topology must match the complete DSP plan");
+}
+
+bool testSnapWithMissingCurveQueuesWriteRange()
+{
+    ProcessorFixture fixture;
+    auto& processor = fixture.processor;
+    auto* repository = processor.getStandaloneContentRepository();
+    if (repository == nullptr)
+        return false;
+    const auto key = repository->createClip();
+    auto* clip = repository->findClip(key);
+    if (clip == nullptr)
+        return false;
+
+    constexpr int sampleCount = 44100;
+    auto audio = std::make_shared<juce::AudioBuffer<float>>(2, sampleCount);
+    clip->applyImportedSource({111, {}, 0.0, 1.0}, {audio, 44100.0, 0}, 0);
+    clip->applyAudioBuffer(audio, 44100.0);
+
+    auto curve = std::make_shared<OpenTune::PitchCurve>();
+    curve->setHopSize(10);
+    curve->setSampleRate(1000.0);
+    curve->setOriginalF0(std::vector<float>(100, 220.0f));
+    curve->setManualCorrectionRange(20, 25, std::vector<float>(5, 330.0f),
+                                    OpenTune::PitchCorrectionSegment::Source::HandDraw);
+    OpenTune::Note note;
+    note.startTime = 0.2;
+    note.endTime = 0.5;
+    note.pitch = 440.0f;
+    note.originalPitch = 220.0f;
+    clip->applyPitchCurve(std::move(curve));
+    clip->applyNotes({note});
+
+    auto before = processor.getContentSnapshot(key);
+    if (before == nullptr || before->pitchCurve == nullptr)
+        return false;
+    auto* renderService = processor.getContentRenderService();
+    if (renderService == nullptr)
+        return false;
+    renderService->pauseRenderWorker();
+    auto renderCache = renderService->getOrCreateRenderCache(key);
+    renderService->publishPlaybackSource(
+        key, OpenTune::makePlaybackReadSource(
+                 key, before, before->nativeSource, before->audioBuffer, before->audioSampleRate,
+                 before->firstCanonicalSample, renderCache, renderService->getTimeStretchCache()));
+    renderCache->reconcileFullPlanAndRequest(
+        {{0, sampleCount}}, {{0, sampleCount}}, before->contentRevision);
+    const auto initialJobs = renderCache->getPendingJobs();
+    if (initialJobs.size() != 1)
+        return false;
+    for (const auto& job : initialJobs)
+        if (!renderCache->claimPendingJob(job)
+            || renderCache->completeChunkRenderWithAudio(
+                   job.startSample, job.endSampleExclusive,
+                   std::vector<float>(static_cast<std::size_t>(job.endSampleExclusive - job.startSample), 0.0f),
+                   job.targetRevision) != OpenTune::RenderCache::ChunkRenderResult::Published)
+            return false;
+
+    before = processor.getContentSnapshot(key);
+    const auto snapPlan = processor.getContentCommands()->planAutoSnap(
+        *before, std::nullopt,
+        OpenTune::ScaleSnapConfig{0, OpenTune::ScaleMode::Major}, OpenTune::NoteGeneratorParams{});
+    if (!expect(snapPlan.status == OpenTune::ContentAutoSnapPlan::Status::Commit
+                    && snapPlan.correction.writes.size() == 1
+                    && snapPlan.correction.writes[0].startFrame == 20
+                    && snapPlan.correction.writes[0].endFrameExclusive == 50
+                    && snapPlan.correction.noteRanges.empty()
+                    && snapPlan.notes[0].pitchOffset == 0.0f,
+                "already snapped note with a correction gap must plan a W-only SNAP"))
+        return false;
+
+    const auto edit = processor.getContentCommands()->commitNotesAndSegmentsUndoableInRanges(
+        key, snapPlan.correction.notes, snapPlan.correction.segments,
+        snapPlan.correction.writes, snapPlan.correction.noteRanges, "Pitch snap");
+    const auto pending = renderCache->getPendingJobs();
+    return expect(edit.snapshot != nullptr && edit.undoAction != nullptr
+                      && pending.size() == 1
+                      && pending[0].startSample == 0
+                      && pending[0].endSampleExclusive == sampleCount
+                      && pending[0].targetRevision > initialJobs[0].targetRevision,
+                  "W-only SNAP commit must queue its cache chunk at the new content revision");
+}
+
+bool testDeleteSubFrameNoteInBatch()
+{
+    ProcessorFixture fixture;
+    auto& processor = fixture.processor;
+    auto* repository = processor.getStandaloneContentRepository();
+    if (repository == nullptr)
+        return false;
+    const auto key = repository->createClip();
+    auto* clip = repository->findClip(key);
+    if (clip == nullptr)
+        return false;
+
+    constexpr int hopSize = 160;
+    constexpr double sampleRate = 16000.0;
+    auto curve = std::make_shared<OpenTune::PitchCurve>();
+    curve->setHopSize(hopSize);
+    curve->setSampleRate(sampleRate);
+    curve->setOriginalF0(std::vector<float>(100, 220.0f));
+    curve->setManualCorrectionRange(10, 20, std::vector<float>(10, 246.94f),
+                                    OpenTune::PitchCorrectionSegment::Source::HandDraw);
+    // 帧空音符借帧会清掉的邻帧手绘：批删不得触碰第 20 帧。
+    curve->setManualCorrectionRange(20, 21, {350.0f},
+                                    OpenTune::PitchCorrectionSegment::Source::HandDraw);
+    const OpenTune::F0Timeline timeline(hopSize, sampleRate, 100);
+    OpenTune::Note ordinary;
+    ordinary.startTime = timeline.timeAtFrame(10);
+    ordinary.endTime = timeline.timeAtFrame(20);
+    ordinary.pitch = ordinary.originalPitch = 220.0f;
+    OpenTune::Note shortNote;
+    shortNote.startTime = 0.201;
+    shortNote.endTime = 0.204;
+    shortNote.pitch = shortNote.originalPitch = 220.0f;
+    clip->applyOriginalF0(std::move(curve));
+    clip->applyNotes({ordinary, shortNote});
+
+    const auto before = processor.getContentSnapshot(key);
+    if (before == nullptr || timeline.exclusiveFrameAt(shortNote.startTime) != 21
+        || timeline.exclusiveFrameAt(shortNote.endTime) != 21)
+        return false;
+    const auto deleted = processor.deleteSelectedPianoRollNotes(
+        key, {0, 1}, before->notesRevision, "Delete notes");
+    if (deleted.status != OpenTune::SelectedNoteDeleteStatus::Applied)
+        return false;
+    auto after = processor.getContentSnapshot(key);
+    if (after == nullptr || !after->notes.empty())
+        return expect(false, "batch delete must remove the selected frame-empty note");
+    if (!expect(nearF(correctionAtFrame(*after, 20), 350.0f)
+                    && correctionAtFrame(*after, 10) < 0.0f
+                    && correctionAtFrame(*after, 19) < 0.0f,
+                "batch delete must clear the ordinary note frames and keep the neighbor frame"))
+        return false;
+
+    auto& history = processor.getUndoManager();
+    if (history.undo() == nullptr)
+        return false;
+    after = processor.getContentSnapshot(key);
+    if (after == nullptr || after->notes.size() != 2
+        || after->notes[0].startTime != ordinary.startTime
+        || after->notes[1].startTime != shortNote.startTime)
+        return expect(false, "undo must restore both the ordinary and frame-empty notes");
+    if (!expect(nearF(correctionAtFrame(*after, 19), 246.94f)
+                    && nearF(correctionAtFrame(*after, 20), 350.0f),
+                "undo must restore the ordinary note's stroke and the neighbor frame"))
+        return false;
+    if (history.redo() == nullptr)
+        return false;
+    after = processor.getContentSnapshot(key);
+    return expect(after != nullptr && after->notes.empty()
+                      && nearF(correctionAtFrame(*after, 20), 350.0f),
+                  "redo must remove both selected notes and keep the neighbor frame");
+}
+
+bool testNoteDraftScopedTransactions()
+{
+    using Status = OpenTune::OpenTuneAudioProcessor::NoteDraftCommitStatus;
+    ProcessorFixture fixture;
+    auto& processor = fixture.processor;
+    auto& repository = *processor.getStandaloneContentRepository();
+    auto& history = processor.getUndoManager();
+    const auto key = repository.createClip();
+    const auto insertKey = repository.createClip();
+    const auto otherKey = repository.createClip();
+    const auto noteAt = [](double start, double end, float pitch) {
+        OpenTune::Note note;
+        note.startTime = start;
+        note.endTime = end;
+        note.pitch = pitch;
+        note.originalPitch = pitch;
+        return note;
+    };
+    const std::vector<OpenTune::Note> original{
+        noteAt(0.125, 0.375, 220.0f),
+        noteAt(0.625, 0.875, 330.0f),
+        noteAt(1.125, 1.375, 440.0f)
+    };
+    repository.findClip(key)->applyNotes(original);
+    repository.findClip(otherKey)->applyNotes({noteAt(2.125, 2.375, 550.0f)});
+    const auto initial = processor.getContentSnapshot(key);
+
+    // Scoped modification: one transaction, one undo entry, untouched neighbors.
+    auto changed = original;
+    changed[1].pitch = 660.0f;
+    changed[1].endTime = 0.9375;
+    auto result = processor.commitNoteDraft(key, initial->notesRevision, changed, "Change draft");
+    if (!expect(result.status == Status::Applied && history.size() == 1
+                    && result.contentSnapshot->notes[1].pitch == 660.0f
+                    && result.contentSnapshot->notes[1].endTime == 0.9375
+                    && result.contentSnapshot->notes.front().startTime == original.front().startTime
+                    && result.contentSnapshot->notes.back().endTime == original.back().endTime,
+                "draft modification must commit one scoped transaction"))
+        return false;
+
+    // A stale revision returns the current content and commits nothing.
+    const auto changedSnapshot = result.contentSnapshot;
+    auto staleWorking = original;
+    staleWorking[0].pitch = 880.0f;
+    result = processor.commitNoteDraft(key, initial->notesRevision, staleWorking, "Stale draft");
+    if (!expect(result.status == Status::StaleRevision && history.size() == 1
+                    && result.contentSnapshot->notesRevision == changedSnapshot->notesRevision
+                    && result.contentSnapshot->notes[0].pitch == original[0].pitch
+                    && result.contentSnapshot->notes[1].pitch == 660.0f,
+                "stale draft must return current content and preserve committed notes"))
+        return false;
+
+    // Draft insertion and deletion run on their own two-note content as one
+    // transaction each, with reversible history.
+    const std::vector<OpenTune::Note> insertOriginal{
+        noteAt(0.125, 0.375, 220.0f),
+        noteAt(0.625, 0.875, 330.0f)
+    };
+    repository.findClip(insertKey)->applyNotes(insertOriginal);
+    const auto insertInitial = processor.getContentSnapshot(insertKey);
+    const int historyBeforeInsert = history.size();
+    auto inserted = insertInitial->notes;
+    inserted.push_back(noteAt(1.125, 1.375, 440.0f));
+    result = processor.commitNoteDraft(insertKey, insertInitial->notesRevision, inserted, "Insert draft note");
+    if (!expect(result.status == Status::Applied
+                    && result.contentSnapshot->notes.size() == 3
+                    && history.size() == historyBeforeInsert + 1
+                    && history.cursor() == historyBeforeInsert + 1,
+                "draft insertion must commit as one transaction"))
+        return false;
+
+    history.undo();
+    if (!expect(processor.getContentSnapshot(insertKey)->notes.size() == 2
+                    && history.cursor() == historyBeforeInsert,
+                "draft insertion undo must remove the inserted note"))
+        return false;
+    history.redo();
+    const auto afterInsert = processor.getContentSnapshot(insertKey);
+    if (!expect(afterInsert->notes.size() == 3
+                    && afterInsert->notes.back().pitch == 440.0f
+                    && history.cursor() == historyBeforeInsert + 1,
+                "draft insertion redo must restore the inserted note"))
+        return false;
+
+    auto deleted = afterInsert->notes;
+    deleted.erase(deleted.begin() + 1);
+    result = processor.commitNoteDraft(insertKey, afterInsert->notesRevision, deleted, "Delete draft note");
+    if (!expect(result.status == Status::Applied
+                    && result.contentSnapshot->notes.size() == 2
+                    && result.contentSnapshot->notes[1].pitch == 440.0f
+                    && history.size() == historyBeforeInsert + 2
+                    && history.cursor() == historyBeforeInsert + 2,
+                "draft deletion must commit the remaining notes as one transaction"))
+        return false;
+    history.undo();
+    const auto afterDeleteUndo = processor.getContentSnapshot(insertKey);
+    if (!expect(afterDeleteUndo->notes.size() == 3
+                    && afterDeleteUndo->notes[1].pitch == 330.0f
+                    && history.cursor() == historyBeforeInsert + 1,
+                "draft deletion undo must restore the removed note"))
+        return false;
+    history.redo();
+    const auto afterDelete = processor.getContentSnapshot(insertKey);
+    if (!expect(afterDelete->notes.size() == 2 && afterDelete->notes[1].pitch == 440.0f,
+                "draft deletion redo must retain the remaining notes"))
+        return false;
+
+    // A second content key owns an independent transaction; undo stays per key.
+    const auto otherBefore = processor.getContentSnapshot(otherKey);
+    auto otherWorking = otherBefore->notes;
+    otherWorking[0].pitch = 770.0f;
+    result = processor.commitNoteDraft(otherKey, otherBefore->notesRevision, otherWorking, "Other content");
+    if (!expect(result.status == Status::Applied && history.size() == historyBeforeInsert + 3,
+                "second content must have an independent transaction"))
+        return false;
+    history.undo();
+    history.undo();
+    if (!expect(processor.getContentSnapshot(otherKey)->notes[0].pitch == 550.0f
+                    && processor.getContentSnapshot(insertKey)->notes.size() == 3
+                    && processor.getContentSnapshot(insertKey)->notes[1].pitch == 330.0f
+                    && processor.getContentSnapshot(key)->notes[1].pitch == 660.0f
+                    && history.cursor() == historyBeforeInsert + 1,
+                "undo must retain each transaction's original content key"))
+        return false;
+    const auto undone = processor.getContentSnapshot(insertKey);
+    result = processor.commitNoteDraft(insertKey, undone->notesRevision, undone->notes, "Unchanged after undo");
+    if (!expect(result.status == Status::NoChange
+                    && history.cursor() == historyBeforeInsert + 1
+                    && history.size() == historyBeforeInsert + 3,
+                "NoChange after undo must preserve the redo branch"))
+        return false;
+    history.redo();
+    history.redo();
+    return expect(processor.getContentSnapshot(key)->notes[1].pitch == 660.0f
+                      && processor.getContentSnapshot(otherKey)->notes[0].pitch == 770.0f
+                      && processor.getContentSnapshot(insertKey)->notes.size() == 2
+                      && processor.getContentSnapshot(insertKey)->notes[1].pitch == 440.0f,
+                  "redo must restore each original content independently");
+}
+
+bool testNoteBasedCorrectionDraftTransaction()
+{
+    ProcessorFixture fixture;
+    auto& processor = fixture.processor;
+    auto& repository = *processor.getStandaloneContentRepository();
+    auto& history = processor.getUndoManager();
+    const auto key = repository.createClip();
+    auto* clip = repository.findClip(key);
+    auto curve = std::make_shared<OpenTune::PitchCurve>();
+    curve->setHopSize(256);
+    curve->setSampleRate(44100.0);
+    curve->setOriginalF0(std::vector<float>(128, 220.0f));
+    clip->applyPitchCurve(std::move(curve));
+    clip->applyNotes({[](double start, double end, float pitch) {
+        OpenTune::Note note;
+        note.startTime = start;
+        note.endTime = end;
+        note.pitch = pitch;
+        note.originalPitch = pitch;
+        return note;
+    }(0.125, 0.375, 220.0f)});
+    const auto baseline = processor.getContentSnapshot(key);
+    auto working = baseline->notes;
+    working[0].pitchOffset = 3.0f;
+
+    // A newer note edit supersedes the stale correction draft: the newer edit
+    // and its history entry survive untouched.
+    auto external = baseline->notes;
+    external[0].pitch = 330.0f;
+    const auto newer = processor.commitNoteDraft(key, baseline->notesRevision, external, "External edit");
+    const auto* expectedUndo = history.peekUndo();
+    const OpenTune::NoteGeneratorParams params;
+    const OpenTune::EditScope scope{
+        std::vector<OpenTune::ContentEditRangeFrames>{{0, 128}},
+        std::vector<OpenTune::NoteRangeSeconds>{{0.125, 0.375}}};
+    const auto stale = processor.commitNoteBasedCorrectionDraft(
+        key, baseline->notesRevision, working, scope, params, "Old pitch draft");
+    if (!expect(stale.status == OpenTune::OpenTuneAudioProcessor::NoteDraftCommitStatus::StaleRevision
+                    && stale.contentSnapshot->notes[0].pitch == 330.0f
+                    && stale.contentSnapshot->pitchRevision == newer.contentSnapshot->pitchRevision
+                    && history.peekUndo() == expectedUndo && history.size() == 1,
+                "a full correction draft must preserve the newer edit and its history"))
+        return false;
+
+    history.undo();
+    const auto undone = processor.getContentSnapshot(key);
+    const auto* expectedRedo = history.peekRedo();
+    const auto unchanged = processor.commitNoteBasedCorrectionDraft(
+        key, undone->notesRevision, undone->notes, scope, params, "Unchanged pitch draft");
+    if (!expect(unchanged.status == OpenTune::OpenTuneAudioProcessor::NoteDraftCommitStatus::NoChange
+                    && history.cursor() == 0 && history.peekRedo() == expectedRedo,
+                "an unchanged correction draft must preserve redo"))
+        return false;
+
+    const auto applied = processor.commitNoteBasedCorrectionDraft(
+        key, undone->notesRevision, working, scope, params, "Pitch draft");
+    if (!expect(applied.status == OpenTune::OpenTuneAudioProcessor::NoteDraftCommitStatus::Applied && history.size() == 1
+                    && applied.contentSnapshot->notes[0].pitchOffset == 3.0f
+                    && !applied.contentSnapshot->pitchCurve->getCorrectionSegments().empty(),
+                "a current correction draft must commit notes and segments in one action"))
+        return false;
+    history.undo();
+    const auto restored = processor.getContentSnapshot(key);
+    if (!expect(restored->notes[0].pitchOffset == 0.0f
+                    && restored->pitchCurve->getCorrectionSegments().empty(),
+                "correction undo must restore notes and segments together"))
+        return false;
+    history.redo();
+    return expect(processor.getContentSnapshot(key)->notes[0].pitchOffset == 3.0f,
+                  "correction redo must restore the committed draft");
+}
+
+juce::MouseEvent toolHandlerMouseEvent(juce::Component& surface,
+                                      juce::Point<int> position,
+                                      juce::Point<int> mouseDownPosition,
+                                      juce::Time eventTime,
+                                      bool dragged)
+{
+    return { juce::Desktop::getInstance().getMainMouseSource(), position.toFloat(),
+             juce::ModifierKeys::leftButtonModifier, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+             &surface, &surface, eventTime, mouseDownPosition.toFloat(), eventTime, 1, dragged };
+}
+
+// 真实鼠标手势事务：按下（帧 7）/两次反向拖动（帧 5、帧 3）/独立释放点（帧 1）
+// 经生产 mouseDown/mouseDrag/mouseUp 路径提交；工具漏记任一点即失败。
+// 纯曲线提交不触碰音符域：倒序存储的两个音符保持顺序、revision 与拓扑初始化
+// 标记在手绘、撤销、重做全程不变。
+bool testManualCorrectionTransactionRebuild()
+{
+    ProcessorFixture fixture;
+    auto& processor = fixture.processor;
+    auto& repository = *processor.getStandaloneContentRepository();
+    auto& history = processor.getUndoManager();
+    const auto key = repository.createClip();
+
+    constexpr int hopSize = 256;
+    constexpr double sampleRate = 44100.0;
+    const std::vector<float> originalF0(9, 100.0f);
+    auto curve = std::make_shared<OpenTune::PitchCurve>();
+    curve->setHopSize(hopSize);
+    curve->setSampleRate(sampleRate);
+    curve->setOriginalF0(originalF0);
+    curve->setManualCorrectionRange(0, 1, {150.0f}, OpenTune::PitchCorrectionSegment::Source::HandDraw);
+
+    const OpenTune::F0Timeline timeline(hopSize, sampleRate, static_cast<int>(originalF0.size()));
+    const double duration = timeline.timeAtFrame(timeline.endFrameExclusive());
+    const OpenTune::ContentTimelineProjection projection{0.0, duration, 0.0, duration};
+    const auto timeGrid = OpenTune::TimeGridSnapshot::makeIdentity(duration);
+    OpenTune::ViewMapper mapper{0.0, sampleRate, 100, 2500, 720, 12.0f, 0.0f, 108.0f};
+    constexpr int contentOriginY = 30;
+    const auto pointAtFrameAndMidi = [&](int frame, int midi) {
+        return juce::Point<int>{mapper.timeToX(timeline.timeAtFrame(frame)),
+                                contentOriginY + static_cast<int>(mapper.midiToY(static_cast<float>(midi)))};
+    };
+    const auto pitchAt = [&](juce::Point<int> point) {
+        return mapper.yToFreq(static_cast<float>(point.y - contentOriginY));
+    };
+
+    const auto mouseDownPosition = pointAtFrameAndMidi(7, 60);
+    // 倒序存储：第一个音符起点更晚；拓扑初始化标记保持未提交状态。
+    OpenTune::Note laterNote;
+    laterNote.startTime = 0.03;
+    laterNote.endTime = duration;
+    laterNote.pitch = pitchAt(mouseDownPosition);
+    laterNote.originalPitch = laterNote.pitch;
+    OpenTune::Note earlierNote;
+    earlierNote.startTime = 0.0;
+    earlierNote.endTime = 0.03;
+    earlierNote.pitch = 220.0f;
+    earlierNote.originalPitch = 220.0f;
+    const std::vector<OpenTune::Note> notes{laterNote, earlierNote};
+    auto* clip = repository.findClip(key);
+    clip->applyPitchCurve(std::move(curve));
+    clip->applyNotes(notes, false);
+
+    OpenTune::InteractionState state;
+    double dirtyStartTime = -1.0;
+    double dirtyEndTime = -1.0;
+    OpenTune::PianoRollToolHandler::Context context;
+    context.getState = [&]() -> OpenTune::InteractionState& { return state; };
+    context.clearNoteDraft = [&]() { state.noteDraft.clear(); };
+    context.getViewMapper = [&]() { return mapper; };
+    context.contentOriginY = contentOriginY;
+    context.getCommittedNotes = [&]() -> const std::vector<OpenTune::Note>& { return notes; };
+    context.getDisplayNotes = [&]() -> const std::vector<OpenTune::Note>& { return notes; };
+    context.getPianoKeyWidth = []() { return 100; };
+    context.getContentProjection = [&]() { return projection; };
+    context.getActiveContentTimeGrid = [&]() { return timeGrid; };
+    context.getEditableContentSnapshot = [&]() { return processor.getContentSnapshot(key); };
+    context.getOriginalF0 = [&]() { return originalF0; };
+    context.getF0Timeline = [&]() { return timeline; };
+    context.getAudioEditingScheme = []() { return OpenTune::AudioEditingScheme::Scheme::NotesPrimary; };
+    context.getDirtyStartTime = [&]() { return dirtyStartTime; };
+    context.setDirtyStartTime = [&](double time) { dirtyStartTime = time; };
+    context.getDirtyEndTime = [&]() { return dirtyEndTime; };
+    context.setDirtyEndTime = [&](double time) { dirtyEndTime = time; };
+    context.getHandDrawPreviewBounds = []() { return juce::Rectangle<int>{}; };
+    context.getDragThreshold = []() { return 2; };
+    context.grabKeyboardFocus = []() {};
+    context.notifyPitchCurveEdited = [](int, int) {};
+    context.editManualCorrection = [&](std::vector<OpenTune::ManualCorrectionOp> ops,
+                                       juce::String description) {
+        return processor.applyManualCorrection(key, std::move(ops), std::move(description));
+    };
+
+    OpenTune::PianoRollToolHandler handler(std::move(context));
+    handler.setTool(OpenTune::ToolId::HandDraw);
+    juce::Component surface;
+    surface.setSize(2500, 720);
+    const auto eventTime = juce::Time::getCurrentTime();
+    const auto firstDrag = pointAtFrameAndMidi(5, 64);
+    const auto secondDrag = pointAtFrameAndMidi(3, 67);
+    const auto release = pointAtFrameAndMidi(1, 72);
+
+    const auto notesUnchanged = [&](const char* message) {
+        const auto snapshot = processor.getContentSnapshot(key);
+        return expect(snapshot->notes.size() == 2
+                          && snapshot->notes[0].startTime == 0.03
+                          && snapshot->notes[1].startTime == 0.0
+                          && !snapshot->noteTopologyInitialized,
+                      message);
+    };
+
+    handler.mouseDown(toolHandlerMouseEvent(surface, mouseDownPosition, mouseDownPosition, eventTime, false));
+    if (!expect(state.handDrawPendingDrag && !state.emptySpaceIntent.active,
+                "HandDraw must begin on the existing note"))
+        return false;
+    handler.mouseDrag(toolHandlerMouseEvent(surface, firstDrag, mouseDownPosition, eventTime, true));
+    handler.mouseDrag(toolHandlerMouseEvent(surface, secondDrag, mouseDownPosition, eventTime, true));
+    const auto& preview = state.drawing.handDrawBuffer;
+    if (!expect(state.drawing.isDrawingF0
+                    && nearF(preview[static_cast<std::size_t>(7)], pitchAt(mouseDownPosition))
+                    && nearF(preview[static_cast<std::size_t>(5)], pitchAt(firstDrag))
+                    && nearF(preview[static_cast<std::size_t>(3)], pitchAt(secondDrag)),
+                "HandDraw preview must contain the note press point and reverse drag samples"))
+        return false;
+
+    handler.mouseUp(toolHandlerMouseEvent(surface, release, mouseDownPosition, eventTime, true));
+    auto snapshot = processor.getContentSnapshot(key);
+    if (!expect(history.size() == 1
+                    && nearF(correctionAtFrame(*snapshot, 7), pitchAt(mouseDownPosition))
+                    && nearF(correctionAtFrame(*snapshot, 5), pitchAt(firstDrag))
+                    && nearF(correctionAtFrame(*snapshot, 3), pitchAt(secondDrag))
+                    && nearF(correctionAtFrame(*snapshot, 1), pitchAt(release))
+                    && nearF(correctionAtFrame(*snapshot, 0), 150.0f),
+                "HandDraw commit must include the note press, drag, distinct release samples, and the outside sample"))
+        return false;
+    if (!expect(snapshot->notesRevision == 1 && notesUnchanged("HandDraw commit must not touch the note domain"),
+                "HandDraw commit must not touch the note domain"))
+        return false;
+
+    history.undo();
+    snapshot = processor.getContentSnapshot(key);
+    if (!expect(correctionAtFrame(*snapshot, 1) < 0.0f && correctionAtFrame(*snapshot, 7) < 0.0f
+                    && nearF(correctionAtFrame(*snapshot, 0), 150.0f),
+                "HandDraw undo must restore its actual sample range and preserve the outside sample"))
+        return false;
+    if (!expect(snapshot->notesRevision == 1 && notesUnchanged("HandDraw undo must not touch the note domain"),
+                "HandDraw undo must not touch the note domain"))
+        return false;
+
+    history.redo();
+    snapshot = processor.getContentSnapshot(key);
+    if (!expect(nearF(correctionAtFrame(*snapshot, 1), pitchAt(release))
+                    && nearF(correctionAtFrame(*snapshot, 7), pitchAt(mouseDownPosition)),
+                "HandDraw redo must restore the press and release samples"))
+        return false;
+    return expect(snapshot->notesRevision == 1 && notesUnchanged("HandDraw redo must not touch the note domain"),
+                  "HandDraw redo must not touch the note domain");
+}
+
+// 首提与撤销/重做走同一条重接路径：写区边界切分跨区手工段后，首次提交必须
+// 依规划期 joinAt 重接，手工笔画保持单段。
+bool testPlanNoteCorrectionKeepsManualSegmentWhole()
+{
+    ProcessorFixture fixture;
+    auto& processor = fixture.processor;
+    auto* repository = processor.getStandaloneContentRepository();
+    if (repository == nullptr)
+        return false;
+    const auto key = repository->createClip();
+    auto* clip = repository->findClip(key);
+    if (clip == nullptr)
+        return false;
+
+    constexpr int hopSize = 256;
+    constexpr double sampleRate = 44100.0;
+    auto curve = std::make_shared<OpenTune::PitchCurve>();
+    curve->setHopSize(hopSize);
+    curve->setSampleRate(sampleRate);
+    curve->setOriginalF0(std::vector<float>(128, 220.0f));
+    const std::vector<float> anchorSamples(8, 660.0f);
+    curve->setManualCorrectionRange(116, 124, anchorSamples,
+                                    OpenTune::PitchCorrectionSegment::Source::LineAnchor);
+    clip->applyPitchCurve(std::move(curve));
+    OpenTune::Note note;
+    note.startTime = 0.0;
+    note.endTime = static_cast<double>(hopSize) * 128.0 / sampleRate;
+    note.pitch = note.originalPitch = 220.0f;
+    clip->applyNotes({note});
+
+    const auto snapshot = processor.getContentSnapshot(key);
+    OpenTune::EditScope scope;
+    scope.writes.push_back({120, 128});
+    scope.noteRanges.push_back({note.startTime, note.endTime});
+    const auto plan = processor.getContentCommands()->planNoteCorrection(
+        *snapshot, snapshot->notes, scope, OpenTune::NoteGeneratorParams{});
+    if (!expect(plan.has_value() && plan->joinAt.size() == 1 && plan->joinAt.front() == 120
+                    && plan->writes.size() == 1,
+                "note correction plan must record the write boundary that crosses the manual segment"))
+        return false;
+
+    const auto beforeAnchor = std::find_if(
+        snapshot->pitchCurve->getCorrectionSegments().begin(),
+        snapshot->pitchCurve->getCorrectionSegments().end(),
+        [](const auto& segment) {
+            return segment.source == OpenTune::PitchCorrectionSegment::Source::LineAnchor;
+        });
+    if (!expect(beforeAnchor != snapshot->pitchCurve->getCorrectionSegments().end()
+                    && beforeAnchor->startFrame == 116 && beforeAnchor->endFrame == 124,
+                "fixture must contain the whole line anchor segment"))
+        return false;
+
+    const auto edit = processor.getContentCommands()->commitNotesAndSegmentsUndoableInRanges(
+        key, plan->notes, plan->segments, plan->writes, plan->noteRanges, "Note recalc", plan->joinAt);
+    if (!expect(edit.snapshot != nullptr && edit.undoAction != nullptr,
+                "first commit with a crossed manual segment must apply"))
+        return false;
+
+    const auto countAnchors = [](const OpenTune::EditableContentSnapshot& snap) {
+        std::vector<const OpenTune::PitchCorrectionSegment*> anchors;
+        for (const auto& segment : snap.pitchCurve->getCorrectionSegments())
+            if (segment.source == OpenTune::PitchCorrectionSegment::Source::LineAnchor)
+                anchors.push_back(&segment);
+        return anchors;
+    };
+    const auto sameAnchor = [&](const OpenTune::PitchCorrectionSegment* anchor) {
+        return anchor->startFrame == 116 && anchor->endFrame == 124
+            && anchor->f0Data == beforeAnchor->f0Data
+            && anchor->baseF0Data == beforeAnchor->baseF0Data
+            && anchor->parameterSnapshot.retuneSpeed == beforeAnchor->parameterSnapshot.retuneSpeed
+            && anchor->parameterSnapshot.vibratoDepth == beforeAnchor->parameterSnapshot.vibratoDepth
+            && anchor->parameterSnapshot.vibratoRate == beforeAnchor->parameterSnapshot.vibratoRate
+            && anchor->parameterSnapshot.pitchDriftScale == beforeAnchor->parameterSnapshot.pitchDriftScale;
+    };
+    const auto committedAnchors = countAnchors(*edit.snapshot);
+    if (!expect(committedAnchors.size() == 1 && sameAnchor(committedAnchors.front()),
+                "first commit must keep the crossed manual stroke as one whole segment"))
+        return false;
+
+    auto& history = processor.getUndoManager();
+    if (!expect(history.undo() != nullptr, "anchor undo must apply"))
+        return false;
+    const auto undoneAnchors = countAnchors(*processor.getContentSnapshot(key));
+    if (!expect(undoneAnchors.size() == 1 && sameAnchor(undoneAnchors.front()),
+                "undo must rejoin the manual stroke as one whole segment"))
+        return false;
+    if (!expect(history.redo() != nullptr, "anchor redo must apply"))
+        return false;
+    const auto redoneAnchors = countAnchors(*processor.getContentSnapshot(key));
+    return expect(redoneAnchors.size() == 1 && sameAnchor(redoneAnchors.front()),
+                  "redo must keep the manual stroke as one whole segment");
+}
+
+// SNAP 显式参数覆盖音符存储值：修正段 parameterSnapshot、音符域与轻量 DSP
+// 轨道取同一组有效参数；参数变化本身纳入重算判定。
+bool testSnapExplicitParamsReachSegments()
+{
+    ProcessorFixture fixture;
+    auto& processor = fixture.processor;
+    auto* repository = processor.getStandaloneContentRepository();
+    if (repository == nullptr)
+        return false;
+    const auto key = repository->createClip();
+    auto* clip = repository->findClip(key);
+    if (clip == nullptr)
+        return false;
+
+    constexpr int hopSize = 256;
+    constexpr double sampleRate = 44100.0;
+    auto curve = std::make_shared<OpenTune::PitchCurve>();
+    curve->setHopSize(hopSize);
+    curve->setSampleRate(sampleRate);
+    curve->setOriginalF0(std::vector<float>(128, 220.0f));
+    clip->applyPitchCurve(std::move(curve));
+    OpenTune::Note note;
+    note.startTime = 0.125;
+    note.endTime = 0.375;
+    note.pitch = note.originalPitch = 220.0f;
+    note.retuneSpeed = 0.8f;
+    clip->applyNotes({note});
+
+    const auto snapshot = processor.getContentSnapshot(key);
+    OpenTune::NoteGeneratorParams params;
+    params.retuneSpeed = 1.0f;
+    const auto plan = processor.getContentCommands()->planAutoSnap(
+        *snapshot, std::vector<std::size_t>{0}, OpenTune::ScaleSnapConfig{}, params);
+    if (!expect(plan.status == OpenTune::ContentAutoSnapPlan::Status::Commit
+                    && plan.notes.size() == 1 && plan.notes[0].retuneSpeed == 1.0f
+                    && plan.correction.writes.size() == 1
+                    && plan.correction.noteRanges.size() == 1
+                    && plan.correction.noteRanges[0].startSeconds == 0.125
+                    && plan.correction.noteRanges[0].endSeconds == 0.375,
+                "an explicit snap param change must plan a commit that reaches the note domain"))
+        return false;
+    for (const auto& segment : plan.correction.segments)
+        if (segment.source == OpenTune::PitchCorrectionSegment::Source::NoteBased)
+            if (!expect(segment.parameterSnapshot.retuneSpeed == 1.0f,
+                        "planned segments must carry the requested retune speed"))
+                return false;
+
+    const auto edit = processor.getContentCommands()->commitNotesAndSegmentsUndoableInRanges(
+        key, plan.correction.notes, plan.correction.segments,
+        plan.correction.writes, plan.correction.noteRanges, "Pitch snap", plan.correction.joinAt);
+    if (!expect(edit.snapshot != nullptr && edit.undoAction != nullptr,
+                "explicit-param snap must commit"))
+        return false;
+    const auto committed = processor.getContentSnapshot(key);
+    if (!expect(committed->notes.size() == 1 && committed->notes[0].retuneSpeed == 1.0f,
+                "committed notes must store the requested retune speed"))
+        return false;
+    for (const auto& segment : committed->pitchCurve->getCorrectionSegments())
+        if (segment.source == OpenTune::PitchCorrectionSegment::Source::NoteBased)
+            if (!expect(segment.parameterSnapshot.retuneSpeed == 1.0f,
+                        "committed segments must carry the requested retune speed"))
+                return false;
+
+    // 轻量 DSP 与修正段一致：提交后的音符域下逐帧轨道在音符体内全部锁定。
+    const OpenTune::F0Timeline timeline(hopSize, sampleRate, 128);
+    const int noteStart = timeline.exclusiveFrameAt(committed->notes[0].startTime);
+    const int noteEnd = timeline.exclusiveFrameAt(committed->notes[0].endTime);
+    const auto track = OpenTune::buildSnapModeTrack(
+        committed->notes, static_cast<double>(hopSize) / sampleRate, 0, 128);
+    for (int frame = noteStart; frame < noteEnd; ++frame)
+        if (!expect(track[static_cast<std::size_t>(frame)],
+                    "the lightweight DSP track must lock every frame of the 100% note"))
+            return false;
+    return true;
+}
+
+// 无帧体短音删除走 notes-only 拓扑提交：邻帧共享帧内的手绘来源不受影响。
+bool testShortNoteDeleteKeepsNeighborFrames()
+{
+    ProcessorFixture fixture;
+    auto& processor = fixture.processor;
+    auto* repository = processor.getStandaloneContentRepository();
+    if (repository == nullptr)
+        return false;
+    const auto key = repository->createClip();
+    auto* clip = repository->findClip(key);
+    if (clip == nullptr)
+        return false;
+
+    constexpr int hopSize = 441;
+    constexpr double sampleRate = 44100.0;
+    auto curve = std::make_shared<OpenTune::PitchCurve>();
+    curve->setHopSize(hopSize);
+    curve->setSampleRate(sampleRate);
+    curve->setOriginalF0(std::vector<float>(100, 220.0f));
+    curve->setManualCorrectionRange(20, 21, {350.0f},
+                                    OpenTune::PitchCorrectionSegment::Source::HandDraw);
+    clip->applyPitchCurve(std::move(curve));
+    OpenTune::Note neighbor;
+    neighbor.startTime = 0.1;
+    neighbor.endTime = 0.201;
+    neighbor.pitch = neighbor.originalPitch = 220.0f;
+    OpenTune::Note shortNote;
+    shortNote.startTime = 0.201;
+    shortNote.endTime = 0.204;
+    shortNote.pitch = shortNote.originalPitch = 220.0f;
+    clip->applyNotes({neighbor, shortNote});
+
+    const OpenTune::F0Timeline timeline(hopSize, sampleRate, 100);
+    const auto before = processor.getContentSnapshot(key);
+    if (!expect(before != nullptr && timeline.exclusiveFrameAt(shortNote.startTime) == 21
+                    && timeline.exclusiveFrameAt(shortNote.endTime) == 21,
+                "the short note must have no exclusive frame body"))
+        return false;
+
+    const auto deleted = processor.deleteSelectedPianoRollNotes(
+        key, {1}, before->notesRevision, "Delete short note");
+    if (!expect(deleted.status == OpenTune::SelectedNoteDeleteStatus::Applied
+                    && !deleted.pitchCurveEdited,
+                "deleting a frame-empty note must commit as a topology patch"))
+        return false;
+    const auto after = processor.getContentSnapshot(key);
+    if (!expect(after != nullptr && after->notes.size() == 1
+                    && nearF(correctionAtFrame(*after, 20), 350.0f),
+                "the short note delete must leave the shared frame's hand-drawn source in place"))
+        return false;
+
+    auto& history = processor.getUndoManager();
+    if (!expect(history.undo() != nullptr && history.redo() != nullptr,
+                "short note delete undo/redo must apply"))
+        return false;
+    const auto redone = processor.getContentSnapshot(key);
+    return expect(redone != nullptr && redone->notes.size() == 1
+                      && nearF(correctionAtFrame(*redone, 20), 350.0f),
+                  "short note delete redo must keep the shared frame's hand-drawn source");
+}
+
+// 重生成窗口内部的无帧体保留音按绝对秒处理：规划器产出与提交拓扑一致，
+// 所有者归一化不改变音符表。
+bool testRegenerateKeepsInteriorShortNote()
+{
+    ProcessorFixture fixture;
+    auto& processor = fixture.processor;
+    auto* repository = processor.getStandaloneContentRepository();
+    if (repository == nullptr)
+        return false;
+    const auto key = repository->createClip();
+    auto* clip = repository->findClip(key);
+    if (clip == nullptr)
+        return false;
+
+    constexpr int hopSize = 441;
+    constexpr double sampleRate = 44100.0;
+    auto curve = std::make_shared<OpenTune::PitchCurve>();
+    curve->setHopSize(hopSize);
+    curve->setSampleRate(sampleRate);
+    curve->setOriginalF0(std::vector<float>(100, 220.0f));
+    clip->applyPitchCurve(std::move(curve));
+    OpenTune::Note outside;
+    outside.startTime = 0.6;
+    outside.endTime = 0.8;
+    outside.pitch = outside.originalPitch = 220.0f;
+    OpenTune::Note shortNote;
+    shortNote.startTime = 0.201;
+    shortNote.endTime = 0.204;
+    shortNote.pitch = shortNote.originalPitch = 220.0f;
+    clip->applyNotes({outside, shortNote});
+
+    const auto snapshot = processor.getContentSnapshot(key);
+    const auto plan = processor.getContentCommands()->planRegenerate(
+        *snapshot, std::vector<OpenTune::ContentEditRangeFrames>{{10, 50}},
+        OpenTune::NoteGeneratorParams{}, std::nullopt);
+    if (!expect(plan.has_value() && !plan->writes.empty(),
+                "window regeneration must plan writes"))
+        return false;
+
+    const bool shortNoteKept = std::any_of(plan->notes.begin(), plan->notes.end(),
+                                           [](const auto& note) {
+                                               return note.startTime == 0.201 && note.endTime == 0.204;
+                                           });
+    if (!expect(shortNoteKept, "the interior frame-empty note must survive regeneration"))
+        return false;
+    for (std::size_t i = 0; i < plan->notes.size(); ++i)
+        for (std::size_t j = i + 1; j < plan->notes.size(); ++j)
+            if (!expect(plan->notes[i].startTime >= plan->notes[j].endTime
+                            || plan->notes[j].startTime >= plan->notes[i].endTime,
+                        "the planned note table must be free of overlaps"))
+                return false;
+
+    const auto edit = processor.getContentCommands()->commitNotesAndSegmentsUndoableInRanges(
+        key, plan->notes, plan->segments, plan->writes, plan->noteRanges, "Regenerate", plan->joinAt);
+    if (!expect(edit.snapshot != nullptr && edit.undoAction != nullptr,
+                "window regeneration must commit"))
+        return false;
+    const auto committed = processor.getContentSnapshot(key);
+    if (!expect(committed->notes.size() == plan->notes.size(),
+                "the commit must store exactly the planned notes"))
+        return false;
+    for (std::size_t i = 0; i < plan->notes.size(); ++i)
+        if (!expect(committed->notes[i].startTime == plan->notes[i].startTime
+                        && committed->notes[i].endTime == plan->notes[i].endTime,
+                    "the owner normalization must not alter the planned topology"))
+            return false;
+    const bool shortNoteCommitted = std::any_of(committed->notes.begin(), committed->notes.end(),
+                                                [](const auto& note) {
+                                                    return note.startTime == 0.201 && note.endTime == 0.204;
+                                                });
+    return expect(shortNoteCommitted, "the committed content must retain the interior short note");
+}
+
+#if defined(OPENTUNE_ENABLE_CONTROL_API)
 bool testControlAutoTunePreservesUnrequestedCorrectionGap()
 {
     ProcessorFixture fixture;
@@ -954,7 +2059,7 @@ bool testControlAutoTunePreservesUnrequestedCorrectionGap()
             return std::abs(note.pitch - 330.0f) <= 0.001f;
         });
     };
-    const auto before = processor.getContentSnapshot(key);
+    auto before = processor.getContentSnapshot(key);
     if (before == nullptr || before->pitchCurve == nullptr
         || std::abs(correctionAt(before->pitchCurve->getCorrectionSegments(), 1005) - 330.0f) > 0.001f)
         return false;
@@ -980,10 +2085,11 @@ bool testControlAutoTunePreservesUnrequestedCorrectionGap()
 
     auto initialJobs = renderCache->getPendingJobs();
     if (!expect(initialJobs.size() == 3
-                    && initialJobs[0].startSample == 0 && initialJobs[0].endSampleExclusive == 352768
-                    && initialJobs[1].startSample == 352768 && initialJobs[1].endSampleExclusive == 705536
-                    && initialJobs[2].startSample == 705536 && initialJobs[2].endSampleExclusive == sampleCount,
-                "multi-range AUTO fixture must plan three stable cache chunks"))
+                    && initialJobs.front().startSample == 0
+                    && initialJobs.back().endSampleExclusive == sampleCount
+                    && initialJobs[0].endSampleExclusive == initialJobs[1].startSample
+                    && initialJobs[1].endSampleExclusive == initialJobs[2].startSample,
+                "multi-range AUTO fixture must plan three contiguous cache chunks"))
         return false;
     for (const auto& job : initialJobs)
         if (!renderCache->claimPendingJob(job)
@@ -995,16 +2101,57 @@ bool testControlAutoTunePreservesUnrequestedCorrectionGap()
     if (!expect(renderCache->isCanonicalSettled(), "multi-range AUTO fixture cache must start settled"))
         return false;
 
-    const auto pendingOnlyAtRequestedEdges = [&renderCache, &initialJobs]() {
-        const auto pending = renderCache->getPendingJobs();
+    if (!expect(renderCache->getPendingJobs().empty(), "initial render jobs must be settled before hand draw"))
+        return false;
+    OpenTune::ManualCorrectionOp handDraw;
+    handDraw.startFrame = 1200;
+    handDraw.endFrameExclusive = 1201;
+    handDraw.f0Data = {330.0f};
+    if (processor.applyManualCorrection(key, {handDraw}, "Hand draw").status
+        != OpenTune::ManualCorrectionEditStatus::Applied)
+        return false;
+    const auto handDrawJobs = renderCache->getPendingJobs();
+    if (!expect(handDrawJobs.size() == 1
+                    && handDrawJobs[0].startSample == initialJobs[1].startSample
+                    && handDrawJobs[0].endSampleExclusive == initialJobs[1].endSampleExclusive,
+                "hand-draw W with empty N must invalidate only its middle chunk"))
+        return false;
+    for (const auto& job : handDrawJobs)
+        if (!renderCache->claimPendingJob(job)
+            || renderCache->completeChunkRenderWithAudio(
+                   job.startSample, job.endSampleExclusive,
+                   std::vector<float>(static_cast<std::size_t>(job.endSampleExclusive - job.startSample), 0.0f),
+                   job.targetRevision) != OpenTune::RenderCache::ChunkRenderResult::Published)
+            return false;
+    processor.getUndoManager().clear();
+    before = processor.getContentSnapshot(key);
+    if (before == nullptr)
+        return false;
+
+    const auto pendingAtRequestedEdges = [&renderCache, &initialJobs](
+        const std::vector<OpenTune::RenderCache::PendingJob>& pending,
+        uint64_t firstPreviousRevision, uint64_t lastPreviousRevision) {
         const auto stats = renderCache->getChunkStats();
         return pending.size() == 2
             && pending[0].startSample == initialJobs[0].startSample
             && pending[0].endSampleExclusive == initialJobs[0].endSampleExclusive
             && pending[1].startSample == initialJobs[2].startSample
             && pending[1].endSampleExclusive == initialJobs[2].endSampleExclusive
+            && pending[0].targetRevision > firstPreviousRevision
+            && pending[1].targetRevision > lastPreviousRevision
             && stats.pending == 2 && stats.idle == 1 && stats.running == 0
             && stats.total() == static_cast<int>(initialJobs.size());
+    };
+    const auto completePendingJobs = [&renderCache]() {
+        const auto jobs = renderCache->getPendingJobs();
+        for (const auto& job : jobs)
+            if (!renderCache->claimPendingJob(job)
+                || renderCache->completeChunkRenderWithAudio(
+                       job.startSample, job.endSampleExclusive,
+                       std::vector<float>(static_cast<std::size_t>(job.endSampleExclusive - job.startSample), 0.0f),
+                       job.targetRevision) != OpenTune::RenderCache::ChunkRenderResult::Published)
+                return false;
+        return renderCache->getPendingJobs().empty();
     };
 
     ArrangementUndoBridge bridge(processor);
@@ -1042,8 +2189,10 @@ bool testControlAutoTunePreservesUnrequestedCorrectionGap()
         || processor.getUndoManager().size() != 1)
         return false;
 
-    if (!expect(pendingOnlyAtRequestedEdges(),
-                "multi-range AUTO commit must queue only intersecting edge chunks"))
+    const auto commitJobs = renderCache->getPendingJobs();
+    if (!expect(pendingAtRequestedEdges(commitJobs, initialJobs[0].targetRevision,
+                                                        initialJobs[2].targetRevision),
+                "multi-range AUTO commit must enqueue fresh edge jobs at a newer revision"))
         return false;
     const auto after = processor.getContentSnapshot(key);
     if (!expect(after != nullptr && after->pitchCurve != nullptr
@@ -1056,10 +2205,13 @@ bool testControlAutoTunePreservesUnrequestedCorrectionGap()
         return false;
 
     auto& editHistory = processor.getUndoManager();
-    if (!expect(editHistory.undo() != nullptr, "multi-range AUTO must be undoable"))
+    if (!completePendingJobs() || !renderCache->isCanonicalSettled()
+        || !expect(editHistory.undo() != nullptr, "multi-range AUTO must be undoable"))
         return false;
-    if (!expect(pendingOnlyAtRequestedEdges(),
-                "multi-range AUTO undo must queue only intersecting edge chunks"))
+    const auto undoJobs = renderCache->getPendingJobs();
+    if (!expect(pendingAtRequestedEdges(undoJobs, commitJobs[0].targetRevision,
+                                                        commitJobs[1].targetRevision),
+                "multi-range AUTO undo must enqueue fresh edge jobs at a newer revision"))
         return false;
     const auto undone = processor.getContentSnapshot(key);
     if (!expect(undone != nullptr && undone->pitchCurve != nullptr && undone->notes.size() == 3
@@ -1071,10 +2223,13 @@ bool testControlAutoTunePreservesUnrequestedCorrectionGap()
                 "multi-range AUTO undo must restore requested notes and preserve the gap correction"))
         return false;
 
-    if (!expect(editHistory.redo() != nullptr, "multi-range AUTO must be redoable"))
+    if (!completePendingJobs() || !renderCache->isCanonicalSettled()
+        || !expect(editHistory.redo() != nullptr, "multi-range AUTO must be redoable"))
         return false;
-    if (!expect(pendingOnlyAtRequestedEdges(),
-                "multi-range AUTO redo must queue only intersecting edge chunks"))
+    const auto redoJobs = renderCache->getPendingJobs();
+    if (!expect(pendingAtRequestedEdges(redoJobs, undoJobs[0].targetRevision,
+                                                        undoJobs[1].targetRevision),
+                "multi-range AUTO redo must enqueue fresh edge jobs at a newer revision"))
         return false;
     const auto redone = processor.getContentSnapshot(key);
     return expect(redone != nullptr && redone->pitchCurve != nullptr
@@ -1206,7 +2361,18 @@ int main()
         && testDeletedMoveSourceClipsGainHistory()
         && testMoveHistorySurvivesSweepAcrossUndoRedoCursor()
         && testDeleteRevivalRetainsPriorGainHistory()
-        && testSplitMergeHistorySurvivesBothReplayDirections();
+        && testSplitMergeHistorySurvivesBothReplayDirections()
+        && testDeleteSubFrameNoteInBatch()
+        && testSnapWithMissingCurveQueuesWriteRange()
+        && testSelectedParameterSubmitPreservesCorrectionEdges()
+        && testProtectedNeighborUsesRealSecondBoundary()
+        && testNoteDraftScopedTransactions()
+        && testNoteBasedCorrectionDraftTransaction()
+        && testManualCorrectionTransactionRebuild()
+        && testPlanNoteCorrectionKeepsManualSegmentWhole()
+        && testSnapExplicitParamsReachSegments()
+        && testShortNoteDeleteKeepsNeighborFrames()
+        && testRegenerateKeepsInteriorShortNote();
 #if defined(OPENTUNE_ENABLE_CONTROL_API)
     passed = passed && expect(testTrackSetVolumeWarnings(), "Control track volume regression failed");
     passed = passed && expect(testControlDeleteUndoSurvivesSweep(), "Control delete/undo regression failed");

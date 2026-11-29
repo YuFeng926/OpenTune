@@ -19,10 +19,11 @@ struct SelectedNoteParameterPatch
 {
     ContentKey contentKey;
     F0FrameRange affectedRange;
-    std::vector<Note> beforeNotes;
+    std::vector<ContentEditRangeFrames> writes;
+    std::vector<NoteRangeSeconds> noteRanges;
     std::vector<Note> afterNotes;
-    std::vector<PitchCorrectionSegment> beforeSegments;
     std::vector<PitchCorrectionSegment> afterSegments;
+    std::vector<int> joinAt;
     bool changed = false;
 };
 

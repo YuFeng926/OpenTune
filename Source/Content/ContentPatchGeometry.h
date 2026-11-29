@@ -33,6 +33,22 @@ inline std::vector<Note> filterNotesToRange(const std::vector<Note>& notes,
     return filtered;
 }
 
+inline std::vector<Note> filterNotesToRanges(
+    const std::vector<Note>& notes,
+    const std::vector<NoteRangeSeconds>& ranges)
+{
+    std::vector<Note> filtered;
+    for (const auto& note : notes) {
+        if (note.endTime <= note.startTime)
+            continue;
+        if (std::any_of(ranges.begin(), ranges.end(), [&note](const auto& range) {
+                return note.endTime > range.startSeconds && note.startTime < range.endSeconds;
+            }))
+            filtered.push_back(note);
+    }
+    return filtered;
+}
+
 // 唯一段切片原语：f0Data 恒按 [startFrame, endFrame) 裁切；baseF0Data 在覆盖到
 // 切片末帧时按同偏移裁切，保证切片后两数组仍与帧区间对齐（调用方传入的帧区间
 // 必须落在段自身的有效数据范围内）。
@@ -90,6 +106,70 @@ inline F0FrameRange expandRangeToCoverWholeManualSegments(
         }
     }
     return range;
+}
+
+struct CapturedCorrectionSegments {
+    std::vector<PitchCorrectionSegment> segments;
+    std::vector<int> joinAt;
+};
+
+template <typename Range>
+inline CapturedCorrectionSegments captureSegments(
+    const std::vector<PitchCorrectionSegment>& segments,
+    const std::vector<Range>& writes)
+{
+    CapturedCorrectionSegments captured;
+    for (const auto& segment : segments) {
+        for (const auto& write : writes) {
+            const int start = std::max(segment.startFrame, write.startFrame);
+            const int end = std::min(segment.endFrame, write.endFrameExclusive);
+            if (start < end)
+                captured.segments.push_back(sliceCorrectionSegment(segment, start, end));
+            if (segment.startFrame < write.startFrame && write.startFrame < segment.endFrame)
+                captured.joinAt.push_back(write.startFrame);
+            if (segment.startFrame < write.endFrameExclusive && write.endFrameExclusive < segment.endFrame)
+                captured.joinAt.push_back(write.endFrameExclusive);
+        }
+    }
+    std::sort(captured.segments.begin(), captured.segments.end(), [](const auto& a, const auto& b) {
+        return a.startFrame < b.startFrame;
+    });
+    std::sort(captured.joinAt.begin(), captured.joinAt.end());
+    captured.joinAt.erase(std::unique(captured.joinAt.begin(), captured.joinAt.end()), captured.joinAt.end());
+    return captured;
+}
+
+inline std::vector<PitchCorrectionSegment> joinCapturedSegments(
+    std::vector<PitchCorrectionSegment> segments,
+    const std::vector<int>& joinAt)
+{
+    const auto sameSegmentStyle = [](const PitchCorrectionSegment& a, const PitchCorrectionSegment& b) {
+        return a.source == b.source
+            && a.baseF0Data.empty() == b.baseF0Data.empty()
+            && a.parameterSnapshot.retuneSpeed == b.parameterSnapshot.retuneSpeed
+            && a.parameterSnapshot.vibratoDepth == b.parameterSnapshot.vibratoDepth
+            && a.parameterSnapshot.vibratoRate == b.parameterSnapshot.vibratoRate
+            && a.parameterSnapshot.pitchDriftScale == b.parameterSnapshot.pitchDriftScale;
+    };
+    std::sort(segments.begin(), segments.end(), [](const auto& a, const auto& b) {
+        return a.startFrame < b.startFrame;
+    });
+    for (const int boundary : joinAt) {
+        const auto left = std::find_if(segments.begin(), segments.end(), [boundary](const auto& segment) {
+            return segment.endFrame == boundary;
+        });
+        const auto right = std::find_if(segments.begin(), segments.end(), [boundary](const auto& segment) {
+            return segment.startFrame == boundary;
+        });
+        if (left == segments.end() || right == segments.end() || left == right
+            || !sameSegmentStyle(*left, *right))
+            continue;
+        left->endFrame = right->endFrame;
+        left->f0Data.insert(left->f0Data.end(), right->f0Data.begin(), right->f0Data.end());
+        left->baseF0Data.insert(left->baseF0Data.end(), right->baseF0Data.begin(), right->baseF0Data.end());
+        segments.erase(right);
+    }
+    return segments;
 }
 
 // Replaces the segments inside the affected frame range with newSegments:

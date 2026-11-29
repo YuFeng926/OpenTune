@@ -164,10 +164,11 @@ public:
     }
     ContentCommitSnapshot commitNotesAndSegments(
         ContentKey, std::vector<Note>, std::vector<PitchCorrectionSegment>,
-        ContentEditRangeFrames) override { return {}; }
+        ContentEditRangeFrames, const std::vector<NoteRangeSeconds>&) override { return {}; }
     ContentCommitSnapshot commitNotesAndSegmentsWithOriginalF0(
         ContentKey, std::vector<Note>, std::vector<PitchCorrectionSegment>, ContentEditRangeFrames,
-        std::vector<float>, std::optional<std::vector<F0FrameRange>>) override { return {}; }
+        const std::vector<NoteRangeSeconds>&, std::vector<float>,
+        std::optional<std::vector<F0FrameRange>>, const std::vector<int>&) override { return {}; }
     bool setTimeGrid(ContentKey, std::shared_ptr<const TimeGridSnapshot>) override { return false; }
     bool applyPitchShiftState(ContentKey, const PitchShiftEditState&) override { return false; }
 };

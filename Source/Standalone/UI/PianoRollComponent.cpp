@@ -352,7 +352,7 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
     };
     toolCtx.commitNoteCorrectionDraft = [this](uint64_t expectedNotesRevision,
                                                 const std::vector<Note>& notes,
-                                                F0FrameRange editRange) {
+                                                const EditScope& scope) {
         OpenTuneAudioProcessor::NoteDraftCommitResult result;
         if (processor_ != nullptr && editedContentKey_.isValid()) {
             NoteGeneratorParams params;
@@ -360,7 +360,7 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
             params.vibratoDepth = currentVibratoDepth_;
             params.vibratoRate = currentVibratoRate_;
             result = processor_->commitNoteBasedCorrectionDraft(
-                editedContentKey_, expectedNotesRevision, notes, editRange, params,
+                editedContentKey_, expectedNotesRevision, notes, scope, params,
                 pendingUndoDescription_.isNotEmpty() ? pendingUndoDescription_ : LOC(kEdit));
         }
 
@@ -495,7 +495,7 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
                                        const ContentNoteValueEditRequest& request) {
         return contentCommands_->planNoteValueEdit(notes, request);
     };
-    toolCtx.planNoteCorrection = [this](const std::vector<Note>& notes, F0FrameRange editRange) {
+    toolCtx.planNoteCorrection = [this](const std::vector<Note>& notes, const EditScope& scope) {
         const auto snapshot = readEditedSnapshot();
         if (contentCommands_ == nullptr || snapshot == nullptr)
             return std::optional<ContentNoteCorrectionPlan>{};
@@ -503,7 +503,7 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
         params.retuneSpeed = currentRetuneSpeed_;
         params.vibratoDepth = currentVibratoDepth_;
         params.vibratoRate = currentVibratoRate_;
-        return contentCommands_->planNoteCorrection(*snapshot, notes, editRange, params);
+        return contentCommands_->planNoteCorrection(*snapshot, notes, scope, params);
     };
     toolCtx.applyAutoSnap = [this](const std::vector<std::size_t>& targets,
                                    const ScaleSnapConfig& scaleSnap,
@@ -520,8 +520,10 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
         pendingUndoDescription_ = description;
         if (commitEditedContentNotesAndSegments(
                 *snapshot, plan.correction.notes, plan.correction.segments,
-                plan.correction.affectedRange))
+                plan.correction.writes, plan.correction.noteRanges, plan.correction.joinAt)) {
+            parameterTargetDidChange();
             return true;
+        }
         pendingUndoDescription_ = {};
         return false;
     };
@@ -722,14 +724,12 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
     };
 
     toolCtx.editManualCorrection = [this](std::vector<ManualCorrectionOp> ops,
-                                           int dirtyStartFrame,
-                                           int dirtyEndFrame,
                                            juce::String description) {
         if (processor_ == nullptr || !editedContentKey_.isValid())
             return ManualCorrectionEditResult{};
 
         auto result = processor_->applyManualCorrection(
-            editedContentKey_, ops, dirtyStartFrame, dirtyEndFrame, std::move(description));
+            editedContentKey_, ops, std::move(description));
         if (result.status == ManualCorrectionEditStatus::Applied) {
             cachedNotes_ = result.contentSnapshot->notes;
             interactionState_.noteSelection.trimToNoteCount(static_cast<int>(cachedNotes_.size()));
@@ -1603,15 +1603,16 @@ bool PianoRollComponent::removeEqFromSelection()
 ContentCommitSnapshot PianoRollComponent::commitEditedContentNotesAndSegments(const EditableContentSnapshot& snapshot,
                                                                const std::vector<Note>& notes,
                                                                const std::vector<PitchCorrectionSegment>& segments,
-                                                               F0FrameRange affectedRange)
+                                                               const std::vector<ContentEditRangeFrames>& affectedRanges,
+                                                               const std::vector<NoteRangeSeconds>& affectedNoteRanges,
+                                                               const std::vector<int>& joinAt)
 {
     if (contentCommands_ == nullptr || !editedContentKey_.isValid() || snapshot.pitchCurve == nullptr)
         return {};
 
-    auto edit = contentCommands_->commitNotesAndSegmentsUndoable(
-        editedContentKey_, notes, segments,
-        ContentEditRangeFrames{affectedRange.startFrame, affectedRange.endFrameExclusive},
-        pendingUndoDescription_.isNotEmpty() ? pendingUndoDescription_ : LOC(kEdit));
+    auto edit = contentCommands_->commitNotesAndSegmentsUndoableInRanges(
+        editedContentKey_, notes, segments, affectedRanges, affectedNoteRanges,
+        pendingUndoDescription_.isNotEmpty() ? pendingUndoDescription_ : LOC(kEdit), joinAt);
     if (edit.snapshot == nullptr)
         return {};
 
@@ -1628,7 +1629,6 @@ ContentCommitSnapshot PianoRollComponent::commitEditedContentNotesAndSegments(co
     {
         requestContentRedraw();
     }
-    parameterTargetDidChange();
     return edit.snapshot;
 }
 
@@ -3413,35 +3413,49 @@ AudioEditingScheme::ParameterEditResult PianoRollComponent::editParameter(AudioE
     if (id == AudioEditingScheme::ParameterId::NoteSplit) {
         segmentationPolicy_.transitionThresholdCents = value;
 
-        F0FrameRange requestedRange{0, 0};
-        if (target == AudioEditingScheme::ParameterTarget::SelectedNotes) {
-            interactionState_.noteSelection.trimToNoteCount(static_cast<int>(notes.size()));
-            double selStartTime = 1e30;
-            double selEndTime = -1e30;
-            for (int noteIndex : interactionState_.noteSelection.selectedIndices) {
-                const auto& n = notes[static_cast<size_t>(noteIndex)];
-                selStartTime = std::min(selStartTime, n.startTime);
-                selEndTime = std::max(selEndTime, n.endTime);
-            }
-            if (selEndTime > selStartTime)
-                requestedRange = f0tl.rangeForTimes(selStartTime, selEndTime);
-        } else if (target == AudioEditingScheme::ParameterTarget::FrameSelection
-                   && !interactionState_.frameSelection.ranges.empty()) {
-            requestedRange = { interactionState_.frameSelection.ranges.front().first,
-                               interactionState_.frameSelection.ranges.back().second };
+        auto contentSnapshot = readEditedSnapshot();
+        if (contentSnapshot == nullptr) {
+            result.status = AudioEditingScheme::ParameterEditStatus::Failed;
+            return result;
         }
-
-        if (requestedRange.endFrameExclusive <= requestedRange.startFrame) {
-            // 无可分割范围：仅更新创建默认值（与 NoTarget 同语义）
+        if (contentSnapshot->notesRevision != lastKnownNotesRevision_) {
+            lastKnownNotesRevision_ = contentSnapshot->notesRevision;
+            cachedNotes_ = contentSnapshot->notes;
+            interactionState_.noteSelection.clear();
+            result.status = AudioEditingScheme::ParameterEditStatus::Failed;
+            return result;
+        }
+        const auto& planningNotes = contentSnapshot->notes;
+        std::vector<ContentEditRangeFrames> requestedWrites;
+        if (target == AudioEditingScheme::ParameterTarget::SelectedNotes) {
+            interactionState_.noteSelection.trimToNoteCount(static_cast<int>(planningNotes.size()));
+            std::vector<std::size_t> positions;
+            for (const int index : interactionState_.noteSelection.selectedIndices)
+                if (index >= 0)
+                    positions.push_back(static_cast<std::size_t>(index));
+            const auto scope = scopeForNotes(f0tl, planningNotes, positions);
+            requestedWrites = scope.writes;
+        } else {
+            for (const auto& range : interactionState_.frameSelection.ranges)
+                requestedWrites.push_back({range.first, range.second});
+        }
+        if (requestedWrites.empty()) {
             result.status = AudioEditingScheme::ParameterEditStatus::NoTarget;
             return result;
         }
-
         const auto postSnapCfg = makeScaleSnapConfigFromUi(scaleRootNote_, scaleType_);
-        auto edit = contentCommands_->commitAutoTuneContentRangeUndoable(
-            editedContentKey_, requestedRange.startFrame, requestedRange.endFrameExclusive,
-            getCurrentAutoTuneParams(), postSnapCfg, LOC_RAW("Split note"));
+        auto plan = contentCommands_->planRegenerate(
+            *contentSnapshot, requestedWrites, getCurrentAutoTuneParams(), postSnapCfg);
+        if (!plan) {
+            result.status = AudioEditingScheme::ParameterEditStatus::NoTarget;
+            return result;
+        }
+        pendingUndoDescription_ = LOC_RAW("Split note");
+        const auto edit = contentCommands_->commitNotesAndSegmentsUndoableInRanges(
+            editedContentKey_, plan->notes, plan->segments,
+            plan->writes, plan->noteRanges, pendingUndoDescription_, plan->joinAt);
         if (edit.snapshot == nullptr) {
+            pendingUndoDescription_ = {};
             result.status = AudioEditingScheme::ParameterEditStatus::Failed;
             return result;
         }
@@ -3449,7 +3463,22 @@ AudioEditingScheme::ParameterEditResult PianoRollComponent::editParameter(AudioE
         lastKnownNotesRevision_ = edit.snapshot->notesRevision;
         lastKnownPitchRevision_ = edit.snapshot->pitchRevision;
         setEditedContent(editedContentKey_, edit.snapshot->pitchCurve, audioBuffer_, audioBufferSampleRate_);
+        cachedNotes_ = edit.snapshot->notes;
+        if (!interactionState_.noteSelection.empty()) {
+            std::vector<int> rebound;
+            for (std::size_t i = 0; i < cachedNotes_.size(); ++i) {
+                const int start = f0tl.exclusiveFrameAt(cachedNotes_[i].startTime);
+                const int end = f0tl.exclusiveFrameAt(cachedNotes_[i].endTime);
+                if (std::any_of(plan->writes.begin(), plan->writes.end(), [start, end](const auto& write) {
+                        return start < write.endFrameExclusive && end > write.startFrame;
+                    }))
+                    rebound.push_back(static_cast<int>(i));
+            }
+            interactionState_.noteSelection.setFromIndices(std::move(rebound), static_cast<int>(cachedNotes_.size()));
+        }
         pendingUndoDescription_ = {};
+        requestContentRedraw();
+        parameterTargetDidChange();
 
         result.status = AudioEditingScheme::ParameterEditStatus::Applied;
         result.changed = true;
@@ -3519,6 +3548,9 @@ AudioEditingScheme::ParameterEditResult PianoRollComponent::editParameter(AudioE
     }
 
     if (target == AudioEditingScheme::ParameterTarget::FrameSelection) {
+        const auto& curve = contentSnapshot->pitchCurve;
+        const F0Timeline timeline{curve->getHopSize(), curve->getSampleRate(),
+                                  static_cast<int>(curve->size())};
         float effectiveRetuneSpeed = currentRetuneSpeed_;
         float effectiveVibratoDepth = currentVibratoDepth_;
         float effectiveVibratoRate = currentVibratoRate_;
@@ -3526,71 +3558,67 @@ AudioEditingScheme::ParameterEditResult PianoRollComponent::editParameter(AudioE
             case AudioEditingScheme::ParameterId::RetuneSpeed: effectiveRetuneSpeed = value; break;
             case AudioEditingScheme::ParameterId::VibratoDepth: effectiveVibratoDepth = value; break;
             case AudioEditingScheme::ParameterId::VibratoRate: effectiveVibratoRate = value; break;
+            case AudioEditingScheme::ParameterId::NoteSplit: break;
         }
-        auto scratchCurve = PitchCurve::fromSnapshot(currentCurve_);
-        auto snap = currentCurve_;
-        bool anyBaked = false;
-        for (const auto& [startFrame, endFrameExclusive] : frameSel.ranges) {
-            if (endFrameExclusive <= startFrame) continue;
-            if (!currentCurve_->hasCorrectionInRange(startFrame, endFrameExclusive)) continue;
-            snap = scratchCurve->applyCorrectionToRange(
-                notes,
-                startFrame,
-                endFrameExclusive,
-                static_cast<float>(contentSnapshot->pitchShiftSettings.getPitchRatio()),
-                effectiveRetuneSpeed,
-                effectiveVibratoDepth,
-                effectiveVibratoRate);
-            anyBaked = true;
+        std::vector<ContentEditRangeFrames> candidateWrites;
+        for (const auto& [startFrame, endFrameExclusive] : frameSel.ranges)
+            if (endFrameExclusive > startFrame
+                && curve->hasCorrectionInRange(startFrame, endFrameExclusive))
+                candidateWrites.push_back({startFrame, endFrameExclusive});
+
+        ContentNoteValueEditRequest request;
+        for (std::size_t i = 0; i < contentSnapshot->notes.size(); ++i) {
+            const auto& note = contentSnapshot->notes[i];
+            if (!noteBodyOverlapsFrameRanges(timeline, note, candidateWrites))
+                continue;
+            ContentNoteValueEdit edit;
+            edit.kind = ContentNoteValueEdit::Kind::Parameters;
+            edit.position = i;
+            switch (id) {
+                case AudioEditingScheme::ParameterId::RetuneSpeed: edit.retuneSpeed = value; break;
+                case AudioEditingScheme::ParameterId::VibratoDepth: edit.vibratoDepth = value; break;
+                case AudioEditingScheme::ParameterId::VibratoRate: edit.vibratoRate = value; break;
+                case AudioEditingScheme::ParameterId::NoteSplit: break;
+            }
+            request.edits.push_back(std::move(edit));
         }
-        if (!anyBaked) {
-            result.status = AudioEditingScheme::ParameterEditStatus::Failed;
+        if (request.edits.empty()) {
+            result.status = AudioEditingScheme::ParameterEditStatus::NoTarget;
             return result;
         }
 
-        const auto& allSegments = snap->getCorrectionSegments();
-        int unionStart = frameSel.ranges.front().first;
-        int unionEnd = frameSel.ranges.front().second;
-        for (const auto& [s, e] : frameSel.ranges) {
-            unionStart = std::min(unionStart, s);
-            unionEnd = std::max(unionEnd, e);
-        }
-        // 范围先扩展到完整覆盖相交的手工段：手工段整体穿过提交/撤销机器，
-        // 不被范围边界切分成多段。
-        const auto affectedRange = expandRangeToCoverWholeManualSegments(
-            currentCurve_->getCorrectionSegments(),
-            PitchCurve::expandNoteBasedCorrectionRange(
-                unionStart, unionEnd, f0tl.endFrameExclusive()));
-
-        // 无实际变化短路（如纯手工段选区重算后逐值相同）：不产生空撤销条目与 dirty。
-        // notes 在本分支不变，段内容逐值相等即整次提交无变化。
-        const auto& currentSegments = currentCurve_->getCorrectionSegments();
-        const bool segmentsChanged = allSegments.size() != currentSegments.size()
-            || !std::equal(allSegments.begin(), allSegments.end(), currentSegments.begin(),
-                [](const PitchCorrectionSegment& left, const PitchCorrectionSegment& right) {
-                    return left.startFrame == right.startFrame
-                        && left.endFrame == right.endFrame
-                        && left.source == right.source
-                        && left.f0Data == right.f0Data
-                        && left.baseF0Data == right.baseF0Data
-                        && left.parameterSnapshot.retuneSpeed == right.parameterSnapshot.retuneSpeed
-                        && left.parameterSnapshot.vibratoDepth == right.parameterSnapshot.vibratoDepth
-                        && left.parameterSnapshot.vibratoRate == right.parameterSnapshot.vibratoRate
-                        && left.parameterSnapshot.pitchDriftScale == right.parameterSnapshot.pitchDriftScale;
-                });
-        if (!segmentsChanged) {
+        const auto valuePlan = contentCommands_->planNoteValueEdit(contentSnapshot->notes, request);
+        if (valuePlan.changedPositions.empty()) {
             result.status = AudioEditingScheme::ParameterEditStatus::Applied;
             result.changed = false;
             return result;
         }
+        NoteGeneratorParams params = getCurrentAutoTuneParams();
+        params.retuneSpeed = juce::jlimit(0.0f, 1.0f, effectiveRetuneSpeed);
+        params.vibratoDepth = juce::jlimit(0.0f, 100.0f, effectiveVibratoDepth);
+        params.vibratoRate = juce::jlimit(3.0f, 12.0f, effectiveVibratoRate);
+        const auto noteScope = scopeForNotes(timeline, valuePlan.notes, valuePlan.changedPositions);
+        const auto mergedWrites = intersectFrameRanges(candidateWrites, noteScope.writes);
+        EditScope editScope;
+        editScope.writes = mergedWrites;
+        editScope.noteRanges = noteScope.noteRanges;
+        const auto correction = contentCommands_->planNoteCorrection(
+            *contentSnapshot, valuePlan.notes, editScope, params);
+        if (!correction) {
+            result.status = AudioEditingScheme::ParameterEditStatus::NoTarget;
+            return result;
+        }
 
         pendingUndoDescription_ = LOC_RAW("Edit note");
-        if (!commitEditedContentNotesAndSegments(*contentSnapshot, notes, allSegments, affectedRange)) {
+        if (!commitEditedContentNotesAndSegments(
+                *contentSnapshot, correction->notes, correction->segments,
+                correction->writes, correction->noteRanges, correction->joinAt)) {
             result.status = AudioEditingScheme::ParameterEditStatus::Failed;
             return result;
         }
         result.status = AudioEditingScheme::ParameterEditStatus::Applied;
         result.changed = true;
+        parameterTargetDidChange();
         return result;
     }
 
@@ -6445,6 +6473,8 @@ juce::String PianoRollComponent::AutoTuneApplyResult::message() const
             return LOC(kAutoNeedsSelection);
         case AutoTuneApplyStatus::EmptyTargetRange:
             return LOC(kAutoTargetRangeEmpty);
+        case AutoTuneApplyStatus::StaleRevision:
+            return LOC(kAutoCouldNotApply);
     }
 
     return LOC(kAutoCouldNotApply);
@@ -6468,6 +6498,8 @@ PianoRollComponent::AutoTuneApplyResult PianoRollComponent::applyAutoTuneToSelec
     if (snap == nullptr) {
         return { AutoTuneApplyStatus::MissingContentSnapshot };
     }
+    if (snap->notesRevision != lastKnownNotesRevision_)
+        return { AutoTuneApplyStatus::StaleRevision };
 
     const auto originalF0State = snap->originalF0State;
     if (originalF0State != OriginalF0State::Ready) {
@@ -6501,40 +6533,51 @@ PianoRollComponent::AutoTuneApplyResult PianoRollComponent::applyAutoTuneToSelec
         return applyAutoSnapToAllNotes(snap);
     }
 
-    // ── OpenTune：选区解析 + autoTuneContentRange 逻辑 ──
-    // auto-tune 是连续吸附操作：作用于选中范围的并集（包围区间）。
-    // 无任何选择时保持既有行为：整段吸附（WholeClip）。
-    const auto sel = toolHandler_->collectSelectedFrameRanges(snap.get());
-    F0FrameRange requestedRange;
-    if (!sel.empty()) {
-        requestedRange = { sel.ranges.front().first, sel.ranges.back().second };
-    } else {
-        requestedRange = { 0, f0tl.endFrameExclusive() };
-    }
-
-    const auto targetRange = f0tl.rangeForFrames(requestedRange.startFrame,
-                                                 requestedRange.endFrameExclusive);
-    if (targetRange.isEmpty()) {
+    // Selected notes contribute their bodies; explicit frame ranges remain exact.
+    const bool hasOriginalSelection = !interactionState_.noteSelection.empty()
+        || !interactionState_.frameSelection.empty();
+    const auto selection = toolHandler_->collectSelectedFrameRanges(snap.get());
+    std::vector<ContentEditRangeFrames> requestedWrites;
+    for (const auto& range : selection.ranges)
+        requestedWrites.push_back({range.first, range.second});
+    if (requestedWrites.empty() && !hasOriginalSelection)
+        requestedWrites.push_back({0, f0tl.endFrameExclusive()});
+    if (requestedWrites.empty())
         return { AutoTuneApplyStatus::EmptyTargetRange };
-    }
 
-    const int startFrame = targetRange.startFrame;
-    const int endFrame = targetRange.endFrameExclusive - 1;
+    const auto selectedPositions = interactionState_.noteSelection.selectedIndices;
+    std::vector<std::size_t> notePositions;
+    for (const int index : selectedPositions)
+        if (index >= 0)
+            notePositions.push_back(static_cast<std::size_t>(index));
+    const auto postSnapCfg = makeScaleSnapConfigFromUi(scaleRootNote_, scaleType_);
+    const auto plan = contentCommands_->planRegenerate(
+        *snap, requestedWrites, getCurrentAutoTuneParams(), postSnapCfg);
+    if (!plan)
+        return { AutoTuneApplyStatus::NoChange };
 
-    const std::optional<ScaleSnapConfig> postSnapCfg = makeScaleSnapConfigFromUi(scaleRootNote_, scaleType_);
-
-    auto edit = contentCommands_->commitAutoTuneContentRangeUndoable(
-        editedContentKey_, startFrame, endFrame + 1, getCurrentAutoTuneParams(), postSnapCfg,
-        LOC_RAW("AUTO correction"));
-    if (edit.snapshot == nullptr) {
+    pendingUndoDescription_ = LOC_RAW("AUTO correction");
+    const auto committed = commitEditedContentNotesAndSegments(
+        *snap, plan->notes, plan->segments, plan->writes, plan->noteRanges, plan->joinAt);
+    if (committed == nullptr) {
+        pendingUndoDescription_ = {};
         return { AutoTuneApplyStatus::NoContent };
     }
 
-    lastKnownNotesRevision_ = edit.snapshot->notesRevision;
-    lastKnownPitchRevision_ = edit.snapshot->pitchRevision;
-    setEditedContent(editedContentKey_, edit.snapshot->pitchCurve, audioBuffer_, audioBufferSampleRate_);
-    pendingUndoDescription_ = {};
-
+    if (!notePositions.empty()) {
+        std::vector<int> rebound;
+        for (std::size_t i = 0; i < cachedNotes_.size(); ++i) {
+            const int start = f0tl.exclusiveFrameAt(cachedNotes_[i].startTime);
+            const int end = f0tl.exclusiveFrameAt(cachedNotes_[i].endTime);
+            if (start < end && std::any_of(plan->writes.begin(), plan->writes.end(),
+                    [start, end](const auto& write) {
+                        return start < write.endFrameExclusive && end > write.startFrame;
+                    }))
+                rebound.push_back(static_cast<int>(i));
+        }
+        interactionState_.noteSelection.setFromIndices(std::move(rebound), static_cast<int>(cachedNotes_.size()));
+    }
+    parameterTargetDidChange();
     return { AutoTuneApplyStatus::Applied };
 }
 
@@ -6552,6 +6595,7 @@ PianoRollComponent::AutoTuneApplyResult PianoRollComponent::applyAutoSnapToAllNo
             if (index >= 0)
                 targets->push_back(static_cast<std::size_t>(index));
     }
+    const bool selectionActive = targets.has_value();
     const auto plan = contentCommands_->planAutoSnap(
         *contentSnapshot, targets, scaleSnap, getCurrentAutoTuneParams());
     if (plan.status == ContentAutoSnapPlan::Status::NoChange)
@@ -6562,10 +6606,19 @@ PianoRollComponent::AutoTuneApplyResult PianoRollComponent::applyAutoSnapToAllNo
     pendingUndoDescription_ = LOC_RAW("Pitch snap");
     if (!commitEditedContentNotesAndSegments(
             *contentSnapshot, plan.correction.notes, plan.correction.segments,
-            plan.correction.affectedRange)) {
+            plan.correction.writes, plan.correction.noteRanges, plan.correction.joinAt)) {
         pendingUndoDescription_ = {};
         return { AutoTuneApplyStatus::NoContent };
     }
+    if (selectionActive) {
+        // SNAP 后选区按原目标重绑：写帧重建会丢无帧体短音与原已吸附选中音。
+        std::vector<int> rebound;
+        for (const auto index : *targets)
+            if (index < cachedNotes_.size())
+                rebound.push_back(static_cast<int>(index));
+        interactionState_.noteSelection.setFromIndices(std::move(rebound), static_cast<int>(cachedNotes_.size()));
+    }
+    parameterTargetDidChange();
     return { AutoTuneApplyStatus::Applied };
 }
 

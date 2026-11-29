@@ -31,11 +31,16 @@ EraserStrokeEditPlan planEraserStrokeEdit(
 
     plan.affectedRange = { startFrame, endFrameExclusive };
     plan.beforeNotes = snapshot.notes;
-    std::vector<char> eraseNote(snapshot.notes.size(), 0);
+    std::vector<uint8_t> eraseNote(snapshot.notes.size(), 0);
     for (const int noteIndex : noteIndices) {
-        if (noteIndex >= 0 && noteIndex < static_cast<int>(snapshot.notes.size()))
-            eraseNote[static_cast<size_t>(noteIndex)] = 1;
+        if (noteIndex < 0 || noteIndex >= static_cast<int>(snapshot.notes.size()))
+            continue;
+        eraseNote[static_cast<size_t>(noteIndex)] = 1;
+        const auto& note = snapshot.notes[static_cast<size_t>(noteIndex)];
+        if (note.endTime > note.startTime)
+            plan.noteRanges.push_back({note.startTime, note.endTime});
     }
+    plan.noteRanges = mergeNoteRanges(std::move(plan.noteRanges));
 
     plan.afterNotes.reserve(snapshot.notes.size());
     for (size_t index = 0; index < snapshot.notes.size(); ++index) {
@@ -62,11 +67,6 @@ EraserStrokeEditPlan planEraserStrokeEdit(
 
     auto scratchCurve = PitchCurve::fromSnapshot(snapshot.pitchCurve);
     scratchCurve->clearCorrectionRange(startFrame, endFrameExclusive);
-    for (const auto& segment : snapshot.pitchCurve->getCorrectionSegments()) {
-        if (segment.startFrame < commitEndFrameExclusive
-            && segment.endFrame > commitStartFrame)
-            plan.beforeSegments.push_back(segment);
-    }
     for (const auto& segment : scratchCurve->copyCorrectionSegments()) {
         if (segment.startFrame < commitEndFrameExclusive
             && segment.endFrame > commitStartFrame)

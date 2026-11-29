@@ -22,6 +22,7 @@ NoteDraftEditPlan planNoteDraftEdit(const std::vector<Note>& baselineNotes,
 
     double dirtyStartTime = 1e30;
     double dirtyEndTime = -1e30;
+    std::vector<NoteRangeSeconds> noteRanges;
     std::size_t beforeIndex = 0;
     std::size_t workingIndex = 0;
     while (beforeIndex < baselineNotes.size() || workingIndex < workingNotes.size()) {
@@ -34,6 +35,10 @@ NoteDraftEditPlan planNoteDraftEdit(const std::vector<Note>& baselineNotes,
                 dirtyEndTime = std::max({ dirtyEndTime,
                                           baselineNotes[beforeIndex].endTime,
                                           workingNotes[workingIndex].endTime });
+                noteRanges.push_back({baselineNotes[beforeIndex].startTime,
+                                      baselineNotes[beforeIndex].endTime});
+                noteRanges.push_back({workingNotes[workingIndex].startTime,
+                                      workingNotes[workingIndex].endTime});
             }
             ++beforeIndex;
             ++workingIndex;
@@ -42,10 +47,14 @@ NoteDraftEditPlan planNoteDraftEdit(const std::vector<Note>& baselineNotes,
                        < workingNotes[workingIndex].startTime)) {
             dirtyStartTime = std::min(dirtyStartTime, baselineNotes[beforeIndex].startTime);
             dirtyEndTime = std::max(dirtyEndTime, baselineNotes[beforeIndex].endTime);
+            noteRanges.push_back({baselineNotes[beforeIndex].startTime,
+                                  baselineNotes[beforeIndex].endTime});
             ++beforeIndex;
         } else {
             dirtyStartTime = std::min(dirtyStartTime, workingNotes[workingIndex].startTime);
             dirtyEndTime = std::max(dirtyEndTime, workingNotes[workingIndex].endTime);
+            noteRanges.push_back({workingNotes[workingIndex].startTime,
+                                  workingNotes[workingIndex].endTime});
             ++workingIndex;
         }
     }
@@ -54,6 +63,7 @@ NoteDraftEditPlan planNoteDraftEdit(const std::vector<Note>& baselineNotes,
         return plan;
 
     plan.status = NoteDraftEditStatus::Ready;
+    plan.noteRanges = mergeNoteRanges(std::move(noteRanges));
     plan.beforePatch.affectedRange = { dirtyStartTime, dirtyEndTime };
     plan.afterPatch.affectedRange = plan.beforePatch.affectedRange;
     plan.beforePatch.afterNotesInRange = filterNotesToRange(

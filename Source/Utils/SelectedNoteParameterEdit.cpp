@@ -5,19 +5,6 @@
 #include <utility>
 
 namespace OpenTune {
-namespace {
-
-std::vector<Note> notesInRange(const std::vector<Note>& notes, double startSeconds, double endSeconds)
-{
-    std::vector<Note> result;
-    for (const auto& note : notes) {
-        if (note.startTime < endSeconds && note.endTime > startSeconds)
-            result.push_back(note);
-    }
-    return result;
-}
-
-} // namespace
 
 std::optional<SelectedNoteParameterPatch> planSelectedNoteParameterEdit(
     const ContentEditCommands& commands,
@@ -71,44 +58,28 @@ std::optional<SelectedNoteParameterPatch> planSelectedNoteParameterEdit(
     if (!patch.changed)
         return patch;
 
-    double dirtyStartTime = 1e30;
-    double dirtyEndTime = -1e30;
-    for (const auto position : valuePlan.changedPositions) {
-        dirtyStartTime = std::min(dirtyStartTime, valuePlan.notes[position].startTime);
-        dirtyEndTime = std::max(dirtyEndTime, valuePlan.notes[position].endTime);
-    }
-    const auto editRange = timeline.rangeForTimes(dirtyStartTime, dirtyEndTime);
-    if (editRange.isEmpty())
+    const auto scope = scopeForNotes(timeline, valuePlan.notes, valuePlan.changedPositions);
+    if (scope.writes.empty()) {
+        // 无帧体音符（短音）：纯音符域变更，notes-only 提交。
+        patch.afterNotes = valuePlan.notes;
+        patch.noteRanges = scope.noteRanges;
         return patch;
+    }
+    NoteGeneratorParams params;
+    params.retuneSpeed = retuneSpeedDefault;
+    params.vibratoDepth = vibratoDepthDefault;
+    params.vibratoRate = vibratoRateDefault;
+    const auto correction = commands.planNoteCorrection(
+        snapshot, valuePlan.notes, scope, params);
+    if (!correction)
+        return std::nullopt;
 
-    auto derivedCurve = PitchCurve::fromSnapshot(curveSnapshot);
-    const auto derivedSnapshot = derivedCurve->applyCorrectionToRange(
-        valuePlan.notes,
-        editRange.startFrame,
-        editRange.endFrameExclusive,
-        static_cast<float>(snapshot.pitchShiftSettings.getPitchRatio()),
-        retuneSpeedDefault,
-        vibratoDepthDefault,
-        vibratoRateDefault);
-
-    // 范围先扩展到完整覆盖相交的手工段：手工段整体穿过提交/撤销机器，不被
-    // 范围边界切分成多段。
-    patch.affectedRange = expandRangeToCoverWholeManualSegments(
-        curveSnapshot->getCorrectionSegments(),
-        PitchCurve::expandNoteBasedCorrectionRange(
-            editRange.startFrame, editRange.endFrameExclusive, timeline.endFrameExclusive()));
-    const double affectedStartSeconds = timeline.timeAtFrame(patch.affectedRange.startFrame);
-    const double affectedEndSeconds = timeline.timeAtFrame(patch.affectedRange.endFrameExclusive);
-    patch.beforeNotes = notesInRange(snapshot.notes, affectedStartSeconds, affectedEndSeconds);
-    patch.afterNotes = notesInRange(valuePlan.notes, affectedStartSeconds, affectedEndSeconds);
-    patch.beforeSegments = clipSegmentsToFrameRange(
-        curveSnapshot->getCorrectionSegments(),
-        patch.affectedRange.startFrame,
-        patch.affectedRange.endFrameExclusive);
-    patch.afterSegments = clipSegmentsToFrameRange(
-        derivedSnapshot->getCorrectionSegments(),
-        patch.affectedRange.startFrame,
-        patch.affectedRange.endFrameExclusive);
+    patch.affectedRange = correction->affectedRange;
+    patch.writes = correction->writes;
+    patch.noteRanges = correction->noteRanges;
+    patch.afterNotes = correction->notes;
+    patch.afterSegments = correction->segments;
+    patch.joinAt = correction->joinAt;
     return patch;
 }
 

@@ -79,7 +79,7 @@ ContentNoteValueEditPlan ContentEditCommands::planNoteValueEdit(
                 const float pitch = PitchUtils::midiToFreq(static_cast<float>(edit.targetMidi), tuningHz);
                 const double currentMidi = PitchUtils::freqToMidi(note.getAdjustedPitch(), tuningHz);
                 const double targetMidi = PitchUtils::freqToMidi(pitch, tuningHz);
-                if (note.pitchOffset != 0.0f || std::abs(currentMidi - targetMidi) >= 1.0e-4) {
+                if (std::abs(currentMidi - targetMidi) >= 1.0e-4) {
                     note.pitch = pitch;
                     note.pitchOffset = 0.0f;
                     changed = true;

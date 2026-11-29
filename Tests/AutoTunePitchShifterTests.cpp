@@ -14,7 +14,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <limits>
+#include <memory>
 #include <vector>
 
 namespace {
@@ -31,6 +33,15 @@ void expectTrue(bool condition, const char* message)
         std::fprintf(stderr, "FAIL: %s\n", message);
         ++g_failures;
     }
+}
+
+// 逐帧锁定轨道：整块单一值（numF0Frames 个相同条目）。
+std::unique_ptr<bool[]> uniformSnapTrack(int frameCount, bool value)
+{
+    auto track = std::make_unique<bool[]>(
+        static_cast<size_t>(std::max(frameCount, 0)));
+    std::fill(track.get(), track.get() + frameCount, value);
+    return track;
 }
 
 int countPositiveZeroCrossings(const std::vector<float>& signal,
@@ -269,7 +280,8 @@ void testIdentityRampSampleAlignment()
     Shifter shifter(static_cast<double>(kSampleRate));
     const float f0 = 220.0f;
     const std::vector<float> out = shifter.shiftChunk(
-        input.data(), kNumSamples, &f0, &f0, 1, 100.0, 0.0, lookahead, kLook);
+        input.data(), kNumSamples, &f0, &f0, 1, 100.0, 0.0, lookahead, kLook,
+        nullptr, 0, nullptr, 0, uniformSnapTrack(1, false).get());
 
     expectTrue(static_cast<int>(out.size()) == kNumSamples,
                "identity: output length must equal input length");
@@ -319,7 +331,8 @@ void testIdentityRampAcrossIndependentChunks()
         Shifter shifter(static_cast<double>(kSampleRate));
         const std::vector<float> out = shifter.shiftChunk(
             stream.data() + start, count, &f0, &f0, 1, 100.0,
-            firstSampleFramePhase, stream.data() + start + count, kLook);
+            firstSampleFramePhase, stream.data() + start + count, kLook,
+            nullptr, 0, nullptr, 0, uniformSnapTrack(1, false).get());
 
         expectTrue(static_cast<int>(out.size()) == count,
                    "identity chunks: length preserved per chunk");
@@ -370,7 +383,8 @@ void testNonIdentityShiftKeepsLengthFiniteAndSmooth(bool shiftUp)
     Shifter shifter(static_cast<double>(kSampleRate));
     const std::vector<float> out = shifter.shiftChunk(
         input.data(), kNumSamples, &originalF0, &correctedF0, 1, 100.0,
-        0.0, nullptr, 0, history.data(), historySamples);
+        0.0, nullptr, 0, history.data(), historySamples,
+        nullptr, 0, uniformSnapTrack(1, false).get());
 
     expectTrue(static_cast<int>(out.size()) == kNumSamples, lengthMsg);
     expectTrue(allFinite(out), finiteMsg);
@@ -406,7 +420,8 @@ void testNonIntegerPeriodInputsStayFinite()
         Shifter shifter(static_cast<double>(kSampleRate));
         const std::vector<float> out = shifter.shiftChunk(
             input.data(), kNumSamples, &originalF0, &correctedF0, 1, 100.0,
-            0.0, nullptr, 0, history.data(), historySamples);
+            0.0, nullptr, 0, history.data(), historySamples,
+            nullptr, 0, uniformSnapTrack(1, false).get());
 
         expectTrue(static_cast<int>(out.size()) == kNumSamples,
                    "non-integer sine: length preserved");
@@ -433,7 +448,8 @@ void testNonIntegerPeriodInputsStayFinite()
         const std::vector<float> out = shifter.shiftChunk(
             input.data(), kNumSamples, originalF0.data(), correctedF0.data(),
             kNumFrames, 100.0, 0.0, nullptr, 0,
-            history.data(), historySamples);
+            history.data(), historySamples,
+            nullptr, 0, uniformSnapTrack(kNumFrames, false).get());
 
         expectTrue(static_cast<int>(out.size()) == kNumSamples,
                    "non-integer F0 glide: length preserved");
@@ -462,7 +478,8 @@ void testFloatingCyclePeriodProducesTargetRate()
     Shifter shifter(static_cast<double>(kSampleRate));
     const std::vector<float> output = shifter.shiftChunk(
         input.data(), kNumSamples, &original, &corrected, 1, 100.0,
-        0.0, nullptr, 0, history.data(), historySamples);
+        0.0, nullptr, 0, history.data(), historySamples,
+        nullptr, 0, uniformSnapTrack(1, false).get());
 
     const int crossings = countPositiveZeroCrossings(output, kBegin, kEnd);
     const double duration = static_cast<double>(kEnd - kBegin) / kSampleRate;
@@ -504,7 +521,8 @@ void testCycleTransitionsSuppressAddedHighFrequencies()
         const auto output = shifter.shiftChunk(
             stream.data() + history, count, &sourceF0, &targetF0, 1, 100.0, 0.0,
             stream.data() + history + count, Shifter::kLookaheadSamples,
-            stream.data(), history, periods.data(), count, true);
+            stream.data(), history, periods.data(), count,
+            uniformSnapTrack(1, true).get());
         expectTrue(output.size() == static_cast<size_t>(count), "spectral shift: duration preserved");
         if (output.size() != static_cast<size_t>(count))
             continue;
@@ -543,7 +561,8 @@ void testResamplingPreservesHighHarmonicsAndRejectsAliases()
             const auto output = shifter.shiftChunk(
                 stream.data() + history, count, &sourceF0, &targetF0, 1, 100.0, 0.0,
                 stream.data() + history + count, Shifter::kLookaheadSamples,
-                stream.data(), history, periods.data(), count, true);
+                stream.data(), history, periods.data(), count,
+                uniformSnapTrack(1, true).get());
             expectTrue(output.size() == static_cast<size_t>(count), "band-limited shift: duration preserved");
             if (output.size() != static_cast<size_t>(count))
                 continue;
@@ -587,7 +606,8 @@ void testCycleTransitionRateReversals()
             stream.data() + history, count, original.data(), target.data(), frameCount,
             static_cast<double>(sampleRate) / samplesPerFrame, 0.0,
             stream.data() + history + count, Shifter::kLookaheadSamples,
-            stream.data(), history, periods.data(), count, true);
+            stream.data(), history, periods.data(), count,
+            uniformSnapTrack(frameCount, true).get());
         expectTrue(output.size() == static_cast<size_t>(count), "rate reversal: duration preserved");
         if (output.size() != static_cast<size_t>(count))
             continue;
@@ -618,7 +638,8 @@ void testNonIdentityDoesNotMoveChunkStart()
     Shifter shifter(static_cast<double>(kSampleRate));
     const std::vector<float> output = shifter.shiftChunk(
         input.data(), kNumSamples, &originalF0, &correctedF0, 1, 100.0,
-        0.0, nullptr, 0, history.data(), kHistorySamples);
+        0.0, nullptr, 0, history.data(), kHistorySamples,
+        nullptr, 0, uniformSnapTrack(1, false).get());
 
     int firstNonZero = -1;
     for (int i = 0; i < kNumSamples; ++i) {
@@ -658,7 +679,8 @@ void testF0FramePhaseUsesLaterFrames()
     const std::vector<float> controlOut = control.shiftChunk(
         input.data(), kNumSamples, originalF0.data(), originalF0.data(),
         kFrames, kFrameRate, kFirstPhase, nullptr, 0,
-        history.data(), historySamples);
+        history.data(), historySamples,
+        nullptr, 0, uniformSnapTrack(kFrames, false).get());
 
     // Candidate run: frame 0 untouched, later frames carry distinct targets.
     const std::vector<float> correctedF0 = {220.0f, 226.0f, 214.0f};
@@ -666,7 +688,8 @@ void testF0FramePhaseUsesLaterFrames()
     const std::vector<float> out = shifter.shiftChunk(
         input.data(), kNumSamples, originalF0.data(), correctedF0.data(),
         kFrames, kFrameRate, kFirstPhase, nullptr, 0,
-        history.data(), historySamples);
+        history.data(), historySamples,
+        nullptr, 0, uniformSnapTrack(kFrames, false).get());
 
     expectTrue(static_cast<int>(controlOut.size()) == kNumSamples,
                "frame phase control: length preserved");
@@ -719,7 +742,8 @@ void testTailChunksWithShortLookahead()
         Shifter shifter(static_cast<double>(kSampleRate));
         const std::vector<float> out = shifter.shiftChunk(
             input.data(), kNumSamples, &originalF0, &correctedF0, 1, 100.0,
-            0.0, nullptr, 0, history.data(), historySamples);
+            0.0, nullptr, 0, history.data(), historySamples,
+            nullptr, 0, uniformSnapTrack(1, false).get());
         expectTrue(static_cast<int>(out.size()) == kNumSamples,
                    "tail (0 lookahead): length preserved");
         expectTrue(allFinite(out),
@@ -731,7 +755,8 @@ void testTailChunksWithShortLookahead()
         Shifter shifter(static_cast<double>(kSampleRate));
         const std::vector<float> out = shifter.shiftChunk(
             input.data(), kNumSamples, &originalF0, &correctedF0, 1, 100.0,
-            0.0, tail, 2, history.data(), historySamples);
+            0.0, tail, 2, history.data(), historySamples,
+            nullptr, 0, uniformSnapTrack(1, false).get());
         expectTrue(static_cast<int>(out.size()) == kNumSamples,
                    "tail (2 lookahead): length preserved");
         expectTrue(allFinite(out),
@@ -959,7 +984,8 @@ void testShortUvGapWithPositiveCorrectedF0()
         numF0Frames, kF0FrameRate, 0.0,
         fullStream.data() + kPrefix + kNumSamples, kLookahead,
         prefix.data(), kPrefix,
-        detected.data(), static_cast<int>(detected.size()), false);
+        detected.data(), static_cast<int>(detected.size()),
+        uniformSnapTrack(numF0Frames, false).get());
     expectTrue(hasInvalidGapSample,
                "short UV: detector reports an unconfirmed period inside the gap");
     expectTrue(originalF0.front() > 0.0f && correctedF0.front() > 0.0f,
@@ -1021,7 +1047,8 @@ void testShifterUsesDetectorShadowSource()
         stream.data() + kPrefix, kNumSamples, &rmvpeF0, &correctedF0,
         1, 100.0, 0.0, tail.data(), Shifter::kLookaheadSamples,
         stream.data(), kPrefix,
-        frames.data(), static_cast<int>(frames.size()));
+        frames.data(), static_cast<int>(frames.size()),
+        uniformSnapTrack(1, false).get());
 
     const int crossings = countPositiveZeroCrossings(out, kBegin, kEnd);
     const double duration = static_cast<double>(kEnd - kBegin) / kSampleRate;
@@ -1051,7 +1078,7 @@ void testShifterStaysNeutralWhenDetectorInvalid()
     const std::vector<float> out = shifter.shiftChunk(
         stream.data(), kNumSamples, &originalF0, &correctedF0, 1, 100.0,
         0.0, lookahead, kLook, nullptr, 0,
-        invalid.data(), kNumSamples);
+        invalid.data(), kNumSamples, uniformSnapTrack(1, false).get());
 
     expectTrue(static_cast<int>(out.size()) == kNumSamples,
                "neutral: length preserved");
@@ -1088,7 +1115,8 @@ void testShifterUsesDetectorValidityForUv()
     const std::vector<float> out = shifter.shiftChunk(
         stream.data() + kPrefix, kNumSamples, &rmvpeF0, &correctedF0, 1, 100.0,
         0.0, stream.data() + kPrefix + kNumSamples, kLook,
-        stream.data(), kPrefix, detected.data(), static_cast<int>(detected.size()));
+        stream.data(), kPrefix, detected.data(), static_cast<int>(detected.size()),
+        uniformSnapTrack(1, false).get());
 
     constexpr int kBegin = 5000;
     constexpr int kEnd = 20000;
@@ -1186,7 +1214,7 @@ void testShifterUpdatesRateOnlyOnDetectorEvents()
     const std::vector<float> out = shifter.shiftChunk(
         stream.data(), kNumSamples, &originalF0, &correctedF0, 1, 100.0,
         0.0, lookahead, kLook, history.data(), kHistorySamples,
-        frames.data(), kNumSamples);
+        frames.data(), kNumSamples, uniformSnapTrack(1, false).get());
 
     expectTrue(allFinite(out), "rate events: all outputs finite");
     double maxDiff = 0.0;
@@ -1206,7 +1234,7 @@ void testShifterUpdatesRateOnlyOnDetectorEvents()
     const std::vector<float> outHeld = held.shiftChunk(
         stream.data(), kNumSamples, &originalF0, &correctedF0, 1, 100.0,
         0.0, lookahead, kLook, history.data(), kHistorySamples,
-        frames.data(), kNumSamples);
+        frames.data(), kNumSamples, uniformSnapTrack(1, false).get());
 
     double maxErr = 0.0;
     for (int i = 0; i < kNumSamples; ++i) {
@@ -1253,7 +1281,7 @@ void testShifterKeepsAddressContinuityThroughVoicedFailure()
     const std::vector<float> out = shifter.shiftChunk(
         stream.data(), kNumSamples, &originalF0, &correctedF0, 1, 100.0,
         0.0, lookahead, kLook, history.data(), kHistorySamples,
-        frames.data(), kNumSamples);
+        frames.data(), kNumSamples, uniformSnapTrack(1, false).get());
 
     expectTrue(static_cast<int>(out.size()) == kNumSamples,
                "continuity: length preserved");
@@ -1513,7 +1541,8 @@ void testDetectorShadowDoesNotRenderOctaveAtQuantizedBoundary()
         stream.data() + kPrefix, kNumSamples, &f0, &f0,
         1, 100.0, 0.0, tail.data(), Shifter::kLookaheadSamples,
         stream.data(), kPrefix,
-        frames.data(), static_cast<int>(frames.size()));
+        frames.data(), static_cast<int>(frames.size()),
+        uniformSnapTrack(1, false).get());
 
     expectTrue(static_cast<int>(out.size()) == kNumSamples,
                "octave guard: output length preserved");
@@ -1580,7 +1609,8 @@ void testDetectorShadowDoesNotHalvePeriod()
         stream.data() + kPrefix, kNumSamples, &f0, &f0,
         1, 100.0, 0.0, tail.data(), Shifter::kLookaheadSamples,
         stream.data(), kPrefix,
-        frames.data(), static_cast<int>(frames.size()));
+        frames.data(), static_cast<int>(frames.size()),
+        uniformSnapTrack(1, false).get());
 
     expectTrue(static_cast<int>(out.size()) == kNumSamples,
                "500 Hz shadow: output length preserved");
@@ -2053,7 +2083,7 @@ Shifter::OctaveRepairResult runFixedToneOctaveRepair(float detectorPeriod)
         input.data(), kNumSamples, &f0, &f0, 1, 100.0, 0.0,
         tail.data(), Shifter::kLookaheadSamples,
         history.data(), kHistorySamples,
-        detected.data(), kNumSamples, false);
+        detected.data(), kNumSamples, uniformSnapTrack(1, false).get());
 }
 
 // Detector locked an octave too low: period 400 is 2P for a 220 Hz tone.
@@ -2137,7 +2167,7 @@ void testOctaveRepairRejectsNoTrustedDetectorPeriod()
             input.data(), kNumSamples, &f0, &f0, 1, 100.0, 0.0,
             tail.data(), Shifter::kLookaheadSamples,
             history.data(), kHistorySamples,
-            detected.data(), kNumSamples, false);
+            detected.data(), kNumSamples, uniformSnapTrack(1, false).get());
 
     expectTrue(!result.success && result.audio.empty(),
                "untrusted detector: no valid periods means no DSP output");
@@ -2167,7 +2197,7 @@ void testOctaveRepairAcceptsLowFrequencyWithoutMeasurementWindow()
             input.data(), kNumSamples, &originalF0, &kCorrectedFrequency,
             1, 100.0, 0.0, tail.data(), Shifter::kLookaheadSamples,
             history.data(), kHistorySamples,
-            detected.data(), kNumSamples, false);
+            detected.data(), kNumSamples, uniformSnapTrack(1, false).get());
 
     expectTrue(result.success,
                "low frequency: trusted 100 Hz period succeeds without a 512-sample measurement window");
@@ -2213,7 +2243,7 @@ void testOctaveRepairKeepsUnvoicedAndUneditedRegionsNeutral()
             kNumFrames, kFrameRate, 0.0,
             tail.data(), Shifter::kLookaheadSamples,
             history.data(), kHistorySamples,
-            invalid.data(), kNumSamples, false);
+            invalid.data(), kNumSamples, uniformSnapTrack(kNumFrames, false).get());
 
     expectTrue(result.success,
                "neutral regions: invalid detector periods are accepted for unvoiced and unedited F0");
@@ -2290,7 +2320,7 @@ void testOctaveRepairPreservesRealTransposition()
             numF0Frames, static_cast<double>(kFrameRate), 0.0,
             tail.data(), Shifter::kLookaheadSamples,
             history.data(), kHistorySamples,
-            detected.data(), kNumSamples, false);
+            detected.data(), kNumSamples, uniformSnapTrack(numF0Frames, false).get());
 
     expectTrue(result.success, "real transposition: repair succeeds");
     expectTrue(result.octave == -1,
@@ -2351,7 +2381,7 @@ void testOctaveRepairRejectsUnreachableTarget()
             input.data(), kNumSamples, &originalF0, &correctedF0, 1, 100.0,
             0.0, tail.data(), Shifter::kLookaheadSamples,
             history.data(), kHistorySamples,
-            detected.data(), kNumSamples, false);
+            detected.data(), kNumSamples, uniformSnapTrack(1, false).get());
 
     expectTrue(!result.success,
                "unreachable target: octave repair cannot reach 440 Hz from "
@@ -2433,7 +2463,7 @@ void testTargetStepWithStalePeriodRejectsLightRender()
             numF0Frames, static_cast<double>(kFrameRate), 0.0,
             tail.data(), Shifter::kLookaheadSamples,
             history.data(), kHistorySamples,
-            detected.data(), kNumSamples, false);
+            detected.data(), kNumSamples, uniformSnapTrack(numF0Frames, false).get());
 
     expectTrue(!result.success || result.audio.empty(),
                "target step: stale-period request is not published");
@@ -2495,7 +2525,7 @@ void testLowFrequencyHoldRejectsUnverifiableTarget()
             numF0Frames, static_cast<double>(kFrameRate), 0.0,
             tail.data(), Shifter::kLookaheadSamples,
             history.data(), kHistorySamples,
-            detected.data(), kNumSamples, false);
+            detected.data(), kNumSamples, uniformSnapTrack(numF0Frames, false).get());
 
     expectTrue(!result.success || result.audio.empty(),
                "low frequency: unverifiable held target is not published");
@@ -2569,11 +2599,168 @@ void testShiftChunkSkipsStaleHeldPeriodForRateContract()
         input.data(), kNumSamples, &f0, &f0, 1, 100.0, 0.0,
         tail.data(), Shifter::kLookaheadSamples,
         history.data(), kHistorySamples,
-        detected.data(), kNumSamples);
+        detected.data(), kNumSamples, uniformSnapTrack(1, false).get());
 
     expectTrue(static_cast<int>(out.size()) == kNumSamples,
                "stale held: stale non-update periods must not reject the chunk");
     expectTrue(allFinite(out), "stale held: all outputs finite");
+}
+
+// ---------------------------------------------------------------------------
+// snapMode 逐帧轨道硬验收：合成音频 + 真实 shiftChunkWithOctaveRepair。
+// ---------------------------------------------------------------------------
+
+constexpr int kSnapSampleRate = 44100;
+constexpr int kSnapSamplesPerFrame = 441; // 100 fps
+constexpr int kSnapFrames = 20;
+constexpr int kSnapNumSamples = kSnapSamplesPerFrame * kSnapFrames;
+constexpr int kSnapHistorySamples = 256;
+
+OpenTune::Note snapNote(double start, double end, float retuneSpeed)
+{
+    OpenTune::Note note;
+    note.startTime = start;
+    note.endTime = end;
+    note.pitch = 220.0f;
+    note.originalPitch = 220.0f;
+    note.retuneSpeed = retuneSpeed;
+    return note;
+}
+
+// 真实 octave-repair 渲染：220 Hz 正弦源，correctedF0 按 framesPerTarget 分段。
+Shifter::OctaveRepairResult renderSnapChunk(const std::vector<float>& correctedF0,
+                                            const bool* snapModeFrames)
+{
+    const std::vector<float> input = makeSine(220.0, kSnapSampleRate, kSnapNumSamples, 0.5);
+    const std::vector<float> history = makeSineSegment(
+        220.0, kSnapSampleRate, -kSnapHistorySamples, kSnapHistorySamples, 0.5);
+    const std::vector<float> tail = makeSineSegment(
+        220.0, kSnapSampleRate, kSnapNumSamples, Shifter::kLookaheadSamples, 0.5);
+    const std::vector<float> originalF0(static_cast<size_t>(kSnapFrames), 220.0f);
+    const auto detected = makeLockedDetector(kSnapNumSamples, 200.0f);
+
+    Shifter shifter(static_cast<double>(kSnapSampleRate));
+    return shifter.shiftChunkWithOctaveRepair(
+        input.data(), kSnapNumSamples, originalF0.data(), correctedF0.data(),
+        kSnapFrames, 100.0, 0.0,
+        tail.data(), Shifter::kLookaheadSamples,
+        history.data(), kSnapHistorySamples,
+        detected.data(), kSnapNumSamples, snapModeFrames);
+}
+
+bool bitIdentical(const std::vector<float>& left, const std::vector<float>& right,
+                  int beginIndex, int endIndex)
+{
+    if (left.size() != right.size())
+        return false;
+    return std::memcmp(left.data() + beginIndex, right.data() + beginIndex,
+                       static_cast<size_t>(endIndex - beginIndex) * sizeof(float)) == 0;
+}
+
+// 混合内容 T-Pain：100% retune 音符（帧 0-9，两段目标步进）即便内容里帧 10-19
+// 存在 80% retune 音符也逐帧锁定；80% 音符帧按固定 EMA 滑向目标。轨道由
+// buildSnapModeTrack 按生产约定构造（帧绝对秒命中音符半开区间）。
+void testSnapModeTrackLocksFullRetuneNoteBesideSlowNote()
+{
+    constexpr double kSecondsPerFrame = 0.01;
+    const std::vector<OpenTune::Note> notes{
+        snapNote(0.0, 0.1, 1.0f), snapNote(0.1, 0.2, 0.8f)};
+    const auto mixed = OpenTune::buildSnapModeTrack(notes, kSecondsPerFrame, 0, kSnapFrames);
+    for (int frame = 0; frame < kSnapFrames; ++frame)
+        expectTrue(mixed[static_cast<size_t>(frame)] == (frame < 10),
+                   "snap track: full-retune note frames lock, slow note frames EMA");
+
+    // 目标：帧 0-4 = 226 Hz；5-9 = 218 Hz（100% 音符内的步进）；
+    // 10-14 = 226 Hz；15-19 = 218 Hz（80% 音符内的步进）。全部在 ±75 音分内。
+    std::vector<float> correctedF0(static_cast<size_t>(kSnapFrames));
+    for (int frame = 0; frame < kSnapFrames; ++frame)
+        correctedF0[static_cast<size_t>(frame)] = (frame / 5) % 2 == 0 ? 226.0f : 218.0f;
+
+    const auto lockedBesideSlow = renderSnapChunk(correctedF0, mixed.get());
+    const auto allLocked = renderSnapChunk(correctedF0, uniformSnapTrack(kSnapFrames, true).get());
+    const auto allEma = renderSnapChunk(correctedF0, uniformSnapTrack(kSnapFrames, false).get());
+
+    expectTrue(lockedBesideSlow.success && allLocked.success && allEma.success
+                   && lockedBesideSlow.audio.size() == static_cast<size_t>(kSnapNumSamples),
+               "snap track: mixed chunk renders inside the light contract");
+
+    // 100% 音符帧逐位一致：80% 音符存在于别处不再降级 T-Pain 锁定。
+    expectTrue(bitIdentical(lockedBesideSlow.audio, allLocked.audio, 0, kSnapSamplesPerFrame * 10),
+               "snap track: full-retune note renders bit-identical to an all-lock chunk");
+    // 80% 音符帧的 EMA 滑向目标，与整体锁定不同（非空转验收）。
+    expectTrue(!bitIdentical(lockedBesideSlow.audio, allLocked.audio,
+                             kSnapSamplesPerFrame * 10, kSnapNumSamples),
+               "snap track: slow-note frames follow the fixed EMA");
+    // 回归护栏：整块 EMA（旧全内容扫描语义）会在 100% 音符的步进处偏离锁定输出。
+    expectTrue(!bitIdentical(lockedBesideSlow.audio, allEma.audio,
+                             kSnapSamplesPerFrame * 5, kSnapSamplesPerFrame * 10),
+               "snap track: the per-frame track replaces the chunk-wide EMA fallback");
+}
+
+// 跨块一致性：retuneSpeed 编辑只影响命中音符的块。编辑用 1.0→0.8（旧全局算法
+// 前后都选 EMA，抓不到耦合）；远端块（帧 100-119，无音符）的轨道构造与真实渲染
+// 在编辑前后逐位一致。
+void testSnapModeTrackKeepsRemoteChunkBitExact()
+{
+    constexpr double kSecondsPerFrame = 0.01;
+    constexpr int kChunkStartFrame = 100;
+    const std::vector<OpenTune::Note> beforeEdit{snapNote(0.0, 0.1, 1.0f)};
+    const std::vector<OpenTune::Note> afterEdit{snapNote(0.0, 0.1, 0.8f)};
+
+    const auto beforeTrack = OpenTune::buildSnapModeTrack(
+        beforeEdit, kSecondsPerFrame, kChunkStartFrame, kSnapFrames);
+    const auto afterTrack = OpenTune::buildSnapModeTrack(
+        afterEdit, kSecondsPerFrame, kChunkStartFrame, kSnapFrames);
+    for (int frame = 0; frame < kSnapFrames; ++frame) {
+        expectTrue(beforeTrack[static_cast<size_t>(frame)] && afterTrack[static_cast<size_t>(frame)],
+                   "snap track: a remote chunk has no retune request, every frame locks");
+    }
+
+    std::vector<float> correctedF0(static_cast<size_t>(kSnapFrames), 226.0f);
+    const auto before = renderSnapChunk(correctedF0, beforeTrack.get());
+    const auto after = renderSnapChunk(correctedF0, afterTrack.get());
+    expectTrue(before.success && after.success
+                   && before.audio.size() == static_cast<size_t>(kSnapNumSamples),
+               "snap track: remote chunk renders inside the light contract");
+    expectTrue(bitIdentical(before.audio, after.audio, 0, kSnapNumSamples),
+               "snap track: a retune edit elsewhere leaves the remote chunk bit-exact");
+}
+
+// 帧命中判定与目标 F0 完全一致：帧绝对秒（frame * secondsPerFrame）落在音符
+// 半开区间 [start, end) 才算慢音帧，不做秒→帧反算取整；边界帧在块首/块尾
+// 两种切块方式的取值一致。
+void testSnapModeTrackFramePredicateMatchesTargetF0()
+{
+    constexpr double kSecondsPerFrame = 0.01;
+    // 0.07 / 0.01 = 7.0000000000000009（二进制浮点）：反算 ceil 会把慢音起点
+    // 错标到帧 8；目标 F0 在帧 7（7 * 0.01 >= 0.07）已命中。半开端点：
+    // 帧 12（12 * 0.01 = 0.12 >= endTime）已出慢音。
+    const std::vector<OpenTune::Note> notes{snapNote(0.07, 0.12, 0.8f)};
+    const auto expectedSlow = [](int frame) {
+        return frame >= 7 && frame < 12;
+    };
+
+    const auto full = OpenTune::buildSnapModeTrack(notes, kSecondsPerFrame, 0, 20);
+    for (int frame = 0; frame < 20; ++frame)
+        expectTrue(full[static_cast<size_t>(frame)] == !expectedSlow(frame),
+                   "snap track: frame predicate uses frame-absolute seconds with a half-open note span");
+
+    // 同一绝对帧在块首、块中、块尾三种切块方式下取值一致。
+    const auto head = OpenTune::buildSnapModeTrack(notes, kSecondsPerFrame, 7, 13);
+    const auto middle = OpenTune::buildSnapModeTrack(notes, kSecondsPerFrame, 5, 15);
+    const auto tail = OpenTune::buildSnapModeTrack(notes, kSecondsPerFrame, 11, 9);
+    for (int frame = 7; frame < 20; ++frame) {
+        const bool expected = !expectedSlow(frame);
+        if (frame >= 7 && frame < 20)
+            expectTrue(head[static_cast<size_t>(frame - 7)] == expected,
+                       "snap track: a note boundary at the chunk head matches the whole-timeline track");
+        if (frame >= 5 && frame < 20)
+            expectTrue(middle[static_cast<size_t>(frame - 5)] == expected,
+                       "snap track: a slow-note span across chunk splits matches the whole-timeline track");
+        if (frame >= 11 && frame < 20)
+            expectTrue(tail[static_cast<size_t>(frame - 11)] == expected,
+                       "snap track: a note boundary at the chunk tail matches the whole-timeline track");
+    }
 }
 
 } // namespace
@@ -2625,6 +2812,9 @@ int main()
     testLowFrequencyHoldRejectsUnverifiableTarget();
     testLightPitchRoutingBounds();
     testShiftChunkSkipsStaleHeldPeriodForRateContract();
+    testSnapModeTrackLocksFullRetuneNoteBesideSlowNote();
+    testSnapModeTrackKeepsRemoteChunkBitExact();
+    testSnapModeTrackFramePredicateMatchesTargetF0();
 
     if (g_failures == 0) {
         std::printf("All AutoTunePitchShifter tests passed.\n");

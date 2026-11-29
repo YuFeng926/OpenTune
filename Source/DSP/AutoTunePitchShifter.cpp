@@ -214,13 +214,13 @@ std::vector<float> AutoTunePitchShifter::shiftChunk(
     const float* lookbehind, int numLookbehindSamples,
     const AutoTunePeriodDetector::DetectedPeriod* detectorPeriods,
     int numDetectorSamples,
-    bool snapMode)
+    const bool* snapModeFrames)
 {
     return shiftChunkInternal(
         input, numSamples, originalF0, correctedF0, numF0Frames,
         f0FrameRate, firstSampleFramePhase, lookahead, numLookaheadSamples,
         lookbehind, numLookbehindSamples, detectorPeriods, numDetectorSamples,
-        snapMode, true);
+        snapModeFrames, true);
 }
 
 std::vector<float> AutoTunePitchShifter::shiftChunkInternal(
@@ -232,7 +232,7 @@ std::vector<float> AutoTunePitchShifter::shiftChunkInternal(
     const float* lookbehind, int numLookbehindSamples,
     const AutoTunePeriodDetector::DetectedPeriod* detectorPeriods,
     int numDetectorSamples,
-    bool snapMode,
+    const bool* snapModeFrames,
     bool enforceRateContract)
 {
     if (numSamples == 0)
@@ -354,14 +354,17 @@ std::vector<float> AutoTunePitchShifter::shiftChunkInternal(
         // voiced/unvoiced decision via its valid flag. Without a detector the
         // supplied original F0 is the source period. The smoothed rate is
         // refreshed only on detector tracking/acquisition events; hop-held
-        // samples keep the established rate.
+        // samples keep the established rate. The lock track is sampled at the
+        // sample's F0 frame.
+        const int frame = frameAt(i);
         const double cyclePeriod = cyclePeriodAt(i);
         const double targetRate = targetRateAt(i, cyclePeriod);
         const bool updateResampleRate = detectorPeriods == nullptr
             ? true
             : detectorPeriods[i].trackingUpdated;
         output[static_cast<size_t>(i)] =
-            processSample(cyclePeriod, targetRate, updateResampleRate, snapMode);
+            processSample(cyclePeriod, targetRate, updateResampleRate,
+                          snapModeFrames[frame]);
     }
 
     if (rateHoldExceeded_)
@@ -380,7 +383,7 @@ AutoTunePitchShifter::shiftChunkWithOctaveRepair(
     const float* lookbehind, int numLookbehindSamples,
     const AutoTunePeriodDetector::DetectedPeriod* detectorPeriods,
     int numDetectorSamples,
-    bool snapMode) const
+    const bool* snapModeFrames) const
 {
     OctaveRepairResult result;
     if (numSamples <= 0)
@@ -394,7 +397,7 @@ AutoTunePitchShifter::shiftChunkWithOctaveRepair(
             input, numSamples, originalF0, correctedF0, numF0Frames,
             f0FrameRate, firstSampleFramePhase, lookahead,
             numLookaheadSamples, lookbehind, numLookbehindSamples,
-            nullptr, 0, snapMode);
+            nullptr, 0, snapModeFrames);
         result.success = result.audio.size()
             == static_cast<size_t>(numSamples);
         result.octave = 0;
@@ -438,7 +441,7 @@ AutoTunePitchShifter::shiftChunkWithOctaveRepair(
             input, numSamples, originalF0, correctedF0, numF0Frames,
             f0FrameRate, firstSampleFramePhase, lookahead,
             numLookaheadSamples, lookbehind, numLookbehindSamples,
-            periods, numDetectorSamples, snapMode, false);
+            periods, numDetectorSamples, snapModeFrames, false);
     };
 
     const double threshold = static_cast<double>(kPitchShiftThresholdCents);

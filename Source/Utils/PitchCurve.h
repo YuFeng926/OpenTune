@@ -249,6 +249,8 @@ private:
     const std::vector<bool> vocoderMask_;
 };
 
+struct CorrectionGroup;
+
 class PitchCurve {
 public:
     PitchCurve() : snapshot_(std::make_shared<const PitchCurveSnapshot>(
@@ -413,6 +415,15 @@ public:
         );
         std::atomic_store(&snapshot_, newSnapshot);
     }
+
+    std::shared_ptr<const PitchCurveSnapshot> applyCorrectionToGroups(
+        const std::vector<Note>& notes,
+        const std::vector<CorrectionGroup>& groups,
+        float sourcePitchRatio,
+        float retuneSpeed,
+        float vibratoDepth = 0.0f,
+        float vibratoRate = 7.5f,
+        float pitchDriftScale = 1.0f);
 
     std::shared_ptr<const PitchCurveSnapshot> applyCorrectionToRange(
         const std::vector<Note>& notes,

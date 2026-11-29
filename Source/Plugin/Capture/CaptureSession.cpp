@@ -611,21 +611,6 @@ bool CaptureSession::commitSegmentF0Result(
     return true;
 }
 
-bool CaptureSession::applyAutoTuneGeneratedNotes(ContentKey segmentContentKey,
-                                                 std::vector<Note> notes,
-                                                 std::shared_ptr<PitchCurve> pitchCurve)
-{
-    std::lock_guard<std::mutex> lock(mutableMutex_);
-    auto* seg = findMutableSegmentByContentKey(mutableSegments_, segmentContentKey);
-    if (seg == nullptr || !seg->content)
-        return false;
-
-    seg->content->applyNotes(std::move(notes));
-    if (pitchCurve)
-        seg->content->applyPitchCurve(std::move(pitchCurve));
-    return true;
-}
-
 bool CaptureSession::applyNotes(ContentKey segmentContentKey, std::vector<Note> notes)
 {
     std::lock_guard<std::mutex> lock(mutableMutex_);

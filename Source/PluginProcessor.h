@@ -744,22 +744,22 @@ public:
     // Applies notes and the pitch curve from an external editor. The content
     // audio buffer is left in place and the existing renderer is asked to run.
     bool applyReturnedExternalEdit(ContentKey key, const ExternalEditDocument& document);
-    ContentCommitSnapshot commitContentNotesAndSegments(ContentKey key,
-                                        std::vector<Note> notes,
-                                        std::vector<PitchCorrectionSegment> segments,
-                                        ContentEditRangeFrames affectedRange);
     ContentCommitSnapshot commitContentNotesAndSegmentsInRanges(
         ContentKey key,
         std::vector<Note> notes,
         std::vector<PitchCorrectionSegment> segments,
-        const std::vector<ContentEditRangeFrames>& affectedRanges);
+        const std::vector<ContentEditRangeFrames>& affectedRanges,
+        const std::vector<NoteRangeSeconds>& affectedNoteRanges,
+        const std::vector<int>& joinAt = {});
     ContentCommitSnapshot commitContentNotesAndSegmentsWithOriginalF0(
         ContentKey key,
         std::vector<Note> notes,
         std::vector<PitchCorrectionSegment> segments,
         ContentEditRangeFrames affectedRange,
+        const std::vector<NoteRangeSeconds>& affectedNoteRanges,
         std::vector<float> originalF0InRange,
-        std::optional<std::vector<F0FrameRange>> erasedRanges = std::nullopt);
+        std::optional<std::vector<F0FrameRange>> erasedRanges = std::nullopt,
+        const std::vector<int>& joinAt = {});
     // Message-thread transaction for selected-note Retune/Vibrato parameter edits.
     SelectedNoteParameterEditResult editSelectedNoteParameter(
         ContentKey key,
@@ -825,7 +825,7 @@ public:
         ContentKey key,
         uint64_t expectedNotesRevision,
         const std::vector<Note>& workingNotes,
-        F0FrameRange editRange,
+        const EditScope& scope,
         NoteGeneratorParams params,
         juce::String undoDescription);
     DrawNoteCommitResult drawNote(
@@ -875,8 +875,6 @@ public:
     ManualCorrectionEditResult applyManualCorrection(
         ContentKey key,
         const std::vector<ManualCorrectionOp>& ops,
-        int dirtyStartFrame,
-        int dirtyEndFrame,
         juce::String undoDescription);
     ContentCommitSnapshot commitContentNoteTopologyPatch(ContentKey key, ContentNoteRangePatch patch);
     // 一次替换整个 VolumeEnvelope，推进 notesRevision（owner 的 applyVolumeEnvelope
@@ -932,32 +930,15 @@ private:
         std::vector<Note> notes,
         std::vector<PitchCorrectionSegment> segments,
         std::vector<ContentEditRangeFrames> affectedRanges,
+        std::vector<NoteRangeSeconds> affectedNoteRanges,
         std::vector<float> originalF0InRange,
-        std::optional<std::vector<F0FrameRange>> erasedRanges);
+        std::optional<std::vector<F0FrameRange>> erasedRanges,
+        std::vector<int> joinAt);
     // 调式检测唯一入口（F0 提交成功链调用）：origin==Manual 的内容永不自动覆盖
     void updateContentKeyFromOriginalF0(ContentKey key);
-    // AUTO 提交底层：计划后的完整音符 + 派生曲线一次性写回。
-    // 唯一核心调用方是 autoTuneContentRangeByContentKey；不创建 undo、不 mark dirty。
-    bool commitAutoTunePlanByContentKey(ContentKey key,
-                                        std::vector<Note> mergedNotes,
-                                        int startFrame,
-                                        int endFrameExclusive,
-                                        float retuneSpeed,
-                                        float vibratoDepth,
-                                        float vibratoRate);
 
 public:
-    // 普通 AUTO 唯一核心：ContentEditCommands 统一计划生成、吸附与范围合并，再提交完整结果。
-    // 不创建 undo、不 mark dirty——事务与 dirty 归属调用方。scaleSnap 为空表示不做音阶吸附。
-    bool autoTuneContentRangeByContentKey(
-        ContentKey key,
-        int startFrame,
-        int endFrameExclusive,
-        const NoteGeneratorParams& params,
-        const std::optional<ScaleSnapConfig>& scaleSnap);
-
     void initializeLocalNoteTopology(ContentKey key, const NoteGeneratorParams& params);
-public:
 
     ReferenceAnalysisPreheatStatus preheatReferenceFeatures(ContentKey key);
 

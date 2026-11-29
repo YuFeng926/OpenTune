@@ -15,7 +15,9 @@ namespace OpenTune {
  *   regenerate uses the shared range planner and commits the composed result through the owner as one native
  *   piano-roll undo action. snapNotes uses ContentEditCommands::planAutoSnap(), the same planner as the AUTO button
  *   in the openDyne scheme (PianoRollComponent::applyAutoSnapToAllNotes()), then commits once through the owner.
- *   notesOnly runs ContentEditCommands::generateNotesOnly(), which replaces every note without an undo entry, as
+ *   Both regenerate and snapNotes take the optional params object: explicit values take effect, absent members
+ *   fall back to the protocol defaults, the same knobs the UI submits. notesOnly runs
+ *   ContentEditCommands::generateNotesOnly(), which replaces every note without an undo entry, as
  *   OpenTune does when it generates notes for a clip.
  *
  * Both check, in order: the handle, the busy state, the readiness gate, the expected

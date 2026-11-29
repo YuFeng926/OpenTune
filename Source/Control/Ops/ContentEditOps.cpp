@@ -167,7 +167,10 @@ bool parseOp(const JsonValue& value, NoteOp& out, std::string& why)
         out.deltaCents = *deltaCents;
     } else if (name == "snapToScale") {
         out.kind = NoteOpKind::SnapToScale;
-        if (!reader.onlyMembers({"op", "select", "key"}))
+        if (!reader.onlyMembers({"op", "select", "key", "retuneSpeed", "vibratoDepth", "vibratoRateHz"})
+            || !reader.optionalNumber("retuneSpeed", 0.0, 1.0, out.retuneSpeed)
+            || !reader.optionalNumber("vibratoDepth", 0.0, 100.0, out.vibratoDepth)
+            || !reader.optionalNumber("vibratoRateHz", 3.0, 12.0, out.vibratoRateHz))
             return failWith(reader, why);
         const JsonValue* key = reader.member("key");
         DetectedKey parsed;
@@ -329,20 +332,27 @@ Result<JsonValue> runEditNotes(ControlOpContext& context, const EditNotesParams&
     juce::String description;
     std::size_t plannedOps = 0;
     std::vector<ContentEditRangeFrames> correctionRanges;
+    std::vector<NoteRangeSeconds> correctionNoteRanges;
+    std::vector<int> correctionJoinAt;
     for (std::size_t i = 0; i < params.ops.size(); ++i) {
         const auto& op = params.ops[i];
         const auto previous = working;
-        F0FrameRange editRange;
         std::optional<ContentNoteCorrectionPlan> correction;
         if (op.kind == NoteOpKind::SnapToScale) {
             const std::optional<std::vector<std::size_t>> targets{selections[i]};
             const auto scaleSnap = makeScaleSnapConfig(op.clipKey ? snapshot.detectedKey : *op.key)
                                        .value_or(ScaleSnapConfig{});
-            auto snap = commands->planAutoSnap(planning, targets, scaleSnap, NoteGeneratorParams{});
+            // Explicit op params take effect; absent members use the protocol defaults (NoteGeneratorParams{}),
+            // the same fields the UI submits from its knobs.
+            NoteGeneratorParams snapParams;
+            if (op.retuneSpeed)
+                snapParams.retuneSpeed = static_cast<float>(*op.retuneSpeed);
+            if (op.vibratoDepth)
+                snapParams.vibratoDepth = static_cast<float>(*op.vibratoDepth);
+            if (op.vibratoRateHz)
+                snapParams.vibratoRate = static_cast<float>(*op.vibratoRateHz);
+            auto snap = commands->planAutoSnap(planning, targets, scaleSnap, snapParams);
             if (snap.status != ContentAutoSnapPlan::Status::Commit)
-                continue;
-            editRange = commands->noteFrameRange(*planning.pitchCurve, working, selections[i]);
-            if (editRange.isEmpty())
                 continue;
             correction = std::move(snap.correction);
         } else {
@@ -376,29 +386,38 @@ Result<JsonValue> runEditNotes(ControlOpContext& context, const EditNotesParams&
             auto changed = std::move(valuePlan.changedPositions);
             if (changed.empty())
                 continue;
-            // Keep the original note edit range; the correction planner expands it for the commit.
-            editRange = commands->noteFrameRange(*planning.pitchCurve, working, changed);
-            if (editRange.isEmpty()) {
-                working = previous;
-                continue;
-            }
-            correction = commands->planNoteCorrection(planning, working, editRange, NoteGeneratorParams{});
-            if (!correction) {
-                working = previous;
-                continue;
+            // The scope is the changed note body; correction planning expands only the sampling groups.
+            const F0Timeline timeline{planning.pitchCurve->getHopSize(), planning.pitchCurve->getSampleRate(),
+                                      static_cast<int>(planning.pitchCurve->size())};
+            const auto scope = scopeForNotes(timeline, working, changed);
+            if (!scope.writes.empty()) {
+                correction = commands->planNoteCorrection(
+                    planning, working, scope, NoteGeneratorParams{});
+                if (!correction) {
+                    working = previous;
+                    continue;
+                }
+            } else {
+                // 无帧体音符（短音）：纯音符变更，曲线不动。
+                correction = ContentNoteCorrectionPlan{};
+                correction->notes = working;
+                correction->noteRanges = scope.noteRanges;
             }
         }
-        if (correction->affectedRange.isEmpty()) {
+        if (correction->writes.empty() && correction->noteRanges.empty()) {
             working = previous;
             continue;
         }
         working = correction->notes;
         planning.notes = working;
-        planning.pitchCurve = correction->correctedCurve;
+        if (correction->correctedCurve)
+            planning.pitchCurve = correction->correctedCurve;
         if (plannedOps == 0)
             description = descriptionOf(op);
-        correctionRanges.push_back({correction->affectedRange.startFrame,
-                                    correction->affectedRange.endFrameExclusive});
+        correctionRanges.insert(correctionRanges.end(), correction->writes.begin(), correction->writes.end());
+        correctionNoteRanges.insert(correctionNoteRanges.end(),
+                                    correction->noteRanges.begin(), correction->noteRanges.end());
+        correctionJoinAt.insert(correctionJoinAt.end(), correction->joinAt.begin(), correction->joinAt.end());
         ++plannedOps;
     }
 
@@ -424,11 +443,13 @@ Result<JsonValue> runEditNotes(ControlOpContext& context, const EditNotesParams&
                 }))
                 segments.push_back(segment);
     }
+    const auto affectedNoteRanges = mergeNoteRanges(std::move(correctionNoteRanges));
     std::string revisionAfter = versions.revision();
     if (plannedOps != 0) {
         if (!params.dryRun) {
             auto edit = commands->commitNotesAndSegmentsUndoableInRanges(
-                ref.key, after, segments, affectedRanges, description);
+                ref.key, after, segments, affectedRanges, affectedNoteRanges, description,
+                correctionJoinAt);
             if (edit.snapshot == nullptr || edit.undoAction == nullptr)
                 return controlOpError("INTERNAL", "", "OpenTune did not commit the note edit");
 

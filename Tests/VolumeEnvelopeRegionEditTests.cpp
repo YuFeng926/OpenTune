@@ -166,10 +166,12 @@ public:
     bool replaceContentNotesForFullMutation(ContentKey, std::vector<Note>) override { return false; }
     ContentCommitSnapshot commitNoteTopologyPatch(ContentKey, ContentNoteRangePatch) override { return {}; }
     ContentCommitSnapshot commitNotesAndSegments(
-        ContentKey, std::vector<Note>, std::vector<PitchCorrectionSegment>, ContentEditRangeFrames) override { return {}; }
+        ContentKey, std::vector<Note>, std::vector<PitchCorrectionSegment>,
+        ContentEditRangeFrames, const std::vector<NoteRangeSeconds>&) override { return {}; }
     ContentCommitSnapshot commitNotesAndSegmentsWithOriginalF0(
         ContentKey, std::vector<Note>, std::vector<PitchCorrectionSegment>, ContentEditRangeFrames,
-        std::vector<float>, std::optional<std::vector<F0FrameRange>>) override { return {}; }
+        const std::vector<NoteRangeSeconds>&, std::vector<float>,
+        std::optional<std::vector<F0FrameRange>>, const std::vector<int>&) override { return {}; }
     bool setTimeGrid(ContentKey, std::shared_ptr<const TimeGridSnapshot>) override { return false; }
     bool applyPitchShiftState(ContentKey, const PitchShiftEditState&) override { return false; }
     ContentCommitSnapshot commitVolumeEnvelope(ContentKey key, AutomationLane envelope) override

@@ -208,7 +208,7 @@ void RenderWorker::syncStage1QueueLocked(
     for (const auto& pending : pendingJobs)
     {
         const auto startSample = pending.startSample;
-        const bool alreadyQueued = std::any_of(queue_.begin(), queue_.end(),
+        auto queuedIt = std::find_if(queue_.begin(), queue_.end(),
             [cache, &pending](const RenderJob& queued) {
                 return queued.kind == RenderJob::Kind::Stage1Render
                     && queued.renderCache.get() == cache
@@ -217,14 +217,8 @@ void RenderWorker::syncStage1QueueLocked(
                     && queued.endSampleExclusive == pending.endSampleExclusive
                     && queued.targetRevision == pending.targetRevision;
             });
-        if (alreadyQueued)
+        if (queuedIt != queue_.end())
         {
-            auto queuedIt = std::find_if(queue_.begin(), queue_.end(),
-                [cache, startSample](const RenderJob& queued) {
-                    return queued.kind == RenderJob::Kind::Stage1Render
-                        && queued.renderCache.get() == cache
-                        && queued.queuedChunkStartSample == startSample;
-                });
             queuedIt->contentSnapshot = templateJob.contentSnapshot;
             queuedIt->contentRevision = templateJob.contentRevision;
             queuedIt->audioBuffer = templateJob.audioBuffer;

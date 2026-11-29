@@ -315,15 +315,17 @@ bool parseAutoTune(const JsonValue& params, AutoTuneParams& out, std::string& wh
     }
     const bool hasKey = reader.member("key") != nullptr;
     const bool hasRanges = reader.member("ranges") != nullptr;
-    const bool hasParams = reader.member("params") != nullptr;
     switch (out.mode) {
         case TuneMode::Regenerate:
             if (!hasKey)
                 return reject(reader, why, "mode regenerate needs key");
             break;
         case TuneMode::SnapNotes:
-            if (!hasKey || hasParams)
-                return reject(reader, why, "mode snapNotes needs key and takes no params");
+            // noteSplitCents 只参与分音（regenerate）；snapNotes 收窄不接受。
+            if (!hasKey)
+                return reject(reader, why, "mode snapNotes needs key");
+            if (out.noteSplitCents)
+                return reject(reader, why, "mode snapNotes does not take params.noteSplitCents");
             break;
         case TuneMode::NotesOnly:
             if (hasRanges || hasKey)
@@ -353,13 +355,14 @@ NoteGeneratorParams generatorParams(const AutoTuneParams& params)
     return generator;
 }
 
-JsonValue paramsUsedJson(const NoteGeneratorParams& generator)
+JsonValue paramsUsedJson(const NoteGeneratorParams& generator, bool includeNoteSplitCents = true)
 {
     auto json = JsonValue::object();
     json.appendMember("retuneSpeed", controlJsonNumber(generator.retuneSpeed, 4));
     json.appendMember("vibratoDepth", controlJsonNumber(generator.vibratoDepth, 4));
     json.appendMember("vibratoRateHz", controlJsonNumber(generator.vibratoRate, 4));
-    json.appendMember("noteSplitCents", controlJsonNumber(generator.policy.transitionThresholdCents, 4));
+    if (includeNoteSplitCents)
+        json.appendMember("noteSplitCents", controlJsonNumber(generator.policy.transitionThresholdCents, 4));
     return json;
 }
 
@@ -381,14 +384,13 @@ void diffNotes(const std::vector<Note>& before, const std::vector<Note>& after,
                const PitchCurveSnapshot& curve, const std::vector<F0FrameRange>& committed,
                std::vector<std::size_t>& removed, std::vector<std::size_t>& created)
 {
+    const F0Timeline timeline{curve.getHopSize(), curve.getSampleRate(), static_cast<int>(curve.size())};
     std::vector<const Note*> kept;
     for (std::size_t i = 0; i < before.size(); ++i) {
         const auto& note = before[i];
-        const auto noteRange = f0FrameRangeForSeconds(curve.getHopSize(), curve.getSampleRate(),
-                                                      static_cast<int>(curve.size()), note.startTime, note.endTime);
-        const bool overlaps = noteRange && std::any_of(committed.begin(), committed.end(), [&noteRange](const auto& range) {
-            return halfOpenRangesOverlap(noteRange->startFrame, noteRange->endFrameExclusive,
-                                         range.startFrame, range.endFrameExclusive);
+        const bool overlaps = std::any_of(committed.begin(), committed.end(), [&timeline, &note](const auto& range) {
+            return noteBodyOverlapsFrameRange(
+                timeline, note, range.startFrame, range.endFrameExclusive);
         });
         if (overlaps)
             removed.push_back(i);
@@ -445,7 +447,7 @@ std::pair<std::size_t, std::size_t> listNotes(ControlWriteEnvelope& envelope, co
 }
 
 /** The members of the result besides the envelope. omitted is
-    {removed, created}; generator is null for snapNotes, which takes no generator params. */
+    {removed, created}. */
 void appendAutoTuneMembers(JsonValue& result, TuneMode mode, const std::optional<DetectedKey>& keyUsed,
                            const std::optional<NoteGeneratorParams>& generator, std::size_t before, std::size_t after,
                            std::pair<std::size_t, std::size_t> omitted, std::size_t omittedChanges = 0)
@@ -457,7 +459,9 @@ void appendAutoTuneMembers(JsonValue& result, TuneMode mode, const std::optional
     result.appendMember("omittedCount", std::move(omittedCount));
     result.appendMember("mode", JsonValue::string(modeName(mode)));
     result.appendMember("keyUsed", keyUsed ? keyInputJson(*keyUsed) : JsonValue());
-    result.appendMember("paramsUsed", generator ? paramsUsedJson(*generator) : JsonValue());
+    // noteSplitCents 只参与分音（regenerate / notesOnly），snapNotes 的参数面收窄。
+    result.appendMember("paramsUsed",
+                        generator ? paramsUsedJson(*generator, mode != TuneMode::SnapNotes) : JsonValue());
     auto noteCount = JsonValue::object();
     noteCount.appendMember("before", JsonValue::integer(static_cast<std::int64_t>(before)));
     noteCount.appendMember("after", JsonValue::integer(static_cast<std::int64_t>(after)));
@@ -465,7 +469,7 @@ void appendAutoTuneMembers(JsonValue& result, TuneMode mode, const std::optional
 }
 
 /** Frame ranges of the requested content ranges on the content's analysis timeline; the whole content without
-    ranges. Empty and fully out-of-timeline ranges are left out. */
+    ranges. Empty and fully out-of-timeline ranges are left out. The shared planner owns sorting and merging. */
 std::vector<F0FrameRange> frameRanges(const PitchCurveSnapshot& curve, const AutoTuneParams& params)
 {
     std::vector<F0FrameRange> out;
@@ -480,44 +484,6 @@ std::vector<F0FrameRange> frameRanges(const PitchCurveSnapshot& curve, const Aut
         }
     }
 
-    std::sort(out.begin(), out.end(), [](const F0FrameRange& lhs, const F0FrameRange& rhs) {
-        return lhs.startFrame < rhs.startFrame;
-    });
-    std::vector<F0FrameRange> merged;
-    for (const auto& range : out) {
-        if (merged.empty() || range.startFrame > merged.back().endFrameExclusive) {
-            merged.push_back(range);
-            continue;
-        }
-        merged.back().endFrameExclusive = std::max(merged.back().endFrameExclusive,
-                                                    range.endFrameExclusive);
-    }
-    return merged;
-}
-
-/** Merge requested ranges only when their pitch-correction boundary contexts meet. */
-std::vector<F0FrameRange> correctionPlanningRanges(const PitchCurveSnapshot& curve,
-                                                    const std::vector<F0FrameRange>& requestedRanges)
-{
-    std::vector<F0FrameRange> out;
-    const int frameCount = static_cast<int>(curve.size());
-    for (const auto& range : requestedRanges) {
-        const auto expanded = PitchCurve::expandNoteBasedCorrectionRange(
-            range.startFrame, range.endFrameExclusive, frameCount);
-        if (expanded.isEmpty())
-            continue;
-
-        if (!out.empty()) {
-            const auto previous = PitchCurve::expandNoteBasedCorrectionRange(
-                out.back().startFrame, out.back().endFrameExclusive, frameCount);
-            if (expanded.startFrame <= previous.endFrameExclusive) {
-                out.back().endFrameExclusive = std::max(out.back().endFrameExclusive,
-                                                        range.endFrameExclusive);
-                continue;
-            }
-        }
-        out.push_back(range);
-    }
     return out;
 }
 
@@ -533,53 +499,32 @@ Result<JsonValue> runRegenerate(ControlOpContext& context, const AutoTuneParams&
     // makeScaleSnapConfig(): the key's scale for the snap, none for chromatic, as the UI maps its scale.
     const auto scaleSnap = makeScaleSnapConfig(key);
     const auto& curve = *ref.snapshot->pitchCurve;
-    const auto ranges = frameRanges(curve, params);
+    const auto requestedRanges = frameRanges(curve, params);
+    std::vector<ContentEditRangeFrames> requestedWrites;
+    requestedWrites.reserve(requestedRanges.size());
+    for (const auto& range : requestedRanges)
+        requestedWrites.push_back({range.startFrame, range.endFrameExclusive});
     const auto beforeNotes = ref.snapshot->notes;
     const auto beforeWorld = controlCaptureWorldVersions(context);
-
+    auto regeneration = commands->planRegenerate(*ref.snapshot, requestedWrites, generator, scaleSnap);
+    std::vector<Note> afterNotes = regeneration ? regeneration->notes : beforeNotes;
+    std::vector<ContentEditRangeFrames> affectedRanges = regeneration
+        ? regeneration->writes : std::vector<ContentEditRangeFrames>{};
+    std::vector<F0FrameRange> committed;
+    committed.reserve(affectedRanges.size());
+    for (const auto& range : affectedRanges)
+        committed.push_back({range.startFrame, range.endFrameExclusive});
+    std::vector<PitchCorrectionSegment> segments = regeneration
+        ? regeneration->segments : std::vector<PitchCorrectionSegment>{};
+    const juce::String description = autoTuneDescription();
     ControlWriteEnvelope envelope(context);
     envelope.touchContent(ref.contentId);
-    std::vector<F0FrameRange> committed;
-    std::vector<Note> afterNotes = beforeNotes;
-    const juce::String description = autoTuneDescription();
-    EditableContentSnapshot planning = *ref.snapshot;
-    for (const auto& range : ranges) {
-        planning.notes = afterNotes;
-        auto predicted = commands->planAutoTuneContentRange(
-            planning, range.startFrame, range.endFrameExclusive, generator, scaleSnap);
-        if (!predicted)
-            continue;
-        afterNotes = std::move(*predicted);
-        committed.push_back(range);
-    }
-
-    const auto correctionPlanRanges = correctionPlanningRanges(curve, committed);
-    std::vector<ContentEditRangeFrames> affectedRanges;
-    for (const auto& range : correctionPlanRanges) {
-        planning.notes = afterNotes;
-        const auto correction = commands->planNoteCorrection(planning, afterNotes, range, generator);
-        if (!correction)
-            return controlOpError("INTERNAL", "", "OpenTune did not plan the generated notes");
-
-        afterNotes = correction->notes;
-        planning.notes = afterNotes;
-        planning.pitchCurve = correction->correctedCurve;
-        affectedRanges.push_back({correction->affectedRange.startFrame,
-                                  correction->affectedRange.endFrameExclusive});
-    }
-
-    std::vector<PitchCorrectionSegment> segments;
-    for (const auto& segment : planning.pitchCurve->getCorrectionSegments())
-        if (std::any_of(affectedRanges.begin(), affectedRanges.end(), [&segment](const auto& range) {
-                return segment.startFrame < range.endFrameExclusive
-                    && segment.endFrame > range.startFrame;
-            }))
-            segments.push_back(segment);
 
     std::string revisionAfter = versions.revision();
     if (!affectedRanges.empty() && !params.dryRun) {
         auto edit = commands->commitNotesAndSegmentsUndoableInRanges(
-            ref.key, afterNotes, segments, affectedRanges, description);
+            ref.key, afterNotes, segments, affectedRanges,
+            regeneration->noteRanges, description, regeneration->joinAt);
         if (edit.snapshot == nullptr || edit.undoAction == nullptr)
             return controlOpError("INTERNAL", "", "OpenTune did not commit the generated notes");
         afterNotes = edit.snapshot->notes;
@@ -610,16 +555,16 @@ Result<JsonValue> runRegenerate(ControlOpContext& context, const AutoTuneParams&
     // every note that overlaps the range and generates only inside it (an OpenTune behaviour).
     auto dropped = JsonValue::array();
     const auto beforeIndex = noteIndexes(beforeNotes);
+    const F0Timeline contentTimeline{curve.getHopSize(), curve.getSampleRate(), static_cast<int>(curve.size())};
     std::sort(removed.begin(), removed.end(),
               [&beforeIndex](std::size_t a, std::size_t b) { return beforeIndex[a] < beforeIndex[b]; });
     for (const auto stored : removed) {
         const auto index = beforeIndex[stored];
         const auto& note = beforeNotes[stored];
-        const auto noteRange = f0FrameRangeForSeconds(curve.getHopSize(), curve.getSampleRate(),
-                                                      static_cast<int>(curve.size()), note.startTime, note.endTime);
-        const bool inside = noteRange && std::any_of(committed.begin(), committed.end(), [&noteRange](const auto& range) {
-            return noteRange->startFrame >= range.startFrame
-                   && noteRange->endFrameExclusive <= range.endFrameExclusive;
+        const int noteStart = contentTimeline.exclusiveFrameAt(note.startTime);
+        const int noteEnd = contentTimeline.exclusiveFrameAt(note.endTime);
+        const bool inside = std::any_of(committed.begin(), committed.end(), [noteStart, noteEnd](const auto& range) {
+            return noteStart >= range.startFrame && noteEnd <= range.endFrameExclusive;
         });
         if (inside || dropped.size() >= kMaxListedEntries)
             continue;
@@ -758,11 +703,10 @@ Result<JsonValue> runSnapNotes(ControlOpContext& context, const AutoTuneParams& 
     std::vector<Note> afterNotes = plan.notes;
     std::string revisionAfter = versions.revision();
     if (!params.dryRun && changed) {
-        auto edit = commands->commitNotesAndSegmentsUndoable(
+        auto edit = commands->commitNotesAndSegmentsUndoableInRanges(
             ref.key, plan.correction.notes, plan.correction.segments,
-            ContentEditRangeFrames{plan.correction.affectedRange.startFrame,
-                                   plan.correction.affectedRange.endFrameExclusive},
-            description);
+            plan.correction.writes, plan.correction.noteRanges, description,
+            plan.correction.joinAt);
         if (edit.snapshot == nullptr || edit.undoAction == nullptr)
             return controlOpError("INTERNAL", "", "OpenTune did not commit the snap");
         afterNotes = edit.snapshot->notes;
@@ -790,8 +734,8 @@ Result<JsonValue> runSnapNotes(ControlOpContext& context, const AutoTuneParams& 
         controlAddReRenderQueued(envelope, beforeWorld, controlCaptureWorldVersions(context));
         result = envelope.committed(context);
     }
-    appendAutoTuneMembers(result, TuneMode::SnapNotes, key, std::nullopt, beforeNotes.size(), afterNotes.size(), {0, 0},
-                          omittedChanges);
+    appendAutoTuneMembers(result, TuneMode::SnapNotes, key, generatorParams(params), beforeNotes.size(),
+                          afterNotes.size(), {0, 0}, omittedChanges);
     return result;
 }
 

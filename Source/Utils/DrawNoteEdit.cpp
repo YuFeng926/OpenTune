@@ -120,6 +120,7 @@ DrawNoteEditPlan planDrawNoteEdit(const EditableContentSnapshot& snapshot,
     }
     plan.beforePatch = std::move(noteDraftPlan.beforePatch);
     plan.afterPatch = std::move(noteDraftPlan.afterPatch);
+    plan.noteRanges = std::move(noteDraftPlan.noteRanges);
 
     if (snapshot.pitchCurve != nullptr) {
         const auto& curveSnapshot = snapshot.pitchCurve;
@@ -129,7 +130,7 @@ DrawNoteEditPlan planDrawNoteEdit(const EditableContentSnapshot& snapshot,
         if (!noteRange.isEmpty()) {
             plan.pitchCurveEdited = true;
             // 范围先扩展到完整覆盖相交的手工段：手工段整体穿过提交/撤销机器，
-            // 不被范围边界切分成多段。
+            // 不被范围边界切分成多段；NoteBased 重算的写回仍只覆盖音符本帧。
             plan.affectedRange = expandRangeToCoverWholeManualSegments(
                 curveSnapshot->getCorrectionSegments(),
                 PitchCurve::expandNoteBasedCorrectionRange(
@@ -151,14 +152,8 @@ DrawNoteEditPlan planDrawNoteEdit(const EditableContentSnapshot& snapshot,
                     plan.segmentsToCommit.push_back(segment);
             }
 
-            const double rangeStartSeconds = timeline.timeAtFrame(plan.affectedRange.startFrame);
-            const double rangeEndSeconds = timeline.timeAtFrame(plan.affectedRange.endFrameExclusive);
-            plan.beforeNotesInPitchRange = filterNotesToRange(
-                snapshot.notes, rangeStartSeconds, rangeEndSeconds);
-            plan.beforeSegments = clipSegmentsToFrameRange(
-                curveSnapshot->getCorrectionSegments(),
-                plan.affectedRange.startFrame,
-                plan.affectedRange.endFrameExclusive);
+            plan.beforeNotesInPitchRange = filterNotesToRanges(
+                snapshot.notes, plan.noteRanges);
         }
     }
 

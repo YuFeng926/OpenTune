@@ -1,5 +1,6 @@
 #include "PitchCurve.h"
 #include "Content/ContentPatchGeometry.h"
+#include "Content/ContentEditCommands.h"
 #include "PitchUtils.h"
 #include <algorithm>
 #include <cmath>
@@ -253,48 +254,60 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToRange(
     float vibratoRate,
     float pitchDriftScale)
 {
+    const auto snapshot = getSnapshot();
+    startFrame = std::max(0, startFrame);
+    endFrame = std::min(static_cast<int>(snapshot->size()), endFrame);
+    if (startFrame >= endFrame)
+        return snapshot;
+    const auto calculation = expandNoteBasedCorrectionRange(
+        startFrame, endFrame, static_cast<int>(snapshot->size()));
+    return applyCorrectionToGroups(
+        notes, {{calculation, {{startFrame, endFrame}}}}, sourcePitchRatio,
+        retuneSpeed, vibratoDepth, vibratoRate, pitchDriftScale);
+}
+
+std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToGroups(
+    const std::vector<Note>& notes,
+    const std::vector<CorrectionGroup>& groups,
+    float sourcePitchRatio,
+    float retuneSpeed,
+    float vibratoDepth,
+    float vibratoRate,
+    float pitchDriftScale)
+{
     auto oldSnapshot = getSnapshot();
     const auto& originalF0 = oldSnapshot->getOriginalF0();
-    
-    if (originalF0.empty() || startFrame >= endFrame) {
+    if (originalF0.empty() || groups.empty())
         return oldSnapshot;
-    }
 
     const int maxFrame = static_cast<int>(originalF0.size());
-    if (startFrame >= maxFrame) return oldSnapshot;
-    if (endFrame > maxFrame) endFrame = maxFrame;
-    if (startFrame < 0) startFrame = 0;
-
     const int hopSize = oldSnapshot->getHopSize();
     const double sampleRate = oldSnapshot->getSampleRate();
-    if (hopSize <= 0 || sampleRate <= 0.0) {
+    if (hopSize <= 0 || sampleRate <= 0.0)
         return oldSnapshot;
-    }
-
-    const auto calculationRange = expandNoteBasedCorrectionRange(startFrame, endFrame, maxFrame);
-    if (calculationRange.isEmpty()) {
-        return oldSnapshot;
-    }
-    const int calculationStartFrame = calculationRange.startFrame;
-    const int calculationEndFrame = calculationRange.endFrameExclusive;
 
     auto correctionSegments = oldSnapshot->getCorrectionSegments();
-    // 自动重算无权清除手工段：None 与 NoteBased 一并清除，手绘/线锚段原样保留。
-    clearSegmentsInRangePreserveOutside(correctionSegments, calculationStartFrame, calculationEndFrame,
-                                        true);
-
-    // 手工段覆盖表：calculationRange 内被手工段占用的帧不让 NoteBased 重算写入，
-    // 主循环对这些帧写 0 让位；insertVoicedSegmentPieces 按有声分片后，
-    // NoteBased 段在手工段边界自然断开，两段共存。
-    std::vector<bool> manualCovered(static_cast<size_t>(calculationEndFrame - calculationStartFrame), false);
-    for (const auto& seg : correctionSegments) {
-        if (!isManualCorrectionSource(seg.source))
+    bool wroteAnyRange = false;
+    for (const auto& group : groups) {
+        const auto calculationRange = group.calculation;
+        if (calculationRange.isEmpty() || group.writes.empty())
             continue;
-        const int overlapStart = std::max(seg.startFrame, calculationStartFrame);
-        const int overlapEnd = std::min(seg.endFrame, calculationEndFrame);
-        for (int f = overlapStart; f < overlapEnd; ++f)
-            manualCovered[static_cast<size_t>(f - calculationStartFrame)] = true;
-    }
+        const int calculationStartFrame = calculationRange.startFrame;
+        const int calculationEndFrame = calculationRange.endFrameExclusive;
+
+        // 手工段覆盖表：计算区内被手工段（手绘/线锚）占用的帧不让 NoteBased 重算
+        // 写入，主循环对这些帧写 0 让位；清除只发生在写区且保留手工段（决策 1），
+        // insertVoicedSegmentPieces 按有声分片后，NoteBased 段在手工段边界自然
+        // 断开，两段共存。
+        std::vector<bool> manualCovered(static_cast<size_t>(calculationEndFrame - calculationStartFrame), false);
+        for (const auto& seg : correctionSegments) {
+            if (!isManualCorrectionSource(seg.source))
+                continue;
+            const int overlapStart = std::max(seg.startFrame, calculationStartFrame);
+            const int overlapEnd = std::min(seg.endFrame, calculationEndFrame);
+            for (int f = overlapStart; f < overlapEnd; ++f)
+                manualCovered[static_cast<size_t>(f - calculationStartFrame)] = true;
+        }
 
     std::vector<NoteCorrectionInfo> noteInfos(notes.size());
 
@@ -375,9 +388,8 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToRange(
         noteInfos[noteIndex] = info;
     }
 
-    if (relevantNoteIndices.empty()) {
-        return oldSnapshot;
-    }
+    if (relevantNoteIndices.empty())
+        continue;
     std::sort(relevantNoteIndices.begin(), relevantNoteIndices.end(),
         [&notes](size_t left, size_t right) {
             return notes[left].startTime < notes[right].startTime;
@@ -701,15 +713,30 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToRange(
         }
     }
 
-    PitchCorrectionSegment newSeg(calculationStartFrame, calculationEndFrame, correctedF0Buffer, PitchCorrectionSegment::Source::NoteBased);
+    PitchCorrectionSegment newSeg(
+        calculationStartFrame, calculationEndFrame, correctedF0Buffer,
+        PitchCorrectionSegment::Source::NoteBased);
     newSeg.parameterSnapshot.retuneSpeed = retuneSpeed;
     newSeg.parameterSnapshot.vibratoDepth = vibratoDepth;
     newSeg.parameterSnapshot.vibratoRate = vibratoRate;
     newSeg.parameterSnapshot.pitchDriftScale = pitchDriftScale;
 
-    insertVoicedSegmentPieces(correctionSegments, newSeg, originalF0);
+    // 写回按写区清除并插入：手工段在清除时保留（决策 1），覆盖帧在
+    // correctedF0Buffer 中为 0，insertVoicedSegmentPieces 的有声分片让
+    // NoteBased 段在手工段边界自然断开，两段共存；计算区只作读上下文。
+    for (const auto& write : group.writes) {
+        clearSegmentsInRangePreserveOutside(
+            correctionSegments, write.startFrame, write.endFrameExclusive, true);
+        const auto writeSegment = sliceCorrectionSegment(
+            newSeg, write.startFrame, write.endFrameExclusive);
+        insertVoicedSegmentPieces(correctionSegments, writeSegment, originalF0);
+        wroteAnyRange = true;
+    }
+    }
 
-    uint64_t newGen = incrementGeneration();
+    if (!wroteAnyRange)
+        return oldSnapshot;
+    const uint64_t newGen = incrementGeneration();
     auto newSnapshot = std::make_shared<const PitchCurveSnapshot>(
         oldSnapshot->getOriginalF0(),
         oldSnapshot->getOriginalEnergyRef(),

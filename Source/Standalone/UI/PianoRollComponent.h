@@ -329,7 +329,8 @@ public:
         EmptyOriginalF0,
         EmptyTimeline,
         NoTargetSelection,
-        EmptyTargetRange
+        EmptyTargetRange,
+        StaleRevision
     };
 
     struct AutoTuneApplyResult
@@ -596,7 +597,9 @@ private:
     ContentCommitSnapshot commitEditedContentNotesAndSegments(const EditableContentSnapshot& snapshot,
                                              const std::vector<Note>& notes,
                                              const std::vector<PitchCorrectionSegment>& segments,
-                                             F0FrameRange affectedRange);
+                                             const std::vector<ContentEditRangeFrames>& affectedRanges,
+                                              const std::vector<NoteRangeSeconds>& affectedNoteRanges,
+                                              const std::vector<int>& joinAt = {});
     AutoTuneApplyResult applyAutoSnapToAllNotes(
         const std::shared_ptr<const EditableContentSnapshot>& contentSnapshot);
     bool selectNotesOverlappingFrames(int startFrame, int endFrameExclusive);

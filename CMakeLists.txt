@@ -2263,6 +2263,7 @@ if(OPENTUNE_BUILD_TESTS)
     target_include_directories(OpenTuneStandaloneArrangementMoveTests
         PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/Source
+            ${CMAKE_CURRENT_SOURCE_DIR}/Source/Standalone
             ${ONNXRUNTIME_INCLUDE_DIR})
     target_link_libraries(OpenTuneStandaloneArrangementMoveTests PRIVATE
         OpenTuneStandalone

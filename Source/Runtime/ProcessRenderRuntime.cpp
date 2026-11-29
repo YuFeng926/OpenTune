@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 
 #if defined(__APPLE__)
 #include <CoreFoundation/CoreFoundation.h>
@@ -2389,11 +2390,14 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
                         originalF0Full.data(), originalF0Size, f0FrameRate,
                         static_cast<double>(f0StartFrame) + firstSampleFramePhase);
 
-                // snapMode：所有音符 retuneSpeed 均为 1.0 时，DSP 跳过 EMA 直接锁定
-                bool snapMode = true;
-                for (const auto& n : contentSnap->notes) {
-                    if (n.retuneSpeed < 1.0f) { snapMode = false; break; }
-                }
+                // snapMode 逐帧轨道：与 autoTuneTargetF0 同构的逐帧模式轨道，
+                // 由 buildSnapModeTrack 按命中音符构造（音符 retuneSpeed 决定锁定
+                // 或固定 kDecay EMA；无音符帧无修正请求，直接锁定）。
+                const auto snapModeFrames = buildSnapModeTrack(
+                    contentSnap->notes,
+                    static_cast<double>(pitchCurve->getHopSize()) / pitchCurve->getSampleRate(),
+                    f0StartFrame,
+                    safeNumF0Frames);
 
                 auto repair = autoTuneShifter.shiftChunkWithOctaveRepair(
                     monoAudio.data(),
@@ -2409,7 +2413,7 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
                     shifterLookbehindSamples,
                     detectorFrames.data(),
                     detectorNumSamples,
-                    snapMode);
+                    snapModeFrames.get());
 
                 // 轻量移调未满足 ±75 音分合同或输出长度不符时，记录失败
                 // 并沿自然 fall-through 进入 vocoder 全量渲染，不发布空音频。

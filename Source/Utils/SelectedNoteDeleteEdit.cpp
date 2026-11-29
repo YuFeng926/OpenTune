@@ -64,53 +64,40 @@ SelectedNoteDeletePlan planSelectedNoteDelete(
         const auto& curveSnapshot = snapshot.pitchCurve;
         const F0Timeline timeline(curveSnapshot->getHopSize(), curveSnapshot->getSampleRate(),
                                   static_cast<int>(curveSnapshot->size()));
-        std::vector<F0FrameRange> correctionClearRanges;
+        std::vector<ContentEditRangeFrames> writes;
+        std::vector<NoteRangeSeconds> noteRanges;
         if (!timeline.isEmpty()) {
-            for (const int index : selectedNoteIndices) {
-                const auto& note = snapshot.notes[static_cast<size_t>(index)];
-                const auto range = timeline.rangeForTimes(note.startTime, note.endTime);
-                if (!range.isEmpty())
-                    correctionClearRanges.push_back(range);
+            std::vector<std::size_t> positions;
+            positions.reserve(selectedNoteIndices.size());
+            for (const int index : selectedNoteIndices)
+                positions.push_back(static_cast<std::size_t>(index));
+            const auto scope = scopeForNotes(timeline, snapshot.notes, positions);
+            writes = scope.writes;
+            noteRanges.reserve(positions.size());
+            for (const auto position : positions) {
+                const auto& note = snapshot.notes[position];
+                noteRanges.push_back({note.startTime, note.endTime});
             }
         }
 
-        std::sort(correctionClearRanges.begin(), correctionClearRanges.end(),
-                  [](const F0FrameRange& left, const F0FrameRange& right) {
-                      return left.startFrame < right.startFrame;
-                  });
-        std::vector<F0FrameRange> mergedRanges;
-        for (const auto& range : correctionClearRanges) {
-            if (!mergedRanges.empty()
-                && range.startFrame <= mergedRanges.back().endFrameExclusive) {
-                mergedRanges.back().endFrameExclusive =
-                    std::max(mergedRanges.back().endFrameExclusive, range.endFrameExclusive);
-            } else {
-                mergedRanges.push_back(range);
-            }
-        }
-
-        if (!mergedRanges.empty()) {
-            const F0FrameRange affectedRange{
-                mergedRanges.front().startFrame,
-                mergedRanges.back().endFrameExclusive
-            };
+        if (!writes.empty()) {
+            F0FrameRange affectedRange{writes.front().startFrame, writes.front().endFrameExclusive};
             auto scratchCurve = PitchCurve::fromSnapshot(curveSnapshot);
             auto clearedSnapshot = curveSnapshot;
-            for (const auto& range : mergedRanges)
-                clearedSnapshot = scratchCurve->clearCorrectionRange(range.startFrame, range.endFrameExclusive);
+            for (const auto& write : writes) {
+                affectedRange.startFrame = std::min(affectedRange.startFrame, write.startFrame);
+                affectedRange.endFrameExclusive = std::max(affectedRange.endFrameExclusive,
+                                                            write.endFrameExclusive);
+                clearedSnapshot = scratchCurve->clearCorrectionRange(
+                    write.startFrame, write.endFrameExclusive);
+            }
 
-            const double affectedStartSeconds = timeline.timeAtFrame(affectedRange.startFrame);
-            const double affectedEndSeconds = timeline.timeAtFrame(affectedRange.endFrameExclusive);
             SelectedNotePitchCurveDelete edit;
             edit.affectedRange = affectedRange;
-            edit.beforeNotes = filterNotesToRange(snapshot.notes, affectedStartSeconds, affectedEndSeconds);
-            edit.afterNotes = filterNotesToRange(afterNotes, affectedStartSeconds, affectedEndSeconds);
-            edit.beforeSegments = clipSegmentsToFrameRange(
-                curveSnapshot->getCorrectionSegments(),
-                affectedRange.startFrame, affectedRange.endFrameExclusive);
-            edit.afterSegments = clipSegmentsToFrameRange(
-                clearedSnapshot->getCorrectionSegments(),
-                affectedRange.startFrame, affectedRange.endFrameExclusive);
+            edit.writes = std::move(writes);
+            edit.noteRanges = std::move(noteRanges);
+            edit.afterNotes = std::move(afterNotes);
+            edit.afterSegments = clearedSnapshot->getCorrectionSegments();
             plan.status = SelectedNoteDeleteStatus::Ready;
             plan.edit = std::move(edit);
             return plan;
