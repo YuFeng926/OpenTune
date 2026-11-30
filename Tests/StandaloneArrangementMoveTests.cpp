@@ -16,6 +16,7 @@
 #include "../Source/Control/ControlUiBridge.h"
 #include "../Source/Control/Edit/ControlOriginAction.h"
 #include "../Source/Control/Ops/ArrangementOps.h"
+#include "../Source/Control/Ops/ContentEditOps.h"
 #include "../Source/Control/Ops/ContentTuneOps.h"
 #include "../Source/Control/Ops/OpsRegistry.h"
 #include "../Source/Control/Ops/OpsSupport.h"
