@@ -84,6 +84,21 @@ struct OpenTunePlaybackRendererTestAccess
     }
 };
 
+struct OpenTuneDocumentControllerTestAccess
+{
+    // Plays the runtime: hands the document one render terminal value exactly
+    // as a finished render job would.
+    static void postTerminal(OpenTune::OpenTuneDocumentController& controller,
+                             OpenTune::ContentKey key,
+                             bool completed,
+                             uint64_t renderGeneration)
+    {
+        OpenTune::OpenTuneDocumentController::postTerminal(
+            controller.documentReception_, controller.renderTerminalRelay_,
+            key, completed, renderGeneration);
+    }
+};
+
 struct AuditionRealtimeTestAccess
 {
     static int stagePitch(NotePitchAudition& audition,
@@ -188,6 +203,13 @@ bool check (bool value, const char* name)
     if (! value)
         std::fprintf (stderr, "{\"event\":\"ara_lifecycle_contract\",\"result\":\"failure\",\"reason\":\"%s\"}\n", name);
     return value;
+}
+
+// Drains the queued render terminal deliveries: the stopper lands behind them.
+void pumpMessageQueue()
+{
+    juce::MessageManager::callAsync([] { juce::MessageManager::getInstance()->stopDispatchLoop(); });
+    juce::MessageManager::getInstance()->runDispatchLoop();
 }
 
 bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef documentControllerRef,
@@ -448,6 +470,47 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
         *secondRenderer, 16, switchedSampleRate);
     expectSilent(*secondRenderer, "block_entry_claimed_a_stale_published_plan");
     secondRenderer->refreshRenderPlanFromDocument();
+
+    // W4: an editing transaction publishes the final state once — the inner
+    // change keeps the current plan version, the transaction end publishes.
+    {
+        const auto contentKey = controller->getPlaybackRegionProjectionsFor({playbackRegion})
+                                    .front().contentKey;
+        const auto* beforeTransaction =
+            OpenTune::OpenTunePlaybackRendererTestAccess::claimPlanForBlock(*firstRenderer);
+        hostDocumentController.beginEditing();
+        controller->republishPlaybackSourceForModification(contentKey);
+        expect(OpenTune::OpenTunePlaybackRendererTestAccess::claimPlanForBlock(*firstRenderer)
+                   == beforeTransaction,
+               "transaction_inner_change_published_a_plan");
+        hostDocumentController.endEditing();
+        expect(OpenTune::OpenTunePlaybackRendererTestAccess::claimPlanForBlock(*firstRenderer)
+                   != beforeTransaction,
+               "transaction_end_did_not_publish_a_plan");
+    }
+
+    // W4: a listener that unsubscribes inside its callback gets no further
+    // terminal, and the remaining subscriber keeps receiving them.
+    {
+        const OpenTune::ContentKey key{OpenTune::DomainKind::ARAAudioModification, 9101, 0};
+        int selfCalls = 0;
+        int otherCalls = 0;
+        OpenTune::OpenTuneDocumentController::RenderTerminalSubscription selfSubscription = 0;
+        selfSubscription = controller->subscribeRenderTerminalCallback(
+            [&](OpenTune::ContentKey, bool) {
+                ++selfCalls;
+                controller->unsubscribeRenderTerminalCallback(selfSubscription);
+            });
+        const auto otherSubscription = controller->subscribeRenderTerminalCallback(
+            [&](OpenTune::ContentKey, bool) { ++otherCalls; });
+
+        OpenTune::OpenTuneDocumentControllerTestAccess::postTerminal(*controller, key, false, 0);
+        OpenTune::OpenTuneDocumentControllerTestAccess::postTerminal(*controller, key, false, 0);
+        pumpMessageQueue();
+        expect(selfCalls == 1 && otherCalls == 2,
+               "terminal_dispatch_kept_a_self_unsubscribed_listener");
+        controller->unsubscribeRenderTerminalCallback(otherSubscription);
+    }
 
     firstInstance->playbackRendererInterface->removePlaybackRegion(
         firstInstance->playbackRendererRef, playbackRegionRef);
@@ -1835,13 +1898,33 @@ bool runZeroRoleScenario()
             && processor->getEditorView() == nullptr,
         "zero_role_binding_invalid");
 
+    // W3: a terminal queued for a document that is then destroyed is dropped on
+    // the message thread.
+    int queuedTerminalCalls = 0;
+    auto* documentControllerRef = processor->getDocumentController();
+    if (! check(documentControllerRef != nullptr, "zero_role_document_controller_missing"))
+    {
+        documentController.destroyDocumentController();
+        processor.reset();
+        factory->uninitializeARA();
+        return false;
+    }
+    const auto terminalKey = OpenTune::ContentKey{OpenTune::DomainKind::ARAAudioModification, 9102, 0};
+    documentControllerRef->subscribeRenderTerminalCallback(
+        [&queuedTerminalCalls](OpenTune::ContentKey, bool) { ++queuedTerminalCalls; });
+    OpenTune::OpenTuneDocumentControllerTestAccess::postTerminal(
+        *documentControllerRef, terminalKey, true, 1);
     documentController.destroyDocumentController();
     processor.reset();
+    pumpMessageQueue();
+    const bool passed = bindingValid
+        && check(queuedTerminalCalls == 0,
+                 "destroyed_document_delivered_a_queued_terminal");
     factory->uninitializeARA();
 
-    if (bindingValid)
+    if (passed)
         std::fprintf (stdout, "{\"event\":\"ara_lifecycle_contract\",\"result\":\"success\",\"scenario\":\"zero-role\"}\n");
-    return bindingValid;
+    return passed;
 }
 
 int runChild(int argc, char** argv)

@@ -359,22 +359,32 @@ void OpenTuneDocumentController::RenderTerminalRelay::clear()
 
 void OpenTuneDocumentController::RenderTerminalRelay::invoke(ContentKey key, bool completed)
 {
-    std::vector<RenderTerminalCallback> current;
+    std::vector<Subscription> pending;
     {
         const std::lock_guard<std::mutex> lock(mutex);
-        current.reserve(callbacks.size());
+        pending.reserve(callbacks.size());
         for (const auto& subscription : callbacks)
-            current.push_back(subscription.second);
+            pending.push_back(subscription.first);
     }
-    for (const auto& callback : current)
+    for (const auto subscription : pending)
+    {
+        RenderTerminalCallback callback;
+        {
+            const std::lock_guard<std::mutex> lock(mutex);
+            const auto it = callbacks.find(subscription);
+            if (it == callbacks.end())
+                continue;
+            callback = it->second;
+        }
         if (callback)
             callback(key, completed);
+    }
 }
 
 void OpenTuneDocumentController::RenderTerminalRelay::invokeCompleted(
     ContentKey key, uint64_t renderGeneration)
 {
-    std::vector<RenderTerminalCallback> current;
+    std::vector<Subscription> pending;
     {
         const std::lock_guard<std::mutex> lock(mutex);
         if (callbacks.empty())
@@ -388,13 +398,23 @@ void OpenTuneDocumentController::RenderTerminalRelay::invokeCompleted(
             && it->second == renderGeneration)
             return;
         lastCompletedRenderGeneration[key] = renderGeneration;
-        current.reserve(callbacks.size());
+        pending.reserve(callbacks.size());
         for (const auto& subscription : callbacks)
-            current.push_back(subscription.second);
+            pending.push_back(subscription.first);
     }
-    for (const auto& callback : current)
+    for (const auto subscription : pending)
+    {
+        RenderTerminalCallback callback;
+        {
+            const std::lock_guard<std::mutex> lock(mutex);
+            const auto it = callbacks.find(subscription);
+            if (it == callbacks.end())
+                continue;
+            callback = it->second;
+        }
         if (callback)
             callback(key, true);
+    }
 }
 
 bool OpenTuneDocumentController::PlaybackRegionProjection::isPlaybackRenderable() const noexcept
@@ -496,6 +516,9 @@ void OpenTuneDocumentController::didUpdateRegionSequenceProperties(juce::ARARegi
 void OpenTuneDocumentController::willBeginEditing(juce::ARADocument* document)
 {
     juce::ignoreUnused(document);
+    // Editing transactions never nest (ARAPlug.cpp:1031 rejects a second
+    // begin), so one flag marks the whole transaction.
+    editingTransaction_ = true;
 }
 
 void OpenTuneDocumentController::didEndEditing(juce::ARADocument* document)
@@ -503,7 +526,8 @@ void OpenTuneDocumentController::didEndEditing(juce::ARADocument* document)
     juce::ignoreUnused(document);
     initializePendingNoteTopologies();
     readRestoredAudio(nullptr);
-    publishDocumentChanges();
+    editingTransaction_ = false;
+    broadcastDocumentChanges();
 }
 
 void OpenTuneDocumentController::didUpdateAudioModificationProperties(juce::ARAAudioModification* audioModification)
@@ -1172,6 +1196,15 @@ OpenTuneDocumentController::makeProjection(const PlaybackRegion& placement) cons
 void OpenTuneDocumentController::publishDocumentChanges()
 {
     jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
+    // Inside an editing transaction the changes stay unpublished: the
+    // transaction end publishes the final state once.
+    if (editingTransaction_)
+        return;
+    broadcastDocumentChanges();
+}
+
+void OpenTuneDocumentController::broadcastDocumentChanges()
+{
     presentationChanges_.sendChangeMessage();
     if (auto* araDocumentController = getDocumentController())
         for (auto* renderer : araDocumentController->getPlaybackRenderers<juce::ARAPlaybackRenderer>())
@@ -1600,8 +1633,8 @@ void OpenTuneDocumentController::abortSourceF0(const AudioSource& source, AraF0A
 
     // Look up tasks by source object identity; the host may have rebound the
     // source's persistentId while its flights were in flight.
-    const auto sourceTasks = f0Flights_.bySource.find(source.getAraAudioSource());
-    if (sourceTasks == f0Flights_.bySource.end())
+    const auto sourceTasks = f0Flights_.revokeBySource.find(source.getAraAudioSource());
+    if (sourceTasks == f0Flights_.revokeBySource.end())
         return;
 
     const std::set<F0TaskId> tasks = sourceTasks->second;
@@ -1614,15 +1647,14 @@ void OpenTuneDocumentController::revokeDocumentF0()
 {
     jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
     f0Flights_.sink.reset();
-    if (f0Flights_.byTaskId.empty())
+    if (f0Flights_.flights.empty())
         return;
 
     std::set<F0TaskId> tasks;
-    for (const auto& entry : f0Flights_.byTaskId)
+    for (const auto& entry : f0Flights_.flights)
         tasks.insert(entry.first);
-    f0Flights_.byTaskId.clear();
-    f0Flights_.byLocalKey.clear();
-    f0Flights_.bySource.clear();
+    f0Flights_.flights.clear();
+    f0Flights_.revokeBySource.clear();
     ProcessF0Runtime::getInstance().araAnalysisQueue()->abortTasks(tasks, AraF0Abort::Orphaned);
 }
 
@@ -1630,7 +1662,7 @@ void OpenTuneDocumentController::revokeF0Reception(AudioModification& modificati
 {
     jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
     modification.revokeAnalysisReception();
-    if (!f0Flights_.byTaskId.empty())
+    if (!f0Flights_.flights.empty())
         ProcessF0Runtime::getInstance().araAnalysisQueue()->revokeReceiver(f0Flights_, modification.wrapperGeneration);
 }
 
@@ -1671,7 +1703,7 @@ void OpenTuneDocumentController::scheduleAsyncF0Extraction(
         {
             case AraF0Admission::Accepted:
             case AraF0Admission::Attached:
-                f0Flights_.bySource[modification.audioModification->getAudioSource()]
+                f0Flights_.revokeBySource[modification.audioModification->getAudioSource()]
                     .insert(submission.taskId);
                 break;
             case AraF0Admission::QueueFull:

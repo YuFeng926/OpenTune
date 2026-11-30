@@ -181,31 +181,27 @@ bool AraF0ConfigTag::operator==(const AraF0ConfigTag& rhs) const noexcept
 
 F0TaskId AraF0DocumentFlights::taskForReceiver(uint64_t wrapperGeneration) const
 {
-    for (const auto& [id, receivers] : byTaskId)
-        if (receivers.find(wrapperGeneration) != receivers.end())
+    for (const auto& [id, flight] : flights)
+        if (flight.receivers.find(wrapperGeneration) != flight.receivers.end())
             return id;
     return {};
 }
 
 AraF0DocumentFlights::Receivers AraF0DocumentFlights::take(F0TaskId taskId)
 {
-    auto entry = byTaskId.extract(taskId);
+    auto entry = flights.extract(taskId);
     if (entry.empty()) // A previously invoked document sink can revoke this flight during delivery.
         return {};
-    const auto key = std::find_if(byLocalKey.begin(), byLocalKey.end(),
-        [taskId](const auto& item) { return item.second == taskId; });
-    jassert(key != byLocalKey.end());
-    byLocalKey.erase(key);
-    for (auto it = bySource.begin(); it != bySource.end(); ++it)
+    for (auto it = revokeBySource.begin(); it != revokeBySource.end(); ++it)
     {
         if (it->second.erase(taskId) > 0)
         {
             if (it->second.empty())
-                bySource.erase(it);
+                revokeBySource.erase(it);
             break;
         }
     }
-    return std::move(entry.mapped());
+    return std::move(entry.mapped().receivers);
 }
 
 AraF0ConfigTag F0ExtractionService::snapshotAraConfig(double sourceSampleRate)
@@ -237,15 +233,15 @@ AraF0Submission F0ExtractionService::submit(AraF0DocumentFlights& flights,
         || pcm.sourceChannelCount <= 0)
         return {AraF0Admission::InvalidInput, {}};
 
-    const auto local = std::find_if(flights.byLocalKey.begin(), flights.byLocalKey.end(),
-        [&key](const auto& item) { return item.first == key; });
-    if (local != flights.byLocalKey.end()) {
-        const auto id = local->second;
+    const auto local = std::find_if(flights.flights.begin(), flights.flights.end(),
+        [&key](const auto& item) { return item.second.localKey == key; });
+    if (local != flights.flights.end()) {
+        const auto id = local->first;
         {
             std::lock_guard<std::mutex> lock(state_->entriesMutex_);
             const auto entry = state_->araEntries_.find(id);
             if (!state_->shutdownStarted_ && entry != state_->araEntries_.end()) {
-                flights.byTaskId.at(id).insert_or_assign(receiver.wrapperGeneration, std::move(receiver));
+                local->second.receivers.insert_or_assign(receiver.wrapperGeneration, std::move(receiver));
                 entry->second.hasReceivers = true;
                 return {AraF0Admission::Attached, id};
             }
@@ -269,8 +265,8 @@ AraF0Submission F0ExtractionService::submit(AraF0DocumentFlights& flights,
         state_->araEntries_.emplace(id, AraEntry{task, flights.sink, {}, nullptr});
         state_->queue_.emplace_back(std::move(task));
     }
-    flights.byLocalKey.emplace_back(key, id);
-    flights.byTaskId[id].emplace(receiver.wrapperGeneration, std::move(receiver));
+    flights.flights.emplace(id, AraF0DocumentFlights::Flight{key, {}});
+    flights.flights.at(id).receivers.emplace(receiver.wrapperGeneration, std::move(receiver));
     state_->queueCv_.notify_all();
     return {AraF0Admission::Accepted, id};
 }
@@ -380,7 +376,7 @@ void F0ExtractionService::revokeReceiver(AraF0DocumentFlights& flights, uint64_t
     const auto id = flights.taskForReceiver(wrapperGeneration);
     if (id.value == 0)
         return;
-    auto& receivers = flights.byTaskId.at(id);
+    auto& receivers = flights.flights.at(id).receivers;
     receivers.erase(wrapperGeneration);
     if (receivers.empty()) {
         abortTask(id, AraF0Abort::Orphaned);

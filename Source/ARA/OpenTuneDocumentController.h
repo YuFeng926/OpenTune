@@ -80,12 +80,6 @@ public:
     // Per ARA2 spec: ARA object persistence uses doStoreObjectsToStream/doRestoreObjectsFromStream,
     // NOT VST3 processor state. Legacy getContentSnapshot/restoreContentPayloadInto removed.
 
-    static std::optional<SourceWindow> readSourceWindowFromArchive(
-        const juce::XmlElement& element,
-        const juce::ARAAudioSource& parentSource,
-        const ARA::ARARestoreObjectsFilter* hostFilter,
-        int archiveVersion);
-
     AppPreferences& getAppPreferences() noexcept { return appPreferences_; }
     juce::ChangeBroadcaster& presentationChanges() noexcept { return presentationChanges_; }
     bool generateNotesOnly(ContentKey key, const NoteGeneratorParams& params);
@@ -193,6 +187,7 @@ private:
 
     AppPreferences appPreferences_;
     juce::ChangeBroadcaster presentationChanges_;
+    bool editingTransaction_{false};
     std::vector<AudioSource> audioSources_;
     std::list<AudioModification> audioModifications_;
     std::vector<PlaybackRegion> playbackRegions_;
@@ -292,10 +287,18 @@ private:
     const PlaybackRegion* findPlaybackRegion(juce::ARAPlaybackRegion* playbackRegion) const;
     PlaybackRegion& ensurePlaybackRegion(juce::ARAPlaybackRegion* playbackRegion);
     PlaybackRegionProjection makeProjection(const PlaybackRegion& region) const;
+    // Host-binding half of the archive restore; the archive module owns format.
+    static std::optional<SourceWindow> readSourceWindowFromArchive(
+        const juce::XmlElement& element,
+        const juce::ARAAudioSource& parentSource,
+        const ARA::ARARestoreObjectsFilter* hostFilter,
+        int archiveVersion);
     // Single message-thread fan-out after a model change: broadcast the
     // presentation change, refresh every playback renderer's plan through the
-    // SDK's role list, then drop the consumed CRS snapshots.
+    // SDK's role list, then drop the consumed CRS snapshots. Inside an editing
+    // transaction the call returns early; didEndEditing publishes once.
     void publishDocumentChanges();
+    void broadcastDocumentChanges();
     bool publishPlaybackReadSourceForModification(
         AudioModification& modification,
         NativePcmSource nativeSource,
@@ -366,6 +369,7 @@ private:
     std::shared_ptr<RenderTerminalRelay> renderTerminalRelay_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(OpenTuneDocumentController)
+    friend struct OpenTuneDocumentControllerTestAccess;
 };
 
 const ARA::ARAFactory* JUCE_CALLTYPE createARAFactory();

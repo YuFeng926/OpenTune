@@ -55,13 +55,11 @@ struct AraF0LocalKey {
     OriginalF0InputStamp input;
     AraF0ConfigTag config;
 
+    // One identity for both dedup and lookup: the stamp already compares the
+    // absolute endpoints and the source sample rate.
     bool operator==(const AraF0LocalKey& rhs) const noexcept
     {
-        // Identical absolute endpoints project to the identical native PCM span.
-        return input.sourceStartSeconds == rhs.input.sourceStartSeconds
-            && input.sourceEndSeconds == rhs.input.sourceEndSeconds
-            && input.sourceSampleRate == rhs.input.sourceSampleRate
-            && input == rhs.input && config == rhs.config;
+        return input == rhs.input && config == rhs.config;
     }
 };
 
@@ -96,19 +94,27 @@ struct AraF0Result {
     std::string errorMessage;
 };
 
-// Both indexes and the sink belong to one DC and are accessed only on the message thread.
+// The flight index and the revocation set belong to one DC and are accessed
+// only on the message thread.
 struct AraF0DocumentFlights {
     using CompletionSink = std::function<void(const std::vector<F0TaskId>&, const AraF0Result&)>;
     using Receivers = std::map<uint64_t, AraF0Receiver>;
 
+    struct Flight
+    {
+        AraF0LocalKey localKey;
+        Receivers receivers;
+    };
+
     std::shared_ptr<CompletionSink> sink;
-    std::vector<std::pair<AraF0LocalKey, F0TaskId>> byLocalKey;
-    std::map<F0TaskId, Receivers> byTaskId;
+    // Single index by task: the local key rides along for dedup, the receivers
+    // for delivery.
+    std::map<F0TaskId, Flight> flights;
     // Source-object index filled by the DC on submit. Revocation matches the
     // ARAAudioSource identity because the host may rebind a live source's
     // persistentId (didUpdateAudioSourceProperties); persistentId stays an
     // archive-mapping and logging value only.
-    std::map<juce::ARAAudioSource*, std::set<F0TaskId>> bySource;
+    std::map<juce::ARAAudioSource*, std::set<F0TaskId>> revokeBySource;
 
     F0TaskId taskForReceiver(uint64_t wrapperGeneration) const;
     Receivers take(F0TaskId taskId);
