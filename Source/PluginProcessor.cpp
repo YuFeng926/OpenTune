@@ -2188,7 +2188,7 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
                     const double blockDuration = static_cast<double>(numSamples)
                         / currentSampleRate_.load(std::memory_order_relaxed);
                     const double nowClock = juce::Time::getMillisecondCounterHiRes() * 0.001;
-                    if (sharedState->timeInSeconds.load(std::memory_order_relaxed) == *timeSec)
+                    if (sharedState->getCanonicalPositionSeconds() == *timeSec)
                         sharedState->presentationProjection.tryPublish(
                             *timeSec, nowClock, *timeSec + blockDuration, updateResult.epoch);
                 }

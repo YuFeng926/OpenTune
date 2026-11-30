@@ -698,7 +698,7 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
     toolCtx.getAudioEditingScheme = [this]() { return audioEditingScheme_; };
     toolCtx.notifyPlayheadChange = [this](double time, bool commit) {
         const uint64_t seekEpoch = playHeadState_.presentationEpoch.load(std::memory_order_acquire);
-        const double hostTime = playHeadState_.timeInSeconds.load(std::memory_order_relaxed);
+        const double hostTime = playHeadState_.getCanonicalPositionSeconds();
         bool hostAccepted = false;
         listeners_.call([&hostAccepted, time, commit](Listener& l) {
             const bool ok = commit ? l.playheadPositionChangeRequested(time)
@@ -4602,7 +4602,7 @@ void PianoRollComponent::onScrollVBlankCallback(double timestampSec)
     if (pendingSeekTime_ >= 0.0) {
         PendingSeekPolicy::Input pendingSeekInput;
         pendingSeekInput.pendingTimeSeconds = pendingSeekTime_;
-        pendingSeekInput.canonicalTimeSeconds = playHeadState_.timeInSeconds.load(std::memory_order_relaxed);
+        pendingSeekInput.canonicalTimeSeconds = playHeadState_.getCanonicalPositionSeconds();
         pendingSeekInput.hostTimeAtGestureSeconds = pendingSeekHostTimeAtGesture_;
         pendingSeekInput.issuedAtSeconds = pendingSeekIssuedAtSeconds_;
         pendingSeekInput.nowSeconds = juce::Time::getMillisecondCounterHiRes() * 0.001;
@@ -4621,7 +4621,7 @@ void PianoRollComponent::onScrollVBlankCallback(double timestampSec)
         } else {
             if (decision.detachFromHost) {
                 pendingSeekHostBound_ = false;
-                pendingSeekHostTimeAtGesture_ = playHeadState_.timeInSeconds.load(std::memory_order_relaxed);
+                pendingSeekHostTimeAtGesture_ = playHeadState_.getCanonicalPositionSeconds();
             }
             if (decision.holdPending)
                 playheadTime = pendingSeekTime_;

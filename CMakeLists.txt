@@ -1753,6 +1753,15 @@ if(OPENTUNE_BUILD_TESTS)
         target_compile_options(OpenTuneRealtimeSnapshotTests PRIVATE /utf-8 /EHsc)
     endif()
 
+    # PlayHeadState header-only contract test (projection publish entry, read boundaries)
+    add_executable(OpenTunePlayHeadStateTests Tests/PlayHeadStateTests.cpp)
+    target_include_directories(OpenTunePlayHeadStateTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
+    target_link_libraries(OpenTunePlayHeadStateTests PRIVATE juce::juce_audio_processors)
+    if(MSVC)
+        target_compile_options(OpenTunePlayHeadStateTests PRIVATE /utf-8 /EHsc)
+    endif()
+    add_test(NAME PlayHeadStateTests COMMAND OpenTunePlayHeadStateTests)
+
     add_executable(OpenTuneComponentListenerSubscriptionTests
         Tests/ComponentListenerSubscriptionTests.cpp
     )
