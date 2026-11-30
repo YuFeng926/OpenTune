@@ -1722,12 +1722,14 @@ juce::Rectangle<int> ArrangementViewComponent::playheadDirtyRect() const
 
 void ArrangementViewComponent::commitPlayheadPresentation(double seconds)
 {
-    if (seconds == playheadTimeForPaint_)
-        return;
+    // 呈现位置与相机都可能单独变化（相机亚像素移动同样改变播放头像素），
+    // 因此总是重算矩形；重绘判据是矩形是否变化，而不是秒是否变化。
     const auto oldRect = lastPlayheadRect_;
     playheadTimeForPaint_ = seconds;
     const auto newRect = playheadDirtyRect();
     lastPlayheadRect_ = newRect;
+    if (newRect == oldRect)
+        return;
     const auto dirty = newRect.getUnion(oldRect);
     if (!dirty.isEmpty())
         repaint(dirty);

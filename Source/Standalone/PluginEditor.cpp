@@ -743,6 +743,8 @@ OpenTuneAudioProcessorEditor::OpenTuneAudioProcessorEditor(OpenTuneAudioProcesso
     transportBar_.setPlaying(processorRef_.isPlaying());
     transportBar_.setLoopEnabled(processorRef_.isLoopEnabled());
     transportBar_.setBpm(processorRef_.getBpm());
+    transportBar_.setTimeSignature(processorRef_.getTimeSigNumerator(),
+                                   processorRef_.getTimeSigDenominator());
 
     // Initialize Scale (content > recent > default)
     {

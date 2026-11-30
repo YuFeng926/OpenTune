@@ -2317,7 +2317,7 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         }
     }
 
-    // 块首新鲜度：消费之后求值一次，早退镜像与投影发布共用。
+    // 块首快照：消费之后求值一次，供投影发布使用。锚带代际，旧代际由读者拒绝。
     const bool controlSnapshotHeldAtStart = controlSnapshotStable
         && controlSnapshotHeld(blockControlSequence, blockEpoch);
 
@@ -2332,7 +2332,9 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         for (int trackId = 0; trackId < MAX_TRACKS; ++trackId) {
             standaloneArrangement_->setTrackRmsDb(trackId, -100.0f);
         }
-        if (controlSnapshotHeldAtStart) {
+        // 本块即块尾：镜像写的是无代际的公开位置与播放态，必须就地重判，
+        // 否则本块期间受理的命令会被旧游标覆盖。
+        if (controlSnapshotStable && controlSnapshotHeld(blockControlSequence, blockEpoch)) {
             const double posSec = TimeCoordinate::samplesToSeconds(transportCursor_, deviceSampleRate);
             playHeadState_.timeInSeconds.store(posSec, std::memory_order_relaxed);
             playHeadState_.isPlaying.store(false, std::memory_order_release);
