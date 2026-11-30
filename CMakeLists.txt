@@ -2273,6 +2273,26 @@ if(OPENTUNE_BUILD_TESTS)
     endif()
     add_test(NAME StandaloneArrangementMoveTests COMMAND OpenTuneStandaloneArrangementMoveTests)
 
+    add_executable(OpenTuneTransportStateMachineTests
+        Tests/TransportStateMachineTests.cpp
+        Tests/HeadlessEditorFactory.cpp
+    )
+    target_include_directories(OpenTuneTransportStateMachineTests
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/Source
+            ${CMAKE_CURRENT_SOURCE_DIR}/Source/Standalone
+            ${ONNXRUNTIME_INCLUDE_DIR})
+    target_link_libraries(OpenTuneTransportStateMachineTests PRIVATE
+        OpenTuneStandalone
+        OpenTuneResources
+        juce::juce_audio_basics
+        juce::juce_gui_basics)
+    target_compile_definitions(OpenTuneTransportStateMachineTests PRIVATE JucePlugin_Build_Standalone=1)
+    if(MSVC)
+        target_compile_options(OpenTuneTransportStateMachineTests PRIVATE /utf-8 /EHsc)
+    endif()
+    add_test(NAME TransportStateMachineTests COMMAND OpenTuneTransportStateMachineTests)
+
     add_executable(OpenTunePianoRollZoomRenderTests
         Tests/PianoRollZoomRenderTests.cpp
         Tests/HeadlessEditorFactory.cpp

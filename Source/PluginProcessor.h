@@ -985,6 +985,21 @@ public:
 #if JucePlugin_Build_Standalone
     double getPlayStartPosition() const { return playStartPosition_.load(); }
 
+    // 走带状态机的块级内部状态；只读诊断，供基线测试与故障定位使用。音频线程写，消息线程读。
+    struct TransportStateDiagnostics
+    {
+        RuntimePhase phase{RuntimePhase::Stopped};
+        int64_t audioReadCursor{0};
+        int64_t transportCursor{0};
+        int64_t transitionCompletionCursor{0};
+        RuntimePhase transitionCompletionPhase{RuntimePhase::Stopped};
+        float currentOutputGain{0.0f};
+        float targetOutputGain{0.0f};
+        int rampSamplesRemaining{0};
+        bool transitionActive{false};
+    };
+    TransportStateDiagnostics getTransportStateDiagnostics() const;
+
     // Standalone canonical BPM setter. Validates 1..999 range and writes only
     // the processor-owned canonical bpm_.
     void setBpm(double bpm);

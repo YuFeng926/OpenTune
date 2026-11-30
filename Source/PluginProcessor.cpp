@@ -4179,6 +4179,22 @@ void OpenTuneAudioProcessor::handleStage1ChunkSettled(
 // audio thread executes the state machine in processBlock.
 // ============================================================================
 
+OpenTuneAudioProcessor::TransportStateDiagnostics
+OpenTuneAudioProcessor::getTransportStateDiagnostics() const
+{
+    TransportStateDiagnostics diagnostics;
+    diagnostics.phase = phase_;
+    diagnostics.audioReadCursor = audioReadCursor_;
+    diagnostics.transportCursor = transportCursor_;
+    diagnostics.transitionCompletionCursor = transitionCompletionCursor_;
+    diagnostics.transitionCompletionPhase = transitionCompletionPhase_;
+    diagnostics.currentOutputGain = currentOutputGain_;
+    diagnostics.targetOutputGain = targetOutputGain_;
+    diagnostics.rampSamplesRemaining = rampSamplesRemaining_;
+    diagnostics.transitionActive = transitionActive_;
+    return diagnostics;
+}
+
 void OpenTuneAudioProcessor::play() {
     const double posSec = playHeadState_.getPresentedPositionSeconds();
 
