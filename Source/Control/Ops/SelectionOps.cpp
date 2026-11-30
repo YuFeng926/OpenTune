@@ -261,8 +261,7 @@ bool record(ControlOpContext& context, ControlWriteEnvelope& envelope, const Tar
         effect.appendMember("noteCount", JsonValue::integer(static_cast<std::int64_t>(*after.noteCount)));
         effect.appendMember("revert", JsonValue());
         envelope.addSideEffect("notesGenerated", std::move(effect));
-        for (const char* code : {"SELECTION_GENERATED_NOTES", "IRREVERSIBLE"})
-            envelope.addWarning(code, contentSubject(target.contentId));
+        envelope.addWarning("IRREVERSIBLE", contentSubject(target.contentId));
         envelope.touchContent(target.contentId);
         recorded = true;
     }

@@ -10,8 +10,6 @@
 #include "PluginProcessor.h"
 #include "Utils/UndoManager.h"
 
-#include <algorithm>
-
 namespace OpenTune {
 
 namespace {
@@ -21,16 +19,6 @@ struct StepParams
     std::optional<std::string> expectedUndoId;
     bool force = false;
 };
-
-/** An undoId has the form u:<8 lowercase hexadecimal digits>:<seq from 1>. */
-bool isUndoId(const std::string& text)
-{
-    if (text.size() < 12 || text.compare(0, 2, "u:") != 0 || text[10] != ':' || text[11] == '0')
-        return false;
-    const auto hex = [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); };
-    const auto digit = [](char c) { return c >= '0' && c <= '9'; };
-    return std::all_of(text.begin() + 2, text.begin() + 10, hex) && std::all_of(text.begin() + 11, text.end(), digit);
-}
 
 /** With force true expectedUndoId is neither parsed nor checked; without it, it is required. */
 bool parseStepParams(const JsonValue& params, StepParams& out, std::string& why)
@@ -50,7 +38,7 @@ bool parseStepParams(const JsonValue& params, StepParams& out, std::string& why)
     if (out.force)
         return true;
     const JsonValue* expected = reader.member("expectedUndoId");
-    if (expected == nullptr || !expected->isString() || !isUndoId(expected->text())) {
+    if (expected == nullptr || !expected->isString() || !controlUndoIdHasShape(expected->text())) {
         why = "expectedUndoId is required without force and must be an undoId";
         return false;
     }

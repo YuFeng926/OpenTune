@@ -15,7 +15,7 @@ class ControlMethodTable;
  * selected and the piano roll empty. Without an editor the call answers UNSUPPORTED(no_editor_window).
  *
  * Selecting can change more than the selection, as a click does, and the result reports what the call observed:
- * - notesGenerated (warnings SELECTION_GENERATED_NOTES and IRREVERSIBLE, the project marked as changed): in the
+ * - notesGenerated (warning IRREVERSIBLE, the project marked as changed): in the
  *   OpenDyne scheme the selection command initializes the selected clip's topology when F0 is ready,
  *   with no undo entry;
  * - uiScaleChanged: the transport bar shows the clip's key (applyResolvedScaleForPlacementContent);

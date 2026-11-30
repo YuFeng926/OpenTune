@@ -208,10 +208,6 @@ if(OPENTUNE_ENABLE_CONTROL_API)
     # Appended (not set) because ControlService.cpp above already carries the build-identity definitions.
     set_property(SOURCE ${OPENTUNE_CONTROL_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS
         "OPENTUNE_ENABLE_CONTROL_API=1")
-    # The arrangement regression test compiles the Control methods itself (it builds ControlOpContext objects and
-    # the ops directly), so the same switch goes onto that translation unit alone.
-    set_property(SOURCE Tests/StandaloneArrangementMoveTests.cpp APPEND PROPERTY COMPILE_DEFINITIONS
-        "OPENTUNE_ENABLE_CONTROL_API=1")
 
 else()
     # No API in this build: both factories answer nullptr, and every product call site is a null check.

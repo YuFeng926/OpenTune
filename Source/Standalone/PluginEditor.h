@@ -56,14 +56,11 @@ class ProjectSession;
 // ============================================================================
 
 struct ImportDropTarget {
-    enum class Kind { ExistingTrack, NewTrack, FallbackActiveTrack, Reject };
+    enum class Kind { ExistingTrack, NewTrack, FallbackActiveTrack };
 
     Kind kind = Kind::FallbackActiveTrack;
     int trackId = 0;
     std::optional<double> timelineStartSeconds;
-    juce::String rejectReason;  // Only for Kind::Reject
-
-    bool isActionable() const { return kind != Kind::Reject; }
 };
 
 class OpenTuneAudioProcessorEditor : public juce::AudioProcessorEditor,

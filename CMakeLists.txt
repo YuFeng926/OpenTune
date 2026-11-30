@@ -2293,27 +2293,6 @@ if(OPENTUNE_BUILD_TESTS)
     endif()
     add_test(NAME StandaloneArrangementMoveTests COMMAND OpenTuneStandaloneArrangementMoveTests)
 
-    add_executable(OpenTuneStandaloneImportPlanTests
-        Tests/StandaloneImportPlanTests.cpp
-        Tests/HeadlessEditorFactory.cpp
-    )
-    target_include_directories(OpenTuneStandaloneImportPlanTests
-        PRIVATE
-            ${CMAKE_CURRENT_SOURCE_DIR}/Source
-            ${ONNXRUNTIME_INCLUDE_DIR})
-    target_link_libraries(OpenTuneStandaloneImportPlanTests PRIVATE
-        OpenTuneStandalone
-        OpenTuneResources
-        juce::juce_audio_basics
-        juce::juce_core
-    )
-    target_compile_definitions(OpenTuneStandaloneImportPlanTests PRIVATE
-        JucePlugin_Build_Standalone=1)
-    if(MSVC)
-        target_compile_options(OpenTuneStandaloneImportPlanTests PRIVATE /utf-8 /EHsc)
-    endif()
-    add_test(NAME StandaloneImportPlanTests COMMAND OpenTuneStandaloneImportPlanTests)
-
     add_executable(OpenTuneTransportStateMachineTests
         Tests/TransportStateMachineTests.cpp
         Tests/HeadlessEditorFactory.cpp

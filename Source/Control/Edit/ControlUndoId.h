@@ -16,6 +16,13 @@ namespace OpenTune {
 std::string controlUndoId(const std::string& instanceShort, std::uint64_t entryId);
 
 /**
+ * Whether text has the shape u:<8 lowercase hex>:<positive decimal without leading zeros>. The instance
+ * is not compared: this is the shape check of a client-supplied expectedUndoId, the single implementation
+ * of the form controlUndoId() writes.
+ */
+bool controlUndoIdHasShape(const std::string& text);
+
+/**
  * The entry id an undoId names, when the text is an undoId of this instance: the instance prefix of the
  * instance and a positive decimal entry id without leading zeros. nullopt for another instance and for any
  * other text.

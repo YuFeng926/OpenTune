@@ -1537,8 +1537,6 @@ void OpenTuneAudioProcessorEditor::filesDropped(const juce::StringArray& files, 
         return;
 
     const juce::File file(files[0]);
-    if (!file.existsAsFile())
-        return;
 
     if (files.size() > 1)
     {
@@ -1594,7 +1592,6 @@ void OpenTuneAudioProcessorEditor::updateImportDropPreview(ImportDropTarget targ
         break;
 
     case ImportDropTarget::Kind::FallbackActiveTrack:
-    case ImportDropTarget::Kind::Reject:
         preview.active = false;
         break;
     }
@@ -1652,18 +1649,7 @@ ImportDropTarget OpenTuneAudioProcessorEditor::resolveImportDropTarget(int globa
         return result;
     }
 
-    // Drop landed below the last visible track 鈫?blank area
-    if (visibleTracks >= OpenTuneAudioProcessor::MAX_TRACKS)
-    {
-        // Already at MAX_TRACKS 鈥?reject with a direct message
-        result.kind = ImportDropTarget::Kind::Reject;
-        result.rejectReason = Loc::format(
-            LOC(kMaximumTrackCountReached),
-            juce::String(OpenTuneAudioProcessor::MAX_TRACKS));
-        return result;
-    }
-
-    // Blank area 鈫?create a new visible track
+    // Blank area: the next visible slot, a rule of the product's plan (R2).
     result.kind = ImportDropTarget::Kind::NewTrack;
     result.trackId = visibleTracks;  // new track will be at this index (0-based)
     result.timelineStartSeconds = juce::jmax(0.0, arrangementView_.viewportXToAbsoluteTime(localPt.x));
@@ -1700,14 +1686,6 @@ void OpenTuneAudioProcessorEditor::applyImportDropTarget(ImportDropTarget target
         startImport(std::move(request));
         break;
     }
-
-    case ImportDropTarget::Kind::Reject:
-        ConfirmDialogContent::showMessage(
-            &contentRoot_,
-            LOC(kImportFailed),
-            target.rejectReason
-        );
-        break;
     }
 }
 
