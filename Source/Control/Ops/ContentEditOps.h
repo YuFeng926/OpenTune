@@ -10,7 +10,7 @@ namespace OpenTune {
  * - content.editNotes: ops setTargetPitch, shiftCents, snapToScale and
  *   setParams on notes selected by index (at expectedRevision), by a content-clock range or all of them. Each op
  *   that changes a note is committed as one gesture of the piano roll: the notes it changed, the correction
- *   segments rebuilt over their frame range by ContentEditCommands::planNoteCorrection(), committed as one native
+ *   segments rebuilt over their frame range by ContentEditCommands::planNoteCorrectionInRanges(), committed as one native
  *   piano-roll undo action with the UI's description (LOC_RAW keys "Move note", "Pitch snap", "Edit note",
  *   "Drift correction", in the language of the window). The action's description is the first changed op's. dryRun
  *   predicts the same changes and side effects and commits nothing.

@@ -352,7 +352,7 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
     };
     toolCtx.commitNoteCorrectionDraft = [this](uint64_t expectedNotesRevision,
                                                 const std::vector<Note>& notes,
-                                                F0FrameRange editRange) {
+                                                const std::vector<F0FrameRange>& ranges) {
         OpenTuneAudioProcessor::NoteDraftCommitResult result;
         if (processor_ != nullptr && editedContentKey_.isValid()) {
             NoteGeneratorParams params;
@@ -360,7 +360,7 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
             params.vibratoDepth = currentVibratoDepth_;
             params.vibratoRate = currentVibratoRate_;
             result = processor_->commitNoteBasedCorrectionDraft(
-                editedContentKey_, expectedNotesRevision, notes, editRange, params,
+                editedContentKey_, expectedNotesRevision, notes, ranges, params,
                 pendingUndoDescription_.isNotEmpty() ? pendingUndoDescription_ : LOC(kEdit));
         }
 
@@ -495,15 +495,16 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
                                        const ContentNoteValueEditRequest& request) {
         return contentCommands_->planNoteValueEdit(notes, request);
     };
-    toolCtx.planNoteCorrection = [this](const std::vector<Note>& notes, F0FrameRange editRange) {
+    toolCtx.planNoteCorrection = [this](const std::vector<Note>& notes,
+                                        const std::vector<F0FrameRange>& ranges) {
         const auto snapshot = readEditedSnapshot();
-        if (contentCommands_ == nullptr || snapshot == nullptr)
-            return std::optional<ContentNoteCorrectionPlan>{};
+        if (snapshot == nullptr)
+            return std::optional<ContentCorrectionRangesPlan>{};
         NoteGeneratorParams params;
         params.retuneSpeed = currentRetuneSpeed_;
         params.vibratoDepth = currentVibratoDepth_;
         params.vibratoRate = currentVibratoRate_;
-        return contentCommands_->planNoteCorrection(*snapshot, notes, editRange, params);
+        return ContentEditCommands::planNoteCorrectionInRanges(*snapshot, notes, ranges, params);
     };
     toolCtx.applyAutoSnap = [this](const std::vector<std::size_t>& targets,
                                    const ScaleSnapConfig& scaleSnap,
@@ -3485,8 +3486,7 @@ AudioEditingScheme::ParameterEditResult PianoRollComponent::editParameter(AudioE
             return result;
         }
 
-        const auto affectedRange = edit.affectedRange;
-        if (!affectedRange.isEmpty()) {
+        if (!edit.affectedRanges.empty()) {
             const auto committedSnapshot = edit.contentSnapshot;
             if (committedSnapshot == nullptr) {
                 result.status = AudioEditingScheme::ParameterEditStatus::Failed;

@@ -10,6 +10,36 @@
 
 namespace OpenTune {
 
+namespace {
+
+// 裁到 [0, frameCount) 后按起点排序，合并重叠或相接的帧区间，空区间丢弃。
+std::vector<F0FrameRange> mergeFrameRanges(std::vector<F0FrameRange> ranges, int frameCount)
+{
+    std::vector<F0FrameRange> clipped;
+    clipped.reserve(ranges.size());
+    for (const auto& range : ranges) {
+        const F0FrameRange bounded{std::clamp(range.startFrame, 0, frameCount),
+                                   std::clamp(range.endFrameExclusive, 0, frameCount)};
+        if (!bounded.isEmpty())
+            clipped.push_back(bounded);
+    }
+    std::sort(clipped.begin(), clipped.end(), [](const F0FrameRange& a, const F0FrameRange& b) {
+        return a.startFrame < b.startFrame;
+    });
+    std::vector<F0FrameRange> merged;
+    merged.reserve(clipped.size());
+    for (const auto& range : clipped) {
+        if (!merged.empty() && range.startFrame <= merged.back().endFrameExclusive)
+            merged.back().endFrameExclusive = std::max(merged.back().endFrameExclusive,
+                                                       range.endFrameExclusive);
+        else
+            merged.push_back(range);
+    }
+    return merged;
+}
+
+} // namespace
+
 bool ContentEditCommands::canGenerateNotesOnly(const EditableContentSnapshot& snapshot)
 {
     return snapshot.originalF0State == OriginalF0State::Ready && snapshot.hasUsableOriginalF0();
@@ -124,6 +154,69 @@ ContentNoteValueEditPlan ContentEditCommands::planNoteValueEdit(
     return plan;
 }
 
+std::vector<F0FrameRange> ContentEditCommands::noteFrameRanges(
+    const PitchCurveSnapshot& curve,
+    const std::vector<Note>& notes,
+    const std::vector<std::size_t>& positions)
+{
+    const int count = static_cast<int>(curve.size());
+    if (count <= 0)
+        return {};
+    const F0Timeline timeline{curve.getHopSize(), curve.getSampleRate(), count};
+    std::vector<F0FrameRange> ranges;
+    ranges.reserve(positions.size());
+    for (const auto position : positions) {
+        if (position >= notes.size())
+            continue;
+        const auto range = timeline.rangeForTimes(notes[position].startTime, notes[position].endTime);
+        if (!range.isEmpty())
+            ranges.push_back(range);
+    }
+    return mergeFrameRanges(std::move(ranges), count);
+}
+
+std::optional<ContentCorrectionRangesPlan> ContentEditCommands::planNoteCorrectionInRanges(
+    const EditableContentSnapshot& before,
+    const std::vector<Note>& notes,
+    const std::vector<F0FrameRange>& ranges,
+    const NoteGeneratorParams& params)
+{
+    if (before.pitchCurve == nullptr)
+        return std::nullopt;
+    const auto& curve = *before.pitchCurve;
+    const int count = static_cast<int>(curve.size());
+    if (count <= 0)
+        return std::nullopt;
+    const auto mergeable = mergeFrameRanges(ranges, count);
+    if (mergeable.empty())
+        return std::nullopt;
+
+    auto scratch = PitchCurve::fromSnapshot(before.pitchCurve);
+    const float pitchRatio = static_cast<float>(before.pitchShiftSettings.getPitchRatio());
+    ContentCorrectionRangesPlan plan;
+    for (const auto& range : mergeable) {
+        scratch->applyCorrectionToRange(notes, range.startFrame, range.endFrameExclusive, pitchRatio,
+                                        params.retuneSpeed, params.vibratoDepth, params.vibratoRate);
+        const auto affected = expandRangeToCoverWholeManualSegments(
+            curve.getCorrectionSegments(),
+            PitchCurve::expandNoteBasedCorrectionRange(range.startFrame, range.endFrameExclusive, count));
+        if (!affected.isEmpty())
+            plan.affectedRanges.push_back(affected);
+    }
+    if (plan.affectedRanges.empty())
+        return std::nullopt;
+
+    plan.curve = scratch->getSnapshot();
+    for (const auto& segment : scratch->copyCorrectionSegments())
+        if (std::any_of(plan.affectedRanges.begin(), plan.affectedRanges.end(),
+                        [&segment](const F0FrameRange& range) {
+                            return halfOpenRangesOverlap(segment.startFrame, segment.endFrame,
+                                                         range.startFrame, range.endFrameExclusive);
+                        }))
+            plan.segments.push_back(segment);
+    return plan;
+}
+
 std::optional<ContentAutoTuneRangesPlan> ContentEditCommands::planAutoTuneRanges(
     const EditableContentSnapshot& snapshot,
     const std::vector<F0FrameRange>& ranges,
@@ -138,31 +231,12 @@ std::optional<ContentAutoTuneRangesPlan> ContentEditCommands::planAutoTuneRanges
     if (count <= 0)
         return std::nullopt;
 
-    std::vector<F0FrameRange> clipped;
-    clipped.reserve(ranges.size());
-    for (const auto& range : ranges) {
-        const F0FrameRange bounded{std::max(0, range.startFrame), std::min(count, range.endFrameExclusive)};
-        if (!bounded.isEmpty())
-            clipped.push_back(bounded);
-    }
-    std::sort(clipped.begin(), clipped.end(), [](const F0FrameRange& a, const F0FrameRange& b) {
-        return a.startFrame < b.startFrame;
-    });
-    std::vector<F0FrameRange> mergedRanges;
-    for (const auto& range : clipped) {
-        if (mergedRanges.empty() || mergedRanges.back().endFrameExclusive < range.startFrame)
-            mergedRanges.push_back(range);
-        else
-            mergedRanges.back().endFrameExclusive =
-                std::max(mergedRanges.back().endFrameExclusive, range.endFrameExclusive);
-    }
+    const auto mergedRanges = mergeFrameRanges(ranges, count);
     if (mergedRanges.empty())
         return std::nullopt;
 
     const F0Timeline timeline{curve.getHopSize(), curve.getSampleRate(), count};
-    const float pitchRatio = static_cast<float>(snapshot.pitchShiftSettings.getPitchRatio());
     auto notes = snapshot.notes;
-    auto scratch = PitchCurve::fromSnapshot(snapshot.pitchCurve);
     ContentAutoTuneRangesPlan plan;
 
     for (const auto& range : mergedRanges) {
@@ -190,8 +264,7 @@ std::optional<ContentAutoTuneRangesPlan> ContentEditCommands::planAutoTuneRanges
         if (bounded.empty())
             continue;
 
-        // 与基线单段 AUTO 相同的合并语义：完全位于段外的旧音符原样保留，
-        // 段内由生成结果替换，按 startTime 排序后归一化。
+        // 完全位于段外的旧音符原样保留，段内由生成结果替换，按 startTime 排序后归一化。
         std::vector<Note> merged;
         merged.reserve(notes.size() + bounded.size());
         for (const auto& note : notes)
@@ -201,25 +274,17 @@ std::optional<ContentAutoTuneRangesPlan> ContentEditCommands::planAutoTuneRanges
         std::sort(merged.begin(), merged.end(),
                   [](const Note& a, const Note& b) { return a.startTime < b.startTime; });
         notes = normalizeStoredNotes(std::move(merged));
-
-        scratch->applyCorrectionToRange(notes, range.startFrame, range.endFrameExclusive, pitchRatio,
-                                        params.retuneSpeed, params.vibratoDepth, params.vibratoRate);
-        plan.affectedRanges.push_back(expandRangeToCoverWholeManualSegments(
-            curve.getCorrectionSegments(),
-            PitchCurve::expandNoteBasedCorrectionRange(range.startFrame, range.endFrameExclusive, count)));
         plan.generatedRanges.push_back(range);
     }
     if (plan.generatedRanges.empty())
         return std::nullopt;
 
+    const auto correction = planNoteCorrectionInRanges(snapshot, notes, plan.generatedRanges, params);
+    if (!correction)
+        return std::nullopt;
     plan.notes = std::move(notes);
-    for (const auto& segment : scratch->copyCorrectionSegments())
-        if (std::any_of(plan.affectedRanges.begin(), plan.affectedRanges.end(),
-                        [&segment](const F0FrameRange& range) {
-                            return halfOpenRangesOverlap(segment.startFrame, segment.endFrame,
-                                                         range.startFrame, range.endFrameExclusive);
-                        }))
-            plan.segments.push_back(segment);
+    plan.segments = correction->segments;
+    plan.affectedRanges = correction->affectedRanges;
     return plan;
 }
 

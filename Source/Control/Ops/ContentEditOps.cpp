@@ -332,19 +332,19 @@ Result<JsonValue> runEditNotes(ControlOpContext& context, const EditNotesParams&
     for (std::size_t i = 0; i < params.ops.size(); ++i) {
         const auto& op = params.ops[i];
         const auto previous = working;
-        F0FrameRange editRange;
-        std::optional<ContentNoteCorrectionPlan> correction;
+        std::vector<F0FrameRange> affected;
         if (op.kind == NoteOpKind::SnapToScale) {
             const std::optional<std::vector<std::size_t>> targets{selections[i]};
             const auto scaleSnap = makeScaleSnapConfig(op.clipKey ? snapshot.detectedKey : *op.key)
                                        .value_or(ScaleSnapConfig{});
             auto snap = commands->planAutoSnap(planning, targets, scaleSnap, NoteGeneratorParams{});
-            if (snap.status != ContentAutoSnapPlan::Status::Commit)
+            if (snap.status != ContentAutoSnapPlan::Status::Commit
+                || snap.correction.affectedRange.isEmpty())
                 continue;
-            editRange = commands->noteFrameRange(*planning.pitchCurve, working, selections[i]);
-            if (editRange.isEmpty())
-                continue;
-            correction = std::move(snap.correction);
+            working = std::move(snap.correction.notes);
+            planning.notes = working;
+            planning.pitchCurve = std::move(snap.correction.correctedCurve);
+            affected.push_back(snap.correction.affectedRange);
         } else {
             ContentNoteValueEditRequest request;
             for (const auto position : selections[i]) {
@@ -376,29 +376,22 @@ Result<JsonValue> runEditNotes(ControlOpContext& context, const EditNotesParams&
             auto changed = std::move(valuePlan.changedPositions);
             if (changed.empty())
                 continue;
-            // Keep the original note edit range; the correction planner expands it for the commit.
-            editRange = commands->noteFrameRange(*planning.pitchCurve, working, changed);
-            if (editRange.isEmpty()) {
-                working = previous;
-                continue;
-            }
-            correction = commands->planNoteCorrection(planning, working, editRange, NoteGeneratorParams{});
+            // 每个改动音符各自的精确帧界：逐段重算曲线，不做首尾包络。
+            const auto ranges = ContentEditCommands::noteFrameRanges(*planning.pitchCurve, working, changed);
+            const auto correction = ContentEditCommands::planNoteCorrectionInRanges(
+                planning, working, ranges, NoteGeneratorParams{});
             if (!correction) {
                 working = previous;
                 continue;
             }
+            planning.notes = working;
+            planning.pitchCurve = correction->curve;
+            affected = correction->affectedRanges;
         }
-        if (correction->affectedRange.isEmpty()) {
-            working = previous;
-            continue;
-        }
-        working = correction->notes;
-        planning.notes = working;
-        planning.pitchCurve = correction->correctedCurve;
         if (plannedOps == 0)
             description = descriptionOf(op);
-        correctionRanges.push_back({correction->affectedRange.startFrame,
-                                    correction->affectedRange.endFrameExclusive});
+        for (const auto& range : affected)
+            correctionRanges.push_back({range.startFrame, range.endFrameExclusive});
         ++plannedOps;
     }
 

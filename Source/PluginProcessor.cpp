@@ -935,55 +935,6 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
                 affectedRanges);
         }
 
-        std::optional<ContentNoteCorrectionPlan> planNoteCorrection(
-            const EditableContentSnapshot& snapshot,
-            const std::vector<Note>& notes,
-            F0FrameRange editRange,
-            const NoteGeneratorParams& params) const override
-        {
-            if (snapshot.pitchCurve == nullptr || editRange.isEmpty())
-                return std::nullopt;
-            const auto& curve = *snapshot.pitchCurve;
-            const F0Timeline timeline{curve.getHopSize(), curve.getSampleRate(), static_cast<int>(curve.size())};
-            auto scratch = PitchCurve::fromSnapshot(snapshot.pitchCurve);
-            auto corrected = scratch->applyCorrectionToRange(
-                notes, editRange.startFrame, editRange.endFrameExclusive,
-                static_cast<float>(snapshot.pitchShiftSettings.getPitchRatio()),
-                params.retuneSpeed, params.vibratoDepth, params.vibratoRate);
-            const auto affected = PitchCurve::expandNoteBasedCorrectionRange(
-                editRange.startFrame, editRange.endFrameExclusive, timeline.endFrameExclusive());
-            if (affected.isEmpty() || corrected == nullptr)
-                return std::nullopt;
-
-            ContentNoteCorrectionPlan plan;
-            plan.affectedRange = affected;
-            plan.notes = notes;
-            plan.correctedCurve = corrected;
-            for (const auto& segment : corrected->getCorrectionSegments())
-                if (segment.startFrame < affected.endFrameExclusive && segment.endFrame > affected.startFrame)
-                    plan.segments.push_back(segment);
-            return plan;
-        }
-
-        F0FrameRange noteFrameRange(
-            const PitchCurveSnapshot& curve,
-            const std::vector<Note>& notes,
-            const std::vector<std::size_t>& positions) const override
-        {
-            double start = 1e30;
-            double end = -1e30;
-            for (const auto position : positions) {
-                if (position >= notes.size())
-                    continue;
-                start = std::min(start, notes[position].startTime);
-                end = std::max(end, notes[position].endTime);
-            }
-            if (end <= start)
-                return {};
-            return F0Timeline{curve.getHopSize(), curve.getSampleRate(), static_cast<int>(curve.size())}
-                .rangeForTimes(start, end);
-        }
-
         ContentAutoSnapPlan planAutoSnap(
             const EditableContentSnapshot& snapshot,
             const std::optional<std::vector<std::size_t>>& targets,
@@ -5288,16 +5239,16 @@ SelectedNoteParameterEditResult OpenTuneAudioProcessor::editSelectedNoteParamete
 
     result.status = AudioEditingScheme::ParameterEditStatus::Applied;
     result.changed = patch->changed;
-    result.affectedRange = patch->affectedRange;
-    if (!patch->changed || patch->affectedRange.isEmpty())
+    result.affectedRanges = patch->affectedRanges;
+    if (!patch->changed || patch->affectedRanges.empty())
         return result;
 
-    const ContentEditRangeFrames affectedRange{
-        patch->affectedRange.startFrame,
-        patch->affectedRange.endFrameExclusive
-    };
-    const auto edit = contentCommands_->commitNotesAndSegmentsUndoable(
-        patch->contentKey, patch->afterNotes, patch->afterSegments, affectedRange, undoDescription);
+    std::vector<ContentEditRangeFrames> affectedRanges;
+    affectedRanges.reserve(patch->affectedRanges.size());
+    for (const auto& range : patch->affectedRanges)
+        affectedRanges.push_back(ContentEditRangeFrames{range.startFrame, range.endFrameExclusive});
+    const auto edit = contentCommands_->commitNotesAndSegmentsUndoableInRanges(
+        patch->contentKey, patch->afterNotes, patch->afterSegments, affectedRanges, undoDescription);
     if (edit.snapshot == nullptr || edit.undoAction == nullptr) {
         result.status = AudioEditingScheme::ParameterEditStatus::Failed;
         return result;
@@ -5490,7 +5441,7 @@ OpenTuneAudioProcessor::NoteDraftCommitResult OpenTuneAudioProcessor::commitNote
     ContentKey key,
     uint64_t expectedNotesRevision,
     const std::vector<Note>& workingNotes,
-    F0FrameRange editRange,
+    const std::vector<F0FrameRange>& ranges,
     NoteGeneratorParams params,
     juce::String undoDescription)
 {
@@ -5515,16 +5466,17 @@ OpenTuneAudioProcessor::NoteDraftCommitResult OpenTuneAudioProcessor::commitNote
         return result;
     }
 
-    const auto correction = contentCommands_->planNoteCorrection(
-        *snapshot, workingNotes, editRange, params);
+    const auto correction = ContentEditCommands::planNoteCorrectionInRanges(
+        *snapshot, workingNotes, ranges, params);
     if (!correction)
         return result;
 
-    const auto edit = contentCommands_->commitNotesAndSegmentsUndoable(
-        key, correction->notes, correction->segments,
-        ContentEditRangeFrames{correction->affectedRange.startFrame,
-                               correction->affectedRange.endFrameExclusive},
-        undoDescription);
+    std::vector<ContentEditRangeFrames> affectedRanges;
+    affectedRanges.reserve(correction->affectedRanges.size());
+    for (const auto& range : correction->affectedRanges)
+        affectedRanges.push_back(ContentEditRangeFrames{range.startFrame, range.endFrameExclusive});
+    const auto edit = contentCommands_->commitNotesAndSegmentsUndoableInRanges(
+        key, workingNotes, correction->segments, affectedRanges, undoDescription);
     if (edit.snapshot == nullptr || edit.undoAction == nullptr)
         return result;
 

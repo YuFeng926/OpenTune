@@ -67,16 +67,6 @@ bool sameSegments(const std::vector<PitchCorrectionSegment>& left,
     return true;
 }
 
-std::vector<Note> notesInRange(const std::vector<Note>& notes, double start, double end)
-{
-    std::vector<Note> result;
-    for (const auto& note : notes) {
-        if (note.startTime < end && note.endTime > start)
-            result.push_back(note);
-    }
-    return result;
-}
-
 EditableContentSnapshot makeSnapshot()
 {
     EditableContentSnapshot snapshot;
@@ -94,11 +84,19 @@ EditableContentSnapshot makeSnapshot()
     adjacent.endTime = 0.8;
     adjacent.pitch = 261.63f;
     adjacent.originalPitch = 220.0f;
-    snapshot.notes = {selected, adjacent};
+
+    // 远离前两个音符的第三个音符：用于验证两段选区之间的空档不被重算。
+    Note distant = selected;
+    distant.startTime = 2.0;
+    distant.endTime = 2.3;
+    distant.pitch = 293.66f;
+    distant.originalPitch = 220.0f;
+
+    snapshot.notes = {selected, adjacent, distant};
     snapshot.pitchShiftSettings = PitchShiftSettings{2, 0};
 
-    std::vector<float> originalF0(200, 220.0f);
-    std::vector<float> originalEnergy(200, 1.0f);
+    std::vector<float> originalF0(300, 220.0f);
+    std::vector<float> originalEnergy(300, 1.0f);
     PitchCorrectionSegment crossing(0, 10,
                                     {220.0f, 221.0f, 222.0f, 223.0f, 224.0f,
                                      225.0f, 226.0f, 227.0f, 228.0f, 229.0f},
@@ -116,7 +114,8 @@ bool checkPurePlanForParameter(AudioEditingScheme::ParameterId id, float value,
 {
     const auto snapshot = makeSnapshot();
     const ContentKey key{DomainKind::StandaloneClip, 77, 0};
-    const std::vector<int> selectedIndices{0};
+    // 选中第 1、3 个音符：中间第 2 个音符不在任何选中范围内。
+    const std::vector<int> selectedIndices{0, 2};
     const ContentEditCommandsStub commands;
     const auto patch = planSelectedNoteParameterEdit(
         commands, key, snapshot, selectedIndices,
@@ -125,59 +124,71 @@ bool checkPurePlanForParameter(AudioEditingScheme::ParameterId id, float value,
     if (!patch || !patch->changed || patch->contentKey != key)
         return false;
 
-    auto legacyAfterNotes = snapshot.notes;
-    auto& selected = legacyAfterNotes[0];
-    selected.dirty = true;
-    switch (id) {
-        case AudioEditingScheme::ParameterId::RetuneSpeed: selected.retuneSpeed = value; break;
-        case AudioEditingScheme::ParameterId::VibratoDepth: selected.vibratoDepth = value; break;
-        case AudioEditingScheme::ParameterId::VibratoRate: selected.vibratoRate = value; break;
-        case AudioEditingScheme::ParameterId::NoteSplit: return false;
+    auto expectedAfterNotes = snapshot.notes;
+    for (const int index : selectedIndices) {
+        auto& note = expectedAfterNotes[static_cast<std::size_t>(index)];
+        note.dirty = true;
+        switch (id) {
+            case AudioEditingScheme::ParameterId::RetuneSpeed: note.retuneSpeed = value; break;
+            case AudioEditingScheme::ParameterId::VibratoDepth: note.vibratoDepth = value; break;
+            case AudioEditingScheme::ParameterId::VibratoRate: note.vibratoRate = value; break;
+            case AudioEditingScheme::ParameterId::NoteSplit: return false;
+        }
     }
-
-    const auto curveSnapshot = snapshot.pitchCurve;
-    const F0Timeline timeline(curveSnapshot->getHopSize(), curveSnapshot->getSampleRate(),
-                              static_cast<int>(curveSnapshot->size()));
-    const auto editRange = timeline.rangeForTimes(selected.startTime, selected.endTime);
-    auto legacyCurve = PitchCurve::fromSnapshot(curveSnapshot);
-    const auto legacyAfterCurve = legacyCurve->applyCorrectionToRange(
-        legacyAfterNotes,
-        editRange.startFrame,
-        editRange.endFrameExclusive,
-        static_cast<float>(snapshot.pitchShiftSettings.getPitchRatio()),
-        retuneDefault,
-        depthDefault,
-        rateDefault);
-    // 计划器范围先扩展到完整覆盖相交的手工段：手工段 [0,10) 保持单段原边界。
-    const auto affectedRange = expandRangeToCoverWholeManualSegments(
-        curveSnapshot->getCorrectionSegments(),
-        PitchCurve::expandNoteBasedCorrectionRange(
-            editRange.startFrame, editRange.endFrameExclusive, timeline.endFrameExclusive()));
-    const double affectedStart = timeline.timeAtFrame(affectedRange.startFrame);
-    const double affectedEnd = timeline.timeAtFrame(affectedRange.endFrameExclusive);
-    if (patch->beforeSegments.size() != 1
-        || patch->beforeSegments.front().startFrame != 0
-        || patch->beforeSegments.front().endFrame != 10
-        || patch->beforeSegments.front().f0Data != std::vector<float>({220.0f, 221.0f, 222.0f,
-                                                                        223.0f, 224.0f, 225.0f,
-                                                                        226.0f, 227.0f, 228.0f,
-                                                                        229.0f})
-        || patch->beforeSegments.front().baseF0Data != std::vector<float>({210.0f, 211.0f, 212.0f,
-                                                                           213.0f, 214.0f, 215.0f,
-                                                                           216.0f, 217.0f, 218.0f,
-                                                                           219.0f}))
+    if (!sameNotes(patch->afterNotes, expectedAfterNotes))
         return false;
 
-    return patch->affectedRange.startFrame == affectedRange.startFrame
-        && patch->affectedRange.endFrameExclusive == affectedRange.endFrameExclusive
-        && sameNotes(patch->beforeNotes, notesInRange(snapshot.notes, affectedStart, affectedEnd))
-        && sameNotes(patch->afterNotes, notesInRange(legacyAfterNotes, affectedStart, affectedEnd))
-        && sameSegments(patch->beforeSegments,
-                        clipSegmentsToFrameRange(curveSnapshot->getCorrectionSegments(),
-                                                 affectedRange.startFrame, affectedRange.endFrameExclusive))
-        && sameSegments(patch->afterSegments,
-                        clipSegmentsToFrameRange(legacyAfterCurve->getCorrectionSegments(),
-                                                 affectedRange.startFrame, affectedRange.endFrameExclusive));
+    const auto curveSnapshot = snapshot.pitchCurve;
+    const int frameCount = static_cast<int>(curveSnapshot->size());
+    const auto noteRanges = ContentEditCommands::noteFrameRanges(*curveSnapshot, expectedAfterNotes, {0, 2});
+    if (noteRanges.size() != 2 || patch->affectedRanges.size() != 2)
+        return false;
+
+    const auto expectedFirst = expandRangeToCoverWholeManualSegments(
+        curveSnapshot->getCorrectionSegments(),
+        PitchCurve::expandNoteBasedCorrectionRange(
+            noteRanges[0].startFrame, noteRanges[0].endFrameExclusive, frameCount));
+    const auto expectedSecond = expandRangeToCoverWholeManualSegments(
+        curveSnapshot->getCorrectionSegments(),
+        PitchCurve::expandNoteBasedCorrectionRange(
+            noteRanges[1].startFrame, noteRanges[1].endFrameExclusive, frameCount));
+    if (patch->affectedRanges[0].startFrame != expectedFirst.startFrame
+        || patch->affectedRanges[0].endFrameExclusive != expectedFirst.endFrameExclusive
+        || patch->affectedRanges[1].startFrame != expectedSecond.startFrame
+        || patch->affectedRanges[1].endFrameExclusive != expectedSecond.endFrameExclusive)
+        return false;
+
+    // 两段之间的空档不进入任何范围，空档内的曲线段全部保持原样。
+    const int gapFrame = (patch->affectedRanges[0].endFrameExclusive
+                          + patch->affectedRanges[1].startFrame) / 2;
+    for (const auto& range : patch->affectedRanges)
+        if (gapFrame >= range.startFrame && gapFrame < range.endFrameExclusive)
+            return false;
+    if (patch->afterSegments.empty())
+        return false;
+    for (const auto& segment : patch->afterSegments)
+        if (!std::any_of(patch->affectedRanges.begin(), patch->affectedRanges.end(),
+                         [&segment](const F0FrameRange& range) {
+                             return segment.startFrame >= range.startFrame
+                                 && segment.endFrame <= range.endFrameExclusive;
+                         }))
+            return false;
+
+    // 手工段整段保留原数据，不被段边界切分。
+    const auto& beforeSegments = curveSnapshot->getCorrectionSegments();
+    const auto handDraw = std::find_if(beforeSegments.begin(), beforeSegments.end(),
+                                       [](const PitchCorrectionSegment& segment) {
+                                           return segment.source == PitchCorrectionSegment::Source::HandDraw;
+                                       });
+    if (handDraw == beforeSegments.end())
+        return false;
+    const auto kept = std::find_if(patch->afterSegments.begin(), patch->afterSegments.end(),
+                                   [&handDraw](const PitchCorrectionSegment& segment) {
+                                       return segment.startFrame == handDraw->startFrame
+                                           && segment.endFrame == handDraw->endFrame;
+                                   });
+    return kept != patch->afterSegments.end()
+        && sameSegment(*kept, *handDraw);
 }
 
 bool checkStaleNotesRevisionRejected()

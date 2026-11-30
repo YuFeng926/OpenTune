@@ -73,6 +73,14 @@ struct ContentAutoSnapPlan {
     ContentNoteCorrectionPlan correction;
 };
 
+// 逐段曲线重算结果：每段独立重算后合并的曲线快照、与 affectedRanges 相交的
+// 修正段，以及提交与撤销覆盖的帧范围。段间空档一帧不写。
+struct ContentCorrectionRangesPlan {
+    std::shared_ptr<const PitchCurveSnapshot> curve;
+    std::vector<PitchCorrectionSegment> segments;
+    std::vector<F0FrameRange> affectedRanges;
+};
+
 struct ContentEditCommitResult {
     ContentCommitSnapshot snapshot;
     // Non-owning: the content owner has already pushed this action into UndoManager.
@@ -149,16 +157,19 @@ public:
         const std::vector<ContentEditRangeFrames>& affectedRanges,
         const juce::String& description) const = 0;
 
-    virtual std::optional<ContentNoteCorrectionPlan> planNoteCorrection(
-        const EditableContentSnapshot& snapshot,
-        const std::vector<Note>& notes,
-        F0FrameRange editRange,
-        const NoteGeneratorParams& params) const = 0;
-
-    virtual F0FrameRange noteFrameRange(
+    // 每个音符各自的精确帧界（排序并合并重叠/相邻），不做首尾包络。
+    static std::vector<F0FrameRange> noteFrameRanges(
         const PitchCurveSnapshot& curve,
         const std::vector<Note>& notes,
-        const std::vector<std::size_t>& positions) const = 0;
+        const std::vector<std::size_t>& positions);
+
+    // 逐段重算曲线：每段独立在 scratch 曲线上重算，最后只投影各段 ±16 帧扩区
+    // 与相交手工段覆盖的帧。段间空档保持原样。
+    static std::optional<ContentCorrectionRangesPlan> planNoteCorrectionInRanges(
+        const EditableContentSnapshot& before,
+        const std::vector<Note>& notes,
+        const std::vector<F0FrameRange>& ranges,
+        const NoteGeneratorParams& params);
 
     virtual ContentAutoSnapPlan planAutoSnap(
         const EditableContentSnapshot& snapshot,

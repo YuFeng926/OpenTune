@@ -1,23 +1,9 @@
 #include "SelectedNoteParameterEdit.h"
-#include "Content/ContentPatchGeometry.h"
 #include "Content/EditableContentSnapshot.h"
 #include <algorithm>
 #include <utility>
 
 namespace OpenTune {
-namespace {
-
-std::vector<Note> notesInRange(const std::vector<Note>& notes, double startSeconds, double endSeconds)
-{
-    std::vector<Note> result;
-    for (const auto& note : notes) {
-        if (note.startTime < endSeconds && note.endTime > startSeconds)
-            result.push_back(note);
-    }
-    return result;
-}
-
-} // namespace
 
 std::optional<SelectedNoteParameterPatch> planSelectedNoteParameterEdit(
     const ContentEditCommands& commands,
@@ -37,9 +23,7 @@ std::optional<SelectedNoteParameterPatch> planSelectedNoteParameterEdit(
         return std::nullopt;
 
     const auto curveSnapshot = snapshot.pitchCurve;
-    const F0Timeline timeline(curveSnapshot->getHopSize(), curveSnapshot->getSampleRate(),
-                              static_cast<int>(curveSnapshot->size()));
-    if (timeline.isEmpty())
+    if (curveSnapshot->size() <= 0)
         return std::nullopt;
 
     ContentNoteValueEditRequest request;
@@ -71,44 +55,24 @@ std::optional<SelectedNoteParameterPatch> planSelectedNoteParameterEdit(
     if (!patch.changed)
         return patch;
 
-    double dirtyStartTime = 1e30;
-    double dirtyEndTime = -1e30;
-    for (const auto position : valuePlan.changedPositions) {
-        dirtyStartTime = std::min(dirtyStartTime, valuePlan.notes[position].startTime);
-        dirtyEndTime = std::max(dirtyEndTime, valuePlan.notes[position].endTime);
-    }
-    const auto editRange = timeline.rangeForTimes(dirtyStartTime, dirtyEndTime);
-    if (editRange.isEmpty())
+    // 每个被改音符各自的精确帧界：逐音符重算曲线，不做首尾包络。
+    const auto ranges = ContentEditCommands::noteFrameRanges(
+        *curveSnapshot, valuePlan.notes, valuePlan.changedPositions);
+    if (ranges.empty())
         return patch;
 
-    auto derivedCurve = PitchCurve::fromSnapshot(curveSnapshot);
-    const auto derivedSnapshot = derivedCurve->applyCorrectionToRange(
-        valuePlan.notes,
-        editRange.startFrame,
-        editRange.endFrameExclusive,
-        static_cast<float>(snapshot.pitchShiftSettings.getPitchRatio()),
-        retuneSpeedDefault,
-        vibratoDepthDefault,
-        vibratoRateDefault);
+    NoteGeneratorParams params;
+    params.retuneSpeed = retuneSpeedDefault;
+    params.vibratoDepth = vibratoDepthDefault;
+    params.vibratoRate = vibratoRateDefault;
+    const auto correction = ContentEditCommands::planNoteCorrectionInRanges(
+        snapshot, valuePlan.notes, ranges, params);
+    if (!correction)
+        return patch;
 
-    // 范围先扩展到完整覆盖相交的手工段：手工段整体穿过提交/撤销机器，不被
-    // 范围边界切分成多段。
-    patch.affectedRange = expandRangeToCoverWholeManualSegments(
-        curveSnapshot->getCorrectionSegments(),
-        PitchCurve::expandNoteBasedCorrectionRange(
-            editRange.startFrame, editRange.endFrameExclusive, timeline.endFrameExclusive()));
-    const double affectedStartSeconds = timeline.timeAtFrame(patch.affectedRange.startFrame);
-    const double affectedEndSeconds = timeline.timeAtFrame(patch.affectedRange.endFrameExclusive);
-    patch.beforeNotes = notesInRange(snapshot.notes, affectedStartSeconds, affectedEndSeconds);
-    patch.afterNotes = notesInRange(valuePlan.notes, affectedStartSeconds, affectedEndSeconds);
-    patch.beforeSegments = clipSegmentsToFrameRange(
-        curveSnapshot->getCorrectionSegments(),
-        patch.affectedRange.startFrame,
-        patch.affectedRange.endFrameExclusive);
-    patch.afterSegments = clipSegmentsToFrameRange(
-        derivedSnapshot->getCorrectionSegments(),
-        patch.affectedRange.startFrame,
-        patch.affectedRange.endFrameExclusive);
+    patch.afterNotes = std::move(valuePlan.notes);
+    patch.afterSegments = correction->segments;
+    patch.affectedRanges = correction->affectedRanges;
     return patch;
 }
 

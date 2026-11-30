@@ -134,7 +134,7 @@ public:
         std::function<DrawNoteCommitResult(const DrawNoteEditInput&, uint64_t, juce::String)> commitDrawNote;
         std::function<void(const DrawNoteCommitResult&, const std::vector<Note>&, int)> applyDrawNoteResult;
         // Uses the revision captured by beginNoteDraft for note-based correction edits.
-        std::function<bool(uint64_t, const std::vector<Note>&, F0FrameRange)> commitNoteCorrectionDraft;
+        std::function<bool(uint64_t, const std::vector<Note>&, const std::vector<F0FrameRange>&)> commitNoteCorrectionDraft;
         std::function<bool(uint64_t, int, NoteResizeEdge, double, double,
                            const std::vector<PitchCorrectionSegment>&, F0FrameRange, juce::String)>
             commitNoteResize;
@@ -156,7 +156,7 @@ public:
         std::function<std::shared_ptr<const EditableContentSnapshot>()> getEditableContentSnapshot;
         std::function<ContentNoteValueEditPlan(const std::vector<Note>&,
                                                const ContentNoteValueEditRequest&)> planNoteValueEdit;
-        std::function<std::optional<ContentNoteCorrectionPlan>(const std::vector<Note>&, F0FrameRange)>
+        std::function<std::optional<ContentCorrectionRangesPlan>(const std::vector<Note>&, const std::vector<F0FrameRange>&)>
             planNoteCorrection;
         std::function<bool(const std::vector<std::size_t>&, const ScaleSnapConfig&, const juce::String&)>
             applyAutoSnap;
@@ -328,9 +328,9 @@ private:
     bool endNotePitchDrag(const juce::MouseEvent& e);
     // 唯一拖拽 editRange：只聚合实际变化的音符（普通 Pitch 比 pitchOffset、
     // Modulation 比有效 retuneSpeed、Drift 比 pitchDriftScale，阈值 0.001f），
-    // 无变化或范围无效时返回空 F0FrameRange。预览与 mouseUp 提交共用。
-    F0FrameRange noteDragEditRange(const std::vector<Note>& notes) const;
-    // 拖拽预览：经 noteDragEditRange 获取 editRange，
+    // 无变化时返回空列表。预览与 mouseUp 提交共用。
+    std::vector<F0FrameRange> noteDragEditRanges(const std::vector<Note>& notes) const;
+    // 拖拽预览：经 noteDragEditRanges 获取逐段帧范围，
     // 再经 buildNoteBasedCorrectionState 构建临时 snapshot 写入 noteDrag.previewSnapshot。
     void updateNoteBasedCorrectionPreview(const std::vector<Note>& notes);
     void handlePitchToolMouseDown(const juce::MouseEvent& e);

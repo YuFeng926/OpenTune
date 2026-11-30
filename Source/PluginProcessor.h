@@ -825,7 +825,7 @@ public:
         ContentKey key,
         uint64_t expectedNotesRevision,
         const std::vector<Note>& workingNotes,
-        F0FrameRange editRange,
+        const std::vector<F0FrameRange>& ranges,
         NoteGeneratorParams params,
         juce::String undoDescription);
     DrawNoteCommitResult drawNote(

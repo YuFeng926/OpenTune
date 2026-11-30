@@ -18,10 +18,8 @@ struct EditableContentSnapshot;
 struct SelectedNoteParameterPatch
 {
     ContentKey contentKey;
-    F0FrameRange affectedRange;
-    std::vector<Note> beforeNotes;
+    std::vector<F0FrameRange> affectedRanges;
     std::vector<Note> afterNotes;
-    std::vector<PitchCorrectionSegment> beforeSegments;
     std::vector<PitchCorrectionSegment> afterSegments;
     bool changed = false;
 };
@@ -30,7 +28,7 @@ struct SelectedNoteParameterEditResult
 {
     AudioEditingScheme::ParameterEditStatus status = AudioEditingScheme::ParameterEditStatus::NoTarget;
     bool changed = false;
-    F0FrameRange affectedRange;
+    std::vector<F0FrameRange> affectedRanges;
     std::shared_ptr<const EditableContentSnapshot> contentSnapshot;
 };
 

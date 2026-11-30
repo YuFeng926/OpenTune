@@ -28,11 +28,6 @@ public:
         ContentKey, const std::vector<Note>&, const std::vector<PitchCorrectionSegment>&,
         ContentCommitSnapshot, const std::vector<ContentEditRangeFrames>&,
         const juce::String&) const override { return {}; }
-    std::optional<ContentNoteCorrectionPlan> planNoteCorrection(
-        const EditableContentSnapshot&, const std::vector<Note>&, F0FrameRange,
-        const NoteGeneratorParams&) const override { return std::nullopt; }
-    F0FrameRange noteFrameRange(
-        const PitchCurveSnapshot&, const std::vector<Note>&, const std::vector<std::size_t>&) const override { return {}; }
     ContentAutoSnapPlan planAutoSnap(
         const EditableContentSnapshot&, const std::optional<std::vector<std::size_t>>&,
         const ScaleSnapConfig&, const NoteGeneratorParams&) const override { return {}; }

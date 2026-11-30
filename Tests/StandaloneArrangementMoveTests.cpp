@@ -1385,6 +1385,94 @@ bool testPlanAutoTuneRangesKeepsRequestedRanges()
                   "the range planner's affected ranges must not cover the gap between requested ranges");
 }
 
+bool testControlEditNotesKeepsUnrequestedCorrectionGap()
+{
+    ProcessorFixture fixture;
+    auto& processor = fixture.processor;
+    auto* repository = processor.getStandaloneContentRepository();
+    if (!expect(repository != nullptr, "editNotes gap fixture needs a content repository"))
+        return false;
+    // A=[1.0,3.0) C=[3.1,3.2) E=[5.0,7.0)；空档 [3.2,3.8) 里放一段非手工修正，
+    // 只编辑 A 与 E 时该段必须逐字段保持。
+    const auto key = repository->createClip();
+    auto* content = repository->findClip(key);
+    if (!expect(content != nullptr, "editNotes gap fixture must create a clip"))
+        return false;
+    auto curve = std::make_shared<OpenTune::PitchCurve>();
+    curve->replaceOriginalAnalysis(std::vector<float>(kAutoRangeFrames, 220.0f), {},
+                                   kAutoRangeHop, kAutoRangeSampleRate);
+    OpenTune::PitchCorrectionSegment gapSegment(
+        320, 380, std::vector<float>(60, 330.0f), OpenTune::PitchCorrectionSegment::Source::NoteBased);
+    curve->replaceCorrectionSegments({gapSegment});
+    content->applyOriginalF0(std::move(curve));
+    content->applyNotes({makeAutoRangeNote(1.0, 3.0, 330.0f),
+                         makeAutoRangeNote(3.1, 3.2, 440.0f),
+                         makeAutoRangeNote(5.0, 7.0, 550.0f)});
+    if (!expect(key.isValid(), "editNotes gap fixture must create a clip"))
+        return false;
+    const auto before = processor.getContentSnapshot(key);
+    if (!expect(before != nullptr && before->pitchCurve != nullptr && before->notes.size() == 3,
+                "editNotes gap fixture must publish three notes"))
+        return false;
+
+    ArrangementUndoBridge bridge(processor);
+    OpenTune::ControlInstanceFacts facts;
+    facts.instanceId = "0123456789abcdef0123456789abcdef";
+    auto history = std::make_shared<OpenTune::ControlHistory>();
+    OpenTune::ControlOpContext context(processor, &bridge, facts, nullptr, {}, history);
+    const auto contentId = OpenTune::controlContentId(context, key);
+    auto params = OpenTune::JsonValue::object();
+    params.appendMember("contentId", OpenTune::JsonValue::string(contentId));
+    params.appendMember("expectedRevision", OpenTune::JsonValue::string(
+        OpenTune::controlContentVersions(context, contentId, *before).revision()));
+    auto indices = OpenTune::JsonValue::array();
+    indices.append(OpenTune::JsonValue::integer(0));
+    indices.append(OpenTune::JsonValue::integer(2));
+    auto select = OpenTune::JsonValue::object();
+    select.appendMember("indices", std::move(indices));
+    auto op = OpenTune::JsonValue::object();
+    op.appendMember("op", OpenTune::JsonValue::string("setParams"));
+    op.appendMember("select", std::move(select));
+    op.appendMember("retuneSpeed", OpenTune::JsonValue::number("0.9", 0.9));
+    auto ops = OpenTune::JsonValue::array();
+    ops.append(std::move(op));
+    params.appendMember("ops", std::move(ops));
+
+    OpenTune::ControlMethodTable methods;
+    OpenTune::registerContentEditOps(methods);
+    OpenTune::JsonValue response;
+    if (!expect(runControlMethod(methods, "content.editNotes", context, params, response),
+                "content.editNotes must commit the two selected notes"))
+        return false;
+
+    const auto after = processor.getContentSnapshot(key);
+    if (!expect(after != nullptr && after->pitchCurve != nullptr && after->notes.size() == 3,
+                "content.editNotes must keep all three notes"))
+        return false;
+    const auto correctionAt = [](const std::vector<OpenTune::PitchCorrectionSegment>& segments, int frame) {
+        for (const auto& segment : segments)
+            if (frame >= segment.startFrame && frame < segment.endFrame)
+                return segment.f0Data.empty() ? 0.0f : segment.f0Data[static_cast<std::size_t>(frame - segment.startFrame)];
+        return -1.0f;
+    };
+    const auto gapKept = std::any_of(
+        after->pitchCurve->getCorrectionSegments().begin(),
+        after->pitchCurve->getCorrectionSegments().end(),
+        [](const OpenTune::PitchCorrectionSegment& segment) {
+            return segment.startFrame == 320 && segment.endFrame == 380
+                && segment.source == OpenTune::PitchCorrectionSegment::Source::NoteBased;
+        });
+    return expect(sameNoteFields(before->notes[1], after->notes[1]),
+                  "the unselected note between the two edits must keep every field")
+        && expect(std::abs(after->notes[0].retuneSpeed - 0.9f) <= 0.001f
+                      && std::abs(after->notes[2].retuneSpeed - 0.9f) <= 0.001f,
+                  "both selected notes must take the new retune speed")
+        && expect(gapKept
+                      && std::abs(correctionAt(after->pitchCurve->getCorrectionSegments(), 350) - 330.0f)
+                          <= 0.001f,
+                  "correction inside the unrequested gap must not be rebuilt");
+}
+
 bool runTrackSet(const OpenTune::ControlMethod& method, OpenTune::ControlOpContext& context,
                  const char* field, const char* value, OpenTune::JsonValue& response)
 {
@@ -1520,6 +1608,8 @@ int main()
                               "Control whole-content AUTO regeneration failed");
     passed = passed && expect(testPlanAutoTuneRangesKeepsRequestedRanges(),
                               "AUTO range planner scope failed");
+    passed = passed && expect(testControlEditNotesKeepsUnrequestedCorrectionGap(),
+                              "Control editNotes unrequested gap regression failed");
 #endif
     if (!passed)
         std::cerr << "StandaloneArrangementMoveTests failed\n";
