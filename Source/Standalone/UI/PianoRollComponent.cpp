@@ -712,8 +712,7 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
         pendingSeekHostBound_ = hostAccepted;
         pendingSeekHostTimeAtGesture_ = hostTime;
         pendingSeekHostWasPlaying_ = playHeadState_.isPlaying.load(std::memory_order_acquire);
-        playheadTimeForPaint_ = time;
-        repaint();
+        commitPlayheadPresentation(time, getLocalBounds());
         if (!hostAccepted)
             userScrollHold_ = true;
     };
@@ -4606,9 +4605,8 @@ void PianoRollComponent::onScrollVBlankCallback(double timestampSec)
             activateTimelineCamera(resolved);
     }
 
-    // 呈现提交：写入本帧呈现位置（手势预览走 notifyPlayheadChange 的独立写入）
+    // 呈现提交：手势预览与 VBlank 都经唯一 commitPlayheadPresentation 写呈现位置。
     const bool timeChanged = (playheadTime != playheadTimeForPaint_);
-    playheadTimeForPaint_ = playheadTime;
 
     const bool cameraChanged = (camera_.visibleStartSeconds != oldCameraStart);
     const bool newIsContFollow = scrollMode_ == ScrollMode::Continuous && !userScrollHold_;
@@ -4653,8 +4651,14 @@ void PianoRollComponent::onScrollVBlankCallback(double timestampSec)
             damage = damage.getUnion(noteHighlightBounds(hit, camera_));
     }
 
-    if (!damage.isEmpty())
-        repaint(damage);
+    commitPlayheadPresentation(playheadTime, damage);
+}
+
+void PianoRollComponent::commitPlayheadPresentation(double seconds, const juce::Rectangle<int>& dirtyArea)
+{
+    playheadTimeForPaint_ = seconds;
+    if (!dirtyArea.isEmpty())
+        repaint(dirtyArea);
 }
 
 void PianoRollComponent::commitViewportRequest(TimelineViewportRequest req)

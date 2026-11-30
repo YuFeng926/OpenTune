@@ -516,6 +516,8 @@ private:
     bool handlePointerShortcut(const KeyShortcutConfig::KeyBinding& binding);
 
     void onScrollVBlankCallback(double timestampSec);
+    /** 播放头呈现唯一提交点：写呈现位置并按传入脏区 repaint（空脏区不 repaint）。 */
+    void commitPlayheadPresentation(double seconds, const juce::Rectangle<int>& dirtyArea);
     int getTimelineContentViewportWidth() const;
     int getTimelineContentViewportHeight() const;
 

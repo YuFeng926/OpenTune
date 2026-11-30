@@ -130,6 +130,20 @@ int main()
                && processor.getTimeSigDenominator() == 8,
            "writes without listeners commit");
 
+    // 10. 编辑器离散置脏通道（A2/F1）：多个事件在同一心跳合并、一次消费归零。
+    using EditorDiscrete = OpenTune::OpenTuneAudioProcessor::EditorDiscrete;
+    const auto bit = [](EditorDiscrete state) { return static_cast<std::uint32_t>(state); };
+    processor.markEditorDiscreteDirty(EditorDiscrete::RenderWork);
+    processor.markEditorDiscreteDirty(EditorDiscrete::Analysis);
+    processor.markEditorDiscreteDirty(EditorDiscrete::RenderWork);
+    const std::uint32_t coalesced = processor.consumeEditorDiscreteDirty();
+    expect((coalesced & bit(EditorDiscrete::RenderWork)) != 0,
+           "render work event sets RenderWork bit");
+    expect((coalesced & bit(EditorDiscrete::Analysis)) != 0,
+           "analysis event sets Analysis bit");
+    expect(processor.consumeEditorDiscreteDirty() == 0,
+           "one heartbeat consumes the mask exactly once");
+
     if (failures != 0) {
         std::fprintf(stderr, "%d failure(s) out of %d checks\n", failures, checks);
         return 1;

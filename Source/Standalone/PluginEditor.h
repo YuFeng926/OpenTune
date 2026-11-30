@@ -14,6 +14,7 @@
 #include <optional>
 #include <vector>
 #include <mutex>
+#include <atomic>
 #include "PluginProcessor.h"
 #include "UI/ToolIds.h"
 #include "UI/ParameterPanel.h"
@@ -222,6 +223,16 @@ private:
 
     void timerCallback() override;
     void handleAsyncUpdate() override;
+    // 编辑器自有离散状态置脏（与 processor 侧 EditorDiscrete 同一形状，心跳合并消费）：
+    // 引导讲解步骤 / 活动内容切换 / F0 遮罩 latch。
+    void markEditorLocalDiscreteDirty(OpenTuneAudioProcessor::EditorDiscrete state) noexcept
+    {
+        editorLocalDiscreteDirty_.fetch_or(static_cast<std::uint32_t>(state),
+                                           std::memory_order_relaxed);
+    }
+    // 离散消费点：渲染徽标（RenderWork/DemoTourStep/ActiveContent）与 F0 遮罩（Analysis/ActiveContent）。
+    void updateRenderBadgeFromDiscreteState();
+    void updateAutoRenderOverlayFromDiscreteState();
     // 处理器静态参数的唯一消费点（BPM/拍号变更通知）。
     void changeListenerCallback(juce::ChangeBroadcaster* source) override;
     // §7.3：心跳对比 Processor uiZoom（唯一真相），不同则重设 transform 与 resize limits。
@@ -362,6 +373,8 @@ private:
     // Original F0 阻塞事务锁：提取开始后 latch，直到"提取成功且当前钢琴卷帘可见"才释放
     bool originalF0OverlayLatched_ = false;
     ContentKey originalF0OverlayTargetContentKey_;
+    // 编辑器自有离散位（与 processor 的 editorDiscreteDirty_ 同一消费形状）。
+    std::atomic<std::uint32_t> editorLocalDiscreteDirty_{0};
     juce::ThreadPool projectWorkerPool_{1};
     // Message-thread only; includes the posted completion and direct continuation.
     bool projectOperationBusy_{false};

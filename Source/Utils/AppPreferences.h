@@ -4,6 +4,7 @@
 #include <juce_data_structures/juce_data_structures.h>
 
 #include <mutex>
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -155,6 +156,13 @@ public:
 
     void setTimelineDisplayMode(TimelineDisplayMode mode);
     TimelineDisplayMode getTimelineDisplayMode() const;
+    /** 显示模式偏好的 owner 代际（原子读，不算产品查询）。偏好可能被同文档其他实例的
+     *  编辑器改写（ARA 文档级偏好），因此用代际而非单消费者布尔：编辑器各自保存已见代际，
+     *  变化时才读一次模式。 */
+    std::uint32_t getTimelineDisplayModeGeneration() const noexcept
+    {
+        return timelineDisplayModeGeneration_.load(std::memory_order_acquire);
+    }
 
     void setWholeNoteMoveSnapMode(WholeNoteMoveSnapMode mode);
     WholeNoteMoveSnapMode getWholeNoteMoveSnapMode() const;
@@ -175,6 +183,7 @@ private:
     StorageOptions storageOptions_;
     AudioEditingSchemeChanged onAudioEditingSchemeChanged_;
     RecentProjectsChanged onRecentProjectsChanged_;
+    std::atomic<std::uint32_t> timelineDisplayModeGeneration_{0};
     mutable std::mutex mutex_;
     AppPreferencesState state_;
     std::unique_ptr<juce::InterProcessLock> processLock_;

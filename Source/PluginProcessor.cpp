@@ -665,6 +665,9 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
                                           std::shared_ptr<const EditableContentSnapshot> snapshot,
                                           std::shared_ptr<const juce::AudioBuffer<float>> audioBuffer,
                                           double audioSampleRate) {
+                // 每 chunk 结算（消息线程，已过 completion gate）：徽标 done/total 的
+                // 离散读取点，两个构建都生效。
+                markEditorDiscreteDirty(EditorDiscrete::RenderWork);
 #if JucePlugin_Build_Standalone
                 // Stage2 must enter the worker queue before the Runtime callback
                 // returns; export drain() cannot wait for a MessageManager hop
@@ -1390,6 +1393,12 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
             requestFullContentRender(key);
         };
 
+        // 片段视图发布（消息线程）→ Capture 位：录制按钮/PianoRoll tint/外部编辑可用性
+        // 与片段集合的唯一离散读取点。
+        bindings.notifySegmentsPublished = [this] {
+            markEditorDiscreteDirty(EditorDiscrete::Capture);
+        };
+
         capture = std::make_unique<Capture::CaptureSession>(std::move(bindings));
 
         // Log before publishing members so a throwing logger cannot leave partial state.
@@ -1415,6 +1424,8 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
     if (capture)
     {
         captureSession_ = std::move(capture);
+        // CaptureSession 存在性变化：外部编辑可用性/录制按钮的唯一离散读取点。
+        markEditorDiscreteDirty(EditorDiscrete::Capture);
         startTimerHz(30);
     }
 #endif
@@ -1977,6 +1988,7 @@ void OpenTuneAudioProcessor::didBindToARA() noexcept
     }
 #if !JucePlugin_Build_Standalone
     captureSession_.reset();
+    markEditorDiscreteDirty(EditorDiscrete::Capture);
 #endif
     contentRenderService_.reset();
 
@@ -2125,6 +2137,14 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     if (!isBoundToARA())
 #endif
         playHeadState_.update(hostPosOpt);
+
+    // 循环态离散发布（音频线程）：与上次观察值比较，变化即置位；编辑器心跳 acquire
+    // 消费一次 isLoopEnabled()。acq_rel 交换 + release fetch_or，无锁无分配；
+    // 置位前的循环态写入对消费者可见，不会出现"读到旧值且位已被消费"的丢更新。
+    // ARA 绑定实例的权威状态是 DC 共享 PlayHeadState，同样在此观察。
+    const bool loopNow = getPlayHeadState().isLooping.load(std::memory_order_relaxed);
+    if (loopNow != hostLoopStateObserved_.exchange(loopNow, std::memory_order_acq_rel))
+        markEditorDiscreteDirty(EditorDiscrete::LoopState);
 
 #if JucePlugin_Enable_ARA
     // ARA2 playback renderers can run ahead of the actual playhead on track
@@ -3351,6 +3371,8 @@ void OpenTuneAudioProcessor::pollReturnedExternalEdit()
         externalEditContentKey_ = {};
         externalEditCorruptCurveShown_ = false;
         ++externalEditAppliedCount_;
+        // 外部编辑应用完成：编辑器心跳的唯一播报读取点。
+        markEditorDiscreteDirty(EditorDiscrete::ExternalEdit);
         AppLogger::log("External edit returned and applied "
                        + completedPath);
     }
@@ -3577,8 +3599,13 @@ void OpenTuneAudioProcessor::updateContentRenderStateChangedCallback()
 
     auto exportCallback = exportReadinessChangedCallback_;
     auto controlCallback = controlJobWakeCallback_;
+    auto dirtyMask = editorDiscreteDirty_;
     contentRenderService_->setStateChangedCallback(
-        [exportCallback = std::move(exportCallback), controlCallback = std::move(controlCallback)] {
+        [dirtyMask, exportCallback = std::move(exportCallback),
+         controlCallback = std::move(controlCallback)] {
+            // RenderWork 位：job 完成 / 队列拒绝 / 失败终态都经 worker 工作态事件到来。
+            // 只捕获 mask 的 shared_ptr 副本：worker 回调可在 processor 析构后收尾。
+            OpenTuneAudioProcessor::markEditorDiscreteDirtyOnMask(dirtyMask, EditorDiscrete::RenderWork);
             if (exportCallback)
                 exportCallback();
             if (controlCallback)
@@ -3600,6 +3627,8 @@ void OpenTuneAudioProcessor::notifyContentChanged(ContentKey key)
     JUCE_ASSERT_MESSAGE_THREAD
 #endif
     collectPlaybackSnapshots();
+    // 内容 revision 变更：渲染徽标/诊断的下一次离散读取点。
+    markEditorDiscreteDirty(EditorDiscrete::RenderWork);
 #if JucePlugin_Build_Standalone
     if (contentChangedCallback_)
         contentChangedCallback_(key);
@@ -3616,6 +3645,8 @@ void OpenTuneAudioProcessor::notifyRenderTerminal(ContentKey key, bool completed
 {
     JUCE_ASSERT_MESSAGE_THREAD
     collectPlaybackSnapshots();
+    // 终态（完成/失败/取消）：渲染徽标的离散读取点。
+    markEditorDiscreteDirty(EditorDiscrete::RenderWork);
     if (renderTerminalSink_ == nullptr || !renderTerminalSink_->callback)
         return;
     if (completed)
@@ -6214,20 +6245,23 @@ bool OpenTuneAudioProcessor::setContentDetectedKey(ContentKey key, const Detecte
 bool OpenTuneAudioProcessor::setContentReferenceFeatures(ContentKey key,
                                                           const ReferenceFeatureSet& features)
 {
+    bool ok = false;
     switch (key.domainKind) {
 #if JucePlugin_Build_Standalone
         case DomainKind::StandaloneClip: {
             auto* clip = standaloneContentRepository_->findClip(key);
             if (!clip) return false;
             clip->applyReferenceFeatures(features);
-            return true;
+            ok = true;
+            break;
         }
 #endif
 #if JucePlugin_Enable_ARA
         case DomainKind::ARAAudioModification: {
             auto* dc = getDocumentController();
             if (!dc) return false;
-            return dc->applyReferenceFeaturesToModification(key, features);
+            ok = dc->applyReferenceFeaturesToModification(key, features);
+            break;
         }
 #endif
 #if !JucePlugin_Build_Standalone
@@ -6236,13 +6270,16 @@ bool OpenTuneAudioProcessor::setContentReferenceFeatures(ContentKey key,
             auto* seg = session ? session->findSegmentByContentKey(key) : nullptr;
             if (!seg || !seg->content) return false;
             seg->content->applyReferenceFeatures(features);
-            return true;
+            ok = true;
+            break;
         }
 #endif
         default:
             break;
     }
-    return false;
+    if (ok)
+        markEditorDiscreteDirty(EditorDiscrete::Analysis);
+    return ok;
 }
 
 bool OpenTuneAudioProcessor::setContentOriginalF0State(ContentKey key, OriginalF0State state)
@@ -6279,8 +6316,10 @@ bool OpenTuneAudioProcessor::setContentOriginalF0State(ContentKey key, OriginalF
         default:
             break;
     }
-    if (ok)
+    if (ok) {
         notifyContentChanged(key);
+        markEditorDiscreteDirty(EditorDiscrete::Analysis);
+    }
     return ok;
 }
 
