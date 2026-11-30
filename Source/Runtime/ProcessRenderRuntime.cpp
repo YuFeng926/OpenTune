@@ -2113,16 +2113,17 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
     if (route != RenderRoute::Blank)
         publishedAudio = applyPerNoteEq(contentSnap->notes, boundaries, std::move(publishedAudio));
 
-    // ---- 阶段 C：裁决 + 提交（持执行权与域锁；只做提交）----
+    // ---- 阶段 C：裁决 + 提交（持域锁；只做提交）----
+    // 发布只碰 RenderCache 与代际计数，不触碰 vocoderDomain_。发布资格由域锁内的
+    // 双代际判定给出：retireVocoderDomain 在 vocoderMutex_ 内推进 epoch 之后才取
+    // 执行权销毁旧域，判定与发布相对退役线性化，本阶段不需要执行权。
     bool retired = false;
     RenderCache::ChunkRenderResult publishResult = RenderCache::ChunkRenderResult::Stale;
     const std::size_t publishedAudioSamples = publishedAudio.size();
     {
-        std::unique_lock<std::mutex> runLock(vocoderRunMutex_, std::defer_lock);
         std::unique_lock<std::mutex> domainLock(vocoderMutex_, std::defer_lock);
         if (route == RenderRoute::Vocoder)
         {
-            runLock.lock();
             domainLock.lock();
             retired = !isVocoderEpochCurrentLocked(vocoderEpoch)
                 || crs->leaseEpoch() != laneEpoch;
