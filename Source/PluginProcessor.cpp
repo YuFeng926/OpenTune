@@ -4193,7 +4193,13 @@ void OpenTuneAudioProcessor::setPosition(double seconds) {
 // ============================================================================
 
 void OpenTuneAudioProcessor::setBpm(double bpm) {
-    bpm_ = juce::jlimit(1.0, 999.0, bpm);
+    // Validated value is committed first; only a real canonical change notifies
+    // observers (BPM/time signature editors, project recovery).
+    const double canonical = juce::jlimit(1.0, 999.0, bpm);
+    if (canonical == bpm_)
+        return;
+    bpm_ = canonical;
+    sendChangeMessage();
 }
 
 void OpenTuneAudioProcessor::setTimeSignature(int numerator, int denominator) {
@@ -4202,11 +4208,15 @@ void OpenTuneAudioProcessor::setTimeSignature(int numerator, int denominator) {
     // to avoid numerator-only change on invalid denominator.
     switch (denominator) {
         case 1: case 2: case 4: case 8: case 16: case 32: case 64:
-            timeSigNumerator_ = juce::jlimit(1, 64, numerator);
-            timeSigDenominator_ = denominator;
             break;
-        default: break; // reject invalid denominator, keep previous canonical pair
+        default: return; // reject invalid denominator, keep previous canonical pair
     }
+    const int canonicalNumerator = juce::jlimit(1, 64, numerator);
+    if (canonicalNumerator == timeSigNumerator_ && denominator == timeSigDenominator_)
+        return;
+    timeSigNumerator_ = canonicalNumerator;
+    timeSigDenominator_ = denominator;
+    sendChangeMessage();
 }
 #endif // JucePlugin_Build_Standalone
 

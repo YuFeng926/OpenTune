@@ -2322,6 +2322,29 @@ if(OPENTUNE_BUILD_TESTS)
     endif()
     add_test(NAME PlayFromLastStartTests COMMAND OpenTunePlayFromLastStartTests)
 
+    add_executable(OpenTuneProcessorStaticNotifyTests
+        Tests/ProcessorStaticNotifyTests.cpp
+        Tests/HeadlessEditorFactory.cpp
+    )
+    target_include_directories(OpenTuneProcessorStaticNotifyTests
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/Source
+            ${CMAKE_CURRENT_SOURCE_DIR}/Source/Standalone
+            ${ONNXRUNTIME_INCLUDE_DIR})
+    target_link_libraries(OpenTuneProcessorStaticNotifyTests PRIVATE
+        OpenTuneStandalone
+        OpenTuneResources
+        juce::juce_events
+        juce::juce_audio_basics
+        juce::juce_gui_basics)
+    target_compile_definitions(OpenTuneProcessorStaticNotifyTests PRIVATE
+        JucePlugin_Build_Standalone=1
+        JUCE_MODAL_LOOPS_PERMITTED=1)
+    if(MSVC)
+        target_compile_options(OpenTuneProcessorStaticNotifyTests PRIVATE /utf-8 /EHsc)
+    endif()
+    add_test(NAME ProcessorStaticNotifyTests COMMAND OpenTuneProcessorStaticNotifyTests)
+
     add_executable(OpenTuneArrangementPlayheadCommitTests
         Tests/ArrangementPlayheadCommitTests.cpp
         Tests/HeadlessEditorFactory.cpp

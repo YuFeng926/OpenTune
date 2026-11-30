@@ -1,0 +1,139 @@
+// Tests/ProcessorStaticNotifyTests.cpp
+//
+// 波次 5（静态同步与预热）的纯处理器测试：OpenTuneAudioProcessor 的
+// BPM / 拍号 setter 在规范值真正改变后发一次合并通知；同值写、非法拍号
+// 不通知。工程恢复绕过编辑器直接写处理器，同样经由该通知到达视图。
+//
+// 不实例化编辑器、不起音频设备；通知是异步合并的，用消息循环推进，
+// 不用 sleep 轮询。
+
+#include "PluginProcessor.h"
+
+#include <cstdio>
+#include <memory>
+
+namespace {
+
+int checks = 0;
+int failures = 0;
+
+void expect(bool condition, const char* what)
+{
+    ++checks;
+    if (!condition) {
+        std::fprintf(stderr, "FAIL %s\n", what);
+        ++failures;
+    }
+}
+
+class RecordingListener final : public juce::ChangeListener
+{
+public:
+    explicit RecordingListener(const OpenTune::OpenTuneAudioProcessor& processor)
+        : processor_(processor)
+    {
+    }
+
+    void changeListenerCallback(juce::ChangeBroadcaster*) override
+    {
+        ++count;
+        lastBpm = processor_.getBpm();
+        lastNumerator = processor_.getTimeSigNumerator();
+        lastDenominator = processor_.getTimeSigDenominator();
+    }
+
+    const OpenTune::OpenTuneAudioProcessor& processor_;
+    int count{0};
+    double lastBpm{0.0};
+    int lastNumerator{0};
+    int lastDenominator{0};
+};
+
+void drainMessages()
+{
+    juce::MessageManager::getInstance()->runDispatchLoopUntil(50);
+}
+
+} // namespace
+
+int main()
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    OpenTune::OpenTuneAudioProcessor processor;
+    auto listener = std::make_unique<RecordingListener>(processor);
+    processor.addChangeListener(listener.get());
+
+    // 1. 首次写 BPM：恰好一次通知，规范值可见。
+    processor.setBpm(140.0);
+    drainMessages();
+    expect(listener->count == 1, "setBpm(140) notifies exactly once");
+    expect(processor.getBpm() == 140.0, "setBpm(140) commits 140.0");
+
+    // 2. 同值写：不通知。
+    processor.setBpm(140.0);
+    drainMessages();
+    expect(listener->count == 1, "same-value setBpm does not notify");
+
+    // 3. 越界钳制：钳到 1.0，恰好一次通知。
+    processor.setBpm(0.5);
+    drainMessages();
+    expect(listener->count == 2, "setBpm(0.5) notifies exactly once");
+    expect(processor.getBpm() == 1.0, "setBpm(0.5) clamps to 1.0");
+
+    // 4. 首次写拍号：恰好一次通知，读回 (3,4)。
+    processor.setTimeSignature(3, 4);
+    drainMessages();
+    expect(listener->count == 3, "setTimeSignature(3,4) notifies exactly once");
+    expect(processor.getTimeSigNumerator() == 3 && processor.getTimeSigDenominator() == 4,
+           "setTimeSignature(3,4) commits (3,4)");
+
+    // 5. 同值写：不通知。
+    processor.setTimeSignature(3, 4);
+    drainMessages();
+    expect(listener->count == 3, "same-value setTimeSignature does not notify");
+
+    // 6. 非法分母：不通知，保持既有规范对。
+    processor.setTimeSignature(5, 5);
+    drainMessages();
+    expect(listener->count == 3, "invalid denominator does not notify");
+    expect(processor.getTimeSigNumerator() == 3 && processor.getTimeSigDenominator() == 4,
+           "invalid denominator keeps (3,4)");
+
+    // 7. 两次写在同一消息循环推进内：ChangeBroadcaster 合并为一次通知。
+    processor.setBpm(90.0);
+    processor.setTimeSignature(6, 8);
+    drainMessages();
+    expect(listener->count == 4, "coalesced BPM+time signature writes notify once");
+    expect(processor.getBpm() == 90.0
+               && processor.getTimeSigNumerator() == 6
+               && processor.getTimeSigDenominator() == 8,
+           "coalesced writes commit (90.0,6,8)");
+
+    // 8. 工程恢复语义：直接写处理器，监听器读到的最新值就是这两次写入。
+    processor.setBpm(128.0);
+    processor.setTimeSignature(7, 8);
+    drainMessages();
+    expect(listener->count == 5, "project-recovery writes notify once");
+    expect(listener->lastBpm == 128.0
+               && listener->lastNumerator == 7
+               && listener->lastDenominator == 8,
+           "project-recovery values reach the listener");
+
+    // 9. 无监听者时写入不崩。
+    processor.removeChangeListener(listener.get());
+    listener.reset();
+    processor.setBpm(133.0);
+    processor.setTimeSignature(9, 8);
+    drainMessages();
+    expect(processor.getBpm() == 133.0
+               && processor.getTimeSigNumerator() == 9
+               && processor.getTimeSigDenominator() == 8,
+           "writes without listeners commit");
+
+    if (failures != 0) {
+        std::fprintf(stderr, "%d failure(s) out of %d checks\n", failures, checks);
+        return 1;
+    }
+    std::printf("ProcessorStaticNotifyTests OK (%d checks)\n", checks);
+    return 0;
+}

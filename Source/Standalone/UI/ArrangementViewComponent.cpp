@@ -1927,6 +1927,7 @@ void ArrangementViewComponent::onHeartbeatTick()
                     playbackPrepareBgSignature_ = makeBackgroundSignature();
                     playbackPrepareFgSignature_ = makeForegroundSignature();
                     playbackCoveragePreparationActive_ = true;
+                    startTimer(kTilePreparationFrameMs);
                 } else {
                     const bool rowsChanged = firstRow != playbackPrepareFirstRow_
                         || lastRow != playbackPrepareLastRow_;
@@ -1940,7 +1941,6 @@ void ArrangementViewComponent::onHeartbeatTick()
                         playbackPrepareNextRow_ = firstRow;
                     }
                 }
-                startTimer(kTilePreparationFrameMs);
             }
         }
     }

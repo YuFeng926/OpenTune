@@ -201,6 +201,7 @@ class OpenTuneAudioProcessor : public juce::AudioProcessor
 #if JucePlugin_Enable_ARA
                            , public juce::AudioProcessorARAExtension
 #endif
+                           , public juce::ChangeBroadcaster
 {
 public:
 #if !JucePlugin_Build_Standalone

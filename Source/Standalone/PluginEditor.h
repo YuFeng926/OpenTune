@@ -80,7 +80,8 @@ class OpenTuneAudioProcessorEditor : public juce::AudioProcessorEditor,
                                       public juce::FileDragAndDropTarget,
                                       public LanguageChangeListener,  // 语言变化监听
                                       private juce::Timer,
-                                      private juce::AsyncUpdater
+                                      private juce::AsyncUpdater,
+                                      private juce::ChangeListener
 {
 public:
     explicit OpenTuneAudioProcessorEditor(OpenTuneAudioProcessor&);
@@ -228,6 +229,8 @@ private:
 
     void timerCallback() override;
     void handleAsyncUpdate() override;
+    // 处理器静态参数的唯一消费点（BPM/拍号变更通知）。
+    void changeListenerCallback(juce::ChangeBroadcaster* source) override;
     // §7.3：心跳对比 Processor uiZoom（唯一真相），不同则重设 transform 与 resize limits。
     void applyUiZoomIfNeeded();
     // §5.1：挂入默认 StandaloneFilterWindow 且 peer 可用后，按 OpenTune.settings 恢复外层窗口几何（仅一次）。
@@ -372,9 +375,6 @@ private:
     Language appliedLanguage_ = Language::Chinese;
     PitchShiftSettings lastPitchShiftIndicatorSettings_;
     ContentKey pendingContentChangedKey_;
-    double lastSyncedBpm_ = 0.0;
-    int lastSyncedTimeSigNum_ = 0;
-    int lastSyncedTimeSigDenom_ = 0;
     TimelineDisplayMode timelineDisplayMode_ = TimelineDisplayMode::Time;
     bool appliedExperimentalFeaturesEnabled_ = false;
     AudioEditingScheme::Scheme appliedAudioEditingScheme_ = AudioEditingScheme::Scheme::CorrectedF0Primary;

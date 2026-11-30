@@ -739,6 +739,7 @@ OpenTuneAudioProcessorEditor::OpenTuneAudioProcessorEditor(OpenTuneAudioProcesso
 
     // Setup Transport Bar (includes Scale controls)
     transportBar_.addListener(this);
+    processorRef_.addChangeListener(this);
     transportBar_.setPlaying(processorRef_.isPlaying());
     transportBar_.setLoopEnabled(processorRef_.isLoopEnabled());
     transportBar_.setBpm(processorRef_.getBpm());
@@ -849,6 +850,11 @@ OpenTuneAudioProcessorEditor::OpenTuneAudioProcessorEditor(OpenTuneAudioProcesso
     syncParameterPanelFromSelection(true);
     pianoRoll_.setBpm(processorRef_.getBpm());
     pianoRoll_.setTimeSignature(processorRef_.getTimeSigNumerator(), processorRef_.getTimeSigDenominator());
+    // 首帧前取 owner 当前偏好：显示模式一次下发三处视图（唯一初始化点）。
+    timelineDisplayMode_ = appPreferences_.getTimelineDisplayMode();
+    transportBar_.setTimelineDisplayMode(timelineDisplayMode_);
+    pianoRoll_.setTimelineDisplayMode(timelineDisplayMode_);
+    arrangementView_.setTimelineDisplayMode(timelineDisplayMode_);
     pianoRoll_.setShowWaveform(processorRef_.getShowWaveform());
     pianoRoll_.setShowPianoKeyboard(appPreferences_.getState().shared.pianoRollVisualPreferences.showPianoKeyboard);
     pianoRoll_.setScaleAssistEnabled(appPreferences_.getState().shared.pianoRollVisualPreferences.scaleAssistEnabled);
@@ -1099,6 +1105,7 @@ OpenTuneAudioProcessorEditor::~OpenTuneAudioProcessorEditor()
     menuBar_.removeListener(this);
 
     transportBar_.removeListener(this);
+    processorRef_.removeChangeListener(this);
     trackPanel_.removeListener(this);
     arrangementView_.removeListener(this);
     overviewStrip_.removeListener(this);
@@ -2034,35 +2041,6 @@ void OpenTuneAudioProcessorEditor::timerCallback()
 // Update playhead position from processor (presented position via local PlayHeadState projection)
     double currentPositionSeconds = processorRef_.getPosition();
 
-    const double bpm = processorRef_.getBpm();
-    const int timeSigNum = processorRef_.getTimeSigNumerator();
-    const int timeSigDenom = processorRef_.getTimeSigDenominator();
-
-    // Sync BPM from processor to UI (processor is canonical)
-    if (bpm > 0.0 && std::abs(bpm - lastSyncedBpm_) > 0.001) {
-        transportBar_.setBpm(bpm);
-        pianoRoll_.setBpm(bpm);
-        lastSyncedBpm_ = bpm;
-    }
-
-    // Sync time signature from processor to UI (processor is canonical)
-    if (timeSigNum > 0 && timeSigDenom > 0
-        && (timeSigNum != lastSyncedTimeSigNum_ || timeSigDenom != lastSyncedTimeSigDenom_)) {
-        transportBar_.setTimeSignature(timeSigNum, timeSigDenom);
-        pianoRoll_.setTimeSignature(timeSigNum, timeSigDenom);
-        lastSyncedTimeSigNum_ = timeSigNum;
-        lastSyncedTimeSigDenom_ = timeSigDenom;
-    }
-
-    // Sync timeline display mode from AppPreferences
-    const auto prefMode = appPreferences_.getTimelineDisplayMode();
-    if (prefMode != timelineDisplayMode_) {
-        timelineDisplayMode_ = prefMode;
-        transportBar_.setTimelineDisplayMode(timelineDisplayMode_);
-        pianoRoll_.setTimelineDisplayMode(timelineDisplayMode_);
-        arrangementView_.setTimelineDisplayMode(timelineDisplayMode_);
-    }
-    
 // Playhead position: each component reads presented position from PlayHeadState projection
     transportBar_.setPositionSeconds(currentPositionSeconds);
 
@@ -3812,11 +3790,7 @@ void OpenTuneAudioProcessorEditor::applyBpm(double bpm)
 {
     const double before = processorRef_.getBpm();
     processorRef_.setBpm(bpm);
-    const double canonical = processorRef_.getBpm();
-    lastSyncedBpm_ = canonical;
-    transportBar_.setBpm(canonical);
-    pianoRoll_.setBpm(canonical);
-    if (canonical != before)
+    if (processorRef_.getBpm() != before)
         projectSession_.markDirty();
 }
 
@@ -3825,14 +3799,22 @@ void OpenTuneAudioProcessorEditor::applyTimeSignature(int numerator, int denomin
     const int numeratorBefore = processorRef_.getTimeSigNumerator();
     const int denominatorBefore = processorRef_.getTimeSigDenominator();
     processorRef_.setTimeSignature(numerator, denominator);
-    const int canonicalNumerator = processorRef_.getTimeSigNumerator();
-    const int canonicalDenominator = processorRef_.getTimeSigDenominator();
-    lastSyncedTimeSigNum_ = canonicalNumerator;
-    lastSyncedTimeSigDenom_ = canonicalDenominator;
-    transportBar_.setTimeSignature(canonicalNumerator, canonicalDenominator);
-    pianoRoll_.setTimeSignature(canonicalNumerator, canonicalDenominator);
-    if (canonicalNumerator != numeratorBefore || canonicalDenominator != denominatorBefore)
+    if (processorRef_.getTimeSigNumerator() != numeratorBefore
+        || processorRef_.getTimeSigDenominator() != denominatorBefore)
         projectSession_.markDirty();
+}
+
+void OpenTuneAudioProcessorEditor::changeListenerCallback(juce::ChangeBroadcaster*)
+{
+    // 处理器静态参数的唯一消费点：一次下发工具栏、标尺、网格与编排背景面。
+    const double bpm = processorRef_.getBpm();
+    const int numerator = processorRef_.getTimeSigNumerator();
+    const int denominator = processorRef_.getTimeSigDenominator();
+    transportBar_.setBpm(bpm);
+    transportBar_.setTimeSignature(numerator, denominator);
+    pianoRoll_.setBpm(bpm);
+    pianoRoll_.setTimeSignature(numerator, denominator);
+    arrangementView_.requestContentRedraw();
 }
 
 void OpenTuneAudioProcessorEditor::playRequested()
