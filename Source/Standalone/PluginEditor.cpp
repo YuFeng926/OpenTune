@@ -16,7 +16,6 @@
 #include "Editor/Preferences/StandalonePreferencePages.h"
 #include "Editor/Preferences/TabbedPreferencesDialog.h"
 #include "Audio/AudioFormatRegistry.h"
-#include "Audio/AsyncAudioLoader.h"
 #include "StandaloneArrangementHelpers.h"
 #include "Utils/ProjectSession.h"
 #include "Utils/PlatformFileDialogs.h"
@@ -45,18 +44,13 @@
 #include "StandaloneMediaOperations.h"
 #include "Utils/KeyShortcutConfig.h"
 #include "Utils/PlacementActions.h"
-#if JucePlugin_Build_Standalone && defined(OPENTUNE_ENABLE_CONTROL_API)
-#include "ControlEditorBridge.h"
-#include "Control/ControlService.h"
-#endif
+#include "Standalone/StandaloneControlFactory.h"
+#include "Standalone/StandaloneProcessorControl.h"
 #include <cmath>
 #include <atomic>
 #include <cstdlib>
 #include <algorithm>
 #include <mutex>
-#include <unordered_map>
-#include <future>
-#include <chrono>
 
 namespace OpenTune {
 
@@ -211,32 +205,6 @@ ContentTimelineProjection makePianoRollProjection(const StandaloneArrangement::P
     return projection;
 }
 
-
-
-static juce::String getImportWildcardFilter()
-{
-    return AudioFormatRegistry::getImportWildcardFilter();
-}
-
-static juce::String getImportExtensionSpec()
-{
-    const auto wildcard = getImportWildcardFilter();
-    juce::StringArray tokens;
-    tokens.addTokens(wildcard, ";", "\"");
-
-    juce::StringArray extensions;
-    for (auto token : tokens)
-    {
-        token = token.trim();
-        if (token.startsWith("*."))
-            token = token.fromFirstOccurrenceOf("*.", false, false);
-        token = token.toLowerCase();
-        if (token.isNotEmpty())
-            extensions.addIfNotAlreadyThere(token);
-    }
-
-    return extensions.joinIntoString(";");
-}
 
 
 juce::String renderStatusToString(RenderStatus status)
@@ -833,6 +801,10 @@ OpenTuneAudioProcessorEditor::OpenTuneAudioProcessorEditor(OpenTuneAudioProcesso
     });
     processorRef_.setPlacementChangedCallback([this] {
         projectSession_.markDirty();
+        // 显轨：产品命令（导入、移动、复制）把写入的目标轨显示在编曲模型里；轨道面板与 arrangement 跟随同一份
+        // 产品状态，相等时 setVisibleTrackCount 不改任何东西。
+        if (auto* arrangement = processorRef_.getStandaloneArrangement())
+            trackPanel_.setVisibleTrackCount(arrangement->getVisibleTrackCount());
         arrangementView_.requestContentRedraw();
         triggerAsyncUpdate();
     });
@@ -1020,14 +992,19 @@ OpenTuneAudioProcessorEditor::OpenTuneAudioProcessorEditor(OpenTuneAudioProcesso
         processorRef_.resetInferenceBackend(true);
 
     beginExternalEditSession();
-#if JucePlugin_Build_Standalone && defined(OPENTUNE_ENABLE_CONTROL_API)
-    // Publish the bridge after editor construction completes.
-    controlEditorBridge_ = std::make_unique<ControlEditorBridge>(*this);
-#endif
+    // 最近工程菜单跟随清空命令的通知：菜单不必知道是谁清空的。
+    appPreferences_.setOnRecentProjectsChanged([this] { syncRecentProjectsToMenu(); });
+    // The editor's side of the control API, last: it registers itself with the processor's side, and is null
+    // when this build has no API.
+    uiControlBridge_ = makeUiControl(*this);
 }
 
 OpenTuneAudioProcessorEditor::~OpenTuneAudioProcessorEditor()
 {
+    // Withdraw the editor's side of the control API before releasing editor state.
+    uiControlBridge_.reset();
+    appPreferences_.setOnRecentProjectsChanged({});
+
     parameterPanel_.commitPendingEdits();
     processorRef_.setPlacementChangedCallback({});
     processorRef_.setContentChangedCallback({});
@@ -1036,10 +1013,6 @@ OpenTuneAudioProcessorEditor::~OpenTuneAudioProcessorEditor()
     cancelPendingUpdate();
     pendingContentChangedKey_ = {};
 
-#if JucePlugin_Build_Standalone && defined(OPENTUNE_ENABLE_CONTROL_API)
-    // Withdraw the bridge before releasing editor state.
-    controlEditorBridge_.reset();
-#endif
     onboardingVisibilityWatcher_.reset();
     onboardingModalWatcher_.reset();
     preferencesDialog_.reset();
@@ -1070,25 +1043,14 @@ OpenTuneAudioProcessorEditor::~OpenTuneAudioProcessorEditor()
 
     stopTimer();
 
-    // Ensure import/deferred background tasks are fully completed
-    // before tearing down UI/listeners to avoid lifetime races.
-    const auto backgroundTaskCount = backgroundTasks_.size();
-    AppLogger::log("ShutdownDiag: waitForBackgroundUiTasks begin futureCount="
-        + juce::String(static_cast<int>(backgroundTaskCount)));
-    const auto backgroundTasksStart = juce::Time::getMillisecondCounter();
-    waitForBackgroundUiTasks();
-    AppLogger::log("ShutdownDiag: waitForBackgroundUiTasks futureCount="
-        + juce::String(static_cast<int>(backgroundTaskCount))
-        + " elapsedMs=" + juce::String(juce::Time::getMillisecondCounter() - backgroundTasksStart));
+    // 停止进行中的导入：操作析构会等待解码线程并丢弃未提交项。
+    importOperation_.reset();
 
-#if JucePlugin_Build_Standalone && defined(OPENTUNE_ENABLE_CONTROL_API)
     const bool hadPendingExport = pendingExport_ != nullptr;
-#endif
     pendingExport_.reset();
-#if JucePlugin_Build_Standalone && defined(OPENTUNE_ENABLE_CONTROL_API)
     if (hadPendingExport)
-        processorRef_.getControlService().wakeJobs();
-#endif
+        if (auto* controlHost = processorRef_.controlHost())
+            controlHost->wakeJobs();
 
     const auto projectJobCount = projectWorkerPool_.getNumJobs();
     AppLogger::log("ShutdownDiag: projectWorkerPool.removeAllJobs begin jobCount="
@@ -1113,42 +1075,6 @@ OpenTuneAudioProcessorEditor::~OpenTuneAudioProcessorEditor()
     overviewStrip_.removeListener(this);
     parameterPanel_.removeListener(this);
     pianoRoll_.removeListener(this);
-}
-
-void OpenTuneAudioProcessorEditor::launchBackgroundUiTask(std::function<void()> task)
-{
-    if (!task)
-        return;
-
-    for (auto it = backgroundTasks_.begin(); it != backgroundTasks_.end();)
-    {
-        if (it->valid() && it->wait_for(std::chrono::seconds(0)) == std::future_status::ready)
-        {
-            try { it->get(); } catch (...) { AppLogger::error("[PluginEditor] Background task unknown exception"); }
-            it = backgroundTasks_.erase(it);
-        }
-        else
-        {
-            ++it;
-        }
-    }
-
-    backgroundTasks_.emplace_back(
-        std::async(std::launch::async, [task = std::move(task)]() mutable { task(); }));
-}
-
-void OpenTuneAudioProcessorEditor::waitForBackgroundUiTasks()
-{
-    std::vector<std::future<void>> pending;
-    pending.swap(backgroundTasks_);
-
-    for (auto& future : pending)
-    {
-        if (!future.valid())
-            continue;
-
-        try { future.get(); } catch (...) { AppLogger::error("[PluginEditor] Wait for background task unknown exception"); }
-    }
 }
 
 // ============================================================
@@ -1199,6 +1125,9 @@ void OpenTuneAudioProcessorEditor::finishProjectOpen()
     syncRecentProjectsToMenu();
     updateTitleWithProjectPath();
     refreshAllUIFromProject();
+    // Opening replaces the whole session: one structural change, as every other replacement of the arrangement
+    // reports, so that dirty, redraw and the API jobs observe the new state.
+    processorRef_.notifyPlacementChanged();
 }
 
 void OpenTuneAudioProcessorEditor::saveProject(juce::File targetFile,
@@ -1222,7 +1151,7 @@ void OpenTuneAudioProcessorEditor::saveProject(juce::File targetFile,
          openChooserAfterSave,
          openAfterSave = std::move(openAfterSave),
          onSaved = std::move(onSaved)]() mutable {
-        auto result = ProjectSession::executeSaveToFile(task);
+        auto result = ProjectSession::executeSaveToFile(task, ProjectSession::SavePolicy::Replace);
         juce::MessageManager::callAsync(
             [safeThis, result, generation, path,
              openChooserAfterSave,
@@ -1586,19 +1515,13 @@ bool OpenTuneAudioProcessorEditor::shouldAcceptUndoRedoShortcut()
 
 bool OpenTuneAudioProcessorEditor::isInterestedInFileDrag(const juce::StringArray& files)
 {
+    juce::ignoreUnused(files);
     if (externalEditActive_)
         return false;
     if (onboardingOverlay_ != nullptr && onboardingOverlay_->isActive())
         return false;
-
-    static const juce::String kImportExtensionSpec = getImportExtensionSpec();
-    for (const auto& path : files)
-    {
-        const juce::File f(path);
-        if (f.hasFileExtension(kImportExtensionSpec))
-            return true;
-    }
-    return false;
+    // 扩展名不是导入判定：不可解码的文件由产品 ImportOperation 以 unsupported_format 报出（R4）。
+    return true;
 }
 
 void OpenTuneAudioProcessorEditor::filesDropped(const juce::StringArray& files, int x, int y)
@@ -1608,16 +1531,6 @@ void OpenTuneAudioProcessorEditor::filesDropped(const juce::StringArray& files, 
     if (onboardingOverlay_ != nullptr && onboardingOverlay_->isActive())
         return;
 
-    if (isImportInProgress_)
-    {
-        ConfirmDialogContent::showMessage(
-            &contentRoot_,
-            LOC(kImportAudioDialog),
-            LOC(kAudioImportInProgress)
-        );
-        return;
-    }
-
     clearImportDropPreview();
 
     if (files.isEmpty())
@@ -1626,18 +1539,6 @@ void OpenTuneAudioProcessorEditor::filesDropped(const juce::StringArray& files, 
     const juce::File file(files[0]);
     if (!file.existsAsFile())
         return;
-
-    static const juce::String kImportExtensionSpec = getImportExtensionSpec();
-    if (!file.hasFileExtension(kImportExtensionSpec))
-    {
-        const auto wildcard = getImportWildcardFilter().replaceCharacters("*", "");
-        ConfirmDialogContent::showMessage(
-            &contentRoot_,
-            LOC(kImportAudioDialog),
-            Loc::format(LOC(kUnsupportedFileType), wildcard)
-        );
-        return;
-    }
 
     if (files.size() > 1)
     {
@@ -1778,23 +1679,32 @@ void OpenTuneAudioProcessorEditor::applyImportDropTarget(ImportDropTarget target
     switch (target.kind)
     {
     case ImportDropTarget::Kind::ExistingTrack:
-        importAudioFileToTrack(target.trackId, file, target.timelineStartSeconds);
-        break;
-
-    case ImportDropTarget::Kind::NewTrack:
+    case ImportDropTarget::Kind::FallbackActiveTrack:
     {
-        importAudioFileToTrack(target.trackId, file, target.timelineStartSeconds);
+        // 已有轨（含回退的活动轨）：显式目标轨，落点起点给出时从落点开始。
+        StandaloneMediaOperations::ImportRequest request;
+        request.files.push_back(file);
+        request.trackId = target.trackId;
+        request.startTimelineSec = target.timelineStartSeconds;
+        startImport(std::move(request));
         break;
     }
 
-    case ImportDropTarget::Kind::FallbackActiveTrack:
-        importAudioFileToTrack(target.trackId, file, target.timelineStartSeconds);
+    case ImportDropTarget::Kind::NewTrack:
+    {
+        // 空白区：产品的下一个可见槽（R1/R2），落点起点。
+        StandaloneMediaOperations::ImportRequest request;
+        request.files.push_back(file);
+        request.newTrack = true;
+        request.startTimelineSec = target.timelineStartSeconds;
+        startImport(std::move(request));
         break;
+    }
 
     case ImportDropTarget::Kind::Reject:
         ConfirmDialogContent::showMessage(
             &contentRoot_,
-            LOC_RAW("Import Failed"),
+            LOC(kImportFailed),
             target.rejectReason
         );
         break;
@@ -2379,7 +2289,7 @@ void OpenTuneAudioProcessorEditor::syncActiveSelectionFromProcessor()
     arrangementView_.requestContentRedraw();
 }
 
-std::optional<ControlUiBridge::SelectionPlan> OpenTuneAudioProcessorEditor::planPlacementSelectionContext(
+std::optional<StandaloneUiControl::SelectionPlan> OpenTuneAudioProcessorEditor::planPlacementSelectionContext(
     int trackId, uint64_t placementId, bool openEditor) const
 {
     if (trackId < 0 || trackId >= OpenTuneAudioProcessor::MAX_TRACKS)
@@ -2393,17 +2303,17 @@ std::optional<ControlUiBridge::SelectionPlan> OpenTuneAudioProcessorEditor::plan
             return std::nullopt;
     }
 
-    ControlUiBridge::SelectionPlan plan;
+    StandaloneUiControl::SelectionPlan plan;
     plan.trackId = trackId;
     plan.placementId = placementId;
     plan.openEditor = openEditor;
     plan.activeTrackAfter = trackId;
     if (placementId != 0)
         plan.selectedPlacementIdsAfter.push_back(placementId);
-    plan.scaleAfter = ControlUiBridge::UiScale{lastResolvedScaleRootNote_, lastResolvedScaleType_};
+    plan.scaleAfter = StandaloneUiControl::UiScale{lastResolvedScaleRootNote_, lastResolvedScaleType_};
     if (placementId != 0) {
         const auto key = resolveScaleForPlacementContent(trackId, placementIndex);
-        plan.scaleAfter = ControlUiBridge::UiScale{
+        plan.scaleAfter = StandaloneUiControl::UiScale{
             static_cast<int>(key.root), scaleToUiScaleType(key.scale)};
 
         const auto snapshot = processorRef_.getContentSnapshot(placement.contentKey);
@@ -2427,7 +2337,7 @@ std::optional<ControlUiBridge::SelectionPlan> OpenTuneAudioProcessorEditor::plan
 }
 
 bool OpenTuneAudioProcessorEditor::applyPlacementSelectionPlan(
-    ControlUiBridge::SelectionPlan plan,
+    StandaloneUiControl::SelectionPlan plan,
     bool commitArrangementSelection,
     bool synchronizeSelectionContext)
 {
@@ -2442,14 +2352,10 @@ bool OpenTuneAudioProcessorEditor::applyPlacementSelectionPlan(
     }
 
     bool arrangementCommitted = false;
-#if JucePlugin_Build_Standalone && defined(OPENTUNE_ENABLE_CONTROL_API)
     if (commitArrangementSelection) {
-        arrangementView_.commitControlSelection(plan.trackId, plan.placementId);
+        arrangementView_.commitSinglePlacementSelection(plan.trackId, plan.placementId);
         arrangementCommitted = true;
     }
-#else
-    jassert(!commitArrangementSelection);
-#endif
     if (!arrangementCommitted && synchronizeSelectionContext)
         applyPlacementSelectionContext(plan.trackId, plan.placementId);
 
@@ -2587,7 +2493,11 @@ void OpenTuneAudioProcessorEditor::beginExternalEditSession()
     arrangementView_.setVisible(false);
     pianoRoll_.setVisible(true);
     overviewStrip_.setVisible(true);
-    importAudioFileToTrack(0, ExternalEditSession::audioFile(externalEditSessionDir_), 0.0);
+    StandaloneMediaOperations::ImportRequest request;
+    request.files.push_back(ExternalEditSession::audioFile(externalEditSessionDir_));
+    request.trackId = 0;
+    request.startTimelineSec = 0.0;
+    startImport(std::move(request));
     resized();
 }
 
@@ -2685,7 +2595,7 @@ void OpenTuneAudioProcessorEditor::importAudioRequested()
 // Import destination track determined by currently selected track
     DBG("OpenTuneAudioProcessorEditor::importAudioRequested called");
 
-    if (isImportInProgress_)
+    if (importOperation_ != nullptr && !importOperation_->finished())
     {
         ConfirmDialogContent::showMessage(
             &contentRoot_,
@@ -2695,7 +2605,7 @@ void OpenTuneAudioProcessorEditor::importAudioRequested()
         return;
     }
 
-    const auto wildcardFilter = getImportWildcardFilter();
+    const auto wildcardFilter = AudioFormatRegistry::getImportWildcardFilter();
 
     juce::Component::SafePointer<OpenTuneAudioProcessorEditor> safeThis(this);
 
@@ -2720,76 +2630,40 @@ void OpenTuneAudioProcessorEditor::importAudioRequested()
 // Get currently selected track
         int currentTrack = getStandaloneActiveTrack(safeThis->processorRef_);
 
+        // 全文件的单一 ImportRequest：布局、容量与落点全部由产品 ImportOperation 求值一次。
+        const auto requestOf = [files = selectedFiles, currentTrack](
+                                   StandaloneMediaOperations::ImportLayout layout) {
+            StandaloneMediaOperations::ImportRequest request;
+            request.files.reserve(static_cast<std::size_t>(files.size()));
+            for (const auto& file : files)
+                request.files.push_back(file);
+            request.layout = layout;
+            request.trackId = currentTrack;
+            return request;
+        };
+
         if (selectedFiles.size() == 1)
         {
 // Single file: import directly to currently selected track
-            safeThis->importAudioFileToTrack(currentTrack, selectedFiles[0]);
+            safeThis->startImport(requestOf(StandaloneMediaOperations::ImportLayout::Single));
         }
         else
         {
 // Multiple files: prompt for import mode
-            auto filesPtr = std::make_shared<juce::Array<juce::File>>(selectedFiles);
-
             ConfirmDialogContent::launch(
                 new ConfirmDialogContent(
                     LOC(kChooseImportMode),
                     Loc::format(LOC(kSelectedAudioFilesImportMode), juce::String(selectedFiles.size())),
                     {
-                        { LOC(kImportSequentiallyToCurrentTrack), [=]() {
+                        { LOC(kImportSequentiallyToCurrentTrack), [safeThis, requestOf]() {
                             if (safeThis == nullptr)
                                 return;
-
-// Sequential import into same track (currently selected)
-                            const int batchId = safeThis->nextImportBatchId_++;
-                            safeThis->importBatchRemainingItems_[batchId] = filesPtr->size();
-
-                            for (int i = 0; i < filesPtr->size(); ++i)
-                            {
-                                OpenTuneAudioProcessorEditor::PendingImport pending;
-                                pending.placementRequest.layout = StandaloneMediaOperations::ImportLayout::Sequential;
-                                pending.placementRequest.firstTrackId = currentTrack;
-                                pending.placementRequest.itemIndex = static_cast<std::size_t>(i);
-                                pending.file = (*filesPtr)[i];
-                                pending.batchId = batchId;
-                                safeThis->queuePendingImport(std::move(pending));
-                            }
+                            safeThis->startImport(requestOf(StandaloneMediaOperations::ImportLayout::Sequential));
                         }, true },
-                        { LOC(kImportToSeparateTracks), [=]() {
+                        { LOC(kImportToSeparateTracks), [safeThis, requestOf]() {
                             if (safeThis == nullptr)
                                 return;
-
-// Aligned import across multiple tracks
-                            const int remainingTrackCapacity = juce::jmax(0, OpenTuneAudioProcessor::MAX_TRACKS - currentTrack);
-                            const int acceptedFileCount = juce::jmin(filesPtr->size(), remainingTrackCapacity);
-                            if (acceptedFileCount <= 0)
-                            {
-                                ConfirmDialogContent::showMessage(
-                                    &safeThis->contentRoot_,
-                                    LOC(kImportFailed),
-                                    LOC(kNoAvailableTracksAfterCurrent)
-                                );
-                                return;
-                            }
-
-// Starting from current track, import into subsequent tracks in order
-                            for (int i = 0; i < acceptedFileCount; ++i)
-                            {
-                                OpenTuneAudioProcessorEditor::PendingImport pending;
-                                pending.placementRequest.layout = StandaloneMediaOperations::ImportLayout::SeparateTracks;
-                                pending.placementRequest.firstTrackId = currentTrack;
-                                pending.placementRequest.itemIndex = static_cast<std::size_t>(i);
-                                pending.file = (*filesPtr)[i];
-                                safeThis->queuePendingImport(std::move(pending));
-                            }
-
-                            if (acceptedFileCount < filesPtr->size())
-                            {
-                                ConfirmDialogContent::showMessage(
-                                    &safeThis->contentRoot_,
-                                    LOC(kImportCountTrimmedTitle),
-                                    Loc::format(LOC(kImportCountTrimmed), juce::String(acceptedFileCount))
-                                );
-                            }
+                            safeThis->startImport(requestOf(StandaloneMediaOperations::ImportLayout::SeparateTracks));
                         } },
                         { LOC(kCancel), nullptr }
                     }
@@ -2800,270 +2674,143 @@ void OpenTuneAudioProcessorEditor::importAudioRequested()
     });
 }
 
-void OpenTuneAudioProcessorEditor::importAudioFileToTrack(int trackId, const juce::File& file,
-                                                            std::optional<double> timelineStartSeconds)
+void OpenTuneAudioProcessorEditor::startImport(StandaloneMediaOperations::ImportRequest request)
 {
-    PendingImport pendingImport;
-    pendingImport.placementRequest.layout = StandaloneMediaOperations::ImportLayout::Single;
-    pendingImport.placementRequest.firstTrackId = trackId;
-    pendingImport.placementRequest.startTimelineSec = timelineStartSeconds;
-    pendingImport.file = file;
-    queuePendingImport(std::move(pendingImport));
-}
-
-StandaloneMediaOperations::ImportCommitResult OpenTuneAudioProcessorEditor::commitImportedAudio(
-    OpenTuneAudioProcessor::PreparedImport&& prepared,
-    const StandaloneMediaOperations::ImportPlacementRequest& request,
-    bool focus,
-    bool generateNotes,
-    std::function<void()> onNotesGenerated)
-{
-    const auto placement = StandaloneMediaOperations::planImportPlacement(processorRef_, request);
-    auto* arrangement = processorRef_.getStandaloneArrangement();
-    if (arrangement == nullptr || !placement.isValid())
-        return {};
-
-    const int previousActiveTrack = arrangement->getActiveTrackId();
-    const auto previousSelection = arrangement->getSelectedPlacementId(placement.trackId);
-    const auto committed = processorRef_.commitPreparedImportAsPlacement(std::move(prepared), placement, focus);
-    if (!committed.isValid())
-        return {};
-
-    if (!focus) {
-        if (previousSelection == 0 || !arrangement->selectPlacement(placement.trackId, previousSelection))
-            arrangement->setSelectedPlacementIndex(placement.trackId, -1);
-        arrangement->setActiveTrack(previousActiveTrack);
-    }
-
-    StandaloneMediaOperations::ImportCommitResult result;
-    result.committed = committed;
-    result.placement = placement;
-    StandaloneArrangement::Placement committedPlacement;
-    if (arrangement->getPlacementById(placement.trackId, committed.placementId, committedPlacement))
-        result.durationSeconds = committedPlacement.durationSeconds;
-
-    const int visibleBefore = trackPanel_.getVisibleTrackCount();
-    if (placement.trackId >= visibleBefore) {
-        trackPanel_.setVisibleTrackCount(placement.trackId + 1);
-        for (int trackId = visibleBefore; trackId <= placement.trackId; ++trackId)
-            result.revealedTracks.push_back(trackId);
-    }
-    if (placement.trackId < visibleBefore || applyingLoadedProjectUi_)
-        projectSession_.markDirty();
-
-    arrangementView_.requestContentRedraw();
-    const bool externalEditImport = externalEditActive_ && externalEditDocument_.has_value();
-    if (focus) {
-        applyPlacementSelectionContext(placement.trackId, committed.placementId);
-        if (!externalEditImport)
-            arrangementView_.grabKeyboardFocus();
-    }
-    if (externalEditImport)
-        return result;
-
-    arrangementView_.resetUserZoomFlag();
-    pianoRoll_.resetUserZoomFlag();
-
-    const bool schemeGeneratesNotes = !generateNotes
-        && appPreferences_.getState().shared.audioEditingScheme == AudioEditingScheme::Scheme::NotesPrimary;
-    const bool shouldGenerateNotes = generateNotes || schemeGeneratesNotes;
-    if (generateNotes)
-        result.notesGenerationSource = StandaloneMediaOperations::NotesGenerationSource::ExplicitRequest;
-    else if (schemeGeneratesNotes)
-        result.notesGenerationSource = StandaloneMediaOperations::NotesGenerationSource::EditingScheme;
-
-    OpenTuneAudioProcessor::ContentRefreshRequest refresh;
-    refresh.contentKey = committed.contentKey;
-    if (shouldGenerateNotes) {
-        refresh.generateNotesWholeContentOnReady = true;
-        if (!generateNotes)
-            refresh.noteGenerationParams = pianoRoll_.getCurrentAutoTuneParams();
-        refresh.onNotesGenerated = std::move(onNotesGenerated);
-    }
-    result.analysisRequested = processorRef_.requestContentRefresh(refresh);
-    if (!result.analysisRequested) {
-        AppLogger::log("ClipDerivedRefresh: standalone request rejected contentKey.objectId="
-            + juce::String(static_cast<juce::int64>(committed.contentKey.objectId)));
-    } else if (focus) {
-        originalF0OverlayLatched_ = true;
-        originalF0OverlayTargetContentKey_ = committed.contentKey;
-    }
-    return result;
-}
-
-void OpenTuneAudioProcessorEditor::queuePendingImport(PendingImport pendingImport)
-{
-    if (isImportInProgress_)
+    if (importOperation_ != nullptr && !importOperation_->finished())
     {
-        importQueue_.push_back(std::move(pendingImport));
+        ConfirmDialogContent::showMessage(
+            &contentRoot_,
+            LOC(kImportAudioDialog),
+            LOC(kAudioImportInProgress)
+        );
         return;
     }
 
-    startPendingImport(std::move(pendingImport));
-}
-
-void OpenTuneAudioProcessorEditor::startPendingImport(PendingImport pendingImport)
-{
-    isImportInProgress_ = true;
-    notifyControlBusyStateChanged();
+    presentedImportCount_ = 0;
+    // 隐式生成（NotesPrimary 方案）用钢琴卷帘的当前参数；产品只在生成时读取该值。
+    request.noteParams = pianoRoll_.getCurrentAutoTuneParams();
+    importOperation_ = std::make_unique<StandaloneMediaOperations::ImportOperation>(
+        processorRef_, std::move(request), [this] { notifyControlBusyStateChanged(); });
 
     juce::Component::SafePointer<OpenTuneAudioProcessorEditor> safeThis(this);
-    const auto sourceFile = pendingImport.file;
-    const auto fileName = sourceFile.getFileName();
-    const auto sourceFilePath = sourceFile.getFullPathName();
-
-    asyncAudioLoader_.loadAudioFile(
-        sourceFile,
-        {},
-        [safeThis, pendingImport = std::move(pendingImport), fileName, sourceFilePath](AsyncAudioLoader::LoadResult result) mutable
-        {
-            if (safeThis == nullptr)
-                return;
-
-            if (!result.success)
-            {
-                safeThis->isImportInProgress_ = false;
-                safeThis->notifyControlBusyStateChanged();
-                safeThis->releaseImportBatchSlot(pendingImport.batchId);
-                safeThis->processNextImportInQueue();
-                ConfirmDialogContent::showMessage(
-                    &safeThis->contentRoot_,
-                    LOC_RAW("Import Failed"),
-                    result.errorMessage
-                );
-                return;
-            }
-
-            safeThis->launchBackgroundUiTask([safeThis,
-                                              pendingImport,
-                                              fileName,
-                                              sourceFilePath,
-                                              sampleRate = result.sampleRate,
-                                              audioBuffer = std::move(result.audioBuffer)]() mutable
-            {
-                if (safeThis == nullptr)
-                    return;
-
-                OpenTuneAudioProcessor::PreparedImport preparedImport;
-                if (!OpenTuneAudioProcessor::prepareImport(std::move(audioBuffer), sampleRate,
-                                                           fileName, sourceFilePath, preparedImport)) {
-                    juce::MessageManager::callAsync([safeThis, batchId = pendingImport.batchId]() {
-                        if (safeThis == nullptr)
-                            return;
-                        safeThis->isImportInProgress_ = false;
-                        safeThis->notifyControlBusyStateChanged();
-                        safeThis->releaseImportBatchSlot(batchId);
-                        safeThis->processNextImportInQueue();
-                        ConfirmDialogContent::showMessage(
-                            &safeThis->contentRoot_, LOC(kImportFailed), LOC(kAudioImportPreprocessingFailed));
-                    });
-                    return;
-                }
-
-                juce::MessageManager::callAsync([safeThis,
-                                                pendingImport,
-                                                preparedImport = std::move(preparedImport)]() mutable
-                {
-                    if (safeThis == nullptr)
-                        return;
-
-                    auto placementRequest = pendingImport.placementRequest;
-                    if (placementRequest.layout == StandaloneMediaOperations::ImportLayout::Sequential) {
-                        const auto cursor = safeThis->importBatchNextStartSeconds_.find(pendingImport.batchId);
-                        if (cursor != safeThis->importBatchNextStartSeconds_.end())
-                            placementRequest.sequentialCursorSec = cursor->second;
-                    }
-                    const auto result = safeThis->commitImportedAudio(
-                        std::move(preparedImport), placementRequest, true, false);
-                    if (!result.isValid())
-                    {
-                        safeThis->isImportInProgress_ = false;
-                        safeThis->notifyControlBusyStateChanged();
-                        safeThis->releaseImportBatchSlot(pendingImport.batchId);
-                        safeThis->processNextImportInQueue();
-                        ConfirmDialogContent::showMessage(
-                            &safeThis->contentRoot_,
-                            LOC(kImportFailed),
-                            LOC(kAudioImportCommitFailed)
-                        );
-                        return;
-                    }
-                    const auto& committedPlacement = result.committed;
-
-                    if (placementRequest.layout == StandaloneMediaOperations::ImportLayout::Sequential)
-                    {
-                        safeThis->importBatchNextStartSeconds_[pendingImport.batchId] =
-                            result.placement.timelineStartSeconds + result.durationSeconds;
-                    }
-
-                    safeThis->isImportInProgress_ = false;
-                    safeThis->notifyControlBusyStateChanged();
-                    safeThis->releaseImportBatchSlot(pendingImport.batchId);
-
-                    if (safeThis->externalEditActive_ && safeThis->externalEditDocument_.has_value()) {
-                        const auto& handedOff = *safeThis->externalEditDocument_;
-                        safeThis->processorRef_.applyReturnedExternalEdit(
-                            committedPlacement.contentKey, handedOff);
-                        const bool hasPlayableCurve = handedOff.pitchCurve != nullptr
-                            && handedOff.pitchCurve->hasUsableOriginalF0();
-                        if (!hasPlayableCurve) {
-                            OpenTuneAudioProcessor::ContentRefreshRequest refresh;
-                            refresh.contentKey = committedPlacement.contentKey;
-                            safeThis->processorRef_.requestContentRefresh(refresh);
-                        }
-                        safeThis->viewToggled(false);
-                        safeThis->pianoRoll_.grabKeyboardFocus();
-                        safeThis->processNextImportInQueue();
-                        return;
-                    }
-
-                    safeThis->processNextImportInQueue();
-                });
-            });
-        }
-    );
+    importOperation_->setWakeCallback([safeThis] {
+        juce::MessageManager::callAsync([safeThis] {
+            if (safeThis != nullptr)
+                safeThis->advanceImport();
+        });
+    });
+    importOperation_->start();
+    advanceImport();
 }
 
-// Process next file in the import queue
-void OpenTuneAudioProcessorEditor::processNextImportInQueue()
+void OpenTuneAudioProcessorEditor::advanceImport()
 {
-    if (importQueue_.empty())
+    if (importOperation_ == nullptr)
         return;
-    
-// Dequeue the first pending import item
-    auto next = importQueue_.front();
-    importQueue_.erase(importQueue_.begin());
 
-    startPendingImport(std::move(next));
+    importOperation_->step();
+
+    // 表现层：每个已提交项一次；提交、显轨、dirty 与内容刷新请求已在产品侧完成。
+    const bool externalEditImport = externalEditActive_ && externalEditDocument_.has_value();
+    int presented = 0;
+    bool applied = false;
+    for (const auto& item : importOperation_->items()) {
+        if (!item.imported)
+            continue;
+        if (presented++ < presentedImportCount_)
+            continue;
+        applied = true;
+        // 选择与 focus：活动轨、选中 clip，钢琴卷帘装入该项内容。
+        applyPlacementSelectionContext(item.trackId, item.placementId);
+        if (externalEditImport)
+            continue;
+        arrangementView_.grabKeyboardFocus();
+        arrangementView_.resetUserZoomFlag();
+        pianoRoll_.resetUserZoomFlag();
+        if (item.analysisRequested) {
+            originalF0OverlayLatched_ = true;
+            originalF0OverlayTargetContentKey_ = item.contentKey;
+        }
+    }
+    presentedImportCount_ = presented;
+    // 显轨：轨道面板与 arrangement 的可见轨数同步到产品揭示的最高轨。
+    if (const auto revealed = importOperation_->revealedTracks(); !revealed.empty())
+        trackPanel_.setVisibleTrackCount(revealed.back() + 1);
+    if (applied)
+        arrangementView_.requestContentRedraw();
+
+    if (importOperation_->finished())
+        finishImport();
+}
+
+void OpenTuneAudioProcessorEditor::finishImport()
+{
+    auto operation = std::move(importOperation_);
+    notifyControlBusyStateChanged();
+
+    // external-edit 交接：把返回的编辑结果写入新内容，必要时补一次刷新，再切回钢琴卷帘。
+    if (externalEditActive_ && externalEditDocument_.has_value()) {
+        const StandaloneMediaOperations::ImportItem* handedContent = nullptr;
+        for (const auto& item : operation->items())
+            if (item.imported)
+                handedContent = &item;
+        if (handedContent != nullptr) {
+            const auto& handedOff = *externalEditDocument_;
+            processorRef_.applyReturnedExternalEdit(handedContent->contentKey, handedOff);
+            const bool hasPlayableCurve = handedOff.pitchCurve != nullptr
+                && handedOff.pitchCurve->hasUsableOriginalF0();
+            if (!hasPlayableCurve) {
+                OpenTuneAudioProcessor::ContentRefreshRequest refresh;
+                refresh.contentKey = handedContent->contentKey;
+                processorRef_.requestContentRefresh(refresh);
+            }
+            viewToggled(false);
+            pianoRoll_.grabKeyboardFocus();
+        }
+    }
+
+    // 产品错误文案：新轨满槽、解码/prepare 与提交失败各自的既有提示。
+    const auto showImportError = [this](const StandaloneMediaOperations::ImportError& error) {
+        if (error.reason == "track_capacity")
+            ConfirmDialogContent::showMessage(
+                &contentRoot_,
+                LOC(kImportFailed),
+                Loc::format(LOC(kMaximumTrackCountReached),
+                            juce::String(OpenTuneAudioProcessor::MAX_TRACKS)));
+        else if (error.reason == "too_many_channels")
+            ConfirmDialogContent::showMessage(&contentRoot_, LOC(kImportFailed),
+                                              LOC(kAudioImportPreprocessingFailed));
+        else if (error.reason == "import_failed")
+            ConfirmDialogContent::showMessage(&contentRoot_, LOC(kImportFailed),
+                                              LOC(kAudioImportCommitFailed));
+        else
+            ConfirmDialogContent::showMessage(&contentRoot_, LOC(kImportFailed),
+                                              juce::String::fromUTF8(error.detail.c_str()));
+    };
+
+    // 受理时即被产品拒绝：整批同一原因，其余项不进入解码。
+    if (const auto& rejection = operation->rejection(); rejection.has_value()) {
+        showImportError(*rejection);
+        return;
+    }
+    if (const int trimmed = operation->trimmedCount(); trimmed > 0)
+        ConfirmDialogContent::showMessage(
+            &contentRoot_,
+            LOC(kImportCountTrimmedTitle),
+            Loc::format(LOC(kImportCountTrimmed),
+                        juce::String(static_cast<int>(operation->items().size()) - trimmed)));
+    for (const auto& item : operation->items()) {
+        if (item.imported || item.trimmed || !item.error.has_value())
+            continue;
+        showImportError(*item.error);
+        break;
+    }
 }
 
 void OpenTuneAudioProcessorEditor::notifyControlBusyStateChanged()
 {
-#if JucePlugin_Build_Standalone && defined(OPENTUNE_ENABLE_CONTROL_API)
-    if (controlEditorBridge_ != nullptr)
-        controlEditorBridge_->busyStateChanged();
-#endif
-}
-
-void OpenTuneAudioProcessorEditor::releaseImportBatchSlot(int batchId)
-{
-    if (batchId == 0) {
-        return;
-    }
-
-    const auto remainingIt = importBatchRemainingItems_.find(batchId);
-    if (remainingIt == importBatchRemainingItems_.end()) {
-        importBatchNextStartSeconds_.erase(batchId);
-        return;
-    }
-
-    remainingIt->second -= 1;
-    if (remainingIt->second > 0) {
-        return;
-    }
-
-    importBatchRemainingItems_.erase(remainingIt);
-    importBatchNextStartSeconds_.erase(batchId);
+    if (uiControlBridge_ != nullptr)
+        uiControlBridge_->busyStateChanged();
 }
 
 void OpenTuneAudioProcessorEditor::exportAudioRequested(MenuBarComponent::ExportType exportType)
@@ -3649,6 +3396,9 @@ UndoAction* OpenTuneAudioProcessorEditor::performUndoRedoAction(
 
 void OpenTuneAudioProcessorEditor::afterUndoRedo()
 {
+    // A history step can retire contents and change the arrangement: report it as one structural change, as the
+    // product commands do, so that every consumer (dirty, redraw, API jobs) sees the settled history.
+    processorRef_.notifyPlacementChanged();
     projectSession_.markDirty();
     syncActiveSelectionFromProcessor();
 }
@@ -3725,8 +3475,8 @@ void OpenTuneAudioProcessorEditor::maybeStartOnboarding()
     if (onboardingModalWatcher_ != nullptr)
         onboardingModalWatcher_->detach();
 
-    if (projectOperationBusy_ || isImportInProgress_ || processorRef_.isExportBusy()
-        || originalF0OverlayLatched_ || externalEditActive_)
+    if (projectOperationBusy_ || (importOperation_ != nullptr && !importOperation_->finished())
+        || processorRef_.isExportBusy() || originalF0OverlayLatched_ || externalEditActive_)
         return;
 
     onboardingRequested();
@@ -4637,8 +4387,9 @@ void OpenTuneAudioProcessorEditor::openRecentProjectRequested(const juce::File& 
 
 void OpenTuneAudioProcessorEditor::clearRecentProjectsRequested()
 {
-    projectSession_.clearRecentProjects();
-    syncRecentProjectsToMenu();
+    // The one command: the preference notifies the recent-projects menu (setOnRecentProjectsChanged), here and for the
+    // control API's project.clearRecent.
+    appPreferences_.clearRecentProjects();
 }
 
 void OpenTuneAudioProcessorEditor::updateTitleWithProjectPath()

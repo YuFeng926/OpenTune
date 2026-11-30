@@ -113,17 +113,19 @@ struct PlacementEditPlan {
     StandaloneArrangement::Placement after;
 };
 
-// 编排产品完整命令的返回值：一次完成「数据修改 + 条目入栈 + 结构通知」后，GUI 与 API 只读它组织表现层。
+// 编排产品完整命令的返回值：一次完成「数据修改 + 条目入栈 + 显轨 + 结构通知」后，GUI 与 API 只读它组织表现层。
 // undoEntryId == 0 表示没有入栈的撤销条目；performPlacementCopy 的复制本身不是可撤销操作，成功时仍为 0，
 // 复制的成功判定用 copies 非空。
 // refusedAfterChange == true 只在 performPlacementEdit 出现：前面的 plan 已生效并入栈，第 k 个 plan 被产品拒绝；
 // 此时 undoEntryId 是已生效部分的那一个条目 id。其余命令全有或全无，失败时 undoEntryId=0、
 // refusedAfterChange=false。
+// revealedTracks 是命令自己把写入的目标轨显示出来后新显示的轨号：显轨规则在命令内部执行一次，调用方只读它。
 struct PlacementCommandResult {
     std::uint64_t undoEntryId = 0;
     juce::String description;
     std::vector<std::string> innerNames;
     bool refusedAfterChange = false;
+    std::vector<int> revealedTracks;
 };
 
 enum class PlacementSplitIssue { None, OutOfRange, ContentUnavailable, TimeGridEdited, F0NotReady,
@@ -218,7 +220,9 @@ private:
     StandaloneArrangement::SelectionState selectionAfter_;
 };
 
-// ---- 产品完整命令：数据修改 + 条目入栈（一次）+ 结构通知（一次），返回值即表现层输入 --------------
+// ---- 产品完整命令：数据修改 + 条目入栈（一次）+ 显轨 + 结构通知（一次），返回值即表现层输入 --------
+// 把 clip 写入隐藏轨的命令自己显示目标轨（与 ImportOperation 同一规则：可见轨数增长到最高目标轨 + 1），
+// 并把新显示的轨号放进 revealedTracks；调用方不再计算轨号。
 // 失败时（非法 plan / 空 outcome / 复制失败）不改数据、不入栈、不通知，返回 undoEntryId == 0。
 // 只有 performPlacementEdit 可能部分生效：后面的 plan 被拒绝时为 refusedAfterChange == true。
 PlacementCommandResult performPlacementEdit(OpenTuneAudioProcessor& processor,

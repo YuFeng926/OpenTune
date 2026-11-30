@@ -19,7 +19,7 @@ export const arrangementTools = [
   }).refine(v => (v.action === 'seek') === (v.positionTimelineSec !== undefined), 'Only seek requires and accepts positionTimelineSec.'),
   'Control playback through the editor. seek requires an absolute timeline position; other actions take no position.', { destructive: false }),
   tool('transport.setTempo', 'transport.v1', obj({ bpm: z.number().min(1).max(999).optional(),
-    timeSignature: obj({ numerator: z.number().int().min(1).max(32), denominator: z.union([z.literal(1), z.literal(2), z.literal(4), z.literal(8), z.literal(16), z.literal(32)]) }).optional(),
+    timeSignature: obj({ numerator: z.number().int().min(1).max(64), denominator: z.union([z.literal(1), z.literal(2), z.literal(4), z.literal(8), z.literal(16), z.literal(32), z.literal(64)]) }).optional(),
   }), 'Set project BPM and/or time signature through the editor; returns owner changes and revert information.'),
   tool('transport.setLoop', 'transport.v1', obj({ enabled: z.boolean() }), 'Set loop enabled state through the editor.', { destructive: false, idempotent: true }),
   tool('arrangement.edit', 'arrangement.v1', obj({ expectedArrangementRevision: revision, ops: z.array(op).min(1).max(64), dryRun: bool, confirm: bool })

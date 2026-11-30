@@ -7,7 +7,7 @@
 
 #include "Content/EditableContentSnapshot.h"
 #include "Control/ControlJobs.h"
-#include "Control/ControlUiBridge.h"
+#include "Standalone/StandaloneUiControl.h"
 #include "Utils/UndoActionNames.h"
 #include "Control/Edit/ControlUndoId.h"
 #include "Control/Edit/TimeGridOps.h"

@@ -94,9 +94,9 @@ void registerControlMethods(ControlMethodTable& table)
     registerAppQuitOps(table);     // app.quit
 }
 
-ControlOpContext::ControlOpContext(OpenTuneAudioProcessor& processor, ControlUiBridge* bridge,
+ControlOpContext::ControlOpContext(OpenTuneAudioProcessor& processor, StandaloneUiControl* bridge,
                                    const ControlInstanceFacts& facts, ControlJobs* jobs,
-                                   std::function<ControlUiBridge*()> bridgeAccessor)
+                                   std::function<StandaloneUiControl*()> bridgeAccessor)
     : processor_(processor)
     , bridge_(bridge)
     , facts_(facts)
@@ -153,7 +153,7 @@ OpenTuneAudioProcessor& ControlOpContext::processor()
     return processor_;
 }
 
-ControlUiBridge* ControlOpContext::bridge()
+StandaloneUiControl* ControlOpContext::bridge()
 {
     requireMessageThread();
     return bridge_;

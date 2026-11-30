@@ -3140,9 +3140,7 @@ void ArrangementViewComponent::commitEmptyPlacementSelection()
     commitEmptyPlacementSelection(getArrangementSelectionState());
 }
 
-#if JucePlugin_Build_Standalone && defined(OPENTUNE_ENABLE_CONTROL_API)
-// OpenTune Control API hook: public selection commit, see Source/Control/README.md#hooks
-void ArrangementViewComponent::commitControlSelection(int trackId, uint64_t placementId)
+void ArrangementViewComponent::commitSinglePlacementSelection(int trackId, uint64_t placementId)
 {
     // What a plain click does: on a clip that is not selected (mouseDown), or on an empty area (placementId 0).
     if (placementId == 0)
@@ -3157,7 +3155,6 @@ void ArrangementViewComponent::commitControlSelection(int trackId, uint64_t plac
     hasShiftAnchor_ = true;
     commitPlacementSelection(std::move(selection), PlacementSelectionKey{trackId, placementId});
 }
-#endif
 
 // ============================================================================
 // ViewMapper construction

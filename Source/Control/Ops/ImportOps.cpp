@@ -4,24 +4,23 @@
 #include "OpsSupport.h"
 #include "WriteEnvelope.h"
 
-#include "Audio/AudioFormatRegistry.h"
-#include "Content/EditableContentSnapshot.h"
 #include "Control/ControlJobs.h"
 #include "Control/ControlPathPolicy.h"
-#include "Control/ControlUiBridge.h"
+#include "Standalone/StandaloneUiControl.h"
 #include "PluginProcessor.h"
 #include "Standalone/StandaloneMediaOperations.h"
+#include "Utils/AppPreferences.h"
 #include "Utils/TimeCoordinate.h"
 
-#include <juce_audio_formats/juce_audio_formats.h>
-
-#include <algorithm>
-#include <atomic>
-#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <limits>
-#include <thread>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 namespace OpenTune {
 
@@ -30,29 +29,21 @@ namespace {
 constexpr std::size_t kMaxItems = 64;
 constexpr std::size_t kMaxPathCodePoints = 4096;
 constexpr std::size_t kMaxKeyLength = 128;
-/** The limits session.info reports for imports (SessionOps.cpp): prepareImport rejects more than 2
-    channels, and the pitch analysis accepts at most 10 minutes. */
-constexpr int kMaxChannels = 2;
-constexpr double kMaxAnalysisSec = 600.0;
-/** Upper bound of startTimelineSec that this build accepts (about 115 days of timeline). */
+/** Upper bound of startTimelineSec that this build accepts (about 115 days of timeline): a boundary of the
+    params schema (§5.4). Where a clip lands is planImport's decision. */
 constexpr double kMaxTimelineSec = 1.0e7;
-/** Samples read per block while decoding; the worker checks between blocks whether the job is gone. */
-constexpr int kDecodeBlockSamples = 1 << 18;
 
-enum class Layout {
-    Single,
-    Sequential,
-    SeparateTracks
-};
+using StandaloneMediaOperations::ImportLayout;
+using StandaloneMediaOperations::ImportRequest;
 
-const char* layoutName(Layout layout)
+const char* layoutName(ImportLayout layout)
 {
     switch (layout) {
-        case Layout::Single:
+        case ImportLayout::Single:
             return "single";
-        case Layout::Sequential:
+        case ImportLayout::Sequential:
             return "sequential";
-        case Layout::SeparateTracks:
+        case ImportLayout::SeparateTracks:
             return "separateTracks";
     }
     return "single";
@@ -64,7 +55,7 @@ struct ImportParams
 {
     std::vector<std::string> paths;
     std::string idempotencyKey;
-    Layout layout = Layout::Single;
+    ImportLayout layout = ImportLayout::Single;
     std::optional<int> trackId;
     bool newTrack = false;
     std::optional<double> startTimelineSec;
@@ -120,12 +111,12 @@ bool readItems(ControlParamReader& reader, std::vector<std::string>& out)
     return true;
 }
 
-bool readLayout(ControlParamReader& reader, Layout& out)
+bool readLayout(ControlParamReader& reader, ImportLayout& out)
 {
     const JsonValue* layout = reader.member("layout");
     if (layout == nullptr)
         return reader.fail("layout is required");
-    for (const auto candidate : {Layout::Single, Layout::Sequential, Layout::SeparateTracks})
+    for (const auto candidate : {ImportLayout::Single, ImportLayout::Sequential, ImportLayout::SeparateTracks})
         if (layout->isString() && layout->text() == layoutName(candidate)) {
             out = candidate;
             return true;
@@ -147,8 +138,8 @@ bool readKey(ControlParamReader& reader, std::string& out)
     return true;
 }
 
-/** Parses import.start params on the connection thread. Paths are checked on the message thread with
-    method-specific validation and errors. */
+/** Parses import.start params on the connection thread. Paths are checked on the message thread: the
+    accepted path form here, the file's existence and every import rule on the message thread. */
 bool parseImport(const JsonValue& params, ImportParams& out, std::string& why)
 {
     ControlParamReader reader(params);
@@ -161,7 +152,7 @@ bool parseImport(const JsonValue& params, ImportParams& out, std::string& why)
         && optionalBoolean(reader, "newTrack", out.newTrack)
         && reader.optionalNumber("startTimelineSec", 0.0, kMaxTimelineSec, out.startTimelineSec)
         && optionalBoolean(reader, "generateNotes", out.generateNotes) && optionalBoolean(reader, "focus", out.focus);
-    if (ok && out.layout == Layout::Single && out.paths.size() > 1)
+    if (ok && out.layout == ImportLayout::Single && out.paths.size() > 1)
         reader.fail("layout single imports exactly one item");
     if (ok && reader.member("trackId") != nullptr && reader.member("newTrack") != nullptr)
         reader.fail("trackId and newTrack cannot be given together");
@@ -174,24 +165,33 @@ bool parseImport(const JsonValue& params, ImportParams& out, std::string& why)
     return true;
 }
 
-/** Whether the extension of the path is one of the formats the import registers (AudioFormatRegistry,
-    as the UI's file chooser and session.info import.extensions list them), compared without case. */
-bool hasImportExtension(const std::string& path)
+juce::File fileOf(const std::string& path)
 {
-    const auto dot = path.find_last_of('.');
-    const auto separator = path.find_last_of("\\/");
-    if (dot == std::string::npos || (separator != std::string::npos && dot < separator))
-        return false;
-    std::string extension = path.substr(dot);
-    for (char& c : extension)
-        if (c >= 'A' && c <= 'Z')
-            c = static_cast<char>(c - 'A' + 'a');
-    if (extension == ".wav")
-        return true; // the WAV reader is always registered
-    for (const auto& pattern : juce::StringArray::fromTokens(AudioFormatRegistry::getImportWildcardFilter(), ";,", ""))
-        if (pattern.trim().fromLastOccurrenceOf(".", true, false).toLowerCase().toStdString() == extension)
-            return true;
-    return false;
+    return juce::File(juce::String::fromUTF8(path.c_str()));
+}
+
+/** The product request of the params: the protocol fields as they are, plus the editor's current
+    note-generation values (`notesBy: "focus"` when the product's commit uses them). No placement,
+    capacity or decoding rule is decided here. */
+ImportRequest importRequestOf(ControlOpContext& context, const ImportParams& params)
+{
+    ImportRequest request;
+    request.files.reserve(params.paths.size());
+    for (const auto& path : params.paths)
+        request.files.push_back(fileOf(path));
+    request.layout = params.layout;
+    request.trackId = params.trackId;
+    request.newTrack = params.newTrack;
+    request.startTimelineSec = params.startTimelineSec;
+    request.generateNotes = params.generateNotes;
+    request.focus = params.focus;
+    // The UI's current generation params travel with the request whether or not the scheme generates notes now:
+    // the product decides at commit time (requestRefresh) whether the scheme uses them, so both callers sample
+    // the same way and no scheme judgment happens here.
+    NoteGeneratorParams noteParams;
+    if (auto* bridge = context.bridge(); bridge != nullptr && bridge->currentNoteGenerationParams(noteParams))
+        request.noteParams = noteParams;
+    return request;
 }
 
 std::string labelSeconds(double seconds)
@@ -199,341 +199,67 @@ std::string labelSeconds(double seconds)
     return controlJsonNumber(seconds, 3).text() + "s";
 }
 
-// ---- One file, decoded and prepared on a thread of its own ------------------------------------------
-
-/**
- * Decodes one file and prepares it for the commit on a thread of its own, as the editor does with
- * AsyncAudioLoader::run() and its background task: AudioFormatRegistry::registerImportFormats(), the
- * format's reader, then OpenTuneAudioProcessor::prepareImport(), which the editor also calls off the
- * message thread. Errors are classified for the item.
- *
- * The destructor marks the work abandoned and joins the thread; the thread checks the mark between blocks
- * of the decode and before prepareImport(), so destroying an unfinished file waits for at most one block or
- * one prepareImport().
- */
-class PreparedFile
-{
-public:
-    PreparedFile(std::string path, std::function<void()> wake)
-        : path_(std::move(path))
-        , wake_(std::move(wake))
-    {
-        thread_ = std::thread([this] {
-            run();
-            done_ = true;
-            wake_();
-        });
-    }
-
-    ~PreparedFile()
-    {
-        abandoned_ = true;
-        if (thread_.joinable())
-            thread_.join();
-    }
-
-    PreparedFile(const PreparedFile&) = delete;
-    PreparedFile& operator=(const PreparedFile&) = delete;
-
-    bool done() const noexcept { return done_.load(); }
-
-    // Valid once done() is true.
-    std::optional<ControlJobError> error;
-    OpenTuneAudioProcessor::PreparedImport prepared;
-    int channelCount = 0;
-    double sampleRateHz = 0.0;
-
-private:
-    static ControlJobError itemError(const char* kind, const char* reason, const char* detail)
-    {
-        return ControlJobError{kind, reason, detail, false};
-    }
-
-    void run()
-    {
-        const juce::File file(juce::String::fromUTF8(path_.c_str()));
-        if (!file.existsAsFile()) {
-            error = itemError("NOT_FOUND", "file_not_found", "the file does not exist");
-            return;
-        }
-        juce::AudioFormatManager formats;
-        AudioFormatRegistry::registerImportFormats(formats);
-        std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(file));
-        if (reader == nullptr) {
-            const std::unique_ptr<juce::FileInputStream> stream(file.createInputStream());
-            error =
-                stream != nullptr && stream->openedOk()
-                    ? itemError("UNSUPPORTED", "unsupported_format", "OpenTune cannot decode the file's audio format")
-                    : itemError("IO_ERROR", "read_failed", "the file could not be read");
-            return;
-        }
-        const auto channels = static_cast<int>(reader->numChannels);
-        const double rate = reader->sampleRate;
-        const auto length = reader->lengthInSamples;
-        if (channels > kMaxChannels) {
-            error = itemError("UNSUPPORTED", "too_many_channels", "the file has more than 2 channels");
-            return;
-        }
-        if (channels < 1 || !(rate > 0.0) || length <= 0) {
-            error = itemError("UNSUPPORTED", "unsupported_format", "the file holds no audio OpenTune can use");
-            return;
-        }
-        if (static_cast<double>(length) / rate > kMaxAnalysisSec
-            || length > static_cast<juce::int64>(std::numeric_limits<int>::max())) {
-            error = itemError("INVALID_ARGUMENT", "audio_too_long", "the audio is longer than import.maxAnalysisSec");
-            return;
-        }
-        juce::AudioBuffer<float> audio(channels, static_cast<int>(length));
-        for (juce::int64 start = 0; start < length; start += kDecodeBlockSamples) {
-            if (abandoned_.load())
-                return;
-            const auto count = static_cast<int>(std::min<juce::int64>(kDecodeBlockSamples, length - start));
-            if (!reader->read(&audio, static_cast<int>(start), count, start, true, true)) {
-                error = itemError("IO_ERROR", "read_failed", "reading the audio data failed");
-                return;
-            }
-        }
-        if (abandoned_.load())
-            return;
-        channelCount = channels;
-        sampleRateHz = rate;
-        if (!OpenTuneAudioProcessor::prepareImport(std::move(audio), rate, file.getFileName(),
-                                                   juce::String::fromUTF8(path_.c_str()), prepared))
-            error = itemError("UNSUPPORTED", "unsupported_format", "OpenTune did not accept the audio");
-    }
-
-    std::string path_;
-    std::function<void()> wake_;
-    std::atomic<bool> done_{false};
-    std::atomic<bool> abandoned_{false};
-    std::thread thread_;
-};
-
 // ---- The job --------------------------------------------------------------------------------------
 
-struct ImportItem
-{
-    std::string path;
-    bool imported = false;
-    std::optional<ControlJobError> error;
-    int trackId = -1;
-    std::uint64_t placementId = 0;
-    ContentKey contentKey;
-    std::string placementHandle;
-    std::string contentHandle;
-    double startSec = 0.0;
-    double durationSec = 0.0;
-    int channelCount = 0;
-    double sampleRateHz = 0.0;
-    bool analysisRequested = false;
-    /** "request" (generateNotes) or "focus" (openDyne scheme), empty when no generation was requested. */
-    std::string notesBy;
-    /** Set on the message thread by the content completion event. */
-    std::shared_ptr<std::atomic<bool>> notesGenerated = std::make_shared<std::atomic<bool>>(false);
-};
-
-/** API job coordination around the shared import placement, commit and content-refresh operations. */
+/**
+ * import.start as a job adapter: the whole import is StandaloneMediaOperations::ImportOperation, which owns
+ * decoding, the plan (R1-R13) and the commits. This class only advances the operation on the message thread
+ * and maps its items into the result.
+ */
 class ImportJob
 {
 public:
-    ImportJob(ControlOpEnvironment environment, const ImportParams& params, int targetTrack,
+    ImportJob(ControlOpEnvironment environment, ImportRequest request, std::vector<std::string> paths,
               std::unique_ptr<ControlWriteEnvelope> envelope, std::function<void()> wake)
         : environment_(std::move(environment))
-        , params_(params)
-        , targetTrack_(targetTrack)
+        , paths_(std::move(paths))
         , envelope_(std::move(envelope))
-        , wake_(std::move(wake))
     {
-        for (const auto& path : params_.paths) {
-            ImportItem item;
-            item.path = path;
-            items_.push_back(std::move(item));
-        }
+        operation_ = std::make_unique<StandaloneMediaOperations::ImportOperation>(*environment_.processor,
+                                                                                std::move(request));
+        // 解码在产品的 AsyncAudioLoader 线程完成；完成回调唤醒作业注册表推进提交。
+        operation_->setWakeCallback(std::move(wake));
     }
+
+    void start() { operation_->start(); }
 
     void step(ControlJobStep& step)
     {
+        if (step.cancelRequested())
+            cancelRequested_ = true;
+        if (cancelRequested_)
+            operation_->cancel();   // R13：在两次提交之间生效，已提交项保留
+        operation_->step();
+
+        if (!operation_->finished()) {
+            const int total = requestedCount() - operation_->trimmedCount();
+            const int done = operation_->importedCount() + operation_->failedCount();
+            step.setProgress(total > 0 ? static_cast<double>(done) / total : 1.0, "importing", done, total);
+            return;
+        }
         ControlOpContext context(environment_);
-        if (phase_ == Phase::Import)
-            stepImport(context, step);
-        if (phase_ == Phase::Analysis && !step.finished())
-            stepAnalysis(context, step);
+        finish(context, step);
     }
 
 private:
-    enum class Phase {
-        Import,
-        Analysis
-    };
+    int requestedCount() const { return static_cast<int>(operation_->items().size()); }
 
-    void stepImport(ControlOpContext& context, ControlJobStep& step)
+    JsonValue itemJson(ControlOpContext& context, const std::string& path,
+                       const StandaloneMediaOperations::ImportItem& item) const
     {
-        if (file_ != nullptr) {
-            if (!file_->done())
-                return;
-            auto& item = items_[next_];
-            if (file_->error) {
-                item.error = file_->error;
-            } else {
-                // Cancellation commits nothing, so it does not wait for the UI.
-                if (step.cancelRequested()) {
-                    cancelled_ = true;
-                    enterAnalysis();
-                    return;
-                }
-                // UI priority: nothing is committed under the user's hands; the next tick tries again.
-                if (controlCheckBusy(context).has_value()) {
-                    if (!watchingModal_)
-                        if (auto* bridge = context.bridge()) {
-                            const auto busy = bridge->queryBusy().value_or(ControlUiBridge::BusyState{});
-                            if (busy.modalOpen) {
-                                bridge->watchBusyState(wake_);
-                                watchingModal_ = true;
-                            }
-                        }
-                    return;
-                }
-                commit(context, item, *file_);
-            }
-            file_.reset();
-            ++next_;
-        }
-        const auto total = static_cast<int>(items_.size());
-        step.setProgress(static_cast<double>(next_) / total, "importing", static_cast<int>(next_), total);
-        if (next_ >= items_.size() || step.cancelRequested()) {
-            cancelled_ = next_ < items_.size();
-            enterAnalysis();
-            return;
-        }
-        file_ = std::make_unique<PreparedFile>(items_[next_].path, wake_);
-    }
-
-    void commit(ControlOpContext& context, ImportItem& item, PreparedFile& file)
-    {
-        StandaloneMediaOperations::ImportPlacementRequest layoutRequest;
-        layoutRequest.layout = params_.layout == Layout::Sequential
-                                   ? StandaloneMediaOperations::ImportLayout::Sequential
-                               : params_.layout == Layout::SeparateTracks
-                                   ? StandaloneMediaOperations::ImportLayout::SeparateTracks
-                                   : StandaloneMediaOperations::ImportLayout::Single;
-        layoutRequest.firstTrackId = targetTrack_;
-        layoutRequest.itemIndex = next_;
-        layoutRequest.startTimelineSec = params_.startTimelineSec;
-        layoutRequest.sequentialCursorSec = sequentialCursor_;
-        auto* bridge = context.bridge();
-        if (bridge == nullptr) {
-            item.error = ControlJobError{"INTERNAL", "editor_unavailable", "the Standalone editor is unavailable", false};
-            return;
-        }
-        auto generated = item.notesGenerated;
-        const auto result = bridge->commitImportedAudio(
-            std::move(file.prepared), layoutRequest, params_.focus, params_.generateNotes,
-            [generated, wake = wake_] {
-                generated->store(true);
-                wake();
-            });
-        if (!result.isValid()) {
-            item.error = ControlJobError{"INTERNAL", "", "OpenTune did not accept the clip", false};
-            return;
-        }
-        const auto& committed = result.committed;
-        const double duration = result.durationSeconds;
-        item.imported = true;
-        item.trackId = result.placement.trackId;
-        item.placementId = committed.placementId;
-        item.contentKey = committed.contentKey;
-        item.placementHandle = controlPlacementId(context, committed.placementId);
-        item.contentHandle = controlContentId(context, committed.contentKey);
-        item.startSec = result.placement.timelineStartSeconds;
-        item.durationSec = duration;
-        item.channelCount = file.channelCount;
-        item.sampleRateHz = file.sampleRateHz;
-        item.analysisRequested = result.analysisRequested;
-        if (result.notesGenerationSource == StandaloneMediaOperations::NotesGenerationSource::ExplicitRequest)
-            item.notesBy = "request";
-        else if (result.notesGenerationSource == StandaloneMediaOperations::NotesGenerationSource::EditingScheme)
-            item.notesBy = "focus";
-        revealedTracks_.insert(revealedTracks_.end(), result.revealedTracks.begin(), result.revealedTracks.end());
-        if (params_.layout == Layout::Sequential)
-            sequentialCursor_ = result.placement.timelineStartSeconds + duration;
-        // The arrangement right after this commit: the revert recipe expects it.
-        arrangementRevision_ = controlArrangementRevision(context);
-
-        const std::string label = "Track " + std::to_string(item.trackId + 1) + " "
-                                  + labelSeconds(item.startSec) + "-"
-                                  + labelSeconds(item.startSec + item.durationSec);
-        auto placementRef = JsonValue::object();
-        placementRef.appendMember("placementId", JsonValue::string(item.placementHandle));
-        envelope_->addCreated("placement", std::move(placementRef), JsonValue::string(label));
-        auto contentRef = JsonValue::object();
-        contentRef.appendMember("contentId", JsonValue::string(item.contentHandle));
-        envelope_->addCreated("content", std::move(contentRef), JsonValue::string("Content of " + label));
-        envelope_->touchPlacement(committed.placementId);
-        envelope_->touchContent(item.contentHandle);
-
-    }
-
-    /** After the last commit or cancellation, request analysis for every committed content. */
-    void enterAnalysis()
-    {
-        phase_ = Phase::Analysis;
-        file_.reset();
-    }
-
-    std::optional<OriginalF0State> analysisState(ControlOpContext& context, const ImportItem& item) const
-    {
-        const auto snapshot = controlLiveSnapshot(context, item.contentKey);
-        if (snapshot == nullptr)
-            return std::nullopt;
-        return snapshot->originalF0State;
-    }
-
-    void stepAnalysis(ControlOpContext& context, ControlJobStep& step)
-    {
-        if (cancelled_ || step.cancelRequested()) {
-            finish(context, step, true);
-            return;
-        }
-        int imported = 0;
-        int analysed = 0;
-        for (const auto& item : items_) {
-            if (!item.imported)
-                continue;
-            ++imported;
-            const auto state = analysisState(context, item);
-            if (!state || !item.analysisRequested || *state == OriginalF0State::Ready
-                || *state == OriginalF0State::Failed)
-                ++analysed;
-        }
-        step.setProgress(imported > 0 ? static_cast<double>(analysed) / imported : 1.0, "analysing", analysed,
-                         imported);
-        if (analysed == imported)
-            finish(context, step, false);
-    }
-
-    JsonValue itemJson(ControlOpContext& context, const ImportItem& item) const
-    {
-        auto json = JsonValue::object();
-        json.appendMember("path", JsonValue::string(item.path));
-        json.appendMember("imported", JsonValue::boolean(item.imported));
-        std::optional<ControlJobError> error = item.error;
-        JsonValue f0State;
-        if (item.imported) {
-            if (const auto state = analysisState(context, item)) {
-                f0State = JsonValue::string(controlF0StateName(*state));
-                if (*state == OriginalF0State::Failed && !error)
-                    error =
-                        ControlJobError{"ANALYSIS_FAILED", "f0_failed",
-                                        "the pitch analysis of the clip failed; the clip stays in the project", true};
-            }
-        }
         const auto handleOrNull = [&item](const std::string& handle) {
             return item.imported ? JsonValue::string(handle) : JsonValue();
         };
-        json.appendMember("placementId", handleOrNull(item.placementHandle));
-        json.appendMember("contentId", handleOrNull(item.contentHandle));
+        auto json = JsonValue::object();
+        json.appendMember("path", controlJsonText(path, kMaxPathCodePoints));
+        json.appendMember("imported", JsonValue::boolean(item.imported));
+        json.appendMember("trimmed", JsonValue::boolean(item.trimmed));
+        json.appendMember("placementId",
+                          handleOrNull(item.imported ? controlPlacementId(context, item.placementId) : std::string()));
+        json.appendMember("contentId",
+                          handleOrNull(item.imported ? controlContentId(context, item.contentKey) : std::string()));
         json.appendMember("trackId", item.imported ? JsonValue::integer(item.trackId) : JsonValue());
-        json.appendMember("startTimelineSec", item.imported ? controlJsonSeconds(item.startSec) : JsonValue());
+        json.appendMember("startTimelineSec", item.imported ? controlJsonSeconds(item.startTimelineSec) : JsonValue());
         json.appendMember("durationSec", item.imported ? controlJsonSeconds(item.durationSec) : JsonValue());
         json.appendMember("channelCount", item.imported ? JsonValue::integer(item.channelCount) : JsonValue());
         json.appendMember("originalSampleRateHz",
@@ -541,122 +267,98 @@ private:
         json.appendMember("resampled", item.imported
             ? JsonValue::boolean(item.sampleRateHz != TimeCoordinate::kRenderSampleRate)
             : JsonValue());
-        json.appendMember("f0State", std::move(f0State));
-        const bool generated = item.notesGenerated->load();
-        json.appendMember("notesGenerated", JsonValue::boolean(generated));
-        json.appendMember("notesGeneratedBy", generated ? JsonValue::string(item.notesBy) : JsonValue());
-        json.appendMember("error", error ? controlErrorObjectJson(*error) : JsonValue());
+        json.appendMember("analysisRequested", JsonValue::boolean(item.analysisRequested));
+        json.appendMember("notesRequested", JsonValue::boolean(item.notesRequested));
+        json.appendMember("notesBy", item.notesBy != nullptr ? JsonValue::string(item.notesBy) : JsonValue());
+        json.appendMember("error", item.error.has_value()
+            ? controlErrorObjectJson(ControlJobError{item.error->kind, item.error->reason, item.error->detail, false})
+            : JsonValue());
         return json;
     }
 
-    /** The revert recipe that deletes the given clips: one arrangement.edit op delete at the arrangement as the last
-        commit left it, with requiresConsent (the end user's consent to delete clips is the client's to add). Null
-        without arrangement.v1. At most kMaxItems clips, which one op delete accepts.
-     */
-    JsonValue deleteClipsRecipe(ControlOpContext& context, const std::vector<std::string>& placementHandles) const
+    void finish(ControlOpContext& context, ControlJobStep& step)
     {
-        if (placementHandles.empty() || !controlReportsCapability(context, "arrangement.v1"))
-            return JsonValue();
-        auto ids = JsonValue::array();
-        for (const auto& handle : placementHandles)
-            ids.append(JsonValue::string(handle));
-        auto op = JsonValue::object();
-        op.appendMember("op", JsonValue::string("delete"));
-        op.appendMember("placementIds", std::move(ids));
-        auto ops = JsonValue::array();
-        ops.append(std::move(op));
-        auto params = JsonValue::object();
-        params.appendMember("expectedArrangementRevision", JsonValue::string(arrangementRevision_));
-        params.appendMember("ops", std::move(ops));
-        return controlRevertRecipe("arrangement.edit", std::move(params), true);
-    }
+        const int requested = requestedCount();
+        const int imported = operation_->importedCount();
+        const auto revealed = operation_->revealedTracks();
 
-    void finish(ControlOpContext& context, ControlJobStep& step, bool cancelled)
-    {
         auto items = JsonValue::array();
-        int imported = 0;
-        // Files that could not be imported; items that a cancellation left out are neither.
-        int failed = 0;
-        auto focusContents = JsonValue::array();
-        // The clips of the result: every committed clip, and those whose notes the focus generated.
-        std::vector<std::string> committedClips;
-        std::vector<std::string> focusClips;
-        for (const auto& item : items_) {
-            items.append(itemJson(context, item));
-            if (item.imported) {
-                ++imported;
-                committedClips.push_back(item.placementHandle);
-            } else if (item.error) {
-                ++failed;
-            }
-            if (item.notesGenerated->load() && item.notesBy == "focus") {
-                focusContents.append(JsonValue::string(item.contentHandle));
-                focusClips.push_back(item.placementHandle);
-            }
+        for (std::size_t index = 0; index < operation_->items().size(); ++index) {
+            const auto& item = operation_->items()[index];
+            items.append(itemJson(context, paths_[index], item));
+            if (!item.imported)
+                continue;
+            const std::string placementId = controlPlacementId(context, item.placementId);
+            const std::string contentId = controlContentId(context, item.contentKey);
+            const std::string label = "Track " + std::to_string(item.trackId + 1) + " "
+                                      + labelSeconds(item.startTimelineSec) + "-"
+                                      + labelSeconds(item.startTimelineSec + item.durationSec);
+            auto placementRef = JsonValue::object();
+            placementRef.appendMember("placementId", JsonValue::string(placementId));
+            envelope_->addCreated("placement", std::move(placementRef), JsonValue::string(label));
+            auto contentRef = JsonValue::object();
+            contentRef.appendMember("contentId", JsonValue::string(contentId));
+            envelope_->addCreated("content", std::move(contentRef), JsonValue::string("Content of " + label));
+            envelope_->touchPlacement(item.placementId);
+            envelope_->touchContent(contentId);
         }
-        for (const int trackId : revealedTracks_) {
+        for (const int trackId : revealed) {
             auto subject = JsonValue::object();
             subject.appendMember("trackId", JsonValue::integer(trackId));
             envelope_->addWarning("TRACK_AUTO_REVEALED", std::move(subject));
         }
-        if (!revealedTracks_.empty()) {
+        if (!revealed.empty()) {
             // View state: no revert recipe and no IRREVERSIBLE warning.
             auto trackIds = JsonValue::array();
-            for (const int trackId : revealedTracks_)
+            for (const int trackId : revealed)
                 trackIds.append(JsonValue::integer(trackId));
             auto effect = JsonValue::object();
             effect.appendMember("trackIds", std::move(trackIds));
             effect.appendMember("revert", JsonValue());
             envelope_->addSideEffect("tracksRevealed", std::move(effect));
         }
-        for (std::size_t i = 0; i < focusContents.size(); ++i) {
-            auto subject = JsonValue::object();
-            subject.appendMember("contentId", focusContents.at(i));
-            envelope_->addWarning("SELECTION_GENERATED_NOTES", std::move(subject));
+        if (const int trimmed = operation_->trimmedCount(); trimmed > 0) {
+            auto data = JsonValue::object();
+            data.appendMember("requested", JsonValue::integer(requested));
+            data.appendMember("accepted", JsonValue::integer(requested - trimmed));
+            envelope_->addWarning("ITEMS_TRIMMED", JsonValue(), std::move(data));
         }
-        if (focusContents.size() != 0) {
-            // Deleting the clips is the only way back: the notes have no undo entry. Null without arrangement.v1.
-            auto effect = JsonValue::object();
-            effect.appendMember("contentIds", std::move(focusContents));
-            effect.appendMember("revert", deleteClipsRecipe(context, focusClips));
-            envelope_->addSideEffect("notesGenerated", std::move(effect));
-        }
-        // As in the UI there is no undo entry. The revert recipe deletes the committed clips with arrangement.edit
-        // (null without arrangement.v1, then the envelope adds IRREVERSIBLE). Without a committed clip the import
-        // changed nothing: no_op, also if the user changed the arrangement while the job ran.
+        envelope_->limitDiffToTouchedContents();
+        // R9：与 UI 一致，导入不产生撤销条目；没有提交任何 clip 时导入没有改变任何东西。
         if (imported > 0)
-            envelope_->setNotUndoable("ui_parity", deleteClipsRecipe(context, committedClips));
+            envelope_->setNotUndoable("ui_parity");
         else
             envelope_->setNotUndoable("no_op");
-        envelope_->limitDiffToTouchedContents();
+
         auto result = envelope_->committed(context);
         result.appendMember("items", std::move(items));
         auto counts = JsonValue::object();
-        counts.appendMember("requested", JsonValue::integer(static_cast<std::int64_t>(items_.size())));
+        counts.appendMember("requested", JsonValue::integer(requested));
         counts.appendMember("imported", JsonValue::integer(imported));
-        counts.appendMember("failed", JsonValue::integer(failed));
+        counts.appendMember("failed", JsonValue::integer(operation_->failedCount()));
+        counts.appendMember("trimmed", JsonValue::integer(operation_->trimmedCount()));
         result.appendMember("counts", std::move(counts));
-        if (cancelled)
+        auto revealedTracks = JsonValue::array();
+        for (const int trackId : revealed)
+            revealedTracks.append(JsonValue::integer(trackId));
+        result.appendMember("revealedTracks", std::move(revealedTracks));
+
+        // 表现层与 GUI 相同：轨道面板跟随产品揭示的轨数，编辑器选中产品已提交的 clip。
+        // 没有编辑器时桥的调用空转。
+        if (auto* bridge = context.bridge())
+            bridge->onStructureChanged();
+
+        if (cancelRequested_)
             step.cancel(std::move(result), imported > 0);
         else
             step.succeed(std::move(result));
     }
 
     ControlOpEnvironment environment_;
-    ImportParams params_;
-    int targetTrack_;
+    std::vector<std::string> paths_;
+    std::unique_ptr<StandaloneMediaOperations::ImportOperation> operation_;
     std::unique_ptr<ControlWriteEnvelope> envelope_;
-    std::function<void()> wake_;
-    std::vector<ImportItem> items_;
-    std::size_t next_ = 0;
-    std::unique_ptr<PreparedFile> file_;
-    std::optional<double> sequentialCursor_;
-    /** The arrangement revision right after the last commit. */
-    std::string arrangementRevision_;
-    std::vector<int> revealedTracks_;
-    Phase phase_ = Phase::Import;
-    bool cancelled_ = false;
-    bool watchingModal_ = false;
+    bool cancelRequested_ = false;
 };
 
 // ---- import.start ---------------------------------------------------------------------------------
@@ -681,57 +383,37 @@ Result<JsonValue> runImportStart(ControlOpContext& context, const ImportParams& 
         }
     }
 
-    // Handles, then busy state, then the method's own checks.
-    auto& processor = context.processor();
-    const auto* arrangement = processor.getStandaloneArrangement();
-    if (arrangement == nullptr)
-        return controlOpError("INTERNAL", "", "the arrangement is not available");
-    const int trackCount = arrangement->getNumTracks();
-    if (params.trackId && *params.trackId >= trackCount)
-        return controlOpError("NOT_FOUND", "unknown_handle", "trackId names no track slot");
-    if (auto busy = controlCheckBusy(context))
-        return *busy;
+    // The protocol boundary: only the accepted path form is judged here. Extensions, channels, lengths and the
+    // existence of a file are the product's per-item facts (R4-R6, R12).
     for (const auto& path : params.paths) {
         // Check the raw path text before any file-system access.
         const auto reason = controlCheckAbsolutePath(path, controlNativePathStyle());
         if (!reason.empty())
             return controlOpError("INVALID_ARGUMENT", reason, "a path is not an absolute path in the accepted form");
-        if (!hasImportExtension(path))
-            return controlOpError("INVALID_ARGUMENT", "path_bad_extension",
-                                  "a path does not end in an extension of session.info import.extensions");
     }
 
-    int target = 0;
-    if (params.trackId) {
-        target = *params.trackId;
-    } else if (params.newTrack) {
-        const auto placements = controlLivePlacements(context);
-        target = -1;
-        for (int trackId = 0; trackId < trackCount && target < 0; ++trackId)
-            if (std::none_of(placements.begin(), placements.end(),
-                             [trackId](const ControlPlacementRef& p) { return p.trackId == trackId; }))
-                target = trackId;
-        if (target < 0)
-            return controlOpError("INVALID_ARGUMENT", "track_capacity", "every track holds clips");
-    } else {
-        // As the editor's import: the active track, track 0 when none is active.
-        const int active = arrangement->getActiveTrackId();
-        target = active >= 0 && active < trackCount ? active : 0;
-    }
-    if (params.layout == Layout::SeparateTracks && target + static_cast<int>(params.paths.size()) > trackCount)
-        return controlOpError("INVALID_ARGUMENT", "track_capacity",
-                              "layout separateTracks needs one track per item from the target track on");
+    // R8：导入受理时检查一次 UI 忙状态；提交循环不再查。
+    if (auto busy = controlCheckBusy(context))
+        return *busy;
+
+    auto& processor = context.processor();
+    auto request = importRequestOf(context, params);
+    // A method-level rejection is a parameter error of the request itself (an explicit trackId that names no
+    // track). Capacity and every per-file failure are per-item facts of the result.
+    if (const auto plan = StandaloneMediaOperations::planImport(processor, request); plan.rejection.has_value())
+        return controlOpError(plan.rejection->kind, plan.rejection->reason, plan.rejection->detail);
 
     // The envelope of the job's result starts here: its revisionDiff and dirty flag cover the whole job.
     auto jobEnvelope = std::make_unique<ControlWriteEnvelope>(context);
-    auto job = std::make_shared<ImportJob>(context.environment(), params, target, std::move(jobEnvelope),
-                                           jobs->wakeCallback());
+    auto job = std::make_shared<ImportJob>(context.environment(), std::move(request), params.paths,
+                                           std::move(jobEnvelope), jobs->wakeCallback());
     const auto started =
         jobs->start("import", true, [job](ControlJobStep& step) { job->step(step); }, params.idempotencyKey, digest);
     if (started.jobId.empty())
         return started.refusal == "job_limit"
                    ? controlOpError("BUSY", "job_limit", "every retained job is still active")
                    : controlOpError("SHUTTING_DOWN", "", "the control API is stopping");
+    job->start();
     ControlWriteEnvelope envelope(context);
     return envelope.handedToJob(context, jobs->jobRef(started.jobId));
 }

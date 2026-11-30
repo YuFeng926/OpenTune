@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// The dialogs and the first-run onboarding of the editor's side of ControlUiBridge: which modal windows are open,
+// The dialogs and the first-run onboarding of the editor's side of StandaloneUiControl: which modal windows are open,
 // closing them as Escape does, the onboarding overlay and the scale of the UI (Control/Ops/UiOps.cpp). It reads the
 // windows through JUCE's ModalComponentManager and calls only what the dialogs and the overlay offer publicly, so it
 // needs no hook in their classes.
@@ -26,7 +26,7 @@ namespace OpenTune {
 
 namespace {
 
-using DialogInfo = ControlUiBridge::DialogInfo;
+using DialogInfo = StandaloneUiControl::DialogInfo;
 
 /**
  * A file chooser, which is not a dialog of OpenTune: juce::FileChooser shows the dialog of the operating system from a
@@ -81,8 +81,10 @@ const char* confirmDialogKind(const juce::Component& content)
 }
 
 /**
- * What a modal window is (Source/Control/README.md, "Dialogs and onboarding"). A window the classification does not
- * know stays unknown with closeCommits true, as the protocol asks for a dialog whose behaviour the server cannot tell.
+ * What a modal window is, for ui.getState and ui.dismiss: the kinds the editor opens itself (file chooser, track colour
+ * picker, confirm/message/diagnostic window, pitch shift, preferences, shortcut capture). A window the classification
+ * does not know stays unknown with closeCommits true, as the protocol asks for a dialog whose behaviour the server
+ * cannot tell.
  */
 DialogInfo classify(juce::Component& modal, int colourTrack)
 {
@@ -137,7 +139,7 @@ bool stillModal(const juce::Component::SafePointer<juce::Component>& component)
 
 } // namespace
 
-std::optional<std::vector<ControlUiBridge::DialogInfo>> ControlEditorBridge::openDialogs() const
+std::optional<std::vector<StandaloneUiControl::DialogInfo>> ControlEditorBridge::openDialogs() const
 {
     // ModalComponentManager::getModalComponent(0) is the window in front; the protocol lists the stack from the bottom.
     std::vector<DialogInfo> dialogs;
@@ -202,7 +204,7 @@ bool ControlEditorBridge::dismissOnboarding()
     return editor_.dismissOnboarding();
 }
 
-std::optional<ControlUiBridge::UiScale> ControlEditorBridge::uiScale() const
+std::optional<StandaloneUiControl::UiScale> ControlEditorBridge::uiScale() const
 {
     // The scale the editor last applied to the transport bar and the piano roll for the selected clip
     // (applyResolvedScaleForPlacementContent), which AUTO, SNAP and the pitch tool use.

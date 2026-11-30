@@ -13,7 +13,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #if defined(OPENTUNE_ENABLE_CONTROL_API)
-#include "../Source/Control/ControlUiBridge.h"
+#include "../Source/Standalone/StandaloneUiControl.h"
 #include "../Source/Control/Ops/ArrangementOps.h"
 #include "../Source/Control/Ops/ContentEditOps.h"
 #include "../Source/Control/Ops/ContentTuneOps.h"
@@ -188,6 +188,42 @@ bool testUnchangedMoveDoesNotPublish()
     const auto result = arrangement.applyPlacementMoves({{0, 0, placement.placementId, 2.0}});
     return result == StandaloneArrangement::PlacementMoveResult::Unchanged
         && arrangement.loadPlaybackSnapshot()->epoch == before;
+}
+
+// 显轨在产品命令内部：移动到隐藏轨时可见轨数增长到目标轨 + 1，返回值列出新显示的轨号。
+bool testMoveRevealsTheTargetTrack()
+{
+    ProcessorFixture fixture;
+    auto& processor = fixture.processor;
+    auto* arrangement = processor.getStandaloneArrangement();
+    if (!expect(arrangement != nullptr, "reveal fixture arrangement unavailable"))
+        return false;
+    arrangement->setVisibleTrackCount(2);
+
+    StandaloneArrangement::Placement placement;
+    if (!expect(insertTestPlacement(processor, 0, 1.0, placement),
+                "reveal fixture could not insert a clip"))
+        return false;
+
+    const auto move = OpenTune::performPlacementMove(
+        processor, {{0, 4, placement.placementId, placement.timelineStartSeconds, placement.timelineStartSeconds}},
+        {4, placement.placementId});
+    if (!expect(move.undoEntryId != 0, "moving a clip to a hidden track must be applied"))
+        return false;
+    if (!expect(arrangement->getVisibleTrackCount() == 5,
+                "a move must show the target track and every track before it"))
+        return false;
+    if (!expect(move.revealedTracks == std::vector<int>{2, 3, 4},
+                "a move must report the tracks it showed"))
+        return false;
+
+    // 目标轨已经显示：什么也不揭示。
+    const auto again = OpenTune::performPlacementMove(
+        processor, {{4, 1, placement.placementId, placement.timelineStartSeconds, placement.timelineStartSeconds}},
+        {1, placement.placementId});
+    if (!expect(again.undoEntryId != 0, "moving a clip to a shown track must be applied"))
+        return false;
+    return expect(again.revealedTracks.empty(), "a move within the shown tracks must reveal nothing");
 }
 
 bool testTrackVolumeUsesSharedBounds()
@@ -539,7 +575,7 @@ bool testSplitMergeHistorySurvivesBothReplayDirections()
 }
 
 #if defined(OPENTUNE_ENABLE_CONTROL_API)
-class TrackMixBridge final : public OpenTune::ControlUiBridge
+class TrackMixBridge final : public OpenTune::StandaloneUiControl
 {
 public:
     explicit TrackMixBridge(StandaloneArrangement& arrangement) : arrangement_(arrangement) {}
@@ -561,7 +597,7 @@ private:
     std::optional<double> lastVolume_;
 };
 
-class ArrangementUndoBridge final : public OpenTune::ControlUiBridge
+class ArrangementUndoBridge final : public OpenTune::StandaloneUiControl
 {
 public:
     explicit ArrangementUndoBridge(OpenTune::OpenTuneAudioProcessor& processor) : processor_(processor) {}
@@ -1580,6 +1616,7 @@ int main()
     bool passed = testAppliedMovePublishesOnce()
         && testRejectedMoveIsAtomic()
         && testUnchangedMoveDoesNotPublish()
+        && testMoveRevealsTheTargetTrack()
         && testTrackVolumeUsesSharedBounds()
         && testPlaybackBorrowRetainsOldViewAndCollectsLatest()
         && testSelectionSnapshotFollowsTrackIdentityAfterDelete()

@@ -7,7 +7,7 @@
 #include "WriteEnvelope.h"
 
 #include "Content/EditableContentSnapshot.h"
-#include "Control/ControlUiBridge.h"
+#include "Standalone/StandaloneUiControl.h"
 #include "Control/Edit/ControlUndoId.h"
 #include "PluginProcessor.h"
 #include "Utils/PlacementActions.h"
@@ -152,25 +152,16 @@ void warnOverlaps(ControlWriteEnvelope& envelope, const std::vector<ControlPlace
 }
 
 /**
- * A clip that goes to a hidden track shows the hidden tracks up to it, as the editor does when an import fills hidden
- * tracks (ControlUiBridge::revealTracks()). Records sideEffects.tracksRevealed (view state, revert null) and the
- * warning TRACK_AUTO_REVEALED for every track it shows; with predictOnly the bridge is not asked. Without an editor, or
- * an editor that cannot tell how many tracks it shows, nothing is shown.
+ * A clip that the product put on a hidden track makes the product show that track: the API only reports what the
+ * command revealed. Records sideEffects.tracksRevealed (view state, revert null) and the warning TRACK_AUTO_REVEALED
+ * for every track the command showed.
  */
-void revealTracks(ControlOpContext& context, ControlWriteEnvelope& envelope, const std::vector<int>& trackIds,
-                  bool predictOnly)
+void reportRevealedTracks(ControlWriteEnvelope& envelope, const std::vector<int>& revealedTracks)
 {
-    auto* bridge = context.bridge();
-    if (bridge == nullptr || trackIds.empty())
-        return;
-    const auto visible = bridge->visibleTrackCount();
-    const int highest = *std::max_element(trackIds.begin(), trackIds.end());
-    if (!visible || highest < *visible)
-        return;
-    if (!predictOnly && !bridge->revealTracks(highest + 1))
+    if (revealedTracks.empty())
         return;
     auto ids = JsonValue::array();
-    for (int trackId = *visible; trackId <= highest; ++trackId) {
+    for (const int trackId : revealedTracks) {
         envelope.addWarning("TRACK_AUTO_REVEALED", controlTrackRef(trackId));
         ids.append(JsonValue::integer(trackId));
     }
@@ -686,8 +677,6 @@ Result<JsonValue> runInPlace(ControlOpContext& context, const EditParams& params
     auto model = before;
     std::vector<PlacementEditPlan> plan;
     std::vector<std::uint64_t> reshaped;
-    // The tracks that clips move to, for the reveal of a call that applied the whole plan.
-    std::vector<int> plannedReceiving;
     for (const auto& item : ops) {
         const auto& op = *item.op;
         auto* clip = findIn(model, item.clip.placement.placementId);
@@ -759,15 +748,12 @@ Result<JsonValue> runInPlace(ControlOpContext& context, const EditParams& params
                                      || step.before.durationSeconds != step.after.durationSeconds;
         if (geometryChanged && std::find(reshaped.begin(), reshaped.end(), step.after.placementId) == reshaped.end())
             reshaped.push_back(step.after.placementId);
-        if (step.trackBefore != step.trackAfter)
-            plannedReceiving.push_back(step.trackAfter);
         plan.push_back(step);
     }
 
     if (params.dryRun) {
         describeChanges(envelope, before, model);
         warnOverlaps(envelope, model, reshaped);
-        revealTracks(context, envelope, plannedReceiving, true);
         return envelope.predicted(context);
     }
 
@@ -776,10 +762,7 @@ Result<JsonValue> runInPlace(ControlOpContext& context, const EditParams& params
     const bool changed = applied.undoEntryId != 0;
     if (changed) {
         afterChange(context);
-        // A partially applied call returns an error and its envelope is discarded: reveal only tracks that a
-        // call without a refused plan received clips on.
-        if (!applied.refusedAfterChange)
-            revealTracks(context, envelope, plannedReceiving, false);
+        reportRevealedTracks(envelope, applied.revealedTracks);
     }
     if (applied.refusedAfterChange)
         return controlOpErrorAfterChange(
@@ -932,7 +915,7 @@ Result<JsonValue> runCopy(ControlOpContext& context, const CopyParams& params)
     }
     std::vector<PlacementCopyResult> copies;
     UndoOriginScope originScope(processor.getUndoManager(), UndoOrigin::Control);
-    performPlacementCopy(processor, requests, copies);
+    const auto copied = performPlacementCopy(processor, requests, copies);
     if (copies.empty())
         return controlOpError("INTERNAL", "",
                               "OpenTune could not copy the content of a clip or insert the copied clip");
@@ -964,7 +947,7 @@ Result<JsonValue> runCopy(ControlOpContext& context, const CopyParams& params)
             <= kTimelineEpsilon)
             envelope.addWarning("STACKED_ON_SOURCE", placementRef(to[i]));
     warnOverlaps(envelope, after, made);
-    revealTracks(context, envelope, {params.toTrackId}, false);
+    reportRevealedTracks(envelope, copied.revealedTracks);
 
     // No undo entry, as in the UI; deleting the copies takes them back, which needs the end user's consent.
     auto ids = JsonValue::array();

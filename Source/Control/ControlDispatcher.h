@@ -16,7 +16,7 @@
 namespace OpenTune {
 
 class ControlJobs;
-class ControlUiBridge;
+class StandaloneUiControl;
 class OpenTuneAudioProcessor;
 
 /**
@@ -75,7 +75,7 @@ public:
         /** The build identity of the listener, for session.info. */
         ControlBuildIdentity build;
         /** The editor's bridge, or nullptr; called on the message thread for each request. */
-        std::function<ControlUiBridge*()> uiBridge;
+        std::function<StandaloneUiControl*()> uiBridge;
         /** The jobs of the instance (job.get, job.cancel and the methods that start jobs); stopped by
             ControlService::stop() before the listener. */
         ControlJobs* jobs = nullptr;

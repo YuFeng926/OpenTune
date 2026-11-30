@@ -174,8 +174,8 @@ struct PluginPianoRollSessionState
 
 struct PluginProcessorTransportTestAccessor;  // forward decl for test access to transport fields
 
-#if JucePlugin_Build_Standalone && defined(OPENTUNE_ENABLE_CONTROL_API)
-class ControlService;
+#if JucePlugin_Build_Standalone
+class StandaloneProcessorControl;
 #endif
 
 #if !JucePlugin_Build_Standalone
@@ -317,6 +317,11 @@ public:
             return sourceId != 0 && contentKey.isValid() && placementId != 0;
         }
     };
+
+    /** Channels an import accepts: prepareImport() rejects more (multichannel is not supported), and the product
+        import operation classifies that rejection as too_many_channels. session.info reports the same value, so
+        this is the one source of the rule. */
+    static constexpr int kMaxImportChannels = 2;
 
     static bool prepareImport(juce::AudioBuffer<float>&& inBuffer,
                               double inSampleRate,
@@ -1172,7 +1177,7 @@ private:
     // run on the message thread, so no locking is required.
     juce::MemoryBlock pendingState_;
 
-#if JucePlugin_Build_Standalone && defined(OPENTUNE_ENABLE_CONTROL_API)
+#if JucePlugin_Build_Standalone
 public:
     // External Control API lifecycle.
     // Message thread. The sequence of the host entry points: initialise, then replay the deferred state.
@@ -1183,12 +1188,14 @@ public:
             replayDeferredState();
         return ready;
     }
-    ControlService& getControlService() noexcept { return *controlService_; }
+    /** The control API of this build and run; null when the build has none or its run-time switch is off, and then
+        every lifecycle call and every event hook that goes through it does nothing. */
+    StandaloneProcessorControl* controlHost() const noexcept { return controlHost_.get(); }
     void setControlJobWakeCallback(std::function<void()> callback);
 
 private:
     std::function<void()> controlJobWakeCallback_;
-    std::unique_ptr<ControlService> controlService_;
+    std::unique_ptr<StandaloneProcessorControl> controlHost_;
 #endif
 
 #if JucePlugin_Build_Standalone
@@ -1198,8 +1205,8 @@ public:
     // from the last admission before a worker starts to the moment its file is written or the
     // attempt fails. Message thread only — every tryBeginExport / finishExport / query runs on the
     // message thread; a plain bool, not a lock, so a repeated finishExport or a finish without a
-    // begin is an assertable contract breach. Deliberately not gated by OPENTUNE_ENABLE_CONTROL_API,
-    // so UI-only builds share the same state.
+    // begin is an assertable contract breach. Not gated by the control API, so UI-only builds share
+    // the same state.
     bool tryBeginExport() noexcept
     {
         jassert(juce::MessageManager::existsAndIsCurrentThread());

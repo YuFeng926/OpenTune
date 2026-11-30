@@ -211,38 +211,5 @@ std::optional<bool> controlSameFile(const std::string& utf8PathA, const std::str
     return ControlSameFileProbe(utf8PathA).sameAs(utf8PathB);
 }
 
-ControlRenameResult controlRenameFile(const std::string& utf8From, const std::string& utf8To, bool replace)
-{
-#if defined(_WIN32)
-    std::wstring wideFrom;
-    std::wstring wideTo;
-    if (!toWide(utf8From, wideFrom) || !toWide(utf8To, wideTo))
-        return ControlRenameResult::Failed;
-    // Without MOVEFILE_COPY_ALLOWED the move never copies data between volumes.
-    if (MoveFileExW(wideFrom.c_str(), wideTo.c_str(), replace ? MOVEFILE_REPLACE_EXISTING : 0))
-        return ControlRenameResult::Done;
-    const DWORD error = GetLastError();
-    return !replace && (error == ERROR_ALREADY_EXISTS || error == ERROR_FILE_EXISTS) ? ControlRenameResult::TargetExists
-                                                                                     : ControlRenameResult::Failed;
-#else
-    if (replace)
-        return std::rename(utf8From.c_str(), utf8To.c_str()) == 0 ? ControlRenameResult::Done
-                                                                  : ControlRenameResult::Failed;
-    // A hard link fails with EEXIST when the target exists; on a file system without hard links it fails
-    // otherwise, and the operation must not fall back to a test followed by a rename that replaces.
-    if (::link(utf8From.c_str(), utf8To.c_str()) != 0)
-        return errno == EEXIST ? ControlRenameResult::TargetExists : ControlRenameResult::Failed;
-    // The target is in place now. If the source name cannot be removed, the result says so and the caller
-    // removes it again; the export is still a success, because the target holds the data.
-    const int unlinkReturn = ::unlink(utf8From.c_str());
-    return controlRenameAfterLink(unlinkReturn, unlinkReturn == 0 ? 0 : errno);
-#endif
-}
-
-ControlRenameResult controlRenameAfterLink(int unlinkReturn, int unlinkErrno) noexcept
-{
-    return unlinkReturn == 0 || unlinkErrno == ENOENT ? ControlRenameResult::Done
-                                                      : ControlRenameResult::DoneSourceRemains;
-}
 
 } // namespace OpenTune

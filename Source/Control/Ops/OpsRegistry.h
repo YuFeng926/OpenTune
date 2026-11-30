@@ -18,7 +18,7 @@
 namespace OpenTune {
 
 class ControlJobs;
-class ControlUiBridge;
+class StandaloneUiControl;
 class OpenTuneAudioProcessor;
 
 /** Thrown by ControlOpContext when OpenTune state is reached from a thread other than the message
@@ -59,7 +59,7 @@ struct ControlInstanceFacts
 struct ControlOpEnvironment
 {
     OpenTuneAudioProcessor* processor = nullptr;
-    std::function<ControlUiBridge*()> bridge;
+    std::function<StandaloneUiControl*()> bridge;
     ControlInstanceFacts facts;
     ControlJobs* jobs = nullptr;
 };
@@ -75,9 +75,9 @@ class ControlOpContext
 {
 public:
     /** jobs and bridgeAccessor may be empty: such a context cannot start jobs. */
-    ControlOpContext(OpenTuneAudioProcessor& processor, ControlUiBridge* bridge, const ControlInstanceFacts& facts,
+    ControlOpContext(OpenTuneAudioProcessor& processor, StandaloneUiControl* bridge, const ControlInstanceFacts& facts,
                      ControlJobs* jobs = nullptr,
-                     std::function<ControlUiBridge*()> bridgeAccessor = {});
+                     std::function<StandaloneUiControl*()> bridgeAccessor = {});
     /** A context for one step of a job, from the environment that the operation which started it kept;
         the environment must outlive the context. */
     explicit ControlOpContext(const ControlOpEnvironment& environment);
@@ -86,7 +86,7 @@ public:
     OpenTuneAudioProcessor& processor();
     /** The editor's bridge, or nullptr without an editor. Throws ControlThreadViolation off the message
         thread. */
-    ControlUiBridge* bridge();
+    StandaloneUiControl* bridge();
 
     const ControlInstanceFacts& facts() const noexcept { return facts_; }
     /** The first 8 characters of the instance id, the instance part of every handle. */
@@ -119,10 +119,10 @@ private:
     void requireMessageThread();
 
     OpenTuneAudioProcessor& processor_;
-    ControlUiBridge* bridge_;
+    StandaloneUiControl* bridge_;
     const ControlInstanceFacts& facts_;
     ControlJobs* jobs_;
-    std::function<ControlUiBridge*()> bridgeAccessor_;
+    std::function<StandaloneUiControl*()> bridgeAccessor_;
     std::string instanceShort_;
     std::function<void()> endInstanceAction_;
     std::optional<JsonValue> errorData_;

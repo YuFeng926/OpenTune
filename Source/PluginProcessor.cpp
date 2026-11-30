@@ -60,8 +60,9 @@
 #include "Content/ContentEditCommands.h"
 #include "Content/ContentPatchGeometry.h"
 #include "Content/ContentSnapshotProjection.h"
-#if JucePlugin_Build_Standalone && defined(OPENTUNE_ENABLE_CONTROL_API)
-#include "Control/ControlService.h"
+#if JucePlugin_Build_Standalone
+#include "Standalone/StandaloneControlFactory.h"
+#include "Standalone/StandaloneProcessorControl.h"
 #endif
 
 namespace OpenTune {
@@ -465,8 +466,9 @@ void OpenTuneAudioProcessor::analysisFinished(
     }
 
     setContentReferenceFeatures(key, result);
-#if JucePlugin_Build_Standalone && defined(OPENTUNE_ENABLE_CONTROL_API)
-    controlService_->wakeJobs();
+#if JucePlugin_Build_Standalone
+    if (controlHost_ != nullptr)
+        controlHost_->wakeJobs();
 #endif
 
     const auto pendingIt = pendingTimeToolSeedKeys_.find(key);
@@ -503,11 +505,10 @@ OpenTuneAudioProcessor::OpenTuneAudioProcessor()
 #if JucePlugin_Build_Standalone
     standaloneArrangement_ = std::make_unique<StandaloneArrangement>();
     undoManager_.setHistoryPrunedCallback([this] { scheduleReclaimSweep(); });
-#endif
-#if JucePlugin_Build_Standalone && defined(OPENTUNE_ENABLE_CONTROL_API)
-    // Start the external service after construction, guarded by its liveness token.
-    controlService_ = std::make_unique<ControlService>(*this);
-    controlService_->scheduleStart();
+    // The external service starts after construction, and only when this build and run have it.
+    controlHost_ = makeProcessorControl(*this);
+    if (controlHost_ != nullptr)
+        controlHost_->scheduleStart();
 #endif
 }
 
@@ -1404,10 +1405,9 @@ OpenTuneAudioProcessor::~OpenTuneAudioProcessor() {
 #endif
 #if JucePlugin_Build_Standalone
     contentChangedCallback_ = {};
-#endif
-#if JucePlugin_Build_Standalone && defined(OPENTUNE_ENABLE_CONTROL_API)
     // Stop external requests before releasing processor state.
-    controlService_->stop();
+    if (controlHost_ != nullptr)
+        controlHost_->stop();
 #endif
     if (!runtimeStateInitialized_.load(std::memory_order_acquire))
         return;
@@ -3513,9 +3513,10 @@ void OpenTuneAudioProcessor::notifyPlacementChanged()
     JUCE_ASSERT_MESSAGE_THREAD
     if (placementChangedCallback_)
         placementChangedCallback_();
-#if JucePlugin_Build_Standalone && defined(OPENTUNE_ENABLE_CONTROL_API)
+#if JucePlugin_Build_Standalone
     // 结构变更（含内容退役）：等待内容事件的作业在下一次 step 看到退役或消失的内容。
-    controlService_->wakeJobs();
+    if (controlHost_ != nullptr)
+        controlHost_->wakeJobs();
 #endif
 }
 
@@ -3546,7 +3547,6 @@ void OpenTuneAudioProcessor::updateContentRenderStateChangedCallback()
         return;
 
     auto exportCallback = exportReadinessChangedCallback_;
-#if defined(OPENTUNE_ENABLE_CONTROL_API)
     auto controlCallback = controlJobWakeCallback_;
     contentRenderService_->setStateChangedCallback(
         [exportCallback = std::move(exportCallback), controlCallback = std::move(controlCallback)] {
@@ -3555,13 +3555,8 @@ void OpenTuneAudioProcessor::updateContentRenderStateChangedCallback()
             if (controlCallback)
                 controlCallback();
         });
-#else
-    contentRenderService_->setStateChangedCallback(std::move(exportCallback));
-#endif
 }
-#endif
 
-#if JucePlugin_Build_Standalone && defined(OPENTUNE_ENABLE_CONTROL_API)
 void OpenTuneAudioProcessor::setControlJobWakeCallback(std::function<void()> callback)
 {
     JUCE_ASSERT_MESSAGE_THREAD
@@ -3581,9 +3576,8 @@ void OpenTuneAudioProcessor::notifyContentChanged(ContentKey key)
         contentChangedCallback_(key);
     if (exportReadinessChangedCallback_)
         exportReadinessChangedCallback_();
-#if defined(OPENTUNE_ENABLE_CONTROL_API)
-    controlService_->wakeJobs();
-#endif
+    if (controlHost_ != nullptr)
+        controlHost_->wakeJobs();
 #else
     juce::ignoreUnused(key);
 #endif
@@ -4218,8 +4212,8 @@ bool OpenTuneAudioProcessor::prepareImport(juce::AudioBuffer<float>&& inBuffer,
                                      "invalid-channel-count", displayName);
         return false;
     }
-    if (declaredChannels > 2) {
-        // Multichannel (>2) imports are explicitly unsupported per channel-layout-policy.
+    if (declaredChannels > kMaxImportChannels) {
+        // Multichannel imports are explicitly unsupported per channel-layout-policy.
         AppLogger::log("Import rejected: multichannel (>2) audio not supported, channels=" + juce::String(declaredChannels) + " for '" + displayName + "'");
         ChannelLayoutLog::logReject(entrySourceTag, declaredChannels,
                                      "multichannel-not-supported", displayName);

@@ -9,7 +9,7 @@ class ControlMethodTable;
  * Registers ui.setSelection (capability ui.bridge), the third method of ui.bridge
  * after ui.getState and ui.dismiss (UiOps.h).
  *
- * The call selects through the editor (ControlUiBridge::select()) as the arrangement view does when the user clicks: a
+ * The call selects through the editor (StandaloneUiControl::select()) as the arrangement view does when the user clicks: a
  * placementId makes that clip the only selected clip and its track the active track, as a click on it does; openEditor
  * also opens it in the piano roll, as a double click does; a trackId makes that track the active track with no clip
  * selected and the piano roll empty. Without an editor the call answers UNSUPPORTED(no_editor_window).

@@ -5,8 +5,8 @@
 #include "WriteEnvelope.h"
 
 #include "Control/ControlJobs.h"
-#include "Control/ControlService.h"
-#include "Control/ControlUiBridge.h"
+#include "Standalone/StandaloneProcessorControl.h"
+#include "Standalone/StandaloneUiControl.h"
 #include "PluginProcessor.h"
 #include "Utils/AppLogger.h"
 
@@ -116,8 +116,8 @@ JsonValue quitWarnings(bool discarded)
 void endInstance(const ControlOpEnvironment& environment, bool discardUnsaved)
 {
     ControlOpContext context(environment);
-    // ControlService::stop(): idempotent, so the normal shutdown that follows finds it done.
-    context.processor().getControlService().stop();
+    // StandaloneProcessorControl::stop(): idempotent, so the normal shutdown that follows finds it done.
+    context.processor().controlHost()->stop();
     auto* bridge = context.bridge();
     const char* notClosed = nullptr;
     if (bridge == nullptr)
@@ -147,7 +147,7 @@ Result<JsonValue> runQuit(ControlOpContext& context, const QuitParams& params)
         if (const char* reason = busyReasonOfJobs(jobs->activeKinds()))
             return controlOpError("BUSY", reason, "a job of the control API has not finished");
 
-    // 3. UNSAVED_CHANGES: the flag that project.open checks (ControlUiBridge::projectInfo() reads
+    // 3. UNSAVED_CHANGES: the flag that project.open checks (StandaloneUiControl::projectInfo() reads
     // ProjectSession::isDirty() of the editor).
     const auto project = bridge->projectInfo();
     if (!project)

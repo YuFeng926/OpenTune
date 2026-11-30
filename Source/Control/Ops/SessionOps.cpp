@@ -15,8 +15,6 @@ namespace OpenTune {
 
 namespace {
 
-/** Channels an import accepts: prepareImport rejects more than 2 (multichannel-not-supported). */
-constexpr int kImportMaxChannels = 2;
 /** Longest audio the pitch analysis accepts, in seconds: the F0 extractor's limit (10 minutes, the
     private FCPEExtractor::kMaxAudioDurationSec). */
 constexpr double kImportMaxAnalysisSec = 600.0;
@@ -163,7 +161,7 @@ Result<JsonValue> runSessionInfo(ControlOpContext& context, const ControlNoParam
 
     auto import = JsonValue::object();
     import.appendMember("extensions", importExtensions());
-    import.appendMember("maxChannels", JsonValue::integer(kImportMaxChannels));
+    import.appendMember("maxChannels", JsonValue::integer(OpenTuneAudioProcessor::kMaxImportChannels));
     import.appendMember("maxAnalysisSec", controlJsonNumber(kImportMaxAnalysisSec, 0));
     result.appendMember("import", std::move(import));
     result.appendMember("export", exportJson());

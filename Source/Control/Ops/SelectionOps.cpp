@@ -8,7 +8,7 @@
 #include "WriteEnvelope.h"
 
 #include "Content/EditableContentSnapshot.h"
-#include "Control/ControlUiBridge.h"
+#include "Standalone/StandaloneUiControl.h"
 #include "PluginProcessor.h"
 #include "Utils/ScaleUiMapping.h"
 
@@ -28,7 +28,7 @@ namespace OpenTune {
 
 namespace {
 
-using UiScale = ControlUiBridge::UiScale;
+using UiScale = StandaloneUiControl::UiScale;
 
 // ---- Params ---------------------------------------------------------------------------------------
 
@@ -84,7 +84,7 @@ bool parseSetSelection(const JsonValue& params, SelectionParams& out, std::strin
 // ---- What the call reads before it selects ----------------------------------------------------------
 
 /** The selection as results report it: the active track and the selected clip of that track
-    (ControlUiBridge::selectedPlacementIds()). */
+    (StandaloneUiControl::selectedPlacementIds()). */
 struct SelectionState
 {
     int activeTrack = -1;
@@ -126,7 +126,7 @@ struct Outcome
     double bpm = 0.0;
 };
 
-SelectionState captureSelection(ControlOpContext& context, ControlUiBridge& bridge)
+SelectionState captureSelection(ControlOpContext& context, StandaloneUiControl& bridge)
 {
     SelectionState state;
     if (const auto* arrangement = context.processor().getStandaloneArrangement())
@@ -138,7 +138,7 @@ SelectionState captureSelection(ControlOpContext& context, ControlUiBridge& brid
     return state;
 }
 
-Before captureBefore(ControlOpContext& context, ControlUiBridge& bridge, const Target& target)
+Before captureBefore(ControlOpContext& context, StandaloneUiControl& bridge, const Target& target)
 {
     Before before;
     before.selection = captureSelection(context, bridge);
@@ -157,7 +157,7 @@ Before captureBefore(ControlOpContext& context, ControlUiBridge& bridge, const T
 
 // ---- The selection owner's preview -----------------------------------------------------------------
 
-Outcome plannedOutcome(const ControlUiBridge::SelectionPlan& plan)
+Outcome plannedOutcome(const StandaloneUiControl::SelectionPlan& plan)
 {
     Outcome outcome;
     outcome.selection.activeTrack = plan.activeTrackAfter;
@@ -172,7 +172,7 @@ Outcome plannedOutcome(const ControlUiBridge::SelectionPlan& plan)
 
 // ---- What the call observed after it selected -----------------------------------------------------
 
-Outcome observe(ControlOpContext& context, ControlUiBridge& bridge, const Target& target, const Before& before)
+Outcome observe(ControlOpContext& context, StandaloneUiControl& bridge, const Target& target, const Before& before)
 {
     Outcome outcome;
     outcome.selection = captureSelection(context, bridge);

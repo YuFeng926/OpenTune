@@ -278,11 +278,6 @@ void ControlCompletion::respondError(std::string_view kind, std::string_view rea
     state_->deliver(controlErrorResponse(state_->id, kind, reason, detail, executed, retryable, extraData));
 }
 
-bool ControlCompletion::isPending() const
-{
-    return state_ != nullptr && !state_->done.load();
-}
-
 /**
  * Runs one accepted connection on its own thread: the rules before authentication, session.hello,
  * then the session until the peer closes, the session idles out, a fatal framing error occurs or the
@@ -772,18 +767,6 @@ std::vector<std::string> ControlServer::secrets() const
 {
     std::lock_guard<std::mutex> lock(shared_->mutex);
     return {shared_->token, shared_->serverProof};
-}
-
-int ControlServer::sessionCount() const
-{
-    std::lock_guard<std::mutex> lock(shared_->mutex);
-    return shared_->sessions;
-}
-
-int ControlServer::pendingConnectionCount() const
-{
-    std::lock_guard<std::mutex> lock(shared_->mutex);
-    return shared_->pendingConnections;
 }
 
 bool ControlServer::start(std::string& error)

@@ -95,6 +95,9 @@ public:
         uint64_t dirtyGeneration = 0;
     };
 
+    /** 原子写的两种提交策略：Replace 覆盖已存在的目标，NoReplace 在目标已存在时失败（目标保持原样）。 */
+    enum class SavePolicy { Replace, NoReplace };
+
     /** 在消息线程调用：捕获目标文件快照。返回的 SaveTask 供后台线程使用。 */
     SaveTask prepareSave(const juce::File& targetFile, SaveTask::Mode mode = SaveTask::Mode::Save);
 
@@ -102,10 +105,11 @@ public:
     void commitSave(const juce::File& file, SaveTask::Mode mode, uint64_t snapshotGeneration);
 
     /**
-     * 在后台线程调用：纯文件 I/O。
-     * 复制媒体文件并写入 .otproj。不碰任何 ProjectSession 内部状态。
+     * 在后台线程调用：纯文件 I/O，也是工程保存的唯一原子写入口。
+     * 复制媒体文件，把 .otproj 写进目标目录内的临时文件，再按 policy 提交（同目录改名/硬链接，
+     * 失败时目标文件保持原样）。不碰任何 ProjectSession 内部状态。
      */
-    static Result<void> executeSaveToFile(SaveTask& task);
+    static Result<void> executeSaveToFile(SaveTask& task, SavePolicy policy);
 
     struct PreparedProjectSource {
         uint64_t sourceId{0};
@@ -117,11 +121,24 @@ public:
         bool importPrepared{false};
     };
 
+    /** 工程引用的一个媒体文件没有装进工程：路径上没有文件（missing），或文件存在但读不出。 */
+    struct SkippedMedia {
+        juce::String path;
+        bool missing = false;
+    };
+
     struct PreparedOpen {
         ProjectSnapshot snapshot;
         juce::File projectFile;
         std::vector<PreparedProjectSource> sources;
+        /** 读取阶段没装进来的媒体（提交时 prepareImport 拒绝的源会追加进来）。 */
+        std::vector<SkippedMedia> skippedMedia;
         Language language = Language::Chinese;
+    };
+
+    /** 打开提交后报告的媒体事实：owner 一次给出，调用方只搬运字段。 */
+    struct OpenedProjectFacts {
+        std::vector<SkippedMedia> skippedMedia;
     };
 
     /** 在后台线程读取工程文件和媒体；运行时 import 准备在消息线程提交时执行。 */
@@ -136,8 +153,8 @@ public:
     /** 在开始异步打开时的消息线程捕获，用于保留读取期间产生的新编辑。 */
     OpenCommitPolicy captureOpenCommitPolicy(bool discardUnsaved) const noexcept;
 
-    /** 在消息线程一次性提交已读取的工程数据。 */
-    Result<void> commitPreparedOpen(PreparedOpen&& preparedOpen, const OpenCommitPolicy& policy);
+    /** 在消息线程一次性提交已读取的工程数据，并在结果里报告没装进来的媒体。 */
+    Result<OpenedProjectFacts> commitPreparedOpen(PreparedOpen&& preparedOpen, const OpenCommitPolicy& policy);
 
     /** 从当前运行时状态抓取完整工程快照 */
     ProjectSnapshot captureSnapshot(SaveTask::Mode mode = SaveTask::Mode::Save) const;
@@ -151,9 +168,6 @@ public:
 
     /** 获取最近工程路径列表 */
     std::vector<juce::File> getRecentProjects() const;
-
-    /** 清空最近工程列表 */
-    void clearRecentProjects();
 
 private:
     // ============================================================================

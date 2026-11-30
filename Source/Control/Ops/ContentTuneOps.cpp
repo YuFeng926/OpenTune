@@ -8,7 +8,7 @@
 
 #include "Content/ContentEditCommands.h"
 #include "Content/EditableContentSnapshot.h"
-#include "Control/ControlUiBridge.h"
+#include "Standalone/StandaloneUiControl.h"
 #include "Control/Edit/ControlUndoId.h"
 #include "PluginProcessor.h"
 #include "Utils/F0Timeline.h"

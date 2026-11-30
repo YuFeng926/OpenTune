@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "OpsSupport.h"
 
-#include "Control/ControlUiBridge.h"
+#include "Standalone/StandaloneUiControl.h"
 #include "Content/EditableContentSnapshot.h"
 #include "Content/StandaloneContentRepository.h"
 #include "PluginProcessor.h"
@@ -545,7 +545,7 @@ ControlAudioDeviceState controlAudioDeviceState(ControlOpContext& context)
         state.nullReason = "no_editor";
         return state;
     }
-    // ControlUiBridge::audioDevice(): the Standalone application's device manager, owned by the editor.
+    // StandaloneUiControl::audioDevice(): the Standalone application's device manager, owned by the editor.
     auto* manager = bridge->audioDevice();
     if (manager == nullptr) {
         state.nullReason = "unavailable";

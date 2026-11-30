@@ -6,7 +6,7 @@
 #include "WriteEnvelope.h"
 
 #include "Control/ControlJobs.h"
-#include "Control/ControlUiBridge.h"
+#include "Standalone/StandaloneUiControl.h"
 #include "PluginProcessor.h"
 #include "Utils/AppPreferences.h"
 #include "Utils/AudioEditingScheme.h"

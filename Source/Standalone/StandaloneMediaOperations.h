@@ -21,11 +21,6 @@ enum class ImportLayout {
     SeparateTracks
 };
 
-/** Channels an import accepts: OpenTuneAudioProcessor::prepareImport() rejects more (multichannel is not
-    supported), and ImportOperation classifies that rejection as too_many_channels. session.info reports the
-    same value, so the rule has one source (SessionOps.cpp). */
-inline constexpr int kMaxImportChannels = 2;
-
 // ============================================================================
 // Import pipeline (plan §4.1): one product operation shared by the GUI and the
 // Control API. Every placement/track/decoding rule is evaluated here exactly
@@ -54,7 +49,10 @@ struct ImportPlan {                      // 预览与执行共用，提交前一
     int firstTrackId = 0;
     int acceptedCount = 0;               // 将被接受的文件数
     int trimmedCount = 0;                // 因容量被截断的文件数
-    std::optional<ImportError> rejection;  // 首个文件即不可接受时的原因
+    // 请求本身不可执行（显式 trackId 不存在）：拒绝对待整次调用，不产生项结果。
+    std::optional<ImportError> rejection;
+    // 每个文件都失败的原因（newTrack 已无空槽）：项结果照常产生，counts 全零、不计 trimmed（§5.5）。
+    std::optional<ImportError> itemRejection;
 };
 
 ImportPlan planImport(const OpenTuneAudioProcessor& processor, const ImportRequest& request);

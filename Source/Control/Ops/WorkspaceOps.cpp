@@ -6,7 +6,7 @@
 #include "TransportOps.h"
 #include "WriteEnvelope.h"
 
-#include "Control/ControlUiBridge.h"
+#include "Standalone/StandaloneUiControl.h"
 #include "PluginProcessor.h"
 
 #include <optional>

@@ -6,7 +6,7 @@
 #include "TrackSupport.h"
 #include "WriteEnvelope.h"
 
-#include "Control/ControlUiBridge.h"
+#include "Standalone/StandaloneUiControl.h"
 #include "PluginProcessor.h"
 #include "Utils/TrackConstants.h"
 

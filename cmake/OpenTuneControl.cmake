@@ -2,12 +2,15 @@
 #
 # Local control API of OpenTune Standalone (OTCP v1, loopback only).
 #
-# Included at the end of the top-level CMakeLists.txt. Everything below is inside
-# if(OPENTUNE_ENABLE_CONTROL_API): with the option OFF (the default) this file adds no source,
-# definition or library, so the build is the same as without it.
+# Included at the end of the top-level CMakeLists.txt. With the option ON this file adds the API's sources,
+# the factories the product calls and the build switch; with the option OFF (the default) it adds only the
+# stub that answers nullptr from both factories, so the product code compiles and links unchanged.
 #
 # The control sources are compiled into the Standalone SharedCode target (OpenTuneStandalone) only;
 # they must not reference symbols that exist only in the application wrapper target.
+#
+# OPENTUNE_ENABLE_CONTROL_API is a source-file definition, never a target definition: it reaches the API's
+# own translation units (and the arrangement regression test that drives them) and no product file.
 
 if(OPENTUNE_ENABLE_CONTROL_API)
     # OPENTUNE_IOS is set by the top-level CMakeLists.txt before this file is included.
@@ -31,13 +34,16 @@ if(OPENTUNE_ENABLE_CONTROL_API)
         Source/Control/ControlDiscovery.h
         Source/Control/ControlServer.cpp
         Source/Control/ControlServer.h
-        # Service, processor start/stop and message-thread marshalling: the service facade and
-        # the editor bridge interface. These and all the files below use JUCE and the processor.
+        # Service, processor start/stop and message-thread marshalling: the service facade and the
+        # editor's side of the API (StandaloneUiControl). These and all the files below use JUCE and the processor.
         Source/Control/ControlMessageThread.cpp
         Source/Control/ControlMessageThread.h
-        Source/Control/ControlUiBridge.h
         Source/Control/ControlService.cpp
         Source/Control/ControlService.h
+        # The factories the product calls: the processor's side (the proxy over the service) and the editor's side
+        # (the bridge). The product sees StandaloneProcessorControl / StandaloneUiControl only.
+        Source/Control/ControlProcessorHost.cpp
+        Source/Control/ControlUiHost.cpp
         # Dispatcher and the read methods: handles, revision tokens and cursors (standard library only),
         # the request handler with its method table and error mapping, the helpers the operations share
         # (parameter checks, handle resolution, the world revision vector, asOf) and the session,
@@ -66,9 +72,9 @@ if(OPENTUNE_ENABLE_CONTROL_API)
         Source/Control/Ops/AppReadOps.h
         Source/Control/ControlLogTail.cpp
         Source/Control/ControlLogTail.h
-        # Jobs, import, export and the editor bridge: the event-driven jobs registry (work steps on the
-        # message thread, asynchronous waiters and retention), the shared write envelope and busy
-        # checks, job.get and job.cancel, and import.start. The editor's side of the bridge is below.
+        # Jobs, import, export and the editor bridge: the jobs registry advanced by product events (work
+        # steps on the message thread, retention), the shared write envelope and busy checks, job.get and
+        # job.cancel, and import.start. The editor's side of the bridge is below.
         Source/Control/ControlJobs.cpp
         Source/Control/ControlJobs.h
         Source/Control/Ops/WriteEnvelope.cpp
@@ -134,7 +140,7 @@ if(OPENTUNE_ENABLE_CONTROL_API)
         Source/Control/Ops/AppQuitOps.cpp
         Source/Control/Ops/AppQuitOps.h
         # Preference options: the vocoder weights and pitch models that prefs.get offers (processing.options) and prefs.set
-        # accepts, and the vocoder state and processor calls that the prefs.set job waits on and makes.
+        # accepts, and the vocoder state and processor calls that the prefs.set job reports and makes.
         Source/Control/Ops/PrefsModels.cpp
         Source/Control/Ops/PrefsModels.h
     )
@@ -152,13 +158,11 @@ if(OPENTUNE_ENABLE_CONTROL_API)
         Source/Standalone/ControlEditorBridgeColour.h
         # Preferences and audio device (the editor applies the preferences; the ASIO restore of a device switch).
         Source/Standalone/ControlEditorBridgePrefs.cpp
-        # Selection: a click and a double click on a clip, through the arrangement view's hook.
+        # Selection: a click and a double click on a clip, through the editor's own selection plan and apply.
         Source/Standalone/ControlEditorBridgeSelection.cpp
         # Workspace: the arrangement view or the piano roll, as the view buttons of the transport bar switch them.
         Source/Standalone/ControlEditorBridgeWorkspace.cpp
     )
-    # PUBLIC, so that every target that compiles or links the SharedCode sees the same class layouts.
-    target_compile_definitions(OpenTuneStandalone PUBLIC OPENTUNE_ENABLE_CONTROL_API=1)
     if(WIN32)
         # Winsock for the listener, BCrypt for the system CSPRNG.
         target_link_libraries(OpenTuneStandalone PRIVATE ws2_32 bcrypt)
@@ -199,4 +203,17 @@ if(OPENTUNE_ENABLE_CONTROL_API)
     set_source_files_properties(Source/Control/ControlService.cpp PROPERTIES COMPILE_DEFINITIONS
         "OPENTUNE_CONTROL_BUILD_COMMIT=\"${_opentune_control_commit}\";OPENTUNE_CONTROL_COMMIT_TAG=\"${_opentune_control_commit_tag}\";OPENTUNE_CONTROL_BUILD_TAG=\"${OPENTUNE_CONTROL_BUILD_TAG}\";OPENTUNE_CONTROL_SOURCE_URL=\"${OPENTUNE_CONTROL_SOURCE_URL}\"")
 
+    # The build switch itself is injected into the API's own translation units only, so it never reaches a
+    # product file: the product code has the same layout and the same calls whether the API is compiled in or not.
+    # Appended (not set) because ControlService.cpp above already carries the build-identity definitions.
+    set_property(SOURCE ${OPENTUNE_CONTROL_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS
+        "OPENTUNE_ENABLE_CONTROL_API=1")
+    # The arrangement regression test compiles the Control methods itself (it builds ControlOpContext objects and
+    # the ops directly), so the same switch goes onto that translation unit alone.
+    set_property(SOURCE Tests/StandaloneArrangementMoveTests.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+        "OPENTUNE_ENABLE_CONTROL_API=1")
+
+else()
+    # No API in this build: both factories answer nullptr, and every product call site is a null check.
+    target_sources(OpenTuneStandalone PRIVATE Source/Standalone/StandaloneControlStub.cpp)
 endif()

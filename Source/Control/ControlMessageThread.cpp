@@ -95,7 +95,6 @@ struct ControlMessageThread::Shared
     std::condition_variable changed;
     /** The liveness token. Cleared by stop() while holding mutex; queued functions read it atomically. */
     std::atomic<bool> alive{true};
-    int waiting = 0;
     AsyncDeadlines deadlines;
     std::deque<AsyncCompletion> ready;
     PostedCalls posts;
@@ -201,7 +200,6 @@ void ControlMessageThread::Handle::submit(std::function<void()> fn, int timeoutM
             immediateResult = CallResult::Stopped;
         } else {
             state->deadline = shared->deadlines.emplace(state->expiresAt, state);
-            ++shared->waiting;
             const bool posted = juce::MessageManager::callAsync([shared, state, fn = std::move(fn)] {
                 std::function<void(CallResult)> expiredCompletion;
                 bool expired = false;
@@ -213,7 +211,6 @@ void ControlMessageThread::Handle::submit(std::function<void()> fn, int timeoutM
                     expired = Clock::now() >= state->expiresAt;
                     if (expired) {
                         state->phase = AsyncCallState::Phase::TimedOut;
-                        --shared->waiting;
                         expiredCompletion = std::move(state->completion);
                     } else {
                         state->phase = AsyncCallState::Phase::Running;
@@ -236,7 +233,6 @@ void ControlMessageThread::Handle::submit(std::function<void()> fn, int timeoutM
                 {
                     std::lock_guard<std::mutex> lock(shared->mutex);
                     state->phase = AsyncCallState::Phase::Finished;
-                    --shared->waiting;
                     const auto result = threw ? CallResult::Failed : CallResult::Done;
                     if (shared->alive.load())
                         shared->ready.push_back({std::move(state->completion), result});
@@ -249,7 +245,6 @@ void ControlMessageThread::Handle::submit(std::function<void()> fn, int timeoutM
             if (!posted) {
                 shared->deadlines.erase(state->deadline);
                 state->phase = AsyncCallState::Phase::Finished;
-                --shared->waiting;
                 immediateCompletion = std::move(state->completion);
             }
         }
@@ -288,7 +283,6 @@ void ControlMessageThread::timeoutLoop(std::shared_ptr<Shared> shared)
 
         shared->deadlines.erase(first);
         state->phase = AsyncCallState::Phase::TimedOut;
-        --shared->waiting;
         auto completion = std::move(state->completion);
         lock.unlock();
         completeAsync(std::move(completion), CallResult::TimedOut);
@@ -315,7 +309,6 @@ void ControlMessageThread::close()
             for (auto& [deadline, state] : shared->deadlines) {
                 (void)deadline;
                 state->phase = AsyncCallState::Phase::Stopped;
-                --shared->waiting;
                 completions.push_back(std::move(state->completion));
             }
             shared->deadlines.clear();
@@ -341,12 +334,6 @@ void ControlMessageThread::stop()
 bool ControlMessageThread::Handle::isAlive() const
 {
     return shared_ && shared_->alive.load();
-}
-
-int ControlMessageThread::Handle::waitingCalls() const
-{
-    std::lock_guard<std::mutex> lock(shared_->mutex);
-    return shared_->waiting;
 }
 
 } // namespace OpenTune

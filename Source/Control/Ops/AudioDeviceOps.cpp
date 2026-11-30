@@ -4,7 +4,7 @@
 #include "OpsSupport.h"
 #include "WriteEnvelope.h"
 
-#include "Control/ControlUiBridge.h"
+#include "Standalone/StandaloneUiControl.h"
 #include "Utils/AudioDeviceSettings.h"
 
 #include <juce_core/juce_core.h>
@@ -82,7 +82,7 @@ JsonValue deviceJson(const AudioDeviceSettings::DeviceState& view, const std::st
 Result<JsonValue> runAudioGet(ControlOpContext& context, const ControlNoParams&)
 {
     auto* bridge = context.bridge();
-    // ControlUiBridge::audioDevice(): the Standalone application's device manager, owned by the editor.
+    // StandaloneUiControl::audioDevice(): the Standalone application's device manager, owned by the editor.
     auto* manager = bridge != nullptr ? bridge->audioDevice() : nullptr;
     auto result = JsonValue::object();
     if (manager == nullptr) {
@@ -314,7 +314,7 @@ Result<JsonValue> runAudioSet(ControlOpContext& context, const AudioSetRequest& 
     if (request.outputChannelPair)
         productRequest.outputChannelPair = static_cast<int>(*request.outputChannelPair);
 
-    std::optional<ControlUiBridge::AsioRateRestoreFailure> asioRateNotRestored;
+    std::optional<StandaloneUiControl::AsioRateRestoreFailure> asioRateNotRestored;
     const auto outcome = AudioDeviceSettings::apply(
         *manager, productRequest, [&](const juce::String& reason) {
             auto failure = bridge->prepareAudioDeviceSwitch(*manager, reason.toStdString());

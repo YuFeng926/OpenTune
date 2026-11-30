@@ -12,7 +12,7 @@ class ControlMethodTable;
  * - ui.getState reports busy conditions, the editor's modal dialogs from the bottom of
  *   the stack to the top (without the file choosers of the operating system), the first-run onboarding, the generic UI
  *   snapshot and the scale of the UI. It is a read: it never answers BUSY.
- * - ui.dismiss with target dialogs closes every dialog from the top down as Escape does (ControlUiBridge::
+ * - ui.dismiss with target dialogs closes every dialog from the top down as Escape does (StandaloneUiControl::
  *   closeTopDialog()). A dialog whose closeCommits is true (the track-colour dialog, a dialog the bridge cannot
  *   classify) is closed only with confirm; otherwise the call fails with INVALID_ARGUMENT(dialog_commits_on_close) and
  *   closes nothing. A committed track colour is reported as a change of the track, with the warning

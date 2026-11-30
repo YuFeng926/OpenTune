@@ -70,11 +70,20 @@ test('real Standalone: import, preview, edit, undo, export and save/reopen', { s
     startTimelineSec: 0, generateNotes: true, idempotencyKey: 'integration-import',
   }));
   assert.equal(imported.counts.imported, 1);
-  assert.equal(imported.items[0].f0State, 'ready');
-  assert.equal(imported.items[0].notesGenerated, true);
+  assert.equal(imported.items[0].imported, true);
+  assert.equal(imported.items[0].analysisRequested, true);
+  assert.equal(imported.items[0].notesBy, 'request');
   const project = await call('project_get');
   const { contentId, placementId, trackId } = project.placements[0];
-  const notePage = await call('content_get_notes', { contentId, limit: 500 });
+  // The import job ends when the last accepted item is committed; analysis and notes follow as product events.
+  const notesReady = async () => {
+    for (;;) {
+      const page = await call('content_get_notes', { contentId, limit: 500 });
+      if (page.notes.length > 0) return page;
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+  };
+  const notePage = await notesReady();
   assert.ok(notePage.notes.length > 0);
   const note = notePage.notes.find((n: any) => n.voiced);
   const editedPitch = note.targetMidi === 60 ? 62 : 60;

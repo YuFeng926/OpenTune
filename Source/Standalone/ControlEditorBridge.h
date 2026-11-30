@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #pragma once
 
-#include "Control/ControlUiBridge.h"
-#include "Standalone/StandaloneMediaOperations.h"
+#include "StandaloneUiControl.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -14,25 +13,25 @@ class OpenTuneAudioProcessorEditor;
 class ControlTrackColourWatch;
 
 /**
- * The Standalone editor's side of ControlUiBridge: a thin adapter that reads the editor's own state and
+ * The Standalone editor's side of StandaloneUiControl: a thin adapter that reads the editor's own state and
  * calls the editor's own functions, and adds no behaviour of its own. It is a friend of
  * OpenTuneAudioProcessorEditor, so that the editor keeps its members private.
  *
- * Lifecycle: the editor creates it at the end of its constructor, which registers it with the processor's
- * ControlService, and destroys it first in its destructor, which unregisters it; the control API therefore
- * never reaches an editor that is being built or torn down. With the control API not enabled at run time
- * the service never starts and never calls the bridge.
+ * Lifecycle: makeUiControl() creates it at the end of the editor's constructor and it registers itself with the
+ * processor's StandaloneProcessorControl; the editor destroys it first in its destructor, which unregisters it,
+ * so the control API never reaches an editor that is being built or torn down. With the API switched off at run
+ * time (or absent from the build) makeUiControl() answers nullptr, and the editor's hooks stay inert.
  *
  * ControlEditorBridge.cpp covers the general part (project information, busy state, structure changes, the steps
- * after an undo or redo, the refresh after a time-grid edit, the view, the import focus, objects the editor owns, the
+ * after an undo or redo, the refresh after a time-grid edit, the view, objects the editor owns, the
  * close of the application's window);
- * ControlEditorBridgeProject.cpp the project flows (the steps after a save or an open, the recent projects, the flag
- * of a running project operation); dialogs, tracks and preferences follow in files of their own
+ * ControlEditorBridgeProject.cpp the project flows (the steps after a save or an open, the flag of a running project
+ * operation); dialogs, tracks and preferences follow in files of their own
  * (ControlEditorBridge<Domain>.cpp).
  *
  * Threading: message thread, like the editor.
  */
-class ControlEditorBridge final : public ControlUiBridge, private juce::MouseListener
+class ControlEditorBridge final : public StandaloneUiControl, private juce::MouseListener
 {
 public:
     explicit ControlEditorBridge(OpenTuneAudioProcessorEditor& editor);
@@ -43,26 +42,18 @@ public:
 
     std::optional<ProjectInfo> projectInfo() const override;
     std::optional<BusyState> queryBusy() const override;
+    void busyStateChanged() override;
     void onStructureChanged() override;
     UndoAction* performUndoRedo(bool undo, const std::function<bool(UndoAction*)>& validateTop) override;
     void onTimeGridChanged() override;
     void onProjectReloaded() override;
-    void onRecentProjectsChanged() override;
     void setProjectOperationRunning(bool running) override;
     std::optional<ProjectSession::SaveTask> prepareProjectSave(
         const juce::File& file, ProjectSession::SaveTask::Mode mode) override;
     std::optional<ProjectSession::OpenCommitPolicy> prepareProjectOpen(bool discardUnsaved) override;
     void commitProjectSave(const juce::File& file, ProjectSession::SaveTask::Mode mode,
                            uint64_t snapshotGeneration) override;
-    bool focusPlacement(int trackId, std::uint64_t placementId) override;
-    bool revealTracks(int count) override;
     bool currentNoteGenerationParams(NoteGeneratorParams& out) const override;
-    StandaloneMediaOperations::ImportCommitResult commitImportedAudio(
-        OpenTuneAudioProcessor::PreparedImport&& prepared,
-        const StandaloneMediaOperations::ImportPlacementRequest& request,
-        bool focus,
-        bool generateNotes,
-        std::function<void()> onNotesGenerated = {}) override;
     std::optional<ViewState> viewState() const override;
     std::optional<std::vector<std::uint64_t>> selectedPlacementIds() const override;
     std::optional<int> visibleTrackCount() const override;
@@ -71,7 +62,6 @@ public:
     juce::AudioDeviceManager* audioDevice() override;
     bool canQuit() const override;
     bool requestQuit(bool discardUnsaved) override;
-    void busyStateChanged();
 
     // ---- Tracks and transport (ControlEditorBridgeTracks.cpp) ----
     ControlTrackCommandResult addTracks(int count) override;
@@ -106,7 +96,6 @@ public:
     // ---- Preferences and audio device (ControlEditorBridgePrefs.cpp) ----
     void onPreferencesChanged() override;
     std::optional<bool> editingSchemeApplied(bool notesPrimary) const override;
-    void watchBusyState(std::function<void()> wake) override;
     std::optional<AsioRateRestoreFailure> prepareAudioDeviceSwitch(juce::AudioDeviceManager& manager,
                                                                    const std::string& reason) override;
 

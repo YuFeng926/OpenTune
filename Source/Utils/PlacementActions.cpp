@@ -886,6 +886,23 @@ PlacementCommandResult pushEntry(OpenTuneAudioProcessor& processor,
     return result;
 }
 
+// 显轨规则（与 ImportOperation::reveal() 相同）：可见轨数增长到 max(当前, 最高目标轨 + 1)，返回新显示的轨号。
+std::vector<int> revealTargetTracks(OpenTuneAudioProcessor& processor, const std::vector<int>& targetTrackIds)
+{
+    std::vector<int> revealed;
+    auto* arrangement = processor.getStandaloneArrangement();
+    if (arrangement == nullptr || targetTrackIds.empty())
+        return revealed;
+    const int highestTarget = *std::max_element(targetTrackIds.begin(), targetTrackIds.end());
+    const int visibleBefore = arrangement->getVisibleTrackCount();
+    if (highestTarget < visibleBefore)
+        return revealed;
+    arrangement->setVisibleTrackCount(std::max(visibleBefore, highestTarget + 1));
+    for (int trackId = visibleBefore; trackId <= highestTarget; ++trackId)
+        revealed.push_back(trackId);
+    return revealed;
+}
+
 } // namespace
 
 PlacementCommandResult performPlacementEdit(OpenTuneAudioProcessor& processor,
@@ -911,6 +928,14 @@ PlacementCommandResult performPlacementEdit(OpenTuneAudioProcessor& processor,
         return {};  // 没有数据改变：不入栈、不通知，也没有部分生效
     auto result = pushEntry(processor, std::move(actions));
     result.refusedAfterChange = applied < plans.size();
+    // 部分生效的调用返回错误、信封被丢弃：只为整体生效的调用显轨。
+    if (!result.refusedAfterChange) {
+        std::vector<int> targetTrackIds;
+        for (std::size_t i = 0; i < applied; ++i)
+            if (plans[i].kind == PlacementEditPlan::Kind::Move && plans[i].trackBefore != plans[i].trackAfter)
+                targetTrackIds.push_back(plans[i].trackAfter);
+        result.revealedTracks = revealTargetTracks(processor, targetTrackIds);
+    }
     processor.notifyPlacementChanged();
     return result;
 }
@@ -1028,6 +1053,12 @@ PlacementCommandResult performPlacementMove(OpenTuneAudioProcessor& processor,
     actions.push_back(std::make_unique<MultiMovePlacementAction>(processor, entries,
                                                                  selectionBefore, selectionAfter));
     auto result = pushEntry(processor, std::move(actions));
+    // 数据修改 → 条目入栈 → 显轨 → 结构通知：显轨与通知都在条目入栈后各做一次。
+    std::vector<int> targetTrackIds;
+    targetTrackIds.reserve(entries.size());
+    for (const auto& entry : entries)
+        targetTrackIds.push_back(entry.targetTrackId);
+    result.revealedTracks = revealTargetTracks(processor, targetTrackIds);
     processor.notifyPlacementChanged();
     return result;
 }
@@ -1115,9 +1146,11 @@ PlacementCommandResult performPlacementCopy(OpenTuneAudioProcessor& processor,
     }
 
     copies = std::move(made);
+    // 复制不是可撤销的产品操作：没有条目入栈，调用方以 copies 非空判定成功；显轨与通知各做一次。
+    PlacementCommandResult result;
+    result.revealedTracks = revealTargetTracks(processor, {targetTrackId});
     processor.notifyPlacementChanged();
-    // 复制不是可撤销的产品操作：没有条目入栈，调用方以 copies 非空判定成功。
-    return {};
+    return result;
 }
 
 } // namespace OpenTune

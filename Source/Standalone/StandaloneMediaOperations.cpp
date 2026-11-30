@@ -10,6 +10,7 @@
 #include "Render/ContentRenderService.h"
 #include "Render/PlaybackReadSource.h"
 #include "Utils/AppPreferences.h"
+#include "Utils/AtomicFileCommit.h"
 #include "Utils/NoteGeneratorTypes.h"
 #include "Utils/PlacementFade.h"
 #include "Utils/PlaybackAudioReader.h"
@@ -19,28 +20,12 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cerrno>
 #include <cstdio>
 #include <filesystem>
 #include <map>
 #include <system_error>
 #include <thread>
 #include <utility>
-
-#if defined(_WIN32)
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
-#include <unistd.h>
-#if defined(__APPLE__)
-#include <sys/stdio.h>
-#endif
-#endif
 
 namespace OpenTune::StandaloneMediaOperations {
 
@@ -108,9 +93,9 @@ ImportPlan planImport(const OpenTuneAudioProcessor& processor, const ImportReque
     const auto* arrangement = processor.getStandaloneArrangement();
     const int visibleTracks = arrangement != nullptr ? arrangement->getVisibleTrackCount() : 0;
 
-    // R2 新轨满槽：该文件失败（其余文件同样是失败，故整批给出同一拒绝原因）。
+    // R2 新轨满槽：每个文件都以同一原因失败，且不计 trimmed（§5.5）。
     if (request.newTrack && visibleTracks >= OpenTuneAudioProcessor::MAX_TRACKS) {
-        plan.rejection = makeImportError("INVALID_ARGUMENT", "track_capacity", "every track slot is visible");
+        plan.itemRejection = makeImportError("INVALID_ARGUMENT", "track_capacity", "every track slot is visible");
         return plan;
     }
 
@@ -240,7 +225,7 @@ struct ImportOperation::State {
                                                           sourceFilePath, current->prepared)) {
                     return true;
                 }
-                const bool tooManyChannels = current->channelCount > kMaxImportChannels;
+                const bool tooManyChannels = current->channelCount > OpenTuneAudioProcessor::kMaxImportChannels;
                 const char* const reason = tooManyChannels ? "too_many_channels" : "unsupported_format";
                 const char* const detail = tooManyChannels
                                                ? "the file has more channels than an import accepts"
@@ -356,9 +341,16 @@ void ImportOperation::start()
 
     state.plan = planImport(state.processor, state.request);
     if (state.plan.rejection.has_value()) {
-        // R2：newTrack 满槽时每个文件同样不可接受，整批给出同一原因。
+        // The request itself names a target that does not exist: every file fails with that reason.
         for (auto& item : state.items)
             item.error = state.plan.rejection;
+        state.finish();
+        return;
+    }
+    if (state.plan.itemRejection.has_value()) {
+        // R2：newTrack 已无空槽，每个文件以同一原因失败，不计 trimmed。
+        for (auto& item : state.items)
+            item.error = state.plan.itemRejection;
         state.finish();
         return;
     }
@@ -403,8 +395,8 @@ void ImportOperation::step()
         return;
     }
 
-    // R10：一次一个文件；R12：单个文件失败不中止。
-    while (state.nextIndex < static_cast<int>(state.items.size())) {
+    // R10：一次一个文件；R12：单个文件失败不中止。被容量截断的项不再解码。
+    while (state.nextIndex < state.plan.acceptedCount) {
         const int index = state.nextIndex++;
         if (!state.request.files[static_cast<std::size_t>(index)].existsAsFile()) {
             state.items[static_cast<std::size_t>(index)].error =
@@ -780,42 +772,6 @@ LoadedMediaStatus checkLoadedMedia(OpenTuneAudioProcessor& processor, const juce
             return LoadedMediaStatus::Loaded;
     }
     return LoadedMediaStatus::Clear;
-}
-
-enum class AtomicCommitResult {
-    Done,
-    TargetExists,
-    Failed
-};
-
-AtomicCommitResult atomicCommit(const juce::File& temporary, const juce::File& destination, bool replace)
-{
-#if defined(_WIN32)
-    const auto from = temporary.getFullPathName();
-    const auto to = destination.getFullPathName();
-    if (MoveFileExW(from.toWideCharPointer(), to.toWideCharPointer(), replace ? MOVEFILE_REPLACE_EXISTING : 0))
-        return AtomicCommitResult::Done;
-    const auto error = GetLastError();
-    if (!replace && (error == ERROR_ALREADY_EXISTS || error == ERROR_FILE_EXISTS))
-        return AtomicCommitResult::TargetExists;
-    return AtomicCommitResult::Failed;
-#else
-    const auto from = temporary.getFullPathName().toStdString();
-    const auto to = destination.getFullPathName().toStdString();
-    if (replace)
-        return std::rename(from.c_str(), to.c_str()) == 0 ? AtomicCommitResult::Done
-                                                          : AtomicCommitResult::Failed;
-#if defined(__APPLE__)
-    if (::renamex_np(from.c_str(), to.c_str(), RENAME_EXCL) == 0)
-        return AtomicCommitResult::Done;
-    return errno == EEXIST ? AtomicCommitResult::TargetExists : AtomicCommitResult::Failed;
-#else
-    if (::link(from.c_str(), to.c_str()) != 0)
-        return errno == EEXIST ? AtomicCommitResult::TargetExists : AtomicCommitResult::Failed;
-    ::unlink(from.c_str());
-    return AtomicCommitResult::Done;
-#endif
-#endif
 }
 
 bool readWavInfo(const juce::File& file, ExportWavInfo& info)
@@ -1286,9 +1242,9 @@ ExportOperationProgress ExportOperation::advance(bool cancelRequested, std::func
                 return state.progress;
         }
 
-        const auto commit = atomicCommit(state.temporary, candidate,
-                                         state.policy == ExportDestinationPolicy::Overwrite);
-        if (commit == AtomicCommitResult::Done) {
+        const auto commit = commitFileAtomically(state.temporary, candidate,
+                                                 state.policy == ExportDestinationPolicy::Overwrite);
+        if (commit == FileCommitResult::Done) {
             state.destination = candidate;
             state.temporary.deleteFile();
             if (!state.temporary.exists())
@@ -1297,11 +1253,11 @@ ExportOperationProgress ExportOperation::advance(bool cancelRequested, std::func
             state.releaseAdmission();
             return state.progress;
         }
-        if (commit == AtomicCommitResult::TargetExists
+        if (commit == FileCommitResult::TargetExists
             && state.policy == ExportDestinationPolicy::Rename)
             continue;
-        state.fail(commit == AtomicCommitResult::TargetExists ? ExportFailure::TargetExists
-                                                              : ExportFailure::WriteFailed);
+        state.fail(commit == FileCommitResult::TargetExists ? ExportFailure::TargetExists
+                                                            : ExportFailure::WriteFailed);
         return state.progress;
     }
     state.fail(ExportFailure::TargetExists);

@@ -5,7 +5,7 @@
 #include "OpsSupport.h"
 #include "WriteEnvelope.h"
 
-#include "Control/ControlUiBridge.h"
+#include "Standalone/StandaloneUiControl.h"
 #include "Control/Edit/ControlUndoId.h"
 #include "PluginProcessor.h"
 #include "Utils/UndoManager.h"

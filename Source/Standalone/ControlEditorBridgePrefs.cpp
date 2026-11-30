@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// The preferences and the audio device of the editor's side of ControlUiBridge:
+// The preferences and the audio device of the editor's side of StandaloneUiControl:
 // what the editor does around a change of the shared preferences or of the
 // audio setup that the control API makes through AppPreferences and the device
 // manager itself (Control/Ops/PrefsOps.cpp, Control/Ops/AudioDeviceOps.cpp).
@@ -33,7 +33,7 @@ std::optional<bool> ControlEditorBridge::editingSchemeApplied(bool notesPrimary)
     return AudioEditingScheme::usesNotesPrimaryScheme(editor_.appliedAudioEditingScheme_) == notesPrimary;
 }
 
-std::optional<ControlUiBridge::AsioRateRestoreFailure>
+std::optional<StandaloneUiControl::AsioRateRestoreFailure>
 ControlEditorBridge::prepareAudioDeviceSwitch(juce::AudioDeviceManager& manager, const std::string& reason)
 {
     // The device the restore is about to act on, named as audio.get names it (the output device of the setup), and the

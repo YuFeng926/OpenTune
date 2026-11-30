@@ -25,9 +25,10 @@ namespace OpenTune {
  *   deletes the copies with arrangement.edit and needs the end user's consent.
  *
  * Both methods check the handles (NOT_FOUND), the busy state, the expected
- * arrangement revision (REVISION_CONFLICT(arrangement_changed)), then their own validation. A clip moved or copied to
- * a hidden track shows the track (ControlUiBridge::revealTracks(), TRACK_AUTO_REVEALED). After a change the project is
- * marked as changed and the editor redraws the arrangement (ControlUiBridge::onStructureChanged()).
+ * arrangement revision (REVISION_CONFLICT(arrangement_changed)), then their own validation. The product commands
+ * themselves show the track a clip is moved or copied to (TRACK_AUTO_REVEALED reports the tracks they revealed).
+ * After a change the project is
+ * marked as changed and the editor redraws the arrangement (StandaloneUiControl::onStructureChanged()).
  */
 void registerArrangementOps(ControlMethodTable& table);
 

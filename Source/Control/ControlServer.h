@@ -51,9 +51,6 @@ public:
     void respondError(std::string_view kind, std::string_view reason, std::string_view detail, bool executed,
                       std::optional<bool> retryable = std::nullopt, const JsonValue* extraData = nullptr) const;
 
-    /** True until a response has been sent. */
-    bool isPending() const;
-
 private:
     friend class ControlConnectionWorker;
     struct State;
@@ -158,20 +155,11 @@ public:
      */
     void stop();
 
-    bool isRunning() const { return running_.load(); }
-    /** The listening port, 0 before start(). */
-    int port() const { return port_.load(); }
     /** The instance id (not secret), empty before start(). */
     std::string instanceId() const;
     /** The session token and the server proof (secrets), after start(); empty before. Only for redacting
         them from text that leaves the process (app.getLog); never log, return or store them elsewhere. */
     std::vector<std::string> secrets() const;
-    /** Path of this process's discovery file. */
-    std::string discoveryFilePath() const { return discovery_.filePath(); }
-    /** Number of authenticated sessions. */
-    int sessionCount() const;
-    /** Number of accepted connections that have not authenticated yet. */
-    int pendingConnectionCount() const;
 
     /** Internal: state shared with the connection threads, and one connection thread. */
     struct Shared;
