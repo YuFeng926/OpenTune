@@ -313,6 +313,13 @@ public:
             runBlock(numSamples);
     }
 
+    // 不跑块，只按既有块记录格式写一行（无设备场景：命令只提交公开状态）。
+    void recordObservation()
+    {
+        output_.clear();
+        recordBlock(0);
+    }
+
 private:
     void installTestClip()
     {
@@ -1269,6 +1276,167 @@ void sceneSameBlockSeekPlay(RunLog& log)
     expect(after.transitionActive, scene + " 次块淡入未继续");
 }
 
+// ---------------------------------------------------------------------------
+// 96 kHz 内容接缝：与 48000 场景同一确定性波形与 0.5 s 脉冲，采样率 96 kHz、块 512。
+// 淡入总长 0.2 * 96000 = 19200 样本，在 b=37 内结束（38 块 = 19456 样本）；0.5 s
+// 脉冲在 48000 样本（b=93，局部 384），故跑满 94 块（48128 样本）。
+// ---------------------------------------------------------------------------
+void sceneContent96k(RunLog& log)
+{
+    constexpr double kRate96 = 96000.0;
+    Fixture fixture(log, "content-96000-512", kRate96, kCellBlock);
+    const std::string scene = fixture.scene();
+    const int rampTotal96 = static_cast<int>(secondsToSamples(kRampSeconds, kRate96));
+    fixture.setVerifySamplesPerBlock(true);
+
+    expectInt(scene, 0, "ramp.total", 19200, rampTotal96);
+
+    fixture.beginCommand();
+    fixture.processor().play();
+    fixture.setExpectedEnvelope(0.0f, rampTotal96, 1.0f);
+    fixture.runBlocks(38);   // 38 * 512 = 19456 > 19200：淡入在最后一记录行内结束
+
+    const auto steady = fixture.diag();
+    expectPhase(scene, fixture.blockIndex(), "ph", Phase::Playing, steady.phase);
+    expect(!steady.transitionActive, scene + " 淡入未在 38 块内结束");
+    expectFloat(scene, fixture.blockIndex() - 1, "end.g", 1.0f, steady.currentOutputGain);
+    expectInt(scene, fixture.blockIndex() - 1, "end.ramp", 0, steady.rampSamplesRemaining);
+    expectInt(scene, fixture.blockIndex() - 1, "end.arc", 38 * kCellBlock,
+              steady.audioReadCursor);
+
+    fixture.runBlocks(56);   // 共 94 块 = 48128 样本，覆盖 0.5 s 脉冲（48000）
+    const int64_t pulseSample = static_cast<int64_t>(std::llround(kRate96 * 0.5));
+    const int local = static_cast<int>(pulseSample - fixture.lastBlockStartSample());
+    const auto& block = fixture.lastBlock();
+    expect(local >= 0 && local + 1 < block.getNumSamples(), scene + " 脉冲不在最后一块内");
+    expectFloat(scene, fixture.blockIndex() - 1, "pulse.L", 0.95f, block.getSample(0, local));
+    expectFloat(scene, fixture.blockIndex() - 1, "pulse.R", -0.70f, block.getSample(1, local));
+    expectFloat(scene, fixture.blockIndex() - 1, "pulse.L+1", -0.80f,
+                block.getSample(0, local + 1));
+    expectFloat(scene, fixture.blockIndex() - 1, "pulse.R+1", 0.60f,
+                block.getSample(1, local + 1));
+    expect(std::abs(block.getSample(0, local) - block.getSample(1, local)) > 0.5f,
+           scene + " 两声道内容相同，无法区分声道");
+    std::cout << scene << " pulse local=" << local
+              << " L=" << fixed(block.getSample(0, local), 9)
+              << " R=" << fixed(block.getSample(1, local), 9)
+              << " L+1=" << fixed(block.getSample(0, local + 1), 9)
+              << " R+1=" << fixed(block.getSample(1, local + 1), 9) << '\n';
+
+    const auto end = fixture.diag();
+    expectInt(scene, fixture.blockIndex(), "end.arc", 94 * kCellBlock, end.audioReadCursor);
+    expectInt(scene, fixture.blockIndex(), "end.tc", end.audioReadCursor, end.transportCursor);
+    expectFloat(scene, fixture.blockIndex(), "end.g", 1.0f, end.currentOutputGain);
+}
+
+// ---------------------------------------------------------------------------
+// 无设备确定性场景：不跑块（prepare 后 release），命令只提交公开状态，
+// 音频线程诊断保持初始值。0 块，只记录一行 dump。
+// ---------------------------------------------------------------------------
+void sceneNoDeviceEcho(RunLog& log)
+{
+    Fixture fixture(log, "no-device-echo", kCellRate, kCellBlock);
+    const std::string scene = fixture.scene();
+    auto& processor = fixture.processor();
+    processor.releaseResources();
+
+    processor.setPosition(3.25);
+    processor.play();
+
+    const double position = processor.getPosition();
+    const bool playing = processor.isPlaying();
+    const double start = processor.getPlayStartPosition();
+    const auto diagnostics = fixture.diag();
+
+    expect(position == 3.25, scene + " 无设备回显位置 expected=3.25 actual="
+                               + fixed(position, 9));
+    expect(playing, scene + " 无设备回显播放意图应为 true");
+    expect(start == 3.25, scene + " 无设备回显起点 expected=3.25 actual="
+                            + fixed(start, 9));
+    expectPhase(scene, 0, "ph", Phase::Stopped, diagnostics.phase);
+    expectPhase(scene, 0, "tcp", Phase::Stopped, diagnostics.transitionCompletionPhase);
+    expectInt(scene, 0, "arc", 0, diagnostics.audioReadCursor);
+    expectInt(scene, 0, "tc", 0, diagnostics.transportCursor);
+    expectInt(scene, 0, "tcc", 0, diagnostics.transitionCompletionCursor);
+    expectFloat(scene, 0, "g", 0.0f, diagnostics.currentOutputGain);
+    expectFloat(scene, 0, "tg", 0.0f, diagnostics.targetOutputGain);
+    expectInt(scene, 0, "ramp", 0, diagnostics.rampSamplesRemaining);
+    expect(!diagnostics.transitionActive, scene + " 无设备受理不得触碰音频线程状态");
+
+    fixture.recordObservation();   // 0 块，只记录一行 dump
+}
+
+// ---------------------------------------------------------------------------
+// 投影有效时的受理冻结（计划第七节反例）：命令受理时投影锚有效，冻结值必须取
+// 投影秒而不是规范秒。这是本文件唯一使用真实投影冻结（不推进呈现代代）的集成
+// 用例；冻结秒是墙钟函数，重放只记录确定性判定，不把冻结秒写进 dump。
+// ---------------------------------------------------------------------------
+void sceneProjectedFreeze(RunLog& log)
+{
+    const std::string scene = "projected-freeze-48000-512";
+    log.beginScene(scene, kCellRate, kCellBlock);
+
+    juce::ScopedJuceInitialiser_GUI juceInitialiser;
+    OpenTuneAudioProcessor processor;
+    processor.prepareToPlay(kCellRate, kCellBlock);
+    juce::AudioBuffer<float> output(2, kCellBlock);
+    const auto runBlock = [&] {
+        output.clear();
+        juce::MidiBuffer midi;
+        processor.processBlock(output, midi);
+    };
+
+    processor.play();
+    runBlock();   // 进入播放：规范秒推进到块尾（512 样本）
+
+    auto& state = const_cast<OpenTune::PlayHeadState&>(processor.getPlayHeadState());
+    const double canonicalBefore = state.timeInSeconds.load(std::memory_order_relaxed);
+    const uint64_t epoch = state.presentationEpoch.load(std::memory_order_acquire);
+
+    // 手工有效锚：锚点 1.0 s、锚钟回拨 kDelay，此刻投影值 = 1.03125 s。
+    constexpr double kAnchorPosition = 1.0;
+    constexpr double kAnchorDelay = 0.03125;
+    constexpr double kHorizon = 1.125;
+    const double nowClock = juce::Time::getMillisecondCounterHiRes() * 0.001;
+    state.presentationProjection.publish(kAnchorPosition, nowClock - kAnchorDelay,
+                                         kHorizon, epoch);
+
+    processor.pause();   // 不经过 beginCommand() 的代际推进：投影保持有效
+    const double frozen = processor.getPosition();
+    const bool frozenEcho = frozen == state.timeInSeconds.load(std::memory_order_relaxed);
+    const bool playing = processor.isPlaying();
+
+    expect(!playing, scene + " 受理后公开播放态应为 false");
+    expect(frozen >= 1.02 && frozen <= 1.045,
+           scene + " 冻结值必须取投影秒（1.03125 ± 采集抖动） actual=" + fixed(frozen, 9));
+    expect(frozen - canonicalBefore > 0.02,
+           scene + " 冻结值必须区别于规范秒 canonical=" + fixed(canonicalBefore, 9)
+               + " frozen=" + fixed(frozen, 9));
+    expect(frozen != canonicalBefore, scene + " 冻结值等于规范秒，投影未生效");
+    expect(frozenEcho, scene + " 命令即时回显必须等于提交的呈现秒");
+    std::cout << scene << " canonicalBefore=" << fixed(canonicalBefore, 9)
+              << " frozen=" << fixed(frozen, 9)
+              << " delta=" << fixed(frozen - canonicalBefore, 9) << '\n';
+
+    runBlock();
+    const auto after = processor.getTransportStateDiagnostics();
+    expect(after.transitionActive, scene + " pause 受理后本块未开始淡出");
+    expectFloat(scene, 1, "tg", 0.0f, after.targetOutputGain);
+    expectInt(scene, 1, "tc", secondsToSamples(frozen, kCellRate), after.transportCursor);
+    expectInt(scene, 1, "arc", kCellBlock + kCellBlock, after.audioReadCursor);
+
+    // dump 只记确定性判定（冻结秒本身是墙钟函数，不入基线）。
+    std::ostringstream line;
+    line << '[' << scene << "] verdict n=2 projectionAnchored=1"
+         << " frozenInBand=" << ((frozen >= 1.02 && frozen <= 1.045) ? 1 : 0)
+         << " frozenDiffersFromCanonical=" << ((frozen - canonicalBefore > 0.02) ? 1 : 0)
+         << " fadeOutStarted="
+         << ((after.transitionActive && after.targetOutputGain == 0.0f) ? 1 : 0);
+    const std::string text = line.str();
+    log.appendBlock(text, fnv1a(reinterpret_cast<const unsigned char*>(text.data()),
+                                 text.size()));
+}
+
 RunLog runBaseline()
 {
     RunLog log;
@@ -1284,6 +1452,9 @@ RunLog runBaseline()
     sceneVariableBlocks(log);
     sceneSameBlockPlaySeek(log);
     sceneSameBlockSeekPlay(log);
+    sceneContent96k(log);
+    sceneNoDeviceEcho(log);
+    sceneProjectedFreeze(log);
     return log;
 }
 
@@ -1326,6 +1497,10 @@ constexpr PinnedScene kPinnedScenes[] = {
     { "seq8-variable-blocks-48000-1024", 13 },
     { "seq9-same-block-play-seek-48000-512", 2 },
     { "seq10-same-block-seek-play-48000-512", 2 },
+    // 录制于 68d97796 之后（96 kHz 补充与无设备/投影冻结补充场景）
+    { "content-96000-512", 94 },
+    { "no-device-echo", 1 },
+    { "projected-freeze-48000-512", 1 },
 };
 constexpr uint64_t kPinnedBlockHashes[] = {
     0xf1b37aabc3ac9041ull, 0x6f428d093c0fd49aull, 0x4ef3706788580637ull, 0x70822fb4e7c672fdull, 0xa9b402ba04f5729eull, 0x6e371a7c0c3a1457ull,
@@ -1415,6 +1590,24 @@ constexpr uint64_t kPinnedBlockHashes[] = {
     0xcb3fd45e080cea88ull, 0xd981035f03137509ull, 0xf64d0a34c764ba37ull, 0x19f4471bef56bb5bull, 0xeff509fb3531f8dbull, 0x5da1191ac50d3fa9ull,
     0x4f990246b6d7d9efull, 0xdd8b32e7ff8cc375ull, 0x734f1c5f094ecd24ull, 0x9bf2bc14cb5f433bull, 0xb3dae798776bf5faull, 0xdb70ef16f00a8c7bull,
     0xfa92b4e5750c42dfull, 0x22a8674da368c9eeull, 0x669238611c326174ull, 0x77567230e048d6e9ull,
+    // 录制于 68d97796 之后：content-96000-512（96 kHz 补充）、no-device-echo、
+    // projected-freeze-48000-512（投影有效时的受理冻结判定）。
+    0x5ac5f9fad7e27ac6ull, 0x913dd83588942060ull, 0xd6932507dc5dbec7ull, 0x8fdadf6b12f0a7edull, 0x7b2936ae7cf31ef4ull, 0x4ee7b3a6a4344e48ull,
+    0xfb3e727c28deae04ull, 0x6e9af6803ceb96d2ull, 0xca65101ca90617caull, 0xae4e1ff2d9e6fc54ull, 0xe2c33cd7bd54835eull, 0xada5d60508ddea11ull,
+    0x3df9ceb6c2c7832cull, 0x70c9c768786ad9feull, 0xcabf546dbbd8befeull, 0xa1b615831f53526full, 0xfccba76752bce9ebull, 0xe0cf2a950f945efcull,
+    0xd67add7a640d35a3ull, 0x67693ba77cc35303ull, 0x41cc8b29fbe8ed43ull, 0x8e69b1d78514e387ull, 0x8229e65e46aad7fdull, 0x258692dae5aeb151ull,
+    0x1c8e868eef8d5ad9ull, 0xfed337c68e9614e4ull, 0xef91ddb8d60d6544ull, 0xbf87e0943470e30aull, 0x5a29f29ffe62ec7eull, 0x02bad55cd42cf252ull,
+    0x41d33b49b5e6d53aull, 0x32a48b6680467c03ull, 0xad6c9e8e869151cfull, 0xe69e62e08bc60259ull, 0xf224e4dbb0c1f863ull, 0x052a0248310bae27ull,
+    0xeddd84f961fdd20bull, 0xce888bb0c6fd13b8ull, 0x1b707cfb02b1a9e5ull, 0xafe52909be884722ull, 0x7ad1beccb54795ffull, 0xb1217b6620b50467ull,
+    0xbcc032d8a8e5571dull, 0x49e1757527b1249bull, 0xc7668280ca253786ull, 0x6c5531d8ecb7fe10ull, 0xc21519672fbb1b54ull, 0x4aad969d3a9e163eull,
+    0x5d85483fc55464f3ull, 0x6b20d09e15b1a59cull, 0x142f00ac8688e9beull, 0xc1601cc33ad6528full, 0x402302d582a26372ull, 0x987e27c6349a41b7ull,
+    0xbdf893a5058f086dull, 0x5d4529277e174813ull, 0xcb2671b63d2a1a22ull, 0x12fbd1221dbc4a7bull, 0x46feca489d835fceull, 0x3fb9f9ad03d71674ull,
+    0xd3e074b3ec05b55full, 0x44e03f35f2836e5aull, 0x0c6ced4fdf9ebbb4ull, 0xf17eccd10cb732e8ull, 0xf5bfd93d24152473ull, 0xdb5abb19909ee8a2ull,
+    0x5661d2429cfe94abull, 0xc1f491e0aa8bddbcull, 0x6f936c4274c85b46ull, 0x7969ae554988e0f7ull, 0xd4da1b606f9b9978ull, 0x32964a8b6acec4b3ull,
+    0x2ab1fc91ddc5e449ull, 0xd65c82f323370deaull, 0x284563e66040d9daull, 0x49ab866d41eb6d14ull, 0x864da6017aa6580aull, 0xc7eff245bce7c4d3ull,
+    0xd426d6f3b89169fdull, 0x15f6901827796649ull, 0xa1c831e77070d3acull, 0xdd6479a76a450b56ull, 0xfeb38c95c712a780ull, 0x5e16b44bc5da2d62ull,
+    0x4bca41e21bfd15baull, 0x551fb3d33ba9a8e5ull, 0x62e2de634adc0633ull, 0x66531a030d5443f6ull, 0xde6c9c08ce07c057ull, 0x96e6602b1e84093full,
+    0xb68d0add14637e67ull, 0xf4782e05ccb5424cull, 0x62990111e06f47aeull, 0x6eb76581b9a40dc3ull, 0xfe4fcaca34c368e8ull, 0xbaf5406af5e44e00ull,
 };
 constexpr size_t kPinnedBlockHashCount = sizeof(kPinnedBlockHashes) / sizeof(kPinnedBlockHashes[0]);
 

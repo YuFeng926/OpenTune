@@ -4,6 +4,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <cstdio>
+#include <cmath>
 
 namespace OpenTune {
 
@@ -13,6 +14,9 @@ struct ArrangementViewComponentTestProbe
     static double playheadTime(const ArrangementViewComponent& view) { return view.playheadTimeForPaint_; }
     static juce::Rectangle<int> lastPlayheadRect(const ArrangementViewComponent& view) { return view.lastPlayheadRect_; }
     static juce::Rectangle<int> playheadDirtyRect(const ArrangementViewComponent& view) { return view.playheadDirtyRect(); }
+    // 相机与瓦片观测：转发既有成员，不复制范围/几何公式。
+    static juce::Rectangle<int> contentViewport(const ArrangementViewComponent& view) { return view.getContentViewportBounds(); }
+    static int visibleTileCount(const ArrangementViewComponent& view) { return static_cast<int>(view.compositeCache_.getTileCount()); }
     static juce::Image capture(ArrangementViewComponent& view)
     {
         juce::Image frame(juce::Image::ARGB, view.getWidth(), view.getHeight(), true);
@@ -168,6 +172,74 @@ void runCommitAssertions()
                 rectAtFive.getX(), rectAtOne.getX());
 }
 
+// 暂停态逐帧呈现基线：固定 1200×600、零 placement。
+// 相机构造即 {0.0, 100.0}；暂停态下同一呈现秒的连续两帧逐像素相同，相机与可见
+// 瓦片数不动；脏区 x 随呈现秒线性平移（1.0 s 与 2.0 s 相差恰好 100 px）。
+void runPausedPresentationBaseline()
+{
+    OpenTuneAudioProcessor processor;
+    processor.prepareToPlay(44100.0, 512);
+    processor.getStandaloneArrangement()->setVisibleTrackCount(4);
+
+    ArrangementViewComponent view(processor);
+    view.setSize(kWidth, kHeight);
+    (void) ArrangementViewComponentTestProbe::capture(view);  // 建立 renderScale_ 与首帧
+
+    const auto viewport = ArrangementViewComponentTestProbe::contentViewport(view);
+    const auto camera = view.timelineCamera();
+    expect(camera.visibleStartSeconds == 0.0, "f: 暂停态相机起点应为 0.0");
+    expect(camera.pixelsPerSecond == TimelineViewportCamera::kDefaultPixelsPerSecond,
+           "f: 暂停态像素密度应为 100.0");
+    expect(processor.getStandaloneArrangement()->getNumPlacements(0) == 0,
+           "f: 装置应零 placement");
+    std::printf("f: 相机 visibleStart=%.1f pps=%.1f，内容视口 x=%d w=%d h=%d，瓦片=%d\n",
+                camera.visibleStartSeconds, camera.pixelsPerSecond, viewport.getX(),
+                viewport.getWidth(), viewport.getHeight(),
+                ArrangementViewComponentTestProbe::visibleTileCount(view));
+
+    // 同一呈现秒（暂停态：处理器呈现秒不推进）连续两帧，中间提交一次。
+    view.commitPresentedPlayhead();
+    const auto frameA = ArrangementViewComponentTestProbe::capture(view);
+    const auto cameraA = view.timelineCamera();
+    const int tilesA = ArrangementViewComponentTestProbe::visibleTileCount(view);
+    const double secondsA = ArrangementViewComponentTestProbe::playheadTime(view);
+
+    view.commitPresentedPlayhead();
+    const auto frameB = ArrangementViewComponentTestProbe::capture(view);
+    const auto cameraB = view.timelineCamera();
+    const int tilesB = ArrangementViewComponentTestProbe::visibleTileCount(view);
+    const double secondsB = ArrangementViewComponentTestProbe::playheadTime(view);
+
+    expect(secondsA == secondsB, "f: 暂停态重复提交应保持同一呈现秒");
+    expectSamePixels(frameA, frameB, "f: 同一呈现秒连续两帧");
+    expect(cameraB == cameraA, "f: 两帧之间相机不应移动");
+    expect(tilesB == tilesA, "f: 两帧之间可见瓦片数不应变化");
+
+    // 脏区几何：14 px 播放头带宽以锚点为中心，x = 内容原点 + round(秒 × pps) − 6。
+    const auto playheadRectX = [&](double seconds) {
+        return viewport.getX() - 6
+            + static_cast<int>(std::llround(seconds * camera.pixelsPerSecond));
+    };
+
+    processor.setPosition(1.0);
+    view.commitPresentedPlayhead();
+    const auto rectAtOne = ArrangementViewComponentTestProbe::playheadDirtyRect(view);
+    expect(ArrangementViewComponentTestProbe::playheadTime(view) == 1.0,
+           "f: 提交后呈现秒应为 1.0");
+    expect(rectAtOne.getX() == playheadRectX(1.0), "f: 1.0 s 脏区 x 应为原点+100−6");
+    expect(rectAtOne.getWidth() == 14, "f: 脏区宽度应为 14");
+
+    processor.setPosition(2.0);
+    view.commitPresentedPlayhead();
+    const auto rectAtTwo = ArrangementViewComponentTestProbe::playheadDirtyRect(view);
+    expect(rectAtTwo.getX() == playheadRectX(2.0), "f: 2.0 s 脏区 x 应为原点+200−6");
+    expect(rectAtTwo.getX() - rectAtOne.getX() == 100,
+           "f: 1.0 s 与 2.0 s 脏区 x 应恰好相差 100 px");
+    std::printf("f: 脏区 1.0 s x=%d，2.0 s x=%d（内容原点 x=%d，差 %d px）\n",
+                rectAtOne.getX(), rectAtTwo.getX(), viewport.getX(),
+                rectAtTwo.getX() - rectAtOne.getX());
+}
+
 } // namespace
 
 } // namespace OpenTune
@@ -176,6 +248,7 @@ int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
     OpenTune::runCommitAssertions();
+    OpenTune::runPausedPresentationBaseline();
     if (OpenTune::failureCount != 0)
     {
         std::fprintf(stderr, "ArrangementPlayheadCommitTests failed with %d assertion(s)\n",
@@ -183,6 +256,7 @@ int main()
         return 1;
     }
     std::puts("ArrangementPlayheadCommitTests passed (single playhead presentation commit point, "
-              "dirty-ledger bookkeeping, pause seek first-new-frame advance, bidirectional dirty rect).");
+              "dirty-ledger bookkeeping, pause seek first-new-frame advance, bidirectional dirty rect, "
+              "paused per-frame camera/tile/pixel baseline).");
     return 0;
 }

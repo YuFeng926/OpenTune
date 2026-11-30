@@ -537,6 +537,131 @@ void caseSingleCommand()
     expectInt(group, "tc", after.audioReadCursor, after.transportCursor);
 }
 
+// ---------------------------------------------------------------------------
+// Stop 后从上次起点播放：Stop 只提交落点 0（不改写起点）；停止态受理复合命令
+// 一次公开起点与播放意图，块首双游标对齐起点后开始淡入。
+// ---------------------------------------------------------------------------
+void casePlayFromLastStartAfterStop()
+{
+    const std::string group = "play-from-last-start-after-stop";
+    Fixture fixture(kSteadyBlock);
+    auto& processor = fixture.processor();
+    const int ramp = rampTotal();
+    const int64_t startSample = secondsToSamples(kEntryStartSeconds, kSampleRate);
+
+    processor.setPosition(kEntryStartSeconds);
+    fixture.runBlock();   // Seek 落地：暂停态直接落点，起点 = 1.0 s
+    pinPresentedRead(processor);
+    processor.play();
+    fixture.runBlocks(5);   // 5 * 2048 = 10240 > 9600：淡入结束，稳态
+
+    pinPresentedRead(processor);
+    processor.stop();
+    fixture.runBlocks(25);   // 9600 样本淡出在 5 块内完成，其余块停在 Stopped
+
+    const auto stopped = fixture.diag();
+    printCase("case=stop-then-play stopped ph=" + std::string(phaseName(stopped.phase))
+              + " arc=" + std::to_string(stopped.audioReadCursor)
+              + " tc=" + std::to_string(stopped.transportCursor)
+              + " g=" + fixed(stopped.currentOutputGain, 9)
+              + " psp=" + fixed(processor.getPlayStartPosition(), 6));
+    expectPhase(group, "stopped.ph", Phase::Stopped, stopped.phase);
+    expectInt(group, "stopped.arc", 0, stopped.audioReadCursor);
+    expectInt(group, "stopped.tc", 0, stopped.transportCursor);
+    expectFloat(group, "stopped.g", 0.0f, stopped.currentOutputGain);
+    expect(!stopped.transitionActive, group + " Stop 落点后 transition 未结束");
+    expect(!processor.isPlaying(), group + " Stop 落点后 isPlaying 仍为真");
+    expect(processor.getPlayStartPosition() == kEntryStartSeconds,
+           group + " Stop 不得改写起点 actual="
+               + fixed(processor.getPlayStartPosition(), 9));
+
+    processor.playFromLastStart();
+
+    const double echo = processor.getPosition();
+    const bool playing = processor.isPlaying();
+    printCase("case=stop-then-play echo pos=" + fixed(echo, 6) + " iso=" + (playing ? "1" : "0")
+              + " psp=" + fixed(processor.getPlayStartPosition(), 6));
+    expect(echo == kEntryStartSeconds,
+           group + " 受理即回显起点 expected=1.0 actual=" + fixed(echo, 9));
+    expect(playing, group + " 受理即公开播放意图 true");
+    expect(processor.getPlayStartPosition() == kEntryStartSeconds,
+           group + " 受理不得改写起点 actual="
+               + fixed(processor.getPlayStartPosition(), 9));
+
+    fixture.runBlock();
+    const auto after = fixture.diag();
+    const auto envelope = advanceEnvelope(0.0f, ramp, 1.0f, kSteadyBlock);
+    // 空闲起播：块首双游标对齐起点样本，本块推进一个块长（起点样本本身是块首值）。
+    printCase("case=stop-then-play after ph=" + std::string(phaseName(after.phase))
+              + " arc=" + std::to_string(after.audioReadCursor)
+              + " tc=" + std::to_string(after.transportCursor)
+              + " start=" + std::to_string(startSample)
+              + " g=" + fixed(after.currentOutputGain, 9)
+              + " tg=" + fixed(after.targetOutputGain, 9));
+    expectPhase(group, "ph", Phase::Playing, after.phase);
+    expectInt(group, "arc", startSample + kSteadyBlock, after.audioReadCursor);
+    expectInt(group, "tc", after.audioReadCursor, after.transportCursor);
+    expectFloat(group, "tg", 1.0f, after.targetOutputGain);
+    expectFloat(group, "g", envelope.first, after.currentOutputGain);
+    expectInt(group, "ramp", envelope.second, after.rampSamplesRemaining);
+}
+
+// ---------------------------------------------------------------------------
+// pauseAtLastStart 落到 playStart：编辑器入口 = pauseAtPosition(getPlayStartPosition())。
+// setPosition 同时写起点（3.0），Seek 的 F 与 L 都是目标秒，块尾镜像也回到 3.0；随后
+// play() 的起点取受理时的呈现秒（同样是 3.0），因此复合入口落到起点 3.0。
+// ---------------------------------------------------------------------------
+void casePauseAtLastStart()
+{
+    const std::string group = "pause-at-last-start";
+    Fixture fixture(kSteadyBlock);
+    auto& processor = fixture.processor();
+
+    processor.setPosition(kEntryStartSeconds);
+    fixture.runBlock();   // Seek 落地
+    pinPresentedRead(processor);
+    processor.play();
+    fixture.runBlocks(5);   // 稳态
+
+    pinPresentedRead(processor);
+    processor.setPosition(3.0);   // Seek 同时把起点写为 3.0（既有语义）
+    fixture.runBlock();           // 稳态 Seek：从当前增益转淡出，落点 3.0
+    const double startAfterSeek = processor.getPlayStartPosition();
+    expect(startAfterSeek == 3.0, group + " setPosition 应把起点写为 3.0 actual="
+                                     + fixed(startAfterSeek, 9));
+
+    pinPresentedRead(processor);
+    processor.play();
+    fixture.runBlock();   // 淡出中受理：起点仍是 3.0
+    const double startAtPauseAt = processor.getPlayStartPosition();
+    expect(startAtPauseAt == 3.0, group + " play 受理后起点应保持 3.0 actual="
+                                     + fixed(startAtPauseAt, 9));
+
+    pinPresentedRead(processor);
+    processor.pauseAtPosition(processor.getPlayStartPosition());
+    fixture.runBlocks(25);
+
+    const auto landed = fixture.diag();
+    const int64_t landing = secondsToSamples(startAtPauseAt, kSampleRate);
+    printCase("case=pause-at-last-start startAfterSeek=" + fixed(startAfterSeek, 6)
+              + " startAtPauseAt=" + fixed(startAtPauseAt, 6)
+              + " ph=" + phaseName(landed.phase)
+              + " arc=" + std::to_string(landed.audioReadCursor)
+              + " tc=" + std::to_string(landed.transportCursor)
+              + " g=" + fixed(landed.currentOutputGain, 9)
+              + " tg=" + fixed(landed.targetOutputGain, 9)
+              + " ramp=" + std::to_string(landed.rampSamplesRemaining));
+    expectPhase(group, "ph", Phase::Paused, landed.phase);
+    expectInt(group, "arc", landing, landed.audioReadCursor);
+    expectInt(group, "tc", landing, landed.transportCursor);
+    expectFloat(group, "g", 0.0f, landed.currentOutputGain);
+    expectFloat(group, "tg", 0.0f, landed.targetOutputGain);
+    expectInt(group, "ramp", 0, landed.rampSamplesRemaining);
+    expect(!landed.transitionActive, group + " 落点后 transition 未结束");
+    expect(landing == secondsToSamples(3.0, kSampleRate),
+           group + " 落点应为 3.0 actual=" + std::to_string(landing));
+}
+
 // ===========================================================================
 // 第 7 组：与旧两次调用（setPosition + play）的逐块轨迹与逐样本 PCM 等价。
 // ===========================================================================
@@ -936,6 +1061,8 @@ int main()
     caseFadingOut();
     caseNoDevice();
     caseSingleCommand();
+    casePlayFromLastStartAfterStop();
+    casePauseAtLastStart();
 
     const Entry entries[] = { Entry::Idle, Entry::FadingOut, Entry::FadingIn,
                               Entry::SteadyPlaying };
