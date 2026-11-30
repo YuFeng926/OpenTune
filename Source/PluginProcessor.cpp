@@ -4136,6 +4136,13 @@ void OpenTuneAudioProcessor::play()
     AppLogger::log("Playback: play posSec=" + juce::String(posSec, 3));
 }
 
+void OpenTuneAudioProcessor::playFromLastStart()
+{
+    const double startSeconds = playStartPosition_.load();
+    postTransportCommand(TransportCommand::Play, startSeconds, startSeconds, RuntimePhase::Playing);
+    AppLogger::log("Playback: playFromLastStart posSec=" + juce::String(startSeconds, 3));
+}
+
 void OpenTuneAudioProcessor::pause()
 {
     const double posSec = playHeadState_.getPresentedPositionSeconds();

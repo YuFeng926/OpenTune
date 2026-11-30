@@ -1013,6 +1013,10 @@ public:
 #if JucePlugin_Build_Standalone
     double getPlayStartPosition() const { return playStartPosition_.load(); }
 
+    // 「从上次起点播放」：一次受理、一个位置、一次状态发布、一次诊断。
+    // 起点取受理时刻的 playStartPosition_，公开播放位置与冻结秒同为该位置。
+    void playFromLastStart();
+
     // 走带状态机的块级内部状态；只读诊断，供基线测试与故障定位使用。音频线程写，消息线程读。
     struct TransportStateDiagnostics
     {

@@ -3786,9 +3786,7 @@ void OpenTuneAudioProcessorEditor::applyTransportSeek(double timeSeconds)
 
 void OpenTuneAudioProcessorEditor::applyTransportPlayFromLastStart()
 {
-    processorRef_.setPosition(processorRef_.getPlayStartPosition());
-    if (!processorRef_.isPlaying())
-        processorRef_.play();
+    processorRef_.playFromLastStart();
     processorRef_.recordControlCall(OpenTuneAudioProcessor::DiagnosticControlCall::Play);
     transportBar_.setPlaying(processorRef_.isPlaying());
 }
