@@ -22,9 +22,9 @@
 ## 二、宏不进入任何产品翻译单元
 
 `OPENTUNE_ENABLE_CONTROL_API` 是源文件级定义（`cmake/OpenTuneControl.cmake` 用
-`set_property(SOURCE ... APPEND PROPERTY COMPILE_DEFINITIONS)` 逐个注入），只覆盖本目录的源文件与驱动这些
-方法的回归测试，不是目标级定义。因此产品文件在开、关两种构建下类布局一致、调用点一致，产品头文件里
-没有任何与该开关相关的条件编译。
+`set_property(SOURCE ... APPEND PROPERTY COMPILE_DEFINITIONS)` 逐个注入），只覆盖
+`OPENTUNE_CONTROL_SOURCES` 列出的 API 源文件，不是目标级定义。因此产品文件在开、关两种构建下类布局一致、
+调用点一致，产品头文件里没有任何与该开关相关的条件编译。
 
 ## 三、本目录只做四件事
 
@@ -34,20 +34,20 @@
    参数在连接线程上按形状与范围校验；产品状态只在消息线程上访问，`ControlOpContext` 拒绝其他线程。
 3. **作业注册表**：`ControlJobs` 只保存 id、种类、状态、进度、结果、取消标记与保留期。
 4. **适配**：`Ops/**` 与 `Edit/**` 把协议参数换成一个产品命令调用，再把返回值、撤销身份和写入信封
-   转成 wire 结果。这里不规划、不排队、不重试、不复制产品的判定。
+   转成 wire 结果。适配层调用产品共享规划器与命令，不排队、不重试。
 
 本目录不实现：导入的解码与编排、轨道与容量规则、编排事务、工程写盘、撤销历史的维护。这些各属于
 产品命令（见第六节）。
 
-## 四、作业只由产品事件推进
+## 四、作业由创建、取消请求与产品事件推进
 
 `ControlJobs` 没有 timer、没有专属线程、没有请求在等作业：
 
-- 创建时排入第一步；`start()` 之后每个后续步骤都来自产品事件——`ControlService::wakeJobs()` 由内容变更、
-  编辑完成、渲染完成、参考特征完成、worker 完成回调、保存/打开事务与偏好应用回调触发，随后 `tick()`
-  对每个非终态作业推进一次。
-- 作业不在消息线程里跑长活：它把工作交给产品既有的线程（解码、F0 分析、渲染、保存 worker），在自己的
-  步骤里只读结果。
+- 创建时排入第一步；`start()` 之后的每个后续步骤来自产品事件——`ControlService::wakeJobs()` 由内容变更、
+  编辑完成、渲染完成、参考特征完成、worker 完成回调、保存/打开事务与偏好应用回调触发——或来自
+  `job.cancel` 的取消请求（`ControlJobs::cancel()` 直接唤醒），随后 `tick()` 对每个非终态作业推进一次。
+- 作业不在消息线程里跑长活：它把工作交给产品既有的线程（解码、F0 分析、渲染、保存 worker），自己的步骤
+  读结果，并经产品命令提交状态（导入步骤、保存与打开的项目提交、偏好应用）。
 - `job.get` 与 `job.cancel` 是消息线程上的普通方法，**立即返回**：前者返回作业快照，后者返回
   `cancelRequested` 与请求后的快照。客户端自己决定何时再读；同一 `jobId` 的结果在终态后不变。
 - 终态（`succeeded` / `failed` / `cancelled`）不可再变。终态作业按 `limits.jobRetentionMs` 与
@@ -78,19 +78,22 @@
 | 窗口与引导层 `ui.getState` / `ui.dismiss` / `ui.setWorkspace`、`app.quit` | 产品的模态窗口、引导覆盖层、视图按钮与窗口关闭按钮 | `Ops/UiOps`、`Ops/WorkspaceOps`、`Ops/AppQuitOps` |
 | 导出 `export.start` | 产品的导出 worker 与文件落盘 | `Ops/ExportOps`（作业适配） |
 
-两端读同一个结果：`Ops/WriteEnvelope` 只把产品命令实际改动的对象、撤销身份与警告编码成
-`revisionDiff` / `undo` / `warnings`，不生成产品没有做过的效果。
+两端读同一个结果：`Ops/WriteEnvelope` 把产品命令实际改动的对象、撤销身份与警告编码成
+`revisionDiff` / `undo` / `warnings`；`dryRun` 时它编码的是同一产品规划给出的预测（`predicted()`），提交时
+编码的是产品命令实际做过的改动。
 
 ## 七、线程与时间
 
 - 连接线程：认证、帧、参数形状校验、回复发送。
 - 消息线程：唯一能读改产品状态的地方（`ControlOpContext` 强制），也是作业推进的地方。
 - 本目录自建的线程只有监听器与连接线程（`ControlServer`：一个 accept 线程，每条连接一个线程）和
-  `ControlMessageThread` 的 deadline worker：它把请求排到消息线程，并落实 `limits.dispatchTimeoutMs`
-  （排队上限：未开始的工作被回答 `TIMEOUT/dispatch_timeout`，之后不再运行）。解码、分析、渲染、保存的
-  线程都属于产品。
-- `steady_clock` 只用于作业保留期；作业对象里的时间是墙上时间。
-- 轮询与周期唤醒都不存在：作业前进的信号只有产品事件。
+  `ControlMessageThread` 的 deadline worker。请求由连接线程经 `juce::MessageManager::callAsync` 投递到
+  消息线程；deadline worker 落实 `limits.dispatchTimeoutMs`（排队上限：未开始的工作被回答
+  `TIMEOUT/dispatch_timeout`，之后不再运行），并派发完成回调。解码、分析、渲染、保存的线程都属于产品。
+- `steady_clock` 计量本目录的一切期限：排队期限、作业保留期、握手的 `limits.helloTimeoutMs`、连接的
+  `limits.idleTimeoutMs` 与关闭时的冲刷期限；作业对象里的时间是墙上时间。
+- 网络层按 `kPollIntervalMs` 有界轮询：accept 循环与每条连接的 socket 等待都以它醒来。作业前进的信号只有
+  产品事件与 `job.cancel` 的取消请求。
 
 ## 八、启用、文件与入口
 

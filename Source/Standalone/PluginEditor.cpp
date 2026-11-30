@@ -2001,7 +2001,6 @@ void OpenTuneAudioProcessorEditor::timerCallback()
     // Render badge logic — Stage 2 (time-stretch) is now synchronous inside CRS,
     // so there is no async "in-flight" state to display. Badge reflects Stage 1 only.
     // ============================================================================
-    const bool isAutoProcessing = false;
 
     // Stage 1 — meaningful only when vocoder loaded
     bool stage1HasWork = false;
@@ -2018,17 +2017,10 @@ void OpenTuneAudioProcessorEditor::timerCallback()
         stage1HasWork = chunkStats.hasActiveWork();
         stage1Done    = chunkStats.idle + chunkStats.blank;
         stage1Total   = chunkStats.total();
-
-        if (isAutoProcessing) {
-            const float olProgress = (stage1Total > 0)
-                ? static_cast<float>(stage1Done) / static_cast<float>(stage1Total) : 0.0f;
-            autoRenderOverlay_.setMessageText(buildRenderingOverlayTitle(stage1Done, stage1Total, olProgress));
-            shouldShowOverlay = true;
-        }
     }
 
     // Combined badge visibility — Stage 1 only (Stage 2 is synchronous in CRS).
-    bool shouldShowBadge = stage1HasWork && !isAutoProcessing;
+    bool shouldShowBadge = stage1HasWork;
     if (shouldShowBadge) {
         renderBadge_.setMessageText(LOC_RAW("Rendering (")
             + juce::String(stage1Done) + "/" + juce::String(stage1Total) + ")");

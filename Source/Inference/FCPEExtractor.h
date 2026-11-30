@@ -76,6 +76,10 @@ public:
 
     PreflightResult preflightCheck(size_t audioLength, int sampleRate) const;
 
+    // Longest audio the pitch analysis accepts, in seconds. The preflight rejects
+    // longer input; the control API announces the same limit in session.info.
+    static constexpr double kMaxAudioDurationSec = 600.0;
+
 private:
     std::unique_ptr<Ort::Session> session_;
     std::shared_ptr<ResamplingManager> resampler_;
@@ -90,7 +94,6 @@ private:
     static constexpr int OUT_DIMS = 360;
     static constexpr float F0_MIN_DEFAULT = 32.7f;
     static constexpr float F0_MAX_DEFAULT = 1975.5f;
-    static constexpr double kMaxAudioDurationSec = 600.0;
 
     struct MelBand {
         int startBin = 0;

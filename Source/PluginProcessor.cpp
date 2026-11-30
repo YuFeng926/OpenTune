@@ -2262,7 +2262,7 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         if (controlSnapshotStable && controlSnapshotHeld(blockControlSequence, blockEpoch)) {
             const double posSec = TimeCoordinate::samplesToSeconds(transportCursor_, deviceSampleRate);
             playHeadState_.timeInSeconds.store(posSec, std::memory_order_relaxed);
-            playHeadState_.isPlaying.store(false, std::memory_order_release);
+            playHeadState_.isPlaying.store(shouldPresentAsPlaying(), std::memory_order_release);
         }
         return;
     }
