@@ -2,7 +2,6 @@
 
 #include "NoteDraftEdit.h"
 #include "PitchUtils.h"
-#include "../Content/ContentPatchGeometry.h"
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -127,38 +126,18 @@ DrawNoteEditPlan planDrawNoteEdit(const EditableContentSnapshot& snapshot,
                                   static_cast<int>(curveSnapshot->size()));
         const F0FrameRange noteRange = timeline.rangeForTimes(input.startSeconds, input.endSeconds);
         if (!noteRange.isEmpty()) {
-            plan.pitchCurveEdited = true;
-            // 范围先扩展到完整覆盖相交的手工段：手工段整体穿过提交/撤销机器，
-            // 不被范围边界切分成多段。
-            plan.affectedRange = expandRangeToCoverWholeManualSegments(
-                curveSnapshot->getCorrectionSegments(),
-                PitchCurve::expandNoteBasedCorrectionRange(
-                    noteRange.startFrame, noteRange.endFrameExclusive, timeline.endFrameExclusive()));
-
-            auto correctedCurve = PitchCurve::fromSnapshot(curveSnapshot);
-            const auto correctedSnapshot = correctedCurve->applyCorrectionToRange(
-                plan.afterNotes,
-                noteRange.startFrame,
-                noteRange.endFrameExclusive,
-                static_cast<float>(snapshot.pitchShiftSettings.getPitchRatio()),
-                input.retuneSpeed,
-                input.vibratoDepth,
-                input.vibratoRate);
-
-            for (const auto& segment : correctedSnapshot->getCorrectionSegments()) {
-                if (segment.startFrame < plan.affectedRange.endFrameExclusive
-                    && segment.endFrame > plan.affectedRange.startFrame)
-                    plan.segmentsToCommit.push_back(segment);
+            NoteGeneratorParams params;
+            params.retuneSpeed = input.retuneSpeed;
+            params.vibratoDepth = input.vibratoDepth;
+            params.vibratoRate = input.vibratoRate;
+            // 唯一修正规划：noteRange 扩张、完整手工段覆盖与烘焙共用共享 planner。
+            const auto correction = ContentEditCommands::planNoteCorrectionInRanges(
+                snapshot, plan.afterNotes, {noteRange}, params);
+            if (correction) {
+                plan.pitchCurveEdited = true;
+                plan.affectedRange = correction->affectedRanges.front();
+                plan.segmentsToCommit = correction->segments;
             }
-
-            const double rangeStartSeconds = timeline.timeAtFrame(plan.affectedRange.startFrame);
-            const double rangeEndSeconds = timeline.timeAtFrame(plan.affectedRange.endFrameExclusive);
-            plan.beforeNotesInPitchRange = filterNotesToRange(
-                snapshot.notes, rangeStartSeconds, rangeEndSeconds);
-            plan.beforeSegments = clipSegmentsToFrameRange(
-                curveSnapshot->getCorrectionSegments(),
-                plan.affectedRange.startFrame,
-                plan.affectedRange.endFrameExclusive);
         }
     }
 

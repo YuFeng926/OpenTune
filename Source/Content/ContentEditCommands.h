@@ -87,6 +87,16 @@ struct ContentEditCommitResult {
     PianoRollEditAction* undoAction = nullptr;
 };
 
+// undo 范围裁剪所用曲线几何：DrawNote 用提交前曲线，通用调用用提交后曲线。
+enum class UndoRangeReference { BeforeCurve, CommittedCurve };
+
+// 帧选区参数烘焙的完整操作结果：规划、比较与提交都在产品命令内完成。
+struct ContentFrameParameterBakeResult {
+    enum class Status { NoCorrection, NoChange, CommitFailed, Committed };
+    Status status = Status::NoCorrection;
+    ContentEditCommitResult commit;
+};
+
 // 逐段 AUTO 规划的完整结果：notes 是规划后的全量音符，segments 是
 // affectedRanges 内的曲线段，generatedRanges 是真正生成出音符的请求段。
 struct ContentAutoTuneRangesPlan {
@@ -94,6 +104,14 @@ struct ContentAutoTuneRangesPlan {
     std::vector<PitchCorrectionSegment> segments;
     std::vector<F0FrameRange> generatedRanges;
     std::vector<F0FrameRange> affectedRanges;
+};
+
+// AUTO regenerate 的完整结果：本次唯一一次规划的完整计划 + 提交结果。
+struct ContentAutoTuneRangesCommitResult {
+    enum class Status { NothingGenerated, CommitFailed, Committed };
+    Status status = Status::NothingGenerated;
+    std::optional<ContentAutoTuneRangesPlan> plan;
+    ContentEditCommitResult commit;
 };
 
 struct ContentDetectedKeyEditResult {
@@ -149,12 +167,23 @@ public:
         const std::vector<ContentEditRangeFrames>& affectedRanges,
         const juce::String& description) = 0;
 
+    // 唯一共享提交核心：提交、按 UndoRangeReference 选曲线建 action、入栈；
+    // 不通知完成（通知归 commitNotesAndSegmentsUndoableInRanges）。
+    virtual ContentEditCommitResult commitNotesAndSegmentsWithUndoInRanges(
+        ContentKey key,
+        std::vector<Note> notes,
+        std::vector<PitchCorrectionSegment> segments,
+        const std::vector<ContentEditRangeFrames>& affectedRanges,
+        const juce::String& description,
+        UndoRangeReference reference) = 0;
+
     virtual std::unique_ptr<PianoRollEditAction> createPianoRollEditAction(
         ContentKey key,
         const std::vector<Note>& beforeNotes,
         const std::vector<PitchCorrectionSegment>& beforeSegments,
         ContentCommitSnapshot after,
         const std::vector<ContentEditRangeFrames>& affectedRanges,
+        const PitchCurveSnapshot& rangeCurve,
         const juce::String& description) const = 0;
 
     // 每个音符各自的精确帧界（排序并合并重叠/相邻），不做首尾包络。
@@ -170,6 +199,21 @@ public:
         const std::vector<Note>& notes,
         const std::vector<F0FrameRange>& ranges,
         const NoteGeneratorParams& params);
+
+    // 帧选区参数烘焙的完整操作：按选择顺序在同一个 scratch 上逐段重算，
+    // 只烘焙 displayedCurve 上原有修正的段，无变化不提交，需要时一次性撤销提交。
+    // displayedCurve/displayedNotes/presentedSnapshot 由调用方各取一次，命令内不再重读。
+    static ContentFrameParameterBakeResult commitFrameParameterBake(
+        ContentEditCommands* commands,
+        ContentKey key,
+        std::shared_ptr<const PitchCurveSnapshot> displayedCurve,
+        const std::vector<Note>& displayedNotes,
+        const std::vector<F0FrameRange>& ranges,
+        const EditableContentSnapshot& presentedSnapshot,
+        float retuneSpeed,
+        float vibratoDepth,
+        float vibratoRate,
+        const juce::String& description);
 
     virtual ContentAutoSnapPlan planAutoSnap(
         const EditableContentSnapshot& snapshot,
@@ -211,7 +255,8 @@ public:
         const PitchShiftSettings& newSettings) = 0;
 
     // AUTO regenerate 的完整内容提交、owner 入栈原生 action 与编辑完成通知。
-    virtual ContentEditCommitResult commitAutoTuneRangesUndoable(
+    // 只规划一次；plan 即本次提交实际使用的计划。
+    virtual ContentAutoTuneRangesCommitResult commitAutoTuneRangesUndoable(
         ContentKey key,
         const std::vector<F0FrameRange>& ranges,
         const NoteGeneratorParams& params,

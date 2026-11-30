@@ -474,19 +474,7 @@ std::vector<F0FrameRange> frameRanges(const PitchCurveSnapshot& curve, const Aut
         }
     }
 
-    std::sort(out.begin(), out.end(), [](const F0FrameRange& lhs, const F0FrameRange& rhs) {
-        return lhs.startFrame < rhs.startFrame;
-    });
-    std::vector<F0FrameRange> merged;
-    for (const auto& range : out) {
-        if (merged.empty() || range.startFrame > merged.back().endFrameExclusive) {
-            merged.push_back(range);
-            continue;
-        }
-        merged.back().endFrameExclusive = std::max(merged.back().endFrameExclusive,
-                                                    range.endFrameExclusive);
-    }
-    return merged;
+    return mergeFrameRanges(std::move(out));
 }
 
 Result<JsonValue> runRegenerate(ControlOpContext& context, const AutoTuneParams& params, const ControlContentRef& ref,
@@ -505,29 +493,34 @@ Result<JsonValue> runRegenerate(ControlOpContext& context, const AutoTuneParams&
     ControlWriteEnvelope envelope(context);
     envelope.touchContent(ref.contentId);
     const juce::String description = autoTuneDescription();
-    const auto plan = ContentEditCommands::planAutoTuneRanges(*ref.snapshot, ranges, generator, scaleSnap);
     // 未生成任何音符（例如全部请求段为空）时与基线一致：不提交、响应报告 noOp。
     std::vector<F0FrameRange> committed;
     std::vector<Note> afterNotes = beforeNotes;
-    if (plan) {
-        committed = plan->generatedRanges;
-        afterNotes = plan->notes;
-    }
-
     std::string revisionAfter = versions.revision();
-    if (!params.dryRun && plan) {
+    if (params.dryRun) {
+        // dryRun 只预测：planner 恰好一次，零 commit/undo/dirty。
+        const auto plan = ContentEditCommands::planAutoTuneRanges(*ref.snapshot, ranges, generator, scaleSnap);
+        if (plan) {
+            committed = plan->generatedRanges;
+            afterNotes = plan->notes;
+        }
+    } else {
         // The commit's entries are the API's, not the user's.
         UndoOriginScope originScope(processor.getUndoManager(), UndoOrigin::Control);
         auto edit = commands->commitAutoTuneRangesUndoable(ref.key, ranges, generator, scaleSnap, description);
-        if (edit.snapshot == nullptr || edit.undoAction == nullptr)
+        if (edit.status == ContentAutoTuneRangesCommitResult::Status::CommitFailed)
             return controlOpError("INTERNAL", "", "OpenTune did not commit the generated notes");
-        afterNotes = edit.snapshot->notes;
-        const auto undoId =
-            controlUndoId(context.instanceShort(), processor.getUndoManager().entryIdOf(edit.undoAction));
-        const std::vector<std::string> names{undoActionName(*edit.undoAction)};
-        envelope.setUndoable(undoId, description.toStdString(), names);
-        if (const auto now = controlLiveSnapshot(context, ref.key))
-            revisionAfter = controlContentVersions(context, ref.contentId, *now).revision();
+        if (edit.status == ContentAutoTuneRangesCommitResult::Status::Committed) {
+            // 同一次提交实际使用的规划范围。
+            committed = edit.plan->generatedRanges;
+            afterNotes = edit.commit.snapshot->notes;
+            const auto undoId =
+                controlUndoId(context.instanceShort(), processor.getUndoManager().entryIdOf(edit.commit.undoAction));
+            const std::vector<std::string> names{undoActionName(*edit.commit.undoAction)};
+            envelope.setUndoable(undoId, description.toStdString(), names);
+            if (const auto now = controlLiveSnapshot(context, ref.key))
+                revisionAfter = controlContentVersions(context, ref.contentId, *now).revision();
+        }
     }
 
     // Read a committed result back from the content owner for the response.

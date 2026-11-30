@@ -1152,9 +1152,9 @@ private:
 #endif
     OutputSpectrumAnalyzer outputSpectrumAnalyzer_;
 
-    // Hard-cut render mutation request primitive. This is the only path
-    // that builds RenderJob and enqueues into ContentRenderService; every other
-    // mutation entry point funnels through the two sinks above.
+    // Hard-cut render mutation request primitive (local owner). Range mapping stays
+    // here; RenderJob assembly and enqueue are owned by the single
+    // ContentRenderService::submitRenderRequest used by both owners.
     void requestRenderForLocalMutationRanges(
         ContentKey key,
         const std::vector<NoteRangeSeconds>& affectedRanges,

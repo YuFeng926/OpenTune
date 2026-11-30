@@ -209,16 +209,27 @@ bool checkPitchRangePlanAndEmptyCurveNotePatch()
         originalF0, std::vector<float>(40, 0.0f),
         std::vector<PitchCorrectionSegment>{ existing }, 1, 1.0);
     const auto plan = planDrawNoteEdit(snapshot, makeInput(10.0, 12.0, 493.88f), 12);
+    const F0Timeline timeline(1, 1.0, 40);
+    NoteGeneratorParams params;
+    params.retuneSpeed = 0.42f;
+    params.vibratoDepth = 0.11f;
+    params.vibratoRate = 5.3f;
+    const auto correction = ContentEditCommands::planNoteCorrectionInRanges(
+        snapshot, plan.afterNotes, { timeline.rangeForTimes(10.0, 12.0) }, params);
     if (!plan.pitchCurveEdited
         || plan.affectedRange.startFrame != 0
         // 范围扩展到完整覆盖相交的手工段：HandDraw [0,40) 整体穿过提交机器。
         || plan.affectedRange.endFrameExclusive != 40
-        || plan.beforeNotesInPitchRange.size() != 1
-        || plan.beforeSegments.size() != 1
-        || plan.beforeSegments[0].startFrame != 0
-        || plan.beforeSegments[0].endFrame != 40
-        || plan.beforeSegments[0].f0Data.size() != 40
-        || plan.segmentsToCommit.empty())
+        || !correction
+        || correction->segments.size() != 1
+        || correction->segments[0].startFrame != 0
+        || correction->segments[0].endFrame != 40
+        || correction->segments[0].f0Data.size() != 40
+        || plan.segmentsToCommit.size() != 1
+        || plan.segmentsToCommit[0].startFrame != 0
+        || plan.segmentsToCommit[0].endFrame != 40
+        || plan.segmentsToCommit[0].f0Data.size() != 40
+        || plan.segmentsToCommit[0].source != PitchCorrectionSegment::Source::HandDraw)
         return false;
 
     auto emptyCurveSnapshot = makeSnapshot();

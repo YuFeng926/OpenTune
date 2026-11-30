@@ -2741,11 +2741,11 @@ void OpenTuneDocumentController::requestModificationRenderRanges(
     const std::vector<NoteRangeSeconds>& affectedRanges,
     std::shared_ptr<const EditableContentSnapshot> snapshot)
 {
+    if (contentRenderService_ == nullptr)
+        return;
+
     PlaybackReadSource readSource;
-    if (contentRenderService_ == nullptr
-        || !contentRenderService_->getPlaybackReadSource(key, readSource)
-        || readSource.canonicalBuffer == nullptr
-        || readSource.canonicalSampleRate <= 0.0)
+    if (!contentRenderService_->resolveRenderSource(key, readSource))
         return;
 
     const int64_t totalSamples = readSource.canonicalBuffer->getNumSamples();
@@ -2774,9 +2774,7 @@ void OpenTuneDocumentController::requestModificationRenderSampleRanges(
         return;
 
     PlaybackReadSource readSource;
-    if (!contentRenderService_->getPlaybackReadSource(key, readSource)
-        || readSource.canonicalBuffer == nullptr
-        || readSource.canonicalSampleRate <= 0.0)
+    if (!contentRenderService_->resolveRenderSource(key, readSource))
         return;
 
     const int64_t totalSamples = readSource.canonicalBuffer->getNumSamples();
@@ -2801,15 +2799,7 @@ void OpenTuneDocumentController::requestModificationRenderSampleRanges(
     if (!snapshot->hasUsableOriginalF0())
         return;
 
-    RenderJob job;
-    job.contentKey = key;
-    job.audioBuffer = readSource.canonicalBuffer;
-    job.audioSampleRate = readSource.canonicalSampleRate;
-    job.renderCache = contentRenderService_->getOrCreateRenderCache(key);
-    job.contentSnapshot = std::move(snapshot);
-    job.contentRevision = job.contentSnapshot->contentRevision;
-
-    contentRenderService_->enqueueRender(std::move(job), clampedRanges);
+    contentRenderService_->submitRenderRequest(key, readSource, std::move(snapshot), clampedRanges);
 }
 
 void OpenTuneDocumentController::requestFullModificationRender(
@@ -2825,10 +2815,7 @@ void OpenTuneDocumentController::requestFullModificationRender(
         return;
 
     PlaybackReadSource readSource;
-    if (!contentRenderService_->getPlaybackReadSource(key, readSource))
-        return;
-
-    if (readSource.canonicalBuffer == nullptr || readSource.canonicalSampleRate <= 0.0)
+    if (!contentRenderService_->resolveRenderSource(key, readSource))
         return;
 
     requestModificationRenderSampleRanges(

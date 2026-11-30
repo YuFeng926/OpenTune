@@ -363,16 +363,7 @@ public:
             if (clippedStart < clippedEnd)
                 normalized.push_back({clippedStart, clippedEnd});
         }
-        std::sort(normalized.begin(), normalized.end(), [](const auto& a, const auto& b) {
-            return a.startFrame < b.startFrame;
-        });
-        std::vector<F0FrameRange> merged;
-        for (const auto& range : normalized) {
-            if (range.endFrameExclusive <= range.startFrame) continue;
-            if (!merged.empty() && range.startFrame <= merged.back().endFrameExclusive)
-                merged.back().endFrameExclusive = std::max(merged.back().endFrameExclusive, range.endFrameExclusive);
-            else merged.push_back(range);
-        }
+        auto merged = mergeFrameRanges(std::move(normalized));
         auto newSnapshot = std::make_shared<const PitchCurveSnapshot>(
             oldSnapshot->getOriginalF0(), oldSnapshot->getOriginalEnergyRef(),
             oldSnapshot->getCorrectionSegments(), oldSnapshot->getHopSize(),

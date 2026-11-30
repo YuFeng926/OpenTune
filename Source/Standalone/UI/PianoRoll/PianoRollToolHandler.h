@@ -295,6 +295,10 @@ public:
     // committed 由调用方取得一次传入，空内容只贡献显式帧选择。
     FrameSelection collectSelectedFrameRanges(const EditableContentSnapshot* committed) const;
 
+    // 唯一纯瞬态清理入口：清理 InteractionState::resetTransient 覆盖的全部拖拽/绘制/选择瞬态
+    // （含 note draft 与 note/frame drag 状态），不触 seek 与参数完成。
+    void resetTransientInteraction() noexcept;
+
 private:
     struct ParameterTargetSelection
     {

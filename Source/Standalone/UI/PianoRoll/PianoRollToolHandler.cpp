@@ -1808,6 +1808,11 @@ void PianoRollToolHandler::beginEmptySpaceIntent(const juce::MouseEvent& e)
     intent.mouseDownTime = ctx_.getViewMapper().xToTime(e.x);
 }
 
+void PianoRollToolHandler::resetTransientInteraction() noexcept
+{
+    ctx_.getState().resetTransient();
+}
+
 void PianoRollToolHandler::cancelActiveMouseGesture()
 {
     if (timelineSeekActive_) {
@@ -1816,8 +1821,7 @@ void PianoRollToolHandler::cancelActiveMouseGesture()
             ctx_.notifyPlayheadChange(timelineSeekTime_, true);
     }
 
-    auto& state = ctx_.getState();
-    state.resetTransient();
+    resetTransientInteraction();
     ctx_.clearNoteDraft();
     pendingEqPrimaryIndex_ = -1;
     finishMouseParameterTargetChange();

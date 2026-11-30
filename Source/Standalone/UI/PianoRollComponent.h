@@ -597,6 +597,9 @@ private:
                                              const std::vector<Note>& notes,
                                              const std::vector<PitchCorrectionSegment>& segments,
                                              const std::vector<F0FrameRange>& affectedRanges);
+    // 提交成功后的唯一 UI 缓存同步段：notes 缓存、选区 trim、曲线、undo 描述、
+    // revision、redraw 与参数目标通知，顺序固定。
+    void applyCommittedContentEditSync(const ContentCommitSnapshot& committed);
     AutoTuneApplyResult applyAutoSnapToAllNotes(
         const std::shared_ptr<const EditableContentSnapshot>& contentSnapshot);
     bool selectNotesOverlappingFrames(int startFrame, int endFrameExclusive);

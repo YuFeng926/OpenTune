@@ -46,6 +46,14 @@ public:
         ContentKey key,
         std::shared_ptr<const EditableContentSnapshot> contentSnapshot);
     bool getPlaybackReadSource(ContentKey key, PlaybackReadSource& out) const;
+    /** 唯一 render 源解析：本地与 ARA owner 共用同一 canonical 判定。 */
+    bool resolveRenderSource(ContentKey key, PlaybackReadSource& out) const;
+    /** 唯一 Stage1 请求组装：source 由 owner 保存到入队之后。 */
+    void submitRenderRequest(
+        ContentKey key,
+        const PlaybackReadSource& source,
+        std::shared_ptr<const EditableContentSnapshot> snapshot,
+        const std::vector<PlaybackSampleGeometry::SampleSpan>& ranges);
     void removePlaybackSource(ContentKey key);
 
     std::shared_ptr<RenderCache> getOrCreateRenderCache(ContentKey key);
@@ -65,9 +73,6 @@ public:
     void notifyWorkStateChanged();
     // Message thread: forwards a shared backend change to the attached lease.
     void notifyBackendChanged();
-    // notes/silentGaps 从 job.contentSnapshot 读取，不复制、不额外传参。
-    void enqueueRender(RenderJob job,
-                       const std::vector<PlaybackSampleGeometry::SampleSpan>& requestRanges);
     void pauseRenderWorker();
     void resumeRenderWorker();
     void drainRenderWorker();
@@ -87,6 +92,11 @@ public:
     void collectPlaybackSnapshots();
 
 private:
+    // notes/silentGaps 从 job.contentSnapshot 读取，不复制、不额外传参。
+    // 唯一入队原语；请求组装只在 submitRenderRequest。
+    void enqueueRender(RenderJob job,
+                       const std::vector<PlaybackSampleGeometry::SampleSpan>& requestRanges);
+
     std::atomic<uint64_t> leaseEpoch_{0};
     PlaybackSourcePublisher playbackSources_;
     RenderCacheRegistry renderCaches_;

@@ -764,26 +764,35 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
             return proc_.commitPitchShiftEdit(key, newSettings);
         }
 
-        ContentEditCommitResult commitAutoTuneRangesUndoable(
+        ContentAutoTuneRangesCommitResult commitAutoTuneRangesUndoable(
             ContentKey key,
             const std::vector<F0FrameRange>& ranges,
             const NoteGeneratorParams& params,
             const std::optional<ScaleSnapConfig>& scaleSnap,
             const juce::String& description) override
         {
+            ContentAutoTuneRangesCommitResult result;
             const auto before = proc_.getContentSnapshot(key);
-            if (before == nullptr || before->pitchCurve == nullptr)
-                return {};
+            if (before == nullptr) {
+                result.status = ContentAutoTuneRangesCommitResult::Status::CommitFailed;
+                return result;
+            }
+            // 唯一一次规划：plan 即本次提交实际使用的计划。
             auto plan = ContentEditCommands::planAutoTuneRanges(*before, ranges, params, scaleSnap);
             if (!plan)
-                return {};
+                return result;
 
             std::vector<ContentEditRangeFrames> affectedRanges;
             affectedRanges.reserve(plan->affectedRanges.size());
             for (const auto& range : plan->affectedRanges)
                 affectedRanges.push_back(ContentEditRangeFrames{range.startFrame, range.endFrameExclusive});
-            return commitNotesAndSegmentsUndoableInRanges(
-                key, std::move(plan->notes), std::move(plan->segments), affectedRanges, description);
+            result.commit = commitNotesAndSegmentsUndoableInRanges(
+                key, plan->notes, plan->segments, affectedRanges, description);
+            result.plan = std::move(plan);
+            result.status = result.commit.snapshot != nullptr
+                ? ContentAutoTuneRangesCommitResult::Status::Committed
+                : ContentAutoTuneRangesCommitResult::Status::CommitFailed;
+            return result;
         }
 
         bool generateNotesOnly(ContentKey key, const NoteGeneratorParams& params) override
@@ -891,6 +900,24 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
             const std::vector<ContentEditRangeFrames>& affectedRanges,
             const juce::String& description) override
         {
+            auto result = commitNotesAndSegmentsWithUndoInRanges(
+                key, std::move(notes), std::move(segments), affectedRanges,
+                description.isNotEmpty() ? description : LOC_RAW("Edit"),
+                UndoRangeReference::CommittedCurve);
+            if (result.undoAction == nullptr)
+                return result;
+            proc_.notifyContentEditCompleted(key);
+            return result;
+        }
+
+        ContentEditCommitResult commitNotesAndSegmentsWithUndoInRanges(
+            ContentKey key,
+            std::vector<Note> notes,
+            std::vector<PitchCorrectionSegment> segments,
+            const std::vector<ContentEditRangeFrames>& affectedRanges,
+            const juce::String& description,
+            UndoRangeReference reference) override
+        {
             if (affectedRanges.empty())
                 return {};
 
@@ -902,14 +929,16 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
             if (committed == nullptr || committed->pitchCurve == nullptr)
                 return {};
 
+            const auto& rangeCurve = reference == UndoRangeReference::BeforeCurve
+                ? *before->pitchCurve
+                : *committed->pitchCurve;
             auto action = createPianoRollEditAction(
                 key, before->notes, before->pitchCurve->getCorrectionSegments(),
-                committed, affectedRanges, description);
+                committed, affectedRanges, rangeCurve, description);
             if (action == nullptr)
                 return {};
             auto* actionPtr = action.get();
             proc_.getUndoManager().addAction(std::move(action));
-            proc_.notifyContentEditCompleted(key);
             return {std::move(committed), actionPtr};
         }
 
@@ -919,15 +948,15 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
             const std::vector<PitchCorrectionSegment>& beforeSegments,
             ContentCommitSnapshot after,
             const std::vector<ContentEditRangeFrames>& affectedRanges,
+            const PitchCurveSnapshot& rangeCurve,
             const juce::String& description) const override
         {
             if (after == nullptr || after->pitchCurve == nullptr || affectedRanges.empty())
                 return {};
             return std::make_unique<PianoRollEditAction>(
-                proc_.getContentCommands(), key,
-                description.isNotEmpty() ? description : LOC_RAW("Edit"),
-                notesInRanges(beforeNotes, *after->pitchCurve, affectedRanges),
-                notesInRanges(after->notes, *after->pitchCurve, affectedRanges),
+                proc_.getContentCommands(), key, description,
+                notesInRanges(beforeNotes, rangeCurve, affectedRanges),
+                notesInRanges(after->notes, rangeCurve, affectedRanges),
                 segmentsInRanges(beforeSegments, affectedRanges),
                 segmentsInRanges(after->pitchCurve->getCorrectionSegments(), affectedRanges),
                 affectedRanges);
@@ -3825,11 +3854,11 @@ void OpenTuneAudioProcessor::requestRenderForLocalMutationRanges(
     if (crs == nullptr) return;
 
     PlaybackReadSource readSource;
-    if (!crs->getPlaybackReadSource(key, readSource)) return;
+    if (!crs->resolveRenderSource(key, readSource)) return;
 
     const double crsSampleRate = readSource.canonicalSampleRate;
     auto audioBuffer = readSource.canonicalBuffer;
-    if (crsSampleRate <= 0.0 || audioBuffer == nullptr || audioBuffer->getNumSamples() <= 0) return;
+    if (audioBuffer->getNumSamples() <= 0) return;
 
     collectPlaybackSnapshots();
     if (!crs->republishPlaybackSource(key, snap))
@@ -3864,15 +3893,7 @@ void OpenTuneAudioProcessor::requestRenderForLocalMutationRanges(
     }
     if (requestRanges.empty()) return;
 
-    RenderJob job;
-    job.contentKey = key;
-    job.renderCache = crs->getOrCreateRenderCache(key);
-    job.audioBuffer = audioBuffer;
-    job.audioSampleRate = crsSampleRate;
-    job.contentSnapshot = snap;
-    job.contentRevision = snap->contentRevision;
-
-    crs->enqueueRender(std::move(job), requestRanges);
+    crs->submitRenderRequest(key, readSource, snap, requestRanges);
 }
 
 void OpenTuneAudioProcessor::enqueueStage2WhenCanonicalSettled(
@@ -5371,35 +5392,20 @@ DrawNoteCommitResult OpenTuneAudioProcessor::drawNote(
             contentCommands_, key, std::move(undoDescription),
             std::move(plan.beforePatch), std::move(plan.afterPatch)));
     } else {
-        result.contentSnapshot = contentCommands_->commitNotesAndSegments(
+        // DrawNote 基线用提交前曲线几何裁剪 before/after，故 UndoRangeReference::BeforeCurve。
+        const auto edit = contentCommands_->commitNotesAndSegmentsWithUndoInRanges(
             key,
             plan.afterNotes,
             plan.segmentsToCommit,
-            ContentEditRangeFrames{ plan.affectedRange.startFrame,
-                                    plan.affectedRange.endFrameExclusive });
-        if (result.contentSnapshot == nullptr) {
+            std::vector<ContentEditRangeFrames>{{plan.affectedRange.startFrame,
+                                                 plan.affectedRange.endFrameExclusive}},
+            std::move(undoDescription),
+            UndoRangeReference::BeforeCurve);
+        if (edit.snapshot == nullptr || edit.undoAction == nullptr) {
             result.contentSnapshot = snapshot;
             return result;
         }
-
-        const auto& curve = snapshot->pitchCurve;
-        const F0Timeline timeline(curve->getHopSize(), curve->getSampleRate(),
-                                  static_cast<int>(curve->size()));
-        const double rangeStartSeconds = timeline.timeAtFrame(plan.affectedRange.startFrame);
-        const double rangeEndSeconds = timeline.timeAtFrame(plan.affectedRange.endFrameExclusive);
-        auto afterNotes = filterNotesToRange(
-            result.contentSnapshot->notes, rangeStartSeconds, rangeEndSeconds);
-        auto afterSegments = clipSegmentsToFrameRange(
-            result.contentSnapshot->pitchCurve->getCorrectionSegments(),
-            plan.affectedRange.startFrame,
-            plan.affectedRange.endFrameExclusive);
-
-        undoManager_.addAction(std::make_unique<PianoRollEditAction>(
-            contentCommands_, key, std::move(undoDescription),
-            std::move(plan.beforeNotesInPitchRange), std::move(afterNotes),
-            std::move(plan.beforeSegments), std::move(afterSegments),
-            std::vector<ContentEditRangeFrames>{{plan.affectedRange.startFrame,
-                                                 plan.affectedRange.endFrameExclusive}}));
+        result.contentSnapshot = edit.snapshot;
     }
 
     result.status = DrawNoteCommitStatus::Applied;
