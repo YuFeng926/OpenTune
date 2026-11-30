@@ -2299,164 +2299,27 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     bool controlSnapshotStable = (blockControlSequence & 1u) == 0;
 
     // ==== BLOCK START: Consume seqlock command snapshot ====
-    {
-        const uint64_t seq1 = blockControlSequence;
-        if (controlSnapshotStable && seq1 != 0 && seq1 != appliedControlSequence_) {
-            TransportCommand cmd = pendingCommand_.load(std::memory_order_relaxed);
-            double presTime = pendingPresentationTime_.load(std::memory_order_relaxed);
-            double compTime = pendingCompletionTime_.load(std::memory_order_relaxed);
-            RuntimePhase termPhase = pendingTerminalPhase_.load(std::memory_order_relaxed);
+    if (controlSnapshotStable && blockControlSequence != 0
+        && blockControlSequence != appliedControlSequence_) {
+        const TransportCommand cmd = pendingCommand_.load(std::memory_order_relaxed);
+        const double presTime = pendingPresentationTime_.load(std::memory_order_relaxed);
+        const double compTime = pendingCompletionTime_.load(std::memory_order_relaxed);
+        const RuntimePhase termPhase = pendingTerminalPhase_.load(std::memory_order_relaxed);
 
-            uint64_t seq2 = controlSequence_.load(std::memory_order_acquire);
-            if (seq1 == seq2) {
-                appliedControlSequence_ = seq1;
-
-                const int64_t targetPresSample = TimeCoordinate::secondsToSamples(presTime, deviceSampleRate);
-                const int64_t targetCompSample = TimeCoordinate::secondsToSamples(compTime, deviceSampleRate);
-
-                switch (cmd) {
-                case TransportCommand::Play:
-                    // Fading out: freeze transportCursor_ at play presentation target,
-                    // continue fade to 0, then fade in at completion.
-                    if (transitionActive_ && targetOutputGain_ == 0.0f) {
-                        transportCursor_ = targetPresSample;
-                        transitionCompletionCursor_ = targetCompSample;
-                        transitionCompletionPhase_ = RuntimePhase::Playing;
-                    }
-                    // Fading in or normal Playing: no duplicate action
-                    else if (transitionActive_ || phase_ == RuntimePhase::Playing) {
-                    }
-                    // Paused/Stopped: start from current mute 0→1
-                    else {
-                        audioReadCursor_ = targetPresSample;
-                        transportCursor_ = targetPresSample;
-                        phase_ = RuntimePhase::Playing;
-                        targetOutputGain_ = 1.0f;
-                        rampSamplesRemaining_ = rampTotal;
-                        transitionActive_ = true;
-                    }
-                    break;
-
-                case TransportCommand::Pause:
-                case TransportCommand::PauseAtPosition:
-                    // Same-direction fade-out: update freeze position and completion, keep fading
-                    if (transitionActive_ && targetOutputGain_ == 0.0f) {
-                        transportCursor_ = targetPresSample;
-                        transitionCompletionCursor_ = targetCompSample;
-                        transitionCompletionPhase_ = RuntimePhase::Paused;
-                    }
-                    // Fading in: reverse to fade-out
-                    else if (transitionActive_) {
-                        transportCursor_ = targetPresSample;
-                        targetOutputGain_ = 0.0f;
-                        rampSamplesRemaining_ = rampTotal;
-                        transitionCompletionCursor_ = targetCompSample;
-                        transitionCompletionPhase_ = RuntimePhase::Paused;
-                    }
-                    // Playing: freeze transportCursor_ at presentation target,
-                    // audioReadCursor_ stays at frontier F, start fade-out
-                    else if (phase_ == RuntimePhase::Playing) {
-                        transportCursor_ = targetPresSample;
-                        targetOutputGain_ = 0.0f;
-                        rampSamplesRemaining_ = rampTotal;
-                        transitionCompletionCursor_ = targetCompSample;
-                        transitionCompletionPhase_ = RuntimePhase::Paused;
-                        transitionActive_ = true;
-                    }
-                    // Direct Paused/Stopped: both cursors to completion, gain=0
-                    else {
-                        audioReadCursor_ = targetCompSample;
-                        transportCursor_ = targetCompSample;
-                        phase_ = termPhase;
-                        currentOutputGain_ = 0.0f;
-                        targetOutputGain_ = 0.0f;
-                        rampSamplesRemaining_ = 0;
-                        transitionActive_ = false;
-                    }
-                    break;
-
-                case TransportCommand::Stop:
-                    // Same-direction fade-out: update freeze, completion to targetCompSample
-                    if (transitionActive_ && targetOutputGain_ == 0.0f) {
-                        transportCursor_ = targetPresSample;
-                        transitionCompletionCursor_ = targetCompSample;
-                        transitionCompletionPhase_ = RuntimePhase::Stopped;
-                    }
-                    // Fading in: reverse to fade-out, land at targetCompSample
-                    else if (transitionActive_) {
-                        transportCursor_ = targetPresSample;
-                        targetOutputGain_ = 0.0f;
-                        rampSamplesRemaining_ = rampTotal;
-                        transitionCompletionCursor_ = targetCompSample;
-                        transitionCompletionPhase_ = RuntimePhase::Stopped;
-                    }
-                    // Playing: freeze at presentation target, audioReadCursor_ stays at frontier
-                    else if (phase_ == RuntimePhase::Playing) {
-                        transportCursor_ = targetPresSample;
-                        targetOutputGain_ = 0.0f;
-                        rampSamplesRemaining_ = rampTotal;
-                        transitionCompletionCursor_ = targetCompSample;
-                        transitionCompletionPhase_ = RuntimePhase::Stopped;
-                        transitionActive_ = true;
-                    }
-                    // Direct Paused/Stopped: both cursors to completion, gain=0
-                    else {
-                        audioReadCursor_ = targetCompSample;
-                        transportCursor_ = targetCompSample;
-                        phase_ = RuntimePhase::Stopped;
-                        currentOutputGain_ = 0.0f;
-                        targetOutputGain_ = 0.0f;
-                        rampSamplesRemaining_ = 0;
-                        transitionActive_ = false;
-                    }
-                    break;
-
-                case TransportCommand::Seek:
-                    // Same-direction fade-out: update freeze and landing
-                    if (transitionActive_ && targetOutputGain_ == 0.0f) {
-                        transportCursor_ = targetPresSample;
-                        transitionCompletionCursor_ = targetCompSample;
-                        transitionCompletionPhase_ = termPhase;
-                    }
-                    // Fading in: reverse to fade-out, land at seek completion target
-                    else if (transitionActive_) {
-                        transportCursor_ = targetPresSample;
-                        targetOutputGain_ = 0.0f;
-                        rampSamplesRemaining_ = rampTotal;
-                        transitionCompletionCursor_ = targetCompSample;
-                        transitionCompletionPhase_ = termPhase;
-                    }
-                    // Playing→Playing Seek: freeze at presentation target, fade out, land, fade in
-                    else if (phase_ == RuntimePhase::Playing && termPhase == RuntimePhase::Playing) {
-                        transportCursor_ = targetPresSample;
-                        targetOutputGain_ = 0.0f;
-                        rampSamplesRemaining_ = rampTotal;
-                        transitionCompletionCursor_ = targetCompSample;
-                        transitionCompletionPhase_ = RuntimePhase::Playing;
-                        transitionActive_ = true;
-                    }
-                    // Direct Paused/Stopped: both cursors to completion, gain=0
-                    else {
-                        audioReadCursor_ = targetCompSample;
-                        transportCursor_ = targetCompSample;
-                        phase_ = termPhase;
-                        currentOutputGain_ = 0.0f;
-                        targetOutputGain_ = 0.0f;
-                        rampSamplesRemaining_ = 0;
-                        transitionActive_ = false;
-                    }
-                    break;
-
-                case TransportCommand::None:
-                    break;
-                }
-            }
-            else
-            {
-                controlSnapshotStable = false;
-            }
+        if (controlSequence_.load(std::memory_order_acquire) == blockControlSequence) {
+            appliedControlSequence_ = blockControlSequence;
+            applyTransportTransition(cmd,
+                                     TimeCoordinate::secondsToSamples(presTime, deviceSampleRate),
+                                     TimeCoordinate::secondsToSamples(compTime, deviceSampleRate),
+                                     termPhase, rampTotal);
+        } else {
+            controlSnapshotStable = false;
         }
     }
+
+    // 块首新鲜度：消费之后求值一次，早退镜像与投影发布共用。
+    const bool controlSnapshotHeldAtStart = controlSnapshotStable
+        && controlSnapshotHeld(blockControlSequence, blockEpoch);
 
     // Determine read cursor for this block (fixed from audioReadCursor_)
     const int64_t blockStartSample = audioReadCursor_;
@@ -2469,9 +2332,7 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         for (int trackId = 0; trackId < MAX_TRACKS; ++trackId) {
             standaloneArrangement_->setTrackRmsDb(trackId, -100.0f);
         }
-        if (controlSnapshotStable
-            && controlSequence_.load(std::memory_order_acquire) == blockControlSequence
-            && playHeadState_.presentationEpoch.load(std::memory_order_acquire) == blockEpoch) {
+        if (controlSnapshotHeldAtStart) {
             const double posSec = TimeCoordinate::samplesToSeconds(transportCursor_, deviceSampleRate);
             playHeadState_.timeInSeconds.store(posSec, std::memory_order_relaxed);
             playHeadState_.isPlaying.store(false, std::memory_order_release);
@@ -2492,10 +2353,8 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     // Publish projection: Playing (including fade-in), NOT during fade-out
     {
         const bool publishProjection = (phase_ == RuntimePhase::Playing)
-            && !(transitionActive_ && targetOutputGain_ == 0.0f)
-            && controlSnapshotStable
-            && controlSequence_.load(std::memory_order_acquire) == blockControlSequence
-            && playHeadState_.presentationEpoch.load(std::memory_order_acquire) == blockEpoch;
+            && !isFadingOut()
+            && controlSnapshotHeldAtStart;
         if (publishProjection) {
             const double nowClock = juce::Time::getMillisecondCounterHiRes() * 0.001;
             playHeadState_.presentationProjection.publish(currentPosSeconds, nowClock, blockEndSeconds, blockEpoch);
@@ -2668,25 +2527,15 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     }
 
     // Update transportCursor_: frozen during fade-out, follows audioReadCursor_ otherwise
-    if (!(transitionActive_ && targetOutputGain_ == 0.0f)) {
+    if (!isFadingOut()) {
         transportCursor_ = audioReadCursor_;
     }
 
     // UI mirror update (only if epoch unchanged during this block)
-    if (controlSnapshotStable
-        && controlSequence_.load(std::memory_order_acquire) == blockControlSequence
-        && playHeadState_.presentationEpoch.load(std::memory_order_acquire) == blockEpoch) {
+    if (controlSnapshotStable && controlSnapshotHeld(blockControlSequence, blockEpoch)) {
         const double posSec = TimeCoordinate::samplesToSeconds(transportCursor_, deviceSampleRate);
         playHeadState_.timeInSeconds.store(posSec, std::memory_order_relaxed);
-
-        // isPlaying during fade-out depends on terminal phase, not just target gain
-        bool uiIsPlaying;
-        if (transitionActive_ && targetOutputGain_ == 0.0f) {
-            uiIsPlaying = (transitionCompletionPhase_ == RuntimePhase::Playing);
-        } else {
-            uiIsPlaying = (phase_ == RuntimePhase::Playing);
-        }
-        playHeadState_.isPlaying.store(uiIsPlaying, std::memory_order_release);
+        playHeadState_.isPlaying.store(shouldPresentAsPlaying(), std::memory_order_release);
     }
 #endif // host-plugin / Standalone audio path
 }
@@ -4195,69 +4044,116 @@ OpenTuneAudioProcessor::getTransportStateDiagnostics() const
     return diagnostics;
 }
 
-void OpenTuneAudioProcessor::play() {
-    const double posSec = playHeadState_.getPresentedPositionSeconds();
-
-    playStartPosition_.store(posSec);
+void OpenTuneAudioProcessor::postTransportCommand(TransportCommand cmd, double presentationSeconds,
+                                                  double completionSeconds, RuntimePhase terminalPhase)
+{
+    // 起点播放位置：只有 Play 与 Seek 写（Play 的 L == F，Seek 的 L == 目标秒）。
+    if (cmd == TransportCommand::Play || cmd == TransportCommand::Seek)
+        playStartPosition_.store(completionSeconds);
 
     controlSequence_.fetch_add(1, std::memory_order_acq_rel);
-    playHeadState_.timeInSeconds.store(posSec, std::memory_order_relaxed);
-    playHeadState_.isPlaying.store(true, std::memory_order_release);
+    playHeadState_.timeInSeconds.store(presentationSeconds, std::memory_order_relaxed);
+    if (cmd != TransportCommand::Seek)
+        playHeadState_.isPlaying.store(terminalPhase == RuntimePhase::Playing, std::memory_order_release);
     playHeadState_.presentationEpoch.fetch_add(1, std::memory_order_acq_rel);
-    pendingPresentationTime_.store(posSec, std::memory_order_relaxed);
-    pendingCompletionTime_.store(posSec, std::memory_order_relaxed);
-    pendingTerminalPhase_.store(RuntimePhase::Playing, std::memory_order_relaxed);
-    pendingCommand_.store(TransportCommand::Play, std::memory_order_relaxed);
+    pendingPresentationTime_.store(presentationSeconds, std::memory_order_relaxed);
+    pendingCompletionTime_.store(completionSeconds, std::memory_order_relaxed);
+    pendingTerminalPhase_.store(terminalPhase, std::memory_order_relaxed);
+    pendingCommand_.store(cmd, std::memory_order_relaxed);
     controlSequence_.fetch_add(1, std::memory_order_release);
+}
 
+void OpenTuneAudioProcessor::applyTransportTransition(TransportCommand cmd, int64_t presentationSample,
+                                                     int64_t completionSample, RuntimePhase terminalPhase,
+                                                     int rampTotal)
+{
+    const auto continueFadeOut = [&] {
+        transportCursor_ = presentationSample;
+        transitionCompletionCursor_ = completionSample;
+        transitionCompletionPhase_ = terminalPhase;
+    };
+    const auto startFadeOut = [&] {
+        transportCursor_ = presentationSample;
+        targetOutputGain_ = 0.0f;
+        rampSamplesRemaining_ = rampTotal;
+        transitionCompletionCursor_ = completionSample;
+        transitionCompletionPhase_ = terminalPhase;
+        transitionActive_ = true;
+    };
+    const auto startPlayback = [&] {
+        audioReadCursor_ = presentationSample;
+        transportCursor_ = presentationSample;
+        phase_ = RuntimePhase::Playing;
+        targetOutputGain_ = 1.0f;
+        rampSamplesRemaining_ = rampTotal;
+        transitionActive_ = true;
+    };
+    const auto landNow = [&] {
+        audioReadCursor_ = completionSample;
+        transportCursor_ = completionSample;
+        phase_ = terminalPhase;
+        currentOutputGain_ = 0.0f;
+        targetOutputGain_ = 0.0f;
+        rampSamplesRemaining_ = 0;
+        transitionActive_ = false;
+    };
+
+    switch (cmd) {
+    case TransportCommand::Play:
+        if (isFadingOut())
+            continueFadeOut();
+        else if (!transitionActive_ && phase_ != RuntimePhase::Playing)
+            startPlayback();
+        break;
+    case TransportCommand::Pause:
+    case TransportCommand::PauseAtPosition:
+    case TransportCommand::Stop:
+        if (isFadingOut())
+            continueFadeOut();
+        else if (transitionActive_ || phase_ == RuntimePhase::Playing)
+            startFadeOut();
+        else
+            landNow();
+        break;
+    case TransportCommand::Seek:
+        if (isFadingOut())
+            continueFadeOut();
+        else if (transitionActive_
+                 || (phase_ == RuntimePhase::Playing && terminalPhase == RuntimePhase::Playing))
+            startFadeOut();
+        else
+            landNow();
+        break;
+    case TransportCommand::None:
+        break;
+    }
+}
+
+void OpenTuneAudioProcessor::play()
+{
+    const double posSec = playHeadState_.getPresentedPositionSeconds();
+    postTransportCommand(TransportCommand::Play, posSec, posSec, RuntimePhase::Playing);
     AppLogger::log("Playback: play posSec=" + juce::String(posSec, 3));
 }
 
-void OpenTuneAudioProcessor::pause() {
+void OpenTuneAudioProcessor::pause()
+{
     const double posSec = playHeadState_.getPresentedPositionSeconds();
-
-    controlSequence_.fetch_add(1, std::memory_order_acq_rel);
-    playHeadState_.timeInSeconds.store(posSec, std::memory_order_relaxed);
-    playHeadState_.isPlaying.store(false, std::memory_order_release);
-    playHeadState_.presentationEpoch.fetch_add(1, std::memory_order_acq_rel);
-    pendingPresentationTime_.store(posSec, std::memory_order_relaxed);
-    pendingCompletionTime_.store(posSec, std::memory_order_relaxed);
-    pendingTerminalPhase_.store(RuntimePhase::Paused, std::memory_order_relaxed);
-    pendingCommand_.store(TransportCommand::Pause, std::memory_order_relaxed);
-    controlSequence_.fetch_add(1, std::memory_order_release);
-
+    postTransportCommand(TransportCommand::Pause, posSec, posSec, RuntimePhase::Paused);
     AppLogger::log("Playback: pause posSec=" + juce::String(posSec, 3));
 }
 
-void OpenTuneAudioProcessor::stop() {
+void OpenTuneAudioProcessor::stop()
+{
     const double posSec = playHeadState_.getPresentedPositionSeconds();
-
-    controlSequence_.fetch_add(1, std::memory_order_acq_rel);
-    playHeadState_.timeInSeconds.store(posSec, std::memory_order_relaxed);
-    playHeadState_.isPlaying.store(false, std::memory_order_release);
-    playHeadState_.presentationEpoch.fetch_add(1, std::memory_order_acq_rel);
-    pendingPresentationTime_.store(posSec, std::memory_order_relaxed);
-    pendingCompletionTime_.store(0.0, std::memory_order_relaxed);
-    pendingTerminalPhase_.store(RuntimePhase::Stopped, std::memory_order_relaxed);
-    pendingCommand_.store(TransportCommand::Stop, std::memory_order_relaxed);
-    controlSequence_.fetch_add(1, std::memory_order_release);
-
+    postTransportCommand(TransportCommand::Stop, posSec, 0.0, RuntimePhase::Stopped);
     AppLogger::log("Playback: stop posSec=" + juce::String(posSec, 3));
 }
 
-void OpenTuneAudioProcessor::pauseAtPosition(double targetSeconds) {
+void OpenTuneAudioProcessor::pauseAtPosition(double targetSeconds)
+{
     const double posSec = playHeadState_.getPresentedPositionSeconds();
-
-    controlSequence_.fetch_add(1, std::memory_order_acq_rel);
-    playHeadState_.timeInSeconds.store(posSec, std::memory_order_relaxed);
-    playHeadState_.isPlaying.store(false, std::memory_order_release);
-    playHeadState_.presentationEpoch.fetch_add(1, std::memory_order_acq_rel);
-    pendingPresentationTime_.store(posSec, std::memory_order_relaxed);
-    pendingCompletionTime_.store(targetSeconds, std::memory_order_relaxed);
-    pendingTerminalPhase_.store(RuntimePhase::Paused, std::memory_order_relaxed);
-    pendingCommand_.store(TransportCommand::PauseAtPosition, std::memory_order_relaxed);
-    controlSequence_.fetch_add(1, std::memory_order_release);
-
+    postTransportCommand(TransportCommand::PauseAtPosition, posSec, targetSeconds, RuntimePhase::Paused);
     AppLogger::log("Playback: pauseAtPosition posSec=" + juce::String(posSec, 3)
                    + " target=" + juce::String(targetSeconds, 3));
 }
@@ -4276,18 +4172,8 @@ void OpenTuneAudioProcessor::copyOutputSpectrum(SpectrumArray& spectrum,
 #if JucePlugin_Build_Standalone
 void OpenTuneAudioProcessor::setPosition(double seconds) {
     const bool wasPlaying = playHeadState_.isPlaying.load(std::memory_order_acquire);
-
-    playStartPosition_.store(seconds);
-
-    controlSequence_.fetch_add(1, std::memory_order_acq_rel);
-    playHeadState_.timeInSeconds.store(seconds, std::memory_order_relaxed);
-    playHeadState_.presentationEpoch.fetch_add(1, std::memory_order_acq_rel);
-    pendingPresentationTime_.store(seconds, std::memory_order_relaxed);
-    pendingCompletionTime_.store(seconds, std::memory_order_relaxed);
-    pendingTerminalPhase_.store(wasPlaying ? RuntimePhase::Playing : RuntimePhase::Paused, std::memory_order_relaxed);
-    pendingCommand_.store(TransportCommand::Seek, std::memory_order_relaxed);
-    controlSequence_.fetch_add(1, std::memory_order_release);
-
+    postTransportCommand(TransportCommand::Seek, seconds, seconds,
+                         wasPlaying ? RuntimePhase::Playing : RuntimePhase::Paused);
     AppLogger::log("Playback: seek to " + juce::String(seconds, 3) + "s wasPlaying=" + (wasPlaying ? "true" : "false"));
 }
 

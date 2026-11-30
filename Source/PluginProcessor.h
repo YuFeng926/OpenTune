@@ -520,6 +520,34 @@ private:
     std::atomic<RuntimePhase> pendingTerminalPhase_{RuntimePhase::Stopped};
     uint64_t appliedControlSequence_{0};  // audio-thread only
 
+    // 走带命令统一提交：五条命令共用一次 seqlock 提交。
+    // presentationSeconds = F（受理时的呈现秒或冻结秒；Seek 等于目标秒）
+    // completionSeconds   = L（完成秒；Play/Pause 取 F，Stop 取 0，定点暂停取显式秒，Seek 取目标秒）
+    // terminalPhase       = Q（命令终态；Seek 取受理时公开的播放态）
+    void postTransportCommand(TransportCommand cmd, double presentationSeconds,
+                              double completionSeconds, RuntimePhase terminalPhase);
+
+    // 块首命令转移：五命令 × 四状态的唯一实现。
+    void applyTransportTransition(TransportCommand cmd, int64_t presentationSample,
+                                  int64_t completionSample, RuntimePhase terminalPhase, int rampTotal);
+
+    // 淡出中：读前沿继续推进、冻结游标不动、增益目标为 0。
+    bool isFadingOut() const noexcept { return transitionActive_ && targetOutputGain_ == 0.0f; }
+
+    // 对外呈现的播放态：淡出中由完成态决定，否则由音频相位决定。
+    bool shouldPresentAsPlaying() const noexcept
+    {
+        return isFadingOut() ? transitionCompletionPhase_ == RuntimePhase::Playing
+                             : phase_ == RuntimePhase::Playing;
+    }
+
+    // 本块控制快照未被控制写者打断：命令消费与镜像发布共用同一判据。
+    bool controlSnapshotHeld(uint64_t blockSequence, uint64_t blockEpoch) const noexcept
+    {
+        return controlSequence_.load(std::memory_order_acquire) == blockSequence
+            && playHeadState_.presentationEpoch.load(std::memory_order_acquire) == blockEpoch;
+    }
+
     // Audio-thread runtime phase (Standalone only).
     RuntimePhase phase_{RuntimePhase::Stopped};
 
