@@ -8,7 +8,6 @@
 
 #include <algorithm>
 #include <exception>
-#include <thread>
 
 namespace OpenTune {
 
@@ -61,11 +60,6 @@ bool sourcesPreparedAtRate(const std::vector<OpenTunePlaybackRenderer::PlaybackR
     return true;
 }
 
-juce::ARAPlaybackRegion* toJucePlaybackRegion(ARA::PlugIn::PlaybackRegion* playbackRegion) noexcept
-{
-    return static_cast<juce::ARAPlaybackRegion*>(playbackRegion);
-}
-
 struct RegionAnchors
 {
     double placementAnchorSeconds{0.0};
@@ -105,118 +99,58 @@ OpenTunePlaybackRenderer::OpenTunePlaybackRenderer(ARA::PlugIn::DocumentControll
 OpenTunePlaybackRenderer::~OpenTunePlaybackRenderer()
 {
     requireMessageThread();
-    clearPlaybackSnapshotsAndWait();
+    cancelPendingUpdate();
+    pendingRenderPlanSampleRate_.store(0.0, std::memory_order_release);
+    notePitchAudition_.store(nullptr, std::memory_order_release);
+    contentRenderService_.reset();
+}
+
+void OpenTunePlaybackRenderer::PlanPublication::publish(
+    std::shared_ptr<const RenderPlan> next) noexcept
+{
+    slots_[writerSlot_] = std::move(next);
+    writerSlot_ = middle_.exchange(writerSlot_ | dirtyBit_, std::memory_order_acq_rel) & slotMask_;
+}
+
+const OpenTunePlaybackRenderer::RenderPlan*
+OpenTunePlaybackRenderer::PlanPublication::claimForBlock() noexcept
+{
+    if ((middle_.load(std::memory_order_acquire) & dirtyBit_) != 0)
+        readerSlot_ = middle_.exchange(readerSlot_, std::memory_order_acq_rel) & slotMask_;
+    return slots_[readerSlot_].get();
+}
+
+void OpenTunePlaybackRenderer::publishRegionTopologyChange()
+{
+    requireMessageThread();
+    publishRenderPlanFor(getPlaybackRegions(),
+                         hostSampleRate_.load(std::memory_order_acquire));
     if (documentController_ != nullptr)
-    {
-        documentController_->unregisterPlaybackRenderer(*this);
-        documentController_ = nullptr;
-    }
-}
-
-void OpenTunePlaybackRenderer::detachDocumentController(OpenTuneDocumentController& owner)
-{
-    if (documentController_ == &owner)
-    {
-        requireMessageThread();
-        clearPlaybackSnapshotsAndWait();
-        documentController_ = nullptr;
-    }
-}
-
-OpenTunePlaybackRenderer::LifecycleReadGuard::LifecycleReadGuard(
-    OpenTunePlaybackRenderer& renderer) noexcept
-    : renderer_(renderer.enterLifecycle() ? &renderer : nullptr)
-{
-}
-
-OpenTunePlaybackRenderer::LifecycleReadGuard::~LifecycleReadGuard()
-{
-    if (renderer_ != nullptr)
-        renderer_->leaveLifecycle();
-}
-
-bool OpenTunePlaybackRenderer::enterLifecycle() noexcept
-{
-    const uint32_t previous = lifecycleGate_.fetch_add(1, std::memory_order_acquire);
-    if ((previous & lifecycleClosingBit_) != 0)
-    {
-        lifecycleGate_.fetch_sub(1, std::memory_order_release);
-        return false;
-    }
-    return true;
-}
-
-void OpenTunePlaybackRenderer::leaveLifecycle() noexcept
-{
-    lifecycleGate_.fetch_sub(1, std::memory_order_release);
-}
-
-void OpenTunePlaybackRenderer::closeLifecycleAndWait()
-{
-    lifecycleGate_.fetch_or(lifecycleClosingBit_, std::memory_order_acq_rel);
-    while ((lifecycleGate_.load(std::memory_order_acquire) & lifecycleReaderMask_) != 0)
-        std::this_thread::yield();
-}
-
-void OpenTunePlaybackRenderer::finishPendingRenderPlanPublication()
-{
-    while (currentPlan_.hasPending())
-        if (!currentPlan_.collect())
-            std::this_thread::yield();
+        documentController_->presentationChanges().sendChangeMessage();
 }
 
 void OpenTunePlaybackRenderer::didAddPlaybackRegion(ARA::PlugIn::PlaybackRegion* playbackRegion) noexcept
 {
-    requireMessageThread();
-    auto* jucePlaybackRegion = toJucePlaybackRegion(playbackRegion);
-    const auto& plan = currentPlan_.latestOwner();
-    auto playbackRegions = plan != nullptr ? plan->playbackRegions
-                                           : std::vector<juce::ARAPlaybackRegion*>{};
-    if (jucePlaybackRegion != nullptr
-        && std::find(playbackRegions.begin(), playbackRegions.end(), jucePlaybackRegion)
-            == playbackRegions.end())
-    {
-        playbackRegions.push_back(jucePlaybackRegion);
-    }
-
-    publishRenderPlanFor(std::move(playbackRegions),
-                         hostSampleRate_.load(std::memory_order_acquire));
-    if (documentController_ != nullptr)
-        documentController_->presentationChanges().sendChangeMessage();
+    juce::ignoreUnused(playbackRegion);
+    publishRegionTopologyChange();
 }
 
-void OpenTunePlaybackRenderer::willRemovePlaybackRegion(ARA::PlugIn::PlaybackRegion* playbackRegion) noexcept
+void OpenTunePlaybackRenderer::didRemovePlaybackRegion(ARA::PlugIn::PlaybackRegion* playbackRegion) noexcept
 {
-    requireMessageThread();
-    auto* jucePlaybackRegion = toJucePlaybackRegion(playbackRegion);
-    const auto& plan = currentPlan_.latestOwner();
-    auto playbackRegions = plan != nullptr ? plan->playbackRegions
-                                           : std::vector<juce::ARAPlaybackRegion*>{};
-    playbackRegions.erase(std::remove(playbackRegions.begin(),
-                                      playbackRegions.end(),
-                                      jucePlaybackRegion),
-                          playbackRegions.end());
-    publishRenderPlanFor(std::move(playbackRegions),
-                         hostSampleRate_.load(std::memory_order_acquire));
-    if (documentController_ != nullptr)
-        documentController_->presentationChanges().sendChangeMessage();
+    juce::ignoreUnused(playbackRegion);
+    publishRegionTopologyChange();
 }
 
 void OpenTunePlaybackRenderer::refreshRenderPlanFromDocument()
 {
     requireMessageThread();
-    const auto& plan = currentPlan_.latestOwner();
-    publishRenderPlanFor(plan != nullptr ? plan->playbackRegions
-                                         : std::vector<juce::ARAPlaybackRegion*>{},
+    publishRenderPlanFor(getPlaybackRegions(),
                          hostSampleRate_.load(std::memory_order_acquire));
 }
 
 void OpenTunePlaybackRenderer::collectPlaybackSnapshots()
 {
     requireMessageThread();
-    currentPlan_.collect();
-    finishPendingRenderPlanPublication();
-
     const double requestedSampleRate =
         pendingRenderPlanSampleRate_.exchange(0.0, std::memory_order_acq_rel);
     if (requestedSampleRate <= 0.0 || documentController_ == nullptr)
@@ -228,10 +162,7 @@ void OpenTunePlaybackRenderer::collectPlaybackSnapshots()
     if (contentRenderService_ != nullptr)
         contentRenderService_->preparePlaybackSampleRate(requestedSampleRate);
 
-    const auto& plan = currentPlan_.latestOwner();
-    publishRenderPlanFor(plan != nullptr ? plan->playbackRegions
-                                         : std::vector<juce::ARAPlaybackRegion*>{},
-                         requestedSampleRate);
+    publishRenderPlanFor(getPlaybackRegions(), requestedSampleRate);
 }
 
 void OpenTunePlaybackRenderer::handleAsyncUpdate()
@@ -246,13 +177,12 @@ std::shared_ptr<OpenTunePlaybackRenderer::RenderPlan> OpenTunePlaybackRenderer::
     jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
 
     auto nextPlan = std::make_shared<RenderPlan>();
-    nextPlan->playbackRegions = std::move(playbackRegions);
     nextPlan->targetSampleRate = targetSampleRate;
     if (documentController_ == nullptr)
         return nextPlan;
 
     auto* crs = contentRenderService_.get();
-    const auto projections = documentController_->getPlaybackRegionProjectionsFor(nextPlan->playbackRegions);
+    const auto projections = documentController_->getPlaybackRegionProjectionsFor(playbackRegions);
     nextPlan->items.reserve(projections.size());
 
     for (const auto& projection : projections)
@@ -359,8 +289,7 @@ void OpenTunePlaybackRenderer::publishRenderPlanFor(
     next->sourceViewsPrepared = targetSampleRate <= 0.0
         || sourcesPreparedAtRate(next->items, targetSampleRate);
 
-    currentPlan_.publish(std::move(next));
-    finishPendingRenderPlanPublication();
+    planPublication_.publish(std::move(next));
 }
 
 void OpenTunePlaybackRenderer::prepareToPlay(double sampleRate,
@@ -369,10 +298,6 @@ void OpenTunePlaybackRenderer::prepareToPlay(double sampleRate,
                                              juce::AudioProcessor::ProcessingPrecision precision,
                                              AlwaysNonRealtime alwaysNonRealtime)
 {
-    LifecycleReadGuard lifecycle(*this);
-    if (!lifecycle)
-        return;
-
     juce::ignoreUnused(precision, alwaysNonRealtime);
 
     hostSampleRate_.store(sampleRate, std::memory_order_release);
@@ -391,24 +316,8 @@ void OpenTunePlaybackRenderer::prepareToPlay(double sampleRate,
         triggerAsyncUpdate();
 }
 
-void OpenTunePlaybackRenderer::clearPlaybackSnapshotsAndWait()
-{
-    requireMessageThread();
-    closeLifecycleAndWait();
-    cancelPendingUpdate();
-
-    currentPlan_.clear();
-    currentPlan_.collect();
-    pendingRenderPlanSampleRate_.store(0.0, std::memory_order_release);
-    notePitchAudition_.store(nullptr, std::memory_order_release);
-    contentRenderService_.reset();
-}
-
 void OpenTunePlaybackRenderer::releaseResources()
 {
-    LifecycleReadGuard lifecycle(*this);
-    if (!lifecycle)
-        return;
     playbackScratch_.setSize(0, 0);
 }
 
@@ -416,13 +325,6 @@ bool OpenTunePlaybackRenderer::processBlock(juce::AudioBuffer<float>& buffer,
                                              juce::AudioProcessor::Realtime realtime,
                                              const juce::AudioPlayHead::PositionInfo& positionInfo) noexcept
 {
-    LifecycleReadGuard lifecycle(*this);
-    if (!lifecycle)
-    {
-        buffer.clear();
-        return true;
-    }
-
     const int numSamples = buffer.getNumSamples();
     buffer.clear();
 
@@ -433,8 +335,8 @@ bool OpenTunePlaybackRenderer::processBlock(juce::AudioBuffer<float>& buffer,
     if (numSamples <= 0 || !timeInSamples.hasValue())
         return true;
 
-    const auto plan = currentPlan_.read();
-    if (!plan || plan->items.empty())
+    const auto* plan = planPublication_.claimForBlock();
+    if (plan == nullptr || plan->items.empty())
         return true;
 
     const double planSampleRate = plan->targetSampleRate;

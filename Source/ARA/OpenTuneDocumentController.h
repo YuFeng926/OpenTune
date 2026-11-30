@@ -131,8 +131,6 @@ public:
     // 用户 Read 入口：只读取当前内容范围内的首个 PlaybackRegion。
     // archive 恢复且已有有效 F0 的内容由 readRestoredAudio 自动读取，无需此入口。
     int requestReadAudioForPlaybackRegion(juce::ARAPlaybackRegion* playbackRegion);
-    void registerPlaybackRenderer(OpenTunePlaybackRenderer& renderer);
-    void unregisterPlaybackRenderer(OpenTunePlaybackRenderer& renderer);
     void collectPlaybackSnapshots();
 
     void didUpdateMusicalContextProperties(juce::ARAMusicalContext* musicalContext) override;
@@ -198,7 +196,6 @@ private:
     std::vector<AudioSource> audioSources_;
     std::list<AudioModification> audioModifications_;
     std::vector<PlaybackRegion> playbackRegions_;
-    std::vector<OpenTunePlaybackRenderer*> playbackRenderers_;
     std::map<uint64_t, juce::String> araPersistentIdsByObjectId_;
     std::map<juce::String, uint64_t> araObjectIdsByPersistentId_;
 
@@ -290,8 +287,10 @@ private:
     const PlaybackRegion* findPlaybackRegion(juce::ARAPlaybackRegion* playbackRegion) const;
     PlaybackRegion& ensurePlaybackRegion(juce::ARAPlaybackRegion* playbackRegion);
     PlaybackRegionProjection makeProjection(const PlaybackRegion& region) const;
-    std::vector<OpenTunePlaybackRenderer*> publishModelChange();
-    void refreshRegisteredRenderers(const std::vector<OpenTunePlaybackRenderer*>& renderers);
+    // Single message-thread fan-out after a model change: broadcast the
+    // presentation change, refresh every playback renderer's plan through the
+    // SDK's role list, then drop the consumed CRS snapshots.
+    void publishDocumentChanges();
     bool publishPlaybackReadSourceForModification(
         AudioModification& modification,
         NativePcmSource nativeSource,

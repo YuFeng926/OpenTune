@@ -45,59 +45,42 @@ struct OpenTunePlaybackRendererTestAccess
 {
     using Renderer = OpenTunePlaybackRenderer;
 
-    static bool fillRetiredPlans(Renderer& renderer)
+    // Plays the publisher role: one burst of publishes between two blocks.
+    static void publishPlanBurst(Renderer& renderer, int count, double planSampleRate)
     {
-        auto read = renderer.currentPlan_.read();
-        if (!read || renderer.currentPlan_.latestOwner() == nullptr)
-            return false;
-
-        for (int index = 0; index < 4; ++index)
+        for (int index = 0; index < count; ++index)
         {
-            auto next = std::make_shared<Renderer::RenderPlan>(
-                *renderer.currentPlan_.latestOwner());
-            renderer.currentPlan_.publish(std::move(next));
+            auto next = std::make_shared<Renderer::RenderPlan>();
+            next->targetSampleRate = planSampleRate;
+            next->sourceViewsPrepared = false;
+            renderer.planPublication_.publish(std::move(next));
         }
-
-        return renderer.currentPlan_.retiredCount() == 4
-            && !renderer.currentPlan_.hasPending();
     }
 
-    static bool publishedPlanIsLatest(Renderer& renderer)
+    // Plays the render-thread role: claims the newest plan for one block.
+    static const Renderer::RenderPlan* claimPlanForBlock(Renderer& renderer)
     {
-        const auto& latest = renderer.currentPlan_.latestOwner();
-        const auto published = renderer.currentPlan_.read();
-        return latest != nullptr && published.get() == latest.get();
-    }
-
-    static void publishTopologyDuringRateChange(
-        Renderer& renderer,
-        double hostSampleRate,
-        double planSampleRate,
-        std::vector<juce::ARAPlaybackRegion*> playbackRegions)
-    {
-        renderer.hostSampleRate_.store(hostSampleRate, std::memory_order_release);
-        renderer.pendingRenderPlanSampleRate_.store(hostSampleRate, std::memory_order_release);
-        renderer.publishRenderPlanFor(std::move(playbackRegions), planSampleRate);
+        return renderer.planPublication_.claimForBlock();
     }
 
     static bool latestPlanMatches(Renderer& renderer,
                                   double sampleRate,
                                   const std::vector<juce::ARAPlaybackRegion*>& playbackRegions)
     {
-        const auto& latest = renderer.currentPlan_.latestOwner();
-        return latest != nullptr
-            && latest->targetSampleRate == sampleRate
-            && latest->playbackRegions == playbackRegions;
-    }
+        const auto* latest = renderer.planPublication_.claimForBlock();
+        if (latest == nullptr || latest->targetSampleRate != sampleRate)
+            return false;
 
-    static bool snapshotsReleased(Renderer& renderer)
-    {
-        const auto published = renderer.currentPlan_.read();
-        return !published
-            && renderer.currentPlan_.retiredCount() == 0
-            && !renderer.currentPlan_.hasPending()
-            && renderer.contentRenderService_ == nullptr
-            && renderer.notePitchAudition_.load(std::memory_order_acquire) == nullptr;
+        if (latest->items.size() != playbackRegions.size())
+            return false;
+
+        for (const auto* region : playbackRegions)
+            if (std::none_of(latest->items.begin(), latest->items.end(),
+                             [region](const Renderer::PlaybackRegionRenderItem& item)
+                             { return item.playbackRegion == region; }))
+                return false;
+
+        return true;
     }
 };
 
@@ -225,7 +208,13 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
     auto firstProcessor = std::make_unique<OpenTune::OpenTuneAudioProcessor>();
     auto secondProcessor = std::make_unique<OpenTune::OpenTuneAudioProcessor>();
     const auto playbackRole = static_cast<ARA::ARAPlugInInstanceRoleFlags>(ARA::kARAPlaybackRendererRole);
-    const auto* firstInstance = firstProcessor->bindToARA(documentControllerRef, playbackRole, playbackRole);
+    // The audition route is borrowed by the editor renderer role; the first
+    // instance owns both roles so ordinary stop reaches the document audition.
+    const auto playbackAndEditorRole = static_cast<ARA::ARAPlugInInstanceRoleFlags>(
+        ARA::kARAPlaybackRendererRole | ARA::kARAEditorRendererRole);
+    const auto* firstInstance = firstProcessor->bindToARA(documentControllerRef,
+                                                         playbackAndEditorRole,
+                                                         playbackAndEditorRole);
     const auto* secondInstance = secondProcessor->bindToARA(documentControllerRef, playbackRole, playbackRole);
     if (!expect(firstInstance != nullptr && secondInstance != nullptr,
                 "renderer_plugin_binding_failed"))
@@ -258,18 +247,27 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
                                juce::ARARenderer::AlwaysNonRealtime::no);
     };
 
+    // Message-thread projection pump: each renderer consumes its pending
+    // sample rate and republishes the plan (production runs it from the async
+    // update the off-message-thread prepare posted).
+    const auto pumpRenderPlans = [&]
+    {
+        firstRenderer->collectPlaybackSnapshots();
+        secondRenderer->collectPlaybackSnapshots();
+    };
+
     std::thread firstPrepare([&] { prepare(*firstRenderer, initialSampleRate); });
     std::thread secondPrepare([&] { prepare(*secondRenderer, initialSampleRate); });
     firstPrepare.join();
     secondPrepare.join();
-    controller->collectPlaybackSnapshots();
+    pumpRenderPlans();
 
     hostDocumentController.enableAudioSourceSamplesAccess(audioSource, true);
     auto* playbackRegion = ARA::PlugIn::fromRef<juce::ARAPlaybackRegion>(playbackRegionRef);
     expect(playbackRegion != nullptr
                && controller->requestReadAudioForPlaybackRegion(playbackRegion) == 1,
            "fixed_pcm_playback_source_creation_failed");
-    controller->collectPlaybackSnapshots();
+    pumpRenderPlans();
 
     juce::AudioPlayHead::PositionInfo positionInfo;
     positionInfo.setTimeInSamples(0);
@@ -388,48 +386,68 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
     std::thread secondRateChange([&] { prepare(*secondRenderer, switchedSampleRate); });
     secondRateChange.join();
     expectSilent(*secondRenderer, "second_renderer_rate_change_not_silent_before_collect");
-    controller->collectPlaybackSnapshots();
+    secondRenderer->collectPlaybackSnapshots();
     expectAudible(*secondRenderer, "second_renderer_pcm_missing_after_rate_collect", false);
 
     prepare(*firstRenderer, switchedSampleRate);
     expectAudible(*firstRenderer, "message_thread_prepare_did_not_publish_ready_plan", false);
 
+    // The SDK role set is the single topology source: a region remove drops it
+    // from the published plan, a re-add restores it.
     const std::vector<juce::ARAPlaybackRegion*> postAddTopology{playbackRegion};
     const std::vector<juce::ARAPlaybackRegion*> postRemoveTopology;
-    OpenTune::OpenTunePlaybackRendererTestAccess::publishTopologyDuringRateChange(
-        *firstRenderer, switchedSampleRate, switchedSampleRate, postRemoveTopology);
+    firstInstance->playbackRendererInterface->removePlaybackRegion(
+        firstInstance->playbackRendererRef, playbackRegionRef);
     expect(OpenTune::OpenTunePlaybackRendererTestAccess::latestPlanMatches(
                *firstRenderer, switchedSampleRate, postRemoveTopology),
-           "failed_to_prepare_empty_topology_for_stale_add");
+           "region_remove_did_not_drop_playback_region_topology");
+    expectSilent(*firstRenderer, "removed_region_still_rendered");
 
-    OpenTune::OpenTunePlaybackRendererTestAccess::publishTopologyDuringRateChange(
-        *firstRenderer, initialSampleRate, switchedSampleRate, postAddTopology);
+    firstInstance->playbackRendererInterface->addPlaybackRegion(
+        firstInstance->playbackRendererRef, playbackRegionRef);
     expect(OpenTune::OpenTunePlaybackRendererTestAccess::latestPlanMatches(
                *firstRenderer, switchedSampleRate, postAddTopology),
-           "stale_rate_add_dropped_playback_region_topology");
-    expectSilent(*firstRenderer, "stale_rate_add_bypassed_process_rate_gate");
-    firstRenderer->collectPlaybackSnapshots();
-    expect(OpenTune::OpenTunePlaybackRendererTestAccess::latestPlanMatches(
-               *firstRenderer, initialSampleRate, postAddTopology),
-           "collector_dropped_post_add_playback_region_topology");
+           "region_add_did_not_publish_playback_region_topology");
+    expectAudible(*firstRenderer, "re_added_region_did_not_render", false);
 
-    OpenTune::OpenTunePlaybackRendererTestAccess::publishTopologyDuringRateChange(
-        *firstRenderer, switchedSampleRate, initialSampleRate, postRemoveTopology);
-    expect(OpenTune::OpenTunePlaybackRendererTestAccess::latestPlanMatches(
-               *firstRenderer, initialSampleRate, postRemoveTopology),
-           "stale_rate_remove_dropped_playback_region_topology");
-    firstRenderer->collectPlaybackSnapshots();
-    expect(OpenTune::OpenTunePlaybackRendererTestAccess::latestPlanMatches(
-               *firstRenderer, switchedSampleRate, postRemoveTopology),
-           "collector_dropped_post_remove_playback_region_topology");
-
-    if (expect(OpenTune::OpenTunePlaybackRendererTestAccess::fillRetiredPlans(*secondRenderer),
-               "render_plan_retired_capacity_not_reached"))
+    // Gate 1: without a publication the reader claims one version for every
+    // block, so consecutive blocks render identical PCM.
     {
-        secondRenderer->refreshRenderPlanFromDocument();
-        expect(OpenTune::OpenTunePlaybackRendererTestAccess::publishedPlanIsLatest(*secondRenderer),
-               "saturated_render_plan_not_published_before_refresh_return");
+        juce::AudioBuffer<float> reference(1, blockSize);
+        secondRenderer->processBlock(reference,
+                                      juce::AudioProcessor::Realtime::yes,
+                                      positionInfo);
+        const bool referenceAudible =
+            reference.getMagnitude(0, 0, reference.getNumSamples()) > 0.1f;
+        bool stable = expect(referenceAudible, "unpublished_plan_was_not_renderable");
+        for (int block = 0; block < 8; ++block)
+        {
+            juce::AudioBuffer<float> output(1, blockSize);
+            secondRenderer->processBlock(output,
+                                          juce::AudioProcessor::Realtime::yes,
+                                          positionInfo);
+            stable = expect(std::equal(reference.getReadPointer(0),
+                                       reference.getReadPointer(0) + blockSize,
+                                       output.getReadPointer(0)),
+                            "block_without_publication_changed_pcm")
+                && stable;
+        }
+        juce::ignoreUnused(stable);
     }
+
+    // Gate 2: a burst of 16 publishes between two blocks hands the next block
+    // the final published version — a stale burst plan then a fresh document
+    // plan renders, the reverse stays silent.
+    OpenTune::OpenTunePlaybackRendererTestAccess::publishPlanBurst(
+        *secondRenderer, 16, switchedSampleRate);
+    secondRenderer->refreshRenderPlanFromDocument();
+    expectAudible(*secondRenderer, "burst_recycled_the_final_published_plan", false);
+
+    secondRenderer->refreshRenderPlanFromDocument();
+    OpenTune::OpenTunePlaybackRendererTestAccess::publishPlanBurst(
+        *secondRenderer, 16, switchedSampleRate);
+    expectSilent(*secondRenderer, "block_entry_claimed_a_stale_published_plan");
+    secondRenderer->refreshRenderPlanFromDocument();
 
     firstInstance->playbackRendererInterface->removePlaybackRegion(
         firstInstance->playbackRendererRef, playbackRegionRef);

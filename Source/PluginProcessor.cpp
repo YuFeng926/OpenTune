@@ -1965,9 +1965,15 @@ void OpenTuneAudioProcessor::didBindToARA() noexcept
         if (isEditorView())
             dc->setKeyboardAuditionSource(noteAudition_);
 
-        auditionRoute_.store(dc->getAuditionRoute(), std::memory_order_release);
-        sharedPlayHeadStateForAudio_.store(&dc->getSharedPlayHeadStateForAudio(),
-                                           std::memory_order_release);
+        // The audition route and the shared play-head state belong to the
+        // editor renderer role; the DC releases them when that role is
+        // destroyed, so only an instance that owns the role borrows them.
+        if (isEditorRenderer())
+        {
+            auditionRoute_.store(dc->getAuditionRoute(), std::memory_order_release);
+            sharedPlayHeadStateForAudio_.store(&dc->getSharedPlayHeadStateForAudio(),
+                                               std::memory_order_release);
+        }
         if (isEditorView())
         {
             const std::weak_ptr<RenderTerminalSink> weakSink = renderTerminalSink_;

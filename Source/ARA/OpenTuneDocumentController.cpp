@@ -213,21 +213,8 @@ OpenTuneDocumentController::~OpenTuneDocumentController()
     if (contentRenderService_)
         contentRenderService_->detachExecutionLease(contentRenderService_.get());
 
-    // Owner-driven detach: before clearing playbackRenderers_, walk the list
-    // and call detachDocumentController(*this) on each renderer.
-    for (auto* renderer : playbackRenderers_)
-    {
-        if (renderer != nullptr)
-            renderer->detachDocumentController(*this);
-    }
-    collectPlaybackSnapshots();
-    playbackRenderers_.clear();
-
     if (contentRenderService_)
-    {
         contentRenderService_->clearAll();
-        collectPlaybackSnapshots();
-    }
 
     ProcessRenderRuntime::getInstance().releaseOwner();
     AppLogger::logNoThrow(araDiagnostic(this) + "DocumentController destructor end");
@@ -477,29 +464,13 @@ int OpenTuneDocumentController::requestReadAudioForPlaybackRegion(
     }
 
     const bool materialized = birthContentForModification(*modification, *source, currentStamp);
-    refreshRegisteredRenderers(publishModelChange());
+    publishDocumentChanges();
     return materialized ? 1 : -1;
-}
-
-void OpenTuneDocumentController::registerPlaybackRenderer(OpenTunePlaybackRenderer& renderer)
-{
-    if (std::find(playbackRenderers_.begin(), playbackRenderers_.end(), &renderer) == playbackRenderers_.end())
-        playbackRenderers_.push_back(&renderer);
-}
-
-void OpenTuneDocumentController::unregisterPlaybackRenderer(OpenTunePlaybackRenderer& renderer)
-{
-    playbackRenderers_.erase(std::remove(playbackRenderers_.begin(), playbackRenderers_.end(), &renderer),
-                             playbackRenderers_.end());
-    collectPlaybackSnapshots();
 }
 
 void OpenTuneDocumentController::collectPlaybackSnapshots()
 {
     jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
-    for (auto* renderer : playbackRenderers_)
-        if (renderer != nullptr)
-            renderer->collectPlaybackSnapshots();
     if (contentRenderService_ != nullptr)
         contentRenderService_->collectPlaybackSnapshots();
 }
@@ -514,7 +485,7 @@ void OpenTuneDocumentController::didUpdateRegionSequenceProperties(juce::ARARegi
     // RegionSequence 属性（颜色）变化：projection 每次从 SDK 对象实时读取
     // getEffectiveColor，无需 wrapper 缓存同步；这里只刷新 renderer plan。
     juce::ignoreUnused(regionSequence);
-    refreshRegisteredRenderers(publishModelChange());
+    publishDocumentChanges();
 }
 
 void OpenTuneDocumentController::willBeginEditing(juce::ARADocument* document)
@@ -527,7 +498,7 @@ void OpenTuneDocumentController::didEndEditing(juce::ARADocument* document)
     juce::ignoreUnused(document);
     initializePendingNoteTopologies();
     readRestoredAudio(nullptr);
-    refreshRegisteredRenderers(publishModelChange());
+    publishDocumentChanges();
 }
 
 void OpenTuneDocumentController::didUpdateAudioModificationProperties(juce::ARAAudioModification* audioModification)
@@ -549,7 +520,7 @@ void OpenTuneDocumentController::didUpdateAudioModificationProperties(juce::ARAA
             AudioEditingScheme::usesNotesPrimaryScheme(appPreferences_.getAudioEditingScheme()));
     // Note: birthContentForModification() called lazily on read request, not here
 
-    refreshRegisteredRenderers(publishModelChange());
+    publishDocumentChanges();
 }
 
 void OpenTuneDocumentController::willDeactivateAudioModificationForUndoHistory(
@@ -579,19 +550,19 @@ void OpenTuneDocumentController::willDestroyAudioModification(juce::ARAAudioModi
                                       return m.audioModification == audioModification;
                                   });
 
-    refreshRegisteredRenderers(publishModelChange());
+    publishDocumentChanges();
 }
 
 void OpenTuneDocumentController::didUpdatePlaybackRegionProperties(juce::ARAPlaybackRegion* playbackRegion)
 {
     ensurePlaybackRegion(playbackRegion);
-    refreshRegisteredRenderers(publishModelChange());
+    publishDocumentChanges();
 }
 
 void OpenTuneDocumentController::willDestroyPlaybackRegion(juce::ARAPlaybackRegion* playbackRegion)
 {
     removePlaybackRegion(playbackRegion);
-    refreshRegisteredRenderers(publishModelChange());
+    publishDocumentChanges();
 }
 
 void OpenTuneDocumentController::didAddPlaybackRegionToAudioModification(
@@ -601,7 +572,7 @@ void OpenTuneDocumentController::didAddPlaybackRegionToAudioModification(
     // 归属 relationship 由 SDK object 持有，不再写 wrapper 缓存字段；
     // 只保留 host pointer 生命周期索引。
     ensurePlaybackRegion(playbackRegion);
-    refreshRegisteredRenderers(publishModelChange());
+    publishDocumentChanges();
 }
 
 void OpenTuneDocumentController::didAddAudioSourceToDocument(juce::ARADocument* /*document*/, juce::ARAAudioSource* audioSource)
@@ -620,7 +591,7 @@ void OpenTuneDocumentController::didUpdateAudioSourceProperties(juce::ARAAudioSo
         if (modification.audioModification != nullptr && modification.audioModification->getAudioSource() == audioSource)
             modification.attachSource(source);
 
-    refreshRegisteredRenderers(publishModelChange());
+    publishDocumentChanges();
 }
 
 void OpenTuneDocumentController::doUpdateAudioSourceContent(juce::ARAAudioSource* audioSource,
@@ -645,7 +616,7 @@ void OpenTuneDocumentController::doUpdateAudioSourceContent(juce::ARAAudioSource
         }
     }
 
-    refreshRegisteredRenderers(publishModelChange());
+    publishDocumentChanges();
 }
 
 void OpenTuneDocumentController::willEnableAudioSourceSamplesAccess(juce::ARAAudioSource* audioSource,
@@ -678,7 +649,7 @@ void OpenTuneDocumentController::didEnableAudioSourceSamplesAccess(juce::ARAAudi
             readRestoredAudio(&source);
     }
 
-    refreshRegisteredRenderers(publishModelChange());
+    publishDocumentChanges();
 }
 
 void OpenTuneDocumentController::willDeactivateAudioSourceForUndoHistory(juce::ARAAudioSource* audioSource,
@@ -712,7 +683,7 @@ void OpenTuneDocumentController::willRemovePlaybackRegionFromAudioModification(
 {
     juce::ignoreUnused(audioModification);
     removePlaybackRegion(playbackRegion);
-    refreshRegisteredRenderers(publishModelChange());
+    publishDocumentChanges();
 }
 
 void OpenTuneDocumentController::willDestroyAudioSource(juce::ARAAudioSource* audioSource)
@@ -730,7 +701,7 @@ void OpenTuneDocumentController::willDestroyAudioSource(juce::ARAAudioSource* au
                                        }),
                         audioSources_.end());
 
-    refreshRegisteredRenderers(publishModelChange());
+    publishDocumentChanges();
 }
 
 bool OpenTuneDocumentController::doRestoreObjectsFromStream(juce::ARAInputStream& input,
@@ -903,7 +874,7 @@ bool OpenTuneDocumentController::doRestoreObjectsFromStream(juce::ARAInputStream
 
     // The host initiated the restore. Publish the completed batch to internal views only.
     if (!pending.empty())
-        refreshRegisteredRenderers(publishModelChange());
+        publishDocumentChanges();
     return finish(true, pending.size(), {});
 }
 
@@ -990,7 +961,6 @@ juce::ARAAudioModification* OpenTuneDocumentController::doCreateAudioModificatio
 juce::ARAPlaybackRenderer* OpenTuneDocumentController::doCreatePlaybackRenderer()
 {
     auto* renderer = new OpenTunePlaybackRenderer(getDocumentController(), this);
-    registerPlaybackRenderer(*renderer);
     renderer->refreshRenderPlanFromDocument();
     return renderer;
 }
@@ -1194,17 +1164,13 @@ OpenTuneDocumentController::makeProjection(const PlaybackRegion& placement) cons
     return projection;
 }
 
-std::vector<OpenTunePlaybackRenderer*> OpenTuneDocumentController::publishModelChange()
+void OpenTuneDocumentController::publishDocumentChanges()
 {
+    jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
     presentationChanges_.sendChangeMessage();
-    return playbackRenderers_;
-}
-
-void OpenTuneDocumentController::refreshRegisteredRenderers(const std::vector<OpenTunePlaybackRenderer*>& renderers)
-{
-    for (auto* renderer : renderers)
-        if (renderer != nullptr)
-            renderer->refreshRenderPlanFromDocument();
+    if (auto* araDocumentController = getDocumentController())
+        for (auto* renderer : araDocumentController->getPlaybackRenderers<juce::ARAPlaybackRenderer>())
+            static_cast<OpenTunePlaybackRenderer*>(renderer)->refreshRenderPlanFromDocument();
     collectPlaybackSnapshots();
 }
 
@@ -1240,7 +1206,7 @@ bool OpenTuneDocumentController::publishPlaybackReadSourceForModification(
 
     // The plan freezes the published source view; a new publication is the
     // event that refreshes it.
-    refreshRegisteredRenderers(publishModelChange());
+    publishDocumentChanges();
     return true;
 }
 
@@ -1975,7 +1941,7 @@ void OpenTuneDocumentController::requestModificationRenderSampleRanges(
         return;
 
     // The frozen plan carries the published snapshot; refresh it on publication.
-    refreshRegisteredRenderers(publishModelChange());
+    publishDocumentChanges();
 
     if (!snapshot->hasUsableOriginalF0())
         return;
@@ -2285,7 +2251,7 @@ bool OpenTuneDocumentController::applyNotesToModification(const ContentKey& key,
                 + juce::ARAContentUpdateScopes::notesAreAffected(),
             true);
     
-    refreshRegisteredRenderers(publishModelChange());
+    publishDocumentChanges();
     return true;
 }
 
@@ -2302,7 +2268,7 @@ bool OpenTuneDocumentController::applyVolumeEnvelopeToModification(const Content
         mod->audioModification->notifyContentChanged(
             juce::ARAContentUpdateScopes::samplesAreAffected(), true);
 
-    refreshRegisteredRenderers(publishModelChange());
+    publishDocumentChanges();
     return true;
 }
 
@@ -2316,7 +2282,7 @@ void OpenTuneDocumentController::republishPlaybackSourceForModification(ContentK
         return;
 
     contentRenderService_->republishPlaybackSource(key, mod->snapshotContent());
-    refreshRegisteredRenderers(publishModelChange());
+    publishDocumentChanges();
 }
 
 std::string OpenTuneDocumentController::readOriginalF0FailureReason(ContentKey key) const
@@ -2351,7 +2317,7 @@ bool OpenTuneDocumentController::applyPitchCurveToModification(const ContentKey&
                 + juce::ARAContentUpdateScopes::tuningIsAffected(),
             true);
     
-    refreshRegisteredRenderers(publishModelChange());
+    publishDocumentChanges();
     return true;
 }
 
@@ -2375,7 +2341,7 @@ bool OpenTuneDocumentController::applyNotesAndPitchCurveToModification(
                 + juce::ARAContentUpdateScopes::tuningIsAffected(),
             true);
 
-    refreshRegisteredRenderers(publishModelChange());
+    publishDocumentChanges();
     return true;
 }
 
@@ -2403,7 +2369,7 @@ bool OpenTuneDocumentController::applyTimeGridToModification(const ContentKey& k
 
     auto snapshot = mod->snapshotContent();
     contentRenderService_->republishPlaybackSource(key, snapshot);
-    refreshRegisteredRenderers(publishModelChange());
+    publishDocumentChanges();
 
     if (mod->audioModification != nullptr)
         mod->audioModification->notifyContentChanged(
@@ -2428,7 +2394,7 @@ bool OpenTuneDocumentController::applyPitchShiftStateToModification(const Conten
                 + juce::ARAContentUpdateScopes::tuningIsAffected(),
             true);
     
-    refreshRegisteredRenderers(publishModelChange());
+    publishDocumentChanges();
     return true;
 }
 
@@ -2444,7 +2410,7 @@ bool OpenTuneDocumentController::applyDetectedKeyToModification(const ContentKey
         mod->audioModification->notifyContentChanged(
             juce::ARAContentUpdateScopes::harmoniesAreAffected(), true);
     
-    refreshRegisteredRenderers(publishModelChange());
+    publishDocumentChanges();
     return true;
 }
 
@@ -2462,7 +2428,7 @@ bool OpenTuneDocumentController::applyReferenceFeaturesToModification(const Cont
                 + juce::ARAContentUpdateScopes::timelineIsAffected(),
             true);
     
-    refreshRegisteredRenderers(publishModelChange());
+    publishDocumentChanges();
     return true;
 }
 
@@ -2478,7 +2444,7 @@ bool OpenTuneDocumentController::applyOriginalF0StateToModification(const Conten
         mod->audioModification->notifyContentChanged(
             juce::ARAContentUpdateScopes::tuningIsAffected(), true);
     
-    refreshRegisteredRenderers(publishModelChange());
+    publishDocumentChanges();
     return true;
 }
 
@@ -2494,7 +2460,7 @@ bool OpenTuneDocumentController::applyOriginalF0FailureReasonToModification(
     if (mod->audioModification != nullptr)
         mod->audioModification->notifyContentChanged(
             juce::ARAContentUpdateScopes::tuningIsAffected(), true);
-    refreshRegisteredRenderers(publishModelChange());
+    publishDocumentChanges();
     return true;
 }
 
