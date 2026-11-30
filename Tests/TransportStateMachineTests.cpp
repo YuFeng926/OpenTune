@@ -2,6 +2,7 @@
 //
 // 走带状态机基线夹具（docs/播放头走带精简计划.md 波次 0）。
 // 基线：f21d4110，Recording 于 2026-11-30。
+// 新增 seq9/seq10 录制于 05748dd3（同块后写覆盖语义）。
 //
 // 夹具由既有接缝组成，不引入任何新生产 API（唯一的生产改动是只读诊断访问器
 // OpenTuneAudioProcessor::getTransportStateDiagnostics）：
@@ -26,7 +27,8 @@
 // 覆盖：内容逐样本包络（48000/512）、20 格命令矩阵（5 命令 × 4 起始状态）、
 // 48000/512 与 44100/1024 的 Play→Pause→Seek→Play→Stop→PauseAt 序列、
 // Seek→Play→Seek→Seek、淡出中 Play（同向续退后起播）、同块多命令、
-// Pause→Seek 竞态格、重新 prepare、可变块长（淡变在块尾结束）。
+// 同块 Play→Seek 与 Seek→Play（后写覆盖）、Pause→Seek 竞态格、重新 prepare、
+// 可变块长（淡变在块尾结束）。
 
 #include "../Source/Content/StandaloneClipContent.h"
 #include "../Source/Content/StandaloneContentRepository.h"
@@ -1187,6 +1189,86 @@ void sceneVariableBlocks(RunLog& log)
     expectFloat(scene, fixture.blockIndex(), "g", 1.0f, after.currentOutputGain);
 }
 
+// ---------------------------------------------------------------------------
+// 序列场景 9：同块 Play→Seek（后写覆盖：块首只看到 Seek，Q 取受理时播放态）。
+// ---------------------------------------------------------------------------
+void sceneSameBlockPlaySeek(RunLog& log)
+{
+    Fixture fixture(log, "seq9-same-block-play-seek-48000-512", kCellRate, kCellBlock);
+    const std::string scene = fixture.scene();
+
+    fixture.beginCommand();
+    fixture.processor().play();
+    fixture.processor().setPosition(2.0);   // 后写覆盖前写：块首只看到 Seek
+    fixture.runBlocks(1);
+
+    const int64_t seekLanding = secondsToSamples(2.0, kCellRate);
+    auto after = fixture.diag();
+    expectPhase(scene, fixture.blockIndex(), "ph", Phase::Playing, after.phase);
+    expectInt(scene, fixture.blockIndex(), "arc", seekLanding + kCellBlock, after.audioReadCursor);
+    expectInt(scene, fixture.blockIndex(), "tc", seekLanding + kCellBlock, after.transportCursor);
+    expectFloat(scene, fixture.blockIndex(), "g", 0.0f, after.currentOutputGain);
+    expectFloat(scene, fixture.blockIndex(), "tg", 0.0f, after.targetOutputGain);
+    expectInt(scene, fixture.blockIndex(), "ramp", 0, after.rampSamplesRemaining);
+    expect(!after.transitionActive, scene + " Seek(Q=Playing) 直接落点后 transition 未结束");
+    expect(fixture.processor().isPlaying(), scene + " Play 被同块 Seek 覆盖后 isPlaying 为假");
+    expectInt(scene, fixture.blockIndex(), "psp", seekLanding,
+              secondsToSamples(fixture.processor().getPlayStartPosition(), kCellRate));
+
+    fixture.runBlocks(1);
+    after = fixture.diag();
+    expectPhase(scene, fixture.blockIndex(), "next.ph", Phase::Playing, after.phase);
+    expectInt(scene, fixture.blockIndex(), "next.arc", seekLanding + 2 * kCellBlock,
+              after.audioReadCursor);
+    expectInt(scene, fixture.blockIndex(), "next.tc", seekLanding + 2 * kCellBlock,
+              after.transportCursor);
+    expectFloat(scene, fixture.blockIndex(), "next.g", 0.0f, after.currentOutputGain);
+    expectFloat(scene, fixture.blockIndex(), "next.tg", 0.0f, after.targetOutputGain);
+    expectInt(scene, fixture.blockIndex(), "next.ramp", 0, after.rampSamplesRemaining);
+    expect(!after.transitionActive, scene + " 次块 transition 未结束");
+}
+
+// ---------------------------------------------------------------------------
+// 序列场景 10：同块 Seek→Play（后写覆盖：块首只看到 Play，从 Seek 规范秒起播）。
+// ---------------------------------------------------------------------------
+void sceneSameBlockSeekPlay(RunLog& log)
+{
+    Fixture fixture(log, "seq10-same-block-seek-play-48000-512", kCellRate, kCellBlock);
+    const std::string scene = fixture.scene();
+    const int rampTotal = static_cast<int>(secondsToSamples(kRampSeconds, kCellRate));
+
+    fixture.beginCommand();
+    fixture.processor().setPosition(2.0);
+    fixture.processor().play();   // 后写覆盖前写：块首只看到 Play
+    fixture.runBlocks(1);
+
+    const int64_t playStart = secondsToSamples(2.0, kCellRate);
+    auto after = fixture.diag();
+    const auto envelope = advanceEnvelope(0.0f, rampTotal, 1.0f, kCellBlock);
+    expectPhase(scene, fixture.blockIndex(), "ph", Phase::Playing, after.phase);
+    expectInt(scene, fixture.blockIndex(), "arc", playStart + kCellBlock, after.audioReadCursor);
+    expectInt(scene, fixture.blockIndex(), "tc", playStart + kCellBlock, after.transportCursor);
+    expectFloat(scene, fixture.blockIndex(), "g", envelope.first, after.currentOutputGain);
+    expectInt(scene, fixture.blockIndex(), "ramp", envelope.second, after.rampSamplesRemaining);
+    expectFloat(scene, fixture.blockIndex(), "tg", 1.0f, after.targetOutputGain);
+    expect(after.transitionActive, scene + " Seek 被同块 Play 覆盖后未进入淡入");
+    expect(fixture.processor().isPlaying(), scene + " 同块 Seek→Play 后 isPlaying 为假");
+
+    fixture.runBlocks(1);
+    after = fixture.diag();
+    const auto advanced = advanceEnvelope(envelope.first, envelope.second, 1.0f, kCellBlock);
+    expectPhase(scene, fixture.blockIndex(), "next.ph", Phase::Playing, after.phase);
+    expectInt(scene, fixture.blockIndex(), "next.arc", playStart + 2 * kCellBlock,
+              after.audioReadCursor);
+    expectInt(scene, fixture.blockIndex(), "next.tc", playStart + 2 * kCellBlock,
+              after.transportCursor);
+    expectFloat(scene, fixture.blockIndex(), "next.g", advanced.first, after.currentOutputGain);
+    expectInt(scene, fixture.blockIndex(), "next.ramp", advanced.second,
+              after.rampSamplesRemaining);
+    expectFloat(scene, fixture.blockIndex(), "next.tg", 1.0f, after.targetOutputGain);
+    expect(after.transitionActive, scene + " 次块淡入未继续");
+}
+
 RunLog runBaseline()
 {
     RunLog log;
@@ -1200,6 +1282,8 @@ RunLog runBaseline()
     scenePauseSeekRace(log);
     sceneReprepare(log);
     sceneVariableBlocks(log);
+    sceneSameBlockPlaySeek(log);
+    sceneSameBlockSeekPlay(log);
     return log;
 }
 
@@ -1240,6 +1324,8 @@ constexpr PinnedScene kPinnedScenes[] = {
     { "seq6-race-pause-seek-48000-512", 20 },
     { "seq7-reprepare-48000-512", 3 },
     { "seq8-variable-blocks-48000-1024", 13 },
+    { "seq9-same-block-play-seek-48000-512", 2 },
+    { "seq10-same-block-seek-play-48000-512", 2 },
 };
 constexpr uint64_t kPinnedBlockHashes[] = {
     0xf1b37aabc3ac9041ull, 0x6f428d093c0fd49aull, 0x4ef3706788580637ull, 0x70822fb4e7c672fdull, 0xa9b402ba04f5729eull, 0x6e371a7c0c3a1457ull,
@@ -1328,6 +1414,7 @@ constexpr uint64_t kPinnedBlockHashes[] = {
     0x7b1e5e4fa0510521ull, 0xd2a1fc9242d407daull, 0x3e57925aac3d6101ull, 0xc1ec3ea1a72b2adaull, 0xe127a05a5cc70201ull, 0x195a080b844d7bf0ull,
     0xcb3fd45e080cea88ull, 0xd981035f03137509ull, 0xf64d0a34c764ba37ull, 0x19f4471bef56bb5bull, 0xeff509fb3531f8dbull, 0x5da1191ac50d3fa9ull,
     0x4f990246b6d7d9efull, 0xdd8b32e7ff8cc375ull, 0x734f1c5f094ecd24ull, 0x9bf2bc14cb5f433bull, 0xb3dae798776bf5faull, 0xdb70ef16f00a8c7bull,
+    0xfa92b4e5750c42dfull, 0x22a8674da368c9eeull, 0x669238611c326174ull, 0x77567230e048d6e9ull,
 };
 constexpr size_t kPinnedBlockHashCount = sizeof(kPinnedBlockHashes) / sizeof(kPinnedBlockHashes[0]);
 

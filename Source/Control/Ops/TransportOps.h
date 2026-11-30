@@ -28,8 +28,10 @@ namespace OpenTune {
  *   range, so the flag has no audible effect (LOOP_NO_EFFECT_STANDALONE when it is turned on); it is not saved with
  *   the project (NOT_PERSISTED), which is not marked as changed.
  *
- * Every write checks the busy state first. The editor is told through
- * ControlUiBridge::onTransportChanged() and onTempoChanged().
+ * Every write checks the busy state first. The editor applies the change
+ * through ControlEditorBridge -> OpenTuneAudioProcessorEditor::applyBpm /
+ * applyTimeSignature / applyTransport*, and publishes UI updates from the
+ * processor's ChangeBroadcaster notification.
  */
 void registerTransportOps(ControlMethodTable& table);
 

@@ -4640,7 +4640,7 @@ void PianoRollComponent::onScrollVBlankCallback(double timestampSec)
             activateTimelineCamera(resolved);
     }
 
-    // 唯一 playheadTimeForPaint_ 写入
+    // 呈现提交：写入本帧呈现位置（手势预览走 notifyPlayheadChange 的独立写入）
     const bool timeChanged = (playheadTime != playheadTimeForPaint_);
     playheadTimeForPaint_ = playheadTime;
 

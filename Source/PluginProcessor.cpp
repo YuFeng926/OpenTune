@@ -2493,7 +2493,7 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
             if (rampSamplesRemaining_ == 0) {
                 currentOutputGain_ = targetOutputGain_;
 
-                if (targetOutputGain_ == 0.0f) {
+                if (isFadingOut()) {
                     fadeOutCompletedThisBlock = true;
                 } else {
                     transitionActive_ = false;

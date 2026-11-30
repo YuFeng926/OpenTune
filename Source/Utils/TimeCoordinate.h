@@ -15,6 +15,14 @@ namespace OpenTune::TimeCoordinate {
  */
 constexpr double kRenderSampleRate = 44100.0;
 
+/** 拍长（秒）。四分音符秒数 × 4 ÷ 拍号分母，Bars 网格线、时间标尺与走带数字显示共用。
+ *  运算顺序与类型沿用基线：先 60.0 / bpm，再 × 4.0，最后 ÷ 分母（double）。 */
+inline double beatSecondsFor(double bpm, int timeSigDenominator)
+{
+    const double quarterSeconds = 60.0 / bpm;
+    return quarterSeconds * 4.0 / static_cast<double>(timeSigDenominator);
+}
+
 inline double samplesToSeconds(int64_t samples, double sampleRate) {
     if (sampleRate <= 0.0) return 0.0;
     return static_cast<double>(samples) / sampleRate;

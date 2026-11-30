@@ -4,6 +4,7 @@
 #include "ToolbarIcons.h"
 #include "TouchTooltipPresenter.h"
 #include "../../Utils/LocalizationManager.h"
+#include "../../Utils/TimeCoordinate.h"
 #include <cmath>
 
 namespace OpenTune {
@@ -1803,8 +1804,7 @@ void TransportBarComponent::setPositionSeconds(double seconds)
     if (timelineDisplayMode_ == TimelineDisplayMode::Bars)
     {
         // Convert seconds to bars/beats using canonical BPM and time signature
-        const double quarterSeconds = 60.0 / currentBpm_;
-        const double beatSeconds = quarterSeconds * 4.0 / currentTimeSigDenom_;
+        const double beatSeconds = TimeCoordinate::beatSecondsFor(currentBpm_, currentTimeSigDenom_);
 
         const double totalBeats = seconds / beatSeconds;
         const int bar = static_cast<int>(totalBeats / currentTimeSigNum_) + 1;

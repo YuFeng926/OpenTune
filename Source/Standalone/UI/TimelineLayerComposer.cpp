@@ -2,6 +2,7 @@
 #include "UIColors.h"
 #include "ThemeTokens.h"
 #include "../../Utils/ScaleUiMapping.h"
+#include "../../Utils/TimeCoordinate.h"
 #include <cmath>
 #include <algorithm>
 #include <array>
@@ -86,8 +87,7 @@ void TimelineLayerComposer::drawGridLines(juce::Graphics& g, const RenderParams&
     const double pps = params.pixelsPerSecond;
 
     if (params.displayMode == TimelineDisplayMode::Bars) {
-        const double quarterSeconds = 60.0 / params.tempo;
-        const double beatSeconds = quarterSeconds * 4.0 / static_cast<double>(params.timeSigDenominator);
+        const double beatSeconds = TimeCoordinate::beatSecondsFor(params.tempo, params.timeSigDenominator);
         const double pixelsPerBeat = pps * beatSeconds;
         const double rawBeatInterval = selectBeatInterval(pixelsPerBeat);
         const int num = params.timeSigNumerator;
@@ -170,8 +170,7 @@ void TimelineLayerComposer::drawTimeRuler(juce::Graphics& g, const RenderParams&
     }
 
     if (params.displayMode == TimelineDisplayMode::Bars) {
-        const double quarterSeconds = 60.0 / params.tempo;
-        const double beatSeconds = quarterSeconds * 4.0 / static_cast<double>(params.timeSigDenominator);
+        const double beatSeconds = TimeCoordinate::beatSecondsFor(params.tempo, params.timeSigDenominator);
         const double pixelsPerBeat = pps * beatSeconds;
         const double rawBeatInterval = selectBeatInterval(pixelsPerBeat);
         const int num = params.timeSigNumerator;
