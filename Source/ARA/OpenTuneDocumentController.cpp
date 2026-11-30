@@ -3207,8 +3207,8 @@ bool OpenTuneDocumentController::applyOriginalF0ToModification(const ContentKey&
     if (mod == nullptr || !mod->hasContentState()) return false;
     mod->applyOriginalF0(std::move(curve));
 
-    if (getDocumentController()->isHostEditingDocument() || !initializePendingNoteTopology(*mod))
-        requestFullModificationRender(key);
+    // 原始 F0 只是分析结果：音高内容变更按 tuningIsAffected 事件同步，不触发整段渲染。
+    initializePendingNoteTopology(*mod);
     mod->audioModification->notifyContentChanged(juce::ARAContentUpdateScopes::tuningIsAffected(), true);
     presentationChanges_.sendChangeMessage();
     return true;

@@ -89,14 +89,16 @@ ContentNoteValueEditPlan ContentEditCommands::planNoteValueEdit(
     plan.notes = notes;
     const float tuningHz = TuningConfig::currentTuningHz();
 
-    const auto setParameter = [](float& field, const std::optional<double>& value) {
+    // 存储字段一律写入精确目标值。epsilon 只决定本次是否值得建立事务（material），
+    // 以及是否标记该音符需要重算（stored，按存储值是否真的改变判断）。
+    const auto setParameter = [](float& field, const std::optional<double>& value, bool& stored) {
         if (!value)
             return false;
         const float target = static_cast<float>(*value);
-        if (std::abs(static_cast<double>(field) - target) <= 1.0e-6)
-            return false;
+        const bool material = std::abs(static_cast<double>(field) - target) > 1.0e-6;
+        stored = stored || field != target;
         field = target;
-        return true;
+        return material;
     };
 
     for (const auto& edit : request.edits) {
@@ -105,30 +107,32 @@ ContentNoteValueEditPlan ContentEditCommands::planNoteValueEdit(
             continue;
         auto& note = plan.notes[position];
         bool changed = false;
+        bool stored = false;
         switch (edit.kind) {
             case ContentNoteValueEdit::Kind::TargetPitch: {
                 const float pitch = PitchUtils::midiToFreq(static_cast<float>(edit.targetMidi), tuningHz);
                 const double currentMidi = PitchUtils::freqToMidi(note.getAdjustedPitch(), tuningHz);
                 const double targetMidi = PitchUtils::freqToMidi(pitch, tuningHz);
-                if (note.pitchOffset != 0.0f || std::abs(currentMidi - targetMidi) >= 1.0e-4) {
-                    note.pitch = pitch;
-                    note.pitchOffset = 0.0f;
-                    changed = true;
-                }
+                changed = note.pitchOffset != 0.0f || std::abs(currentMidi - targetMidi) >= 1.0e-4;
+                stored = note.pitch != pitch || note.pitchOffset != 0.0f;
+                note.pitch = pitch;
+                note.pitchOffset = 0.0f;
                 break;
             }
             case ContentNoteValueEdit::Kind::ShiftCents:
                 if (std::abs(edit.deltaCents) > 1.0e-6) {
                     note.pitchOffset += static_cast<float>(edit.deltaCents / 100.0);
                     changed = true;
+                    stored = true;
                 }
                 break;
-            case ContentNoteValueEdit::Kind::SetPitchOffset:
-                if (std::abs(note.pitchOffset - edit.pitchOffset) > 1.0e-3) {
-                    note.pitchOffset = static_cast<float>(edit.pitchOffset);
-                    changed = true;
-                }
+            case ContentNoteValueEdit::Kind::SetPitchOffset: {
+                const float target = static_cast<float>(edit.pitchOffset);
+                changed = std::abs(note.pitchOffset - target) > 1.0e-3;
+                stored = note.pitchOffset != target;
+                note.pitchOffset = target;
                 break;
+            }
             case ContentNoteValueEdit::Kind::Parameters: {
                 const auto retune = edit.retuneSpeed
                     ? std::optional<double>(std::clamp(*edit.retuneSpeed, 0.0, 1.0))
@@ -139,17 +143,17 @@ ContentNoteValueEditPlan ContentEditCommands::planNoteValueEdit(
                 const auto rate = edit.vibratoRate
                     ? std::optional<double>(std::clamp(*edit.vibratoRate, 3.0, 12.0))
                     : std::nullopt;
-                changed = setParameter(note.retuneSpeed, retune) || changed;
-                changed = setParameter(note.vibratoDepth, depth) || changed;
-                changed = setParameter(note.vibratoRate, rate) || changed;
-                changed = setParameter(note.pitchDriftScale, edit.pitchDriftScale) || changed;
+                changed = setParameter(note.retuneSpeed, retune, stored) || changed;
+                changed = setParameter(note.vibratoDepth, depth, stored) || changed;
+                changed = setParameter(note.vibratoRate, rate, stored) || changed;
+                changed = setParameter(note.pitchDriftScale, edit.pitchDriftScale, stored) || changed;
                 break;
             }
         }
-        if (changed) {
+        if (stored)
             note.dirty = true;
+        if (changed)
             plan.changedPositions.push_back(position);
-        }
     }
     return plan;
 }
@@ -231,15 +235,17 @@ std::optional<ContentAutoTuneRangesPlan> ContentEditCommands::planAutoTuneRanges
     if (count <= 0)
         return std::nullopt;
 
-    const auto mergedRanges = mergeFrameRanges(ranges, count);
-    if (mergedRanges.empty())
-        return std::nullopt;
-
     const F0Timeline timeline{curve.getHopSize(), curve.getSampleRate(), count};
     auto notes = snapshot.notes;
     ContentAutoTuneRangesPlan plan;
 
-    for (const auto& range : mergedRanges) {
+    // 逐区生成：按请求顺序处理每个区间，相邻或重叠请求不合并，
+    // 生成结果与逐次执行单区请求一致。
+    for (const auto& requested : ranges) {
+        const F0FrameRange range{std::max(0, requested.startFrame),
+                                 std::min(count, requested.endFrameExclusive)};
+        if (range.isEmpty())
+            continue;
         auto generated = LegacyNoteGenerator::generate(
             f0.data(), count, nullptr, range.startFrame, range.endFrameExclusive,
             curve.getHopSize(), curve.getSampleRate(), params);
@@ -273,7 +279,8 @@ std::optional<ContentAutoTuneRangesPlan> ContentEditCommands::planAutoTuneRanges
         merged.insert(merged.end(), bounded.begin(), bounded.end());
         std::sort(merged.begin(), merged.end(),
                   [](const Note& a, const Note& b) { return a.startTime < b.startTime; });
-        notes = normalizeStoredNotes(std::move(merged));
+        // 段外记录逐字段保留：这里只排序，不删除也不截短范围外的既有记录。
+        notes = sortStoredNotes(std::move(merged));
         plan.generatedRanges.push_back(range);
     }
     if (plan.generatedRanges.empty())

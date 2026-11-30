@@ -561,6 +561,19 @@ bool testContentRangeFrameConversionAndExactOverlap()
                                                selection->endFrameExclusive);
 }
 
+// 帧号归属由乘法谓词决定：0.07s / 0.01s 在除法下会落到 6.999999999999999，
+// 断言 0.07s 归属第 7 帧，不依赖任何容差。
+bool testF0TimelineFramePredicateAtCentisecond()
+{
+    OpenTune::F0Timeline centisecond(160, 16000.0, 100);
+    return centisecond.exclusiveFrameAt(0.07) == 7
+        && centisecond.frameAtOrBefore(0.07) == 7
+        && centisecond.exclusiveFrameAt(0.0) == 0
+        && centisecond.frameAtOrBefore(0.0) == 0
+        && centisecond.exclusiveFrameAt(1.0e100) == centisecond.endFrameExclusive()
+        && centisecond.frameAtOrBefore(-1.0e100) == 0;
+}
+
 bool testF0TimelineNearestSplitBoundary()
 {
     OpenTune::F0Timeline timeline(160, 16000.0, 100);
@@ -1154,6 +1167,12 @@ int main()
     {
         std::fputs("FAIL: content range frame conversion and exact overlap\n", stderr);
         return 1;
+    }
+
+    if (!testF0TimelineFramePredicateAtCentisecond())
+    {
+        std::fputs("FAIL: F0Timeline frame predicate at centisecond", stderr);
+        return false;
     }
 
     if (!testF0TimelineNearestSplitBoundary())

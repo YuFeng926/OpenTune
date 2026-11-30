@@ -337,11 +337,11 @@ bool parseAutoTune(const JsonValue& params, AutoTuneParams& out, std::string& wh
     return true;
 }
 
-/** NoteGeneratorParams{} with the given params: never the positions of the UI's knobs.
-    noteSplitCents is the segmentation threshold that the UI's Note Split knob sets. */
-NoteGeneratorParams generatorParams(const AutoTuneParams& params)
+/** 产品的创建默认（编辑器当前旋钮值）加本次请求的显式覆盖：缺省值与 UI 的生成输入同源。
+    noteSplitCents 是 UI Note Split 旋钮设置的分段阈值。 */
+NoteGeneratorParams generatorParams(ControlOpContext& context, const AutoTuneParams& params)
 {
-    NoteGeneratorParams generator;
+    NoteGeneratorParams generator = productNoteGenerationDefaults(context);
     if (params.retuneSpeed)
         generator.retuneSpeed = static_cast<float>(*params.retuneSpeed);
     if (params.vibratoDepth)
@@ -381,14 +381,20 @@ void diffNotes(const std::vector<Note>& before, const std::vector<Note>& after,
                const PitchCurveSnapshot& curve, const std::vector<F0FrameRange>& committed,
                std::vector<std::size_t>& removed, std::vector<std::size_t>& created)
 {
+    // 与提交 owner 同一判定：音符与提交区间按秒严格相交才算被替换，不做帧投影。
+    const F0Timeline timeline{curve.getHopSize(), curve.getSampleRate(), static_cast<int>(curve.size())};
+    std::vector<NoteRangeSeconds> committedSeconds;
+    committedSeconds.reserve(committed.size());
+    for (const auto& range : committed)
+        committedSeconds.push_back({timeline.timeAtFrame(range.startFrame),
+                                    timeline.timeAtFrame(range.endFrameExclusive)});
+
     std::vector<const Note*> kept;
     for (std::size_t i = 0; i < before.size(); ++i) {
         const auto& note = before[i];
-        const auto noteRange = f0FrameRangeForSeconds(curve.getHopSize(), curve.getSampleRate(),
-                                                      static_cast<int>(curve.size()), note.startTime, note.endTime);
-        const bool overlaps = noteRange && std::any_of(committed.begin(), committed.end(), [&noteRange](const auto& range) {
-            return halfOpenRangesOverlap(noteRange->startFrame, noteRange->endFrameExclusive,
-                                         range.startFrame, range.endFrameExclusive);
+        const bool overlaps = std::any_of(committedSeconds.begin(), committedSeconds.end(),
+                                          [&note](const NoteRangeSeconds& range) {
+            return note.endTime > range.startSeconds && note.startTime < range.endSeconds;
         });
         if (overlaps)
             removed.push_back(i);
@@ -503,7 +509,7 @@ Result<JsonValue> runRegenerate(ControlOpContext& context, const AutoTuneParams&
         return history.error();
     auto& processor = context.processor();
     auto commands = processor.getContentCommands();
-    const auto generator = generatorParams(params);
+    const auto generator = generatorParams(context, params);
     // makeScaleSnapConfig(): the key's scale for the snap, none for chromatic, as the UI maps its scale.
     const auto scaleSnap = makeScaleSnapConfig(key);
     const auto& curve = *ref.snapshot->pitchCurve;
@@ -605,7 +611,7 @@ Result<JsonValue> runNotesOnly(ControlOpContext& context, const AutoTuneParams& 
                                const ControlContentVersions& versions)
 {
     auto commands = context.processor().getContentCommands();
-    const auto generator = generatorParams(params);
+    const auto generator = generatorParams(context, params);
     const auto beforeNotes = ref.snapshot->notes;
     const auto beforeWorld = controlCaptureWorldVersions(context);
     std::vector<Note> afterNotes;
@@ -699,16 +705,17 @@ Result<JsonValue> runSnapNotes(ControlOpContext& context, const AutoTuneParams& 
     envelope.touchContent(ref.contentId);
     const juce::String description = snapDescription();
     const auto plan = commands->planAutoSnap(
-        *ref.snapshot, targets, scaleSnap, generatorParams(params));
+        *ref.snapshot, targets, scaleSnap, generatorParams(context, params));
     const bool changed = plan.status == ContentAutoSnapPlan::Status::Commit;
     std::vector<Note> afterNotes = plan.notes;
     std::string revisionAfter = versions.revision();
     if (!params.dryRun && changed) {
-        auto edit = commands->commitNotesAndSegmentsUndoable(
-            ref.key, plan.correction.notes, plan.correction.segments,
-            ContentEditRangeFrames{plan.correction.affectedRange.startFrame,
-                                   plan.correction.affectedRange.endFrameExclusive},
-            description);
+        std::vector<ContentEditRangeFrames> snapRanges;
+        snapRanges.reserve(plan.correction.affectedRanges.size());
+        for (const auto& range : plan.correction.affectedRanges)
+            snapRanges.push_back({range.startFrame, range.endFrameExclusive});
+        auto edit = commands->commitNotesAndSegmentsUndoableInRanges(
+            ref.key, plan.notes, plan.correction.segments, snapRanges, description);
         if (edit.snapshot == nullptr || edit.undoAction == nullptr)
             return controlOpError("INTERNAL", "", "OpenTune did not commit the snap");
         afterNotes = edit.snapshot->notes;

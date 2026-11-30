@@ -25,8 +25,6 @@ constexpr std::int64_t kCurveMaxStepFrame = 1000;
 /** Frame length of the pitch analysis before one exists: the F0 extractor's hop of 160 samples at
     16 kHz. Reported as derived. */
 constexpr double kAnalysisHopSec = 160.0 / 16000.0;
-/** Tolerance when a range bound falls on a frame time. */
-constexpr double kFrameEpsilon = 1e-9;
 
 constexpr char kNotesCursor = 'n';
 constexpr char kCurveCursor = 'p';
@@ -164,9 +162,11 @@ JsonValue noteJson(std::size_t index, const Note& note, const EditableContentSna
     json.appendMember("voiced", JsonValue::boolean(note.isVoiced));
     bool corrected = false;
     if (snapshot.hasUsableOriginalF0()) {
-        const double hopSec = snapshot.pitchCurve->getHopSize() / snapshot.pitchCurve->getSampleRate();
-        const int startFrame = static_cast<int>(std::floor(note.startTime / hopSec + kFrameEpsilon));
-        const int endFrame = static_cast<int>(std::ceil(note.endTime / hopSec - kFrameEpsilon));
+        // 与引擎同一帧谓词：F0Timeline 的乘法边界判定就是唯一帧号来源。
+        const F0Timeline timeline{snapshot.pitchCurve->getHopSize(), snapshot.pitchCurve->getSampleRate(),
+                                  static_cast<int>(snapshot.pitchCurve->size())};
+        const int startFrame = timeline.frameAtOrBefore(note.startTime);
+        const int endFrame = timeline.exclusiveFrameAt(note.endTime);
         // PitchCurveSnapshot::hasCorrectionInRange(): a correction segment covers part of the note.
         corrected =
             endFrame > startFrame && snapshot.pitchCurve->hasCorrectionInRange(std::max(0, startFrame), endFrame);
@@ -315,10 +315,12 @@ Result<JsonValue> runGetPitchCurve(ControlOpContext& context, const CurveParams&
     const auto frameCount = usable ? static_cast<std::int64_t>(snapshot.pitchCurve->size()) : 0;
     std::int64_t firstFrame = 0;
     std::int64_t endFrame = frameCount; // exclusive
-    if (params.range) {
-        firstFrame = static_cast<std::int64_t>(std::ceil(params.range->start / hopSec - kFrameEpsilon));
-        endFrame = std::min<std::int64_t>(
-            frameCount, static_cast<std::int64_t>(std::ceil(params.range->end / hopSec - kFrameEpsilon)));
+    if (params.range && usable) {
+        // 与引擎同一帧谓词：F0Timeline 的乘法边界判定就是唯一帧号来源。
+        const F0Timeline timeline{snapshot.pitchCurve->getHopSize(), snapshot.pitchCurve->getSampleRate(),
+                                  static_cast<int>(snapshot.pitchCurve->size())};
+        firstFrame = timeline.exclusiveFrameAt(params.range->start);
+        endFrame = std::min<std::int64_t>(frameCount, timeline.exclusiveFrameAt(params.range->end));
     }
     const std::int64_t step = params.stepFrame;
     const std::int64_t total = endFrame > firstFrame ? (endFrame - firstFrame + step - 1) / step : 0;

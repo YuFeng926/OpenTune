@@ -49,14 +49,33 @@ public:
                      endFrameExclusive_);
     }
 
+    // 帧号归属由乘法谓词 f * secondsPerFrame 与秒值直接比较确定：
+    // 除法在 0.07 / 0.01 = 7.0000000000000009 这类边界会取整到错误的一侧。
+    // 边界外的秒值先夹到时间线端点，越界量不做整数转换。
     int frameAtOrBefore(double seconds) const noexcept {
         assert(!isEmpty());
-        return clampFrameCoordinate(std::floor(seconds / secondsPerFrame_), endFrameExclusive_ - 1);
+        const double ratio = seconds / secondsPerFrame_;
+        if (ratio <= 0.0)
+            return 0;
+        if (ratio >= static_cast<double>(endFrameExclusive_ - 1))
+            return endFrameExclusive_ - 1;
+        int frame = static_cast<int>(std::floor(ratio));
+        while (static_cast<double>(frame + 1) * secondsPerFrame_ <= seconds)
+            ++frame;
+        return frame;
     }
 
     int exclusiveFrameAt(double seconds) const noexcept {
         assert(!isEmpty());
-        return clampFrameCoordinate(std::ceil(seconds / secondsPerFrame_), endFrameExclusive_);
+        const double ratio = seconds / secondsPerFrame_;
+        if (ratio <= 0.0)
+            return 0;
+        if (ratio >= static_cast<double>(endFrameExclusive_))
+            return endFrameExclusive_;
+        int frame = static_cast<int>(std::ceil(ratio));
+        while (frame > 0 && static_cast<double>(frame - 1) * secondsPerFrame_ >= seconds)
+            --frame;
+        return frame;
     }
 
     F0FrameRange rangeForTimes(double startSeconds, double endSeconds) const noexcept {

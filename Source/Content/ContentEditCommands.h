@@ -66,19 +66,19 @@ struct ContentNoteCorrectionPlan {
     std::shared_ptr<const PitchCurveSnapshot> correctedCurve;
 };
 
-struct ContentAutoSnapPlan {
-    enum class Status { NoChange, EmptyRange, Commit };
-    Status status = Status::NoChange;
-    std::vector<Note> notes;
-    ContentNoteCorrectionPlan correction;
-};
-
 // 逐段曲线重算结果：每段独立重算后合并的曲线快照、与 affectedRanges 相交的
 // 修正段，以及提交与撤销覆盖的帧范围。段间空档一帧不写。
 struct ContentCorrectionRangesPlan {
     std::shared_ptr<const PitchCurveSnapshot> curve;
     std::vector<PitchCorrectionSegment> segments;
     std::vector<F0FrameRange> affectedRanges;
+};
+
+struct ContentAutoSnapPlan {
+    enum class Status { NoChange, EmptyRange, Commit };
+    Status status = Status::NoChange;
+    std::vector<Note> notes;
+    ContentCorrectionRangesPlan correction;
 };
 
 struct ContentEditCommitResult {
