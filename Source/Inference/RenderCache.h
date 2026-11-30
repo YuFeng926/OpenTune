@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 
 #include "../Content/NativePcmSource.h"
 #include "Utils/PlaybackSampleGeometry.h"
@@ -18,6 +19,8 @@
 #include "../DSP/ResamplingManager.h"
 
 namespace OpenTune {
+
+class ChunkCompletionTransaction;
 
 class RenderCache {
 public:
@@ -92,16 +95,16 @@ public:
         RejectedBeforeClaim
     };
 
-    ChunkRenderResult completeChunkRenderWithAudio(int64_t startSample,
-                                                    int64_t endSampleExclusive,
-                                                    std::vector<float>&& audio,
-                                                    uint64_t revision);
+    // 完成入口：一次 cache 写事务贯穿候选构建、短提交与 prepared 收尾。
+    // audio 为空 optional 表示 Blank 完成。prepare 只复核并构建候选（不写 chunk）；
+    // commit 在域锁内复核资格并发布 canonical；finish 在域锁外做 prepared 收尾与收集。
+    [[nodiscard]] ChunkCompletionTransaction prepareChunkCompletion(
+        int64_t startSample, int64_t endSampleExclusive, uint64_t revision,
+        std::optional<std::vector<float>> audio);
 
     bool completeChunkRenderFailure(int64_t startSample, uint64_t revision,
                                     FailureMatch match = FailureMatch::ClaimedChunk);
     bool markFailureNotificationForContentRevision(uint64_t contentRevision);
-
-    ChunkRenderResult markChunkAsBlank(int64_t startSample, uint64_t revision);
 
     struct ChunkStats {
         int idle{0};
@@ -226,6 +229,11 @@ private:
         std::vector<PublishedPreparedChunk> chunks;  // sorted by startSample ascending
     };
 
+    friend class ChunkCompletionTransaction;
+
+    using CanonicalOwner = std::shared_ptr<const PublishedRenderSnapshot>;
+    using PreparedOwner = std::shared_ptr<const PublishedPreparedSnapshot>;
+
     mutable juce::SpinLock lock_;
     std::map<int64_t, Chunk> chunks_;
     std::set<int64_t> pendingChunks_;
@@ -252,7 +260,16 @@ private:
     // Serializes canonical publish/rebuild/rollback transactions on writer threads.
     mutable std::mutex snapshotTransactionMutex_;
 
-    void publishLocked();
+    // 以下 helper 均在 cache 写事务内调用；投影视图用于在写 chunk 之前判定 settled
+    // 并构建候选 canonical 快照（lock_ 内只做本 chunk 视图替换，不写 chunk）。
+    CanonicalOwner buildCanonicalSnapshotFor(const Chunk* projected) const;
+    // 只做指针交换；不 collect、不分配（域锁内的提交路径不得回收受管对象）。
+    void publishLocked(CanonicalOwner snapshot) noexcept;
+    bool isCanonicalSettledLocked_(const Chunk* projected = nullptr) const;
+    // 要求调用方已持 snapshotTransactionMutex_：canonical 收集取 lock_，
+    // prepared 收集取 preparedBuildMutex_。
+    void collectPlaybackSnapshotsLocked_();
+
     bool rebuildPrepared(double requestedSampleRate = -1.0);
     // Prepared range SRC helpers. Callable only while preparedBuildMutex_ is held.
     bool appendCanonicalContextFromNative(std::vector<float>& context,
@@ -265,8 +282,6 @@ private:
         int64_t targetBegin,
         int outputLength,
         double targetSampleRate);
-    // Settled check callable only when lock_ is already held (avoids recursive lock).
-    bool isCanonicalSettledLocked_() const;
 
 public:
     static std::atomic<size_t>& renderCachePcmLimitBytes();
@@ -274,6 +289,52 @@ public:
     static std::atomic<size_t>& globalCachePeakBytes();
     static std::atomic<size_t>& renderCacheCurrentBytes();
     static std::atomic<size_t>& renderCachePeakBytes();
+};
+
+/** 一次 chunk 完成的 cache 写事务。
+ *
+ *  生命周期固定为 prepare（域外构建候选）→ commit（域锁内短提交）→ finish（域外
+ *  收尾）；写事务期间其他 cache 写者被 snapshotTransactionMutex_ 排除。被替代的
+ *  owner（旧 PCM、旧 canonical、旧 prepared）由事务保活到析构，域锁内不做回收。 */
+class ChunkCompletionTransaction
+{
+public:
+    ChunkCompletionTransaction(ChunkCompletionTransaction&&) noexcept = default;
+    ChunkCompletionTransaction(const ChunkCompletionTransaction&) = delete;
+    ChunkCompletionTransaction& operator=(const ChunkCompletionTransaction&) = delete;
+    ChunkCompletionTransaction& operator=(ChunkCompletionTransaction&&) = delete;
+
+    // 域锁内调用：复核 chunk 身份，写状态并发布候选 canonical，只做指针与标量写。
+    bool commit() noexcept;
+
+    // 域锁外调用：canonical 收集 → settled 时 rebuildPrepared → 失败回滚 → 尾收集。
+    RenderCache::ChunkRenderResult finish();
+
+private:
+    friend class RenderCache;
+
+    ChunkCompletionTransaction() = default;
+    void rollbackPreparedFailure() noexcept;
+
+    RenderCache* cache_{nullptr};
+    std::unique_lock<std::mutex> writeTransaction_;
+    RenderCache::ChunkRenderResult outcome_{RenderCache::ChunkRenderResult::Stale};
+    int64_t startSample_{0};
+    int64_t endSampleExclusive_{0};
+    uint64_t revision_{0};
+    bool audioCompletion_{false};
+    bool commitReady_{false};
+    bool committed_{false};
+    bool settled_{false};
+    // owner 均声明在 writeTransaction_ 之后：逆序析构保证先释放 owner、再解除写事务，
+    // 等待该事务的写者不会看到尚未释放的旧预算（释放发生在域锁之外）。
+    RenderCache::Chunk projectedChunk_;
+    RenderCache::CanonicalOwner replacedCanonical_;
+    RenderCache::PreparedOwner replacedPrepared_;
+    RenderCache::CanonicalOwner canonicalCandidate_;
+    std::shared_ptr<const std::vector<float>> newAudio_;
+    std::shared_ptr<const std::vector<float>> replacedAudio_;
+    uint64_t previousPublishedRevision_{0};
 };
 
 } // namespace OpenTune

@@ -12,6 +12,7 @@
 #include <atomic>
 #include <cstdio>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace OpenTune
@@ -78,6 +79,19 @@ bool checkRenderContract(bool value, const char* reason)
     return value;
 }
 
+OpenTune::RenderCache::ChunkRenderResult runChunkCompletion(
+    OpenTune::RenderCache& cache,
+    int64_t startSample,
+    int64_t endSampleExclusive,
+    std::optional<std::vector<float>> audio,
+    uint64_t revision)
+{
+    auto transaction = cache.prepareChunkCompletion(
+        startSample, endSampleExclusive, revision, std::move(audio));
+    transaction.commit();
+    return transaction.finish();
+}
+
 bool runRenderCacheCompletionContract()
 {
     OpenTune::RenderCache cache;
@@ -95,8 +109,8 @@ bool runRenderCacheCompletionContract()
                                   && cache.claimPendingJob(jobs.front()),
                               "duplicate_full_plan_lost_pending_claim"))
         return false;
-    if (! checkRenderContract(cache.completeChunkRenderWithAudio(0, 256, std::vector<float>(audio),
-                                                                  jobs.front().targetRevision)
+    if (! checkRenderContract(runChunkCompletion(cache, 0, 256, std::vector<float>(audio),
+                                                  jobs.front().targetRevision)
                                   == OpenTune::RenderCache::ChunkRenderResult::Published,
                               "success_completion_failed")
         || ! checkRenderContract(cache.getChunkStats().idle == 1, "success_state_not_idle"))
@@ -106,13 +120,13 @@ bool runRenderCacheCompletionContract()
     jobs = cache.getPendingJobs();
     if (! checkRenderContract(jobs.size() == 1 && cache.claimPendingJob(jobs.front()), "old_revision_claim_failed"))
         return false;
-    if (! checkRenderContract(cache.completeChunkRenderWithAudio(0, 256, std::vector<float>(audio),
-                                                                  jobs.front().targetRevision - 1)
+    if (! checkRenderContract(runChunkCompletion(cache, 0, 256, std::vector<float>(audio),
+                                                  jobs.front().targetRevision - 1)
                                   == OpenTune::RenderCache::ChunkRenderResult::Stale,
                               "old_revision_accepted")
         || ! checkRenderContract(cache.getChunkStats().running == 1, "old_revision_changed_state")
-        || ! checkRenderContract(cache.completeChunkRenderWithAudio(0, 256, std::vector<float>(audio),
-                                                                     jobs.front().targetRevision)
+        || ! checkRenderContract(runChunkCompletion(cache, 0, 256, std::vector<float>(audio),
+                                                     jobs.front().targetRevision)
                                   == OpenTune::RenderCache::ChunkRenderResult::Published,
                                  "current_revision_completion_failed")
         || ! checkRenderContract(cache.getChunkStats().idle == 1, "current_revision_state_not_idle"))
@@ -134,10 +148,12 @@ bool runRenderCacheCompletionContract()
         return false;
     const auto blankRevision = jobs.front().targetRevision;
     if (! checkRenderContract(
-            cache.markChunkAsBlank(0, blankRevision) == OpenTune::RenderCache::ChunkRenderResult::Published,
+            runChunkCompletion(cache, 0, 256, std::nullopt, blankRevision)
+                == OpenTune::RenderCache::ChunkRenderResult::Published,
             "first_blank_not_accepted")
         || ! checkRenderContract(
-            cache.markChunkAsBlank(0, blankRevision) == OpenTune::RenderCache::ChunkRenderResult::Stale,
+            runChunkCompletion(cache, 0, 256, std::nullopt, blankRevision)
+                == OpenTune::RenderCache::ChunkRenderResult::Stale,
             "repeated_blank_accepted")
         || ! checkRenderContract(cache.getChunkStats().blank == 1, "blank_state_not_blank"))
         return false;
@@ -230,7 +246,8 @@ bool runRenderCacheCapacityContract()
         const auto jobs = cache.getPendingJobs();
         if (jobs.size() != 1 || !cache.claimPendingJob(jobs.front()))
             return false;
-        return cache.completeChunkRenderWithAudio(
+        return runChunkCompletion(
+                   cache,
                    startSample,
                    endSampleExclusive,
                    std::vector<float>(static_cast<size_t>(endSampleExclusive - startSample), sample),
@@ -266,8 +283,9 @@ bool runRenderCacheCapacityContract()
         if (passed)
         {
             std::vector<float> firstAudio(256, 1.0f);
-            passed = passed && cache.completeChunkRenderWithAudio(
-                                    0, 256, std::move(firstAudio), firstJob.front().targetRevision)
+            passed = passed && runChunkCompletion(
+                                     cache, 0, 256, std::move(firstAudio),
+                                     firstJob.front().targetRevision)
                 == OpenTune::RenderCache::ChunkRenderResult::Published;
         }
 
@@ -278,9 +296,14 @@ bool runRenderCacheCapacityContract()
         if (passed)
         {
             std::vector<float> secondAudio(256, 2.0f);
-            passed = passed && cache.completeChunkRenderWithAudio(
-                                    256, 512, std::move(secondAudio), secondJob.front().targetRevision)
+            passed = passed && runChunkCompletion(
+                                     cache, 256, 512, std::move(secondAudio),
+                                     secondJob.front().targetRevision)
                 == OpenTune::RenderCache::ChunkRenderResult::MemoryLimitExceeded;
+            // canonical 预算拒绝发生在写 chunk 之前：claim 必须仍是 Running。
+            const auto rejectedStats = cache.getChunkStats();
+            passed = passed && rejectedStats.running == 1 && rejectedStats.idle == 1
+                && rejectedStats.failed == 0;
             passed = passed && cache.completeChunkRenderFailure(
                 secondJob.front().startSample, secondJob.front().targetRevision);
             const auto stats = cache.getChunkStats();
@@ -298,25 +321,36 @@ bool runRenderCacheCapacityContract()
         limit.store(baseline + 8192, std::memory_order_release);
         OpenTune::RenderCache cache;
         cache.setCanonicalSource(canonicalPcm, 0, nativeSource);
+        using OpenTune::PlaybackSampleGeometry::projectToSample;
+        const int preparedSamples = static_cast<int>(projectToSample(
+            static_cast<double>(256) * 48000.0 / OpenTune::RenderCache::kSampleRate));
         cache.reconcileFullPlanAndRequest({{0, 256}}, {{0, 256}}, 1);
         const auto job = cache.getPendingJobs();
         passed = passed && job.size() == 1 && cache.claimPendingJob(job.front());
         if (passed)
         {
             std::vector<float> audio(256, 1.0f);
-            passed = passed && cache.completeChunkRenderWithAudio(
-                                    0, 256, std::move(audio), job.front().targetRevision)
+            passed = passed && runChunkCompletion(
+                                     cache, 0, 256, std::move(audio), job.front().targetRevision)
                 == OpenTune::RenderCache::ChunkRenderResult::Published;
             const bool prepared = cache.prepareForPlaybackSampleRate(48000.0);
             const size_t preparedBytes =
                 OpenTune::RenderCache::renderCacheCurrentBytes().load(std::memory_order_acquire);
-            passed = passed && prepared && preparedBytes > baseline + 1024;
+            juce::AudioBuffer<float> previousPrepared(1, preparedSamples);
+            previousPrepared.clear();
+            cache.overlayPreparedAudio(previousPrepared, 0, preparedSamples, 0, 48000, 1);
+            bool previousPreparedNonZero = false;
+            for (int i = 0; i < preparedSamples; ++i)
+                previousPreparedNonZero = previousPreparedNonZero
+                    || previousPrepared.getSample(0, i) != 0.0f;
+            passed = passed && prepared && preparedBytes > baseline + 1024
+                && previousPreparedNonZero;
 
             limit.store(preparedBytes, std::memory_order_release);
             const bool rejected = !cache.prepareForPlaybackSampleRate(32000.0);
-            juce::AudioBuffer<float> destination(1, 256);
+            juce::AudioBuffer<float> destination(1, preparedSamples);
             destination.clear();
-            cache.overlayPreparedAudio(destination, 0, 256, 0, 48000, 1);
+            cache.overlayPreparedAudio(destination, 0, preparedSamples, 0, 48000, 1);
             passed = passed
                 && OpenTune::RenderCache::renderCacheCurrentBytes().load(std::memory_order_acquire)
                     == preparedBytes
@@ -330,15 +364,132 @@ bool runRenderCacheCapacityContract()
             if (passed)
             {
                 std::vector<float> rebuiltAudio(256, 2.0f);
-                passed = passed && cache.completeChunkRenderWithAudio(
-                                        0, 256, std::move(rebuiltAudio), rebuiltJob.front().targetRevision)
+                passed = passed && runChunkCompletion(
+                                         cache, 0, 256, std::move(rebuiltAudio),
+                                         rebuiltJob.front().targetRevision)
                     == OpenTune::RenderCache::ChunkRenderResult::MemoryLimitExceeded;
-                const auto stats = cache.getChunkStats();
-                passed = passed && stats.running == 1
+                // 恢复字段：claim 回到 Running（原 revision 可精确结算一次），
+                // 旧 canonical 与旧 prepared 保持可听输出（prepared 全范围逐样本不变）。
+                const auto rejectedStats = cache.getChunkStats();
+                juce::AudioBuffer<float> canonical(1, 256);
+                canonical.clear();
+                cache.overlayCanonicalAudio(canonical, 0, 256, 0);
+                juce::AudioBuffer<float> preparedOverlay(1, preparedSamples);
+                preparedOverlay.clear();
+                cache.overlayPreparedAudio(preparedOverlay, 0, preparedSamples, 0, 48000, 1);
+                bool preparedUnchanged = true;
+                for (int i = 0; i < preparedSamples; ++i)
+                    preparedUnchanged = preparedUnchanged
+                        && preparedOverlay.getSample(0, i) == previousPrepared.getSample(0, i);
+                passed = passed && rejectedStats.running == 1 && rejectedStats.idle == 0
+                    && rejectedStats.blank == 0
+                    && canonical.getSample(0, 0) == 1.0f
+                    && preparedUnchanged
                     && cache.completeChunkRenderFailure(0, rebuiltJob.front().targetRevision)
-                    && cache.getChunkStats().failed == 1;
+                    && !cache.completeChunkRenderFailure(0, rebuiltJob.front().targetRevision)
+                    && cache.getChunkStats().failed == 1
+                    && OpenTune::RenderCache::renderCacheCurrentBytes().load(std::memory_order_acquire)
+                        == preparedBytes;
             }
         }
+    }
+
+    passed = passed
+        && OpenTune::RenderCache::renderCacheCurrentBytes().load(std::memory_order_acquire) == baseline;
+
+    // Blank 完成的 prepared 预算拒绝：先用 Audio 完成建立旧 canonical 与旧 prepared，
+    // 再把同一 chunk 重新 claim 为 Blank 并让 prepared 重建预算失败，验证回滚。
+    {
+        limit.store(baseline + 65536, std::memory_order_release);
+        OpenTune::RenderCache cache;
+        cache.setCanonicalSource(canonicalPcm, 0, nativeSource);
+        using OpenTune::PlaybackSampleGeometry::projectToSample;
+        const int preparedSamples = static_cast<int>(projectToSample(
+            static_cast<double>(512) * 48000.0 / OpenTune::RenderCache::kSampleRate));
+        const std::vector<OpenTune::RenderCache::PlannedChunk> plan{{0, 256}, {256, 512}};
+        cache.reconcileFullPlanAndRequest(plan, {{0, 512}}, 1);
+        auto jobs = cache.getPendingJobs();
+        passed = passed && checkRenderContract(jobs.size() == 2, "blank_prepared_setup_failed");
+        if (passed)
+        {
+            passed = passed && cache.claimPendingJob(jobs.front())
+                && runChunkCompletion(cache, jobs.front().startSample,
+                                      jobs.front().endSampleExclusive,
+                                      std::vector<float>(256, 1.0f), jobs.front().targetRevision)
+                    == OpenTune::RenderCache::ChunkRenderResult::Published
+                && cache.claimPendingJob(jobs.back())
+                && runChunkCompletion(cache, jobs.back().startSample,
+                                      jobs.back().endSampleExclusive,
+                                      std::vector<float>(256, 2.0f), jobs.back().targetRevision)
+                    == OpenTune::RenderCache::ChunkRenderResult::Published
+                && cache.prepareForPlaybackSampleRate(48000.0);
+        }
+        juce::AudioBuffer<float> previousPrepared(1, preparedSamples);
+        previousPrepared.clear();
+        bool previousPreparedNonZero = false;
+        if (passed)
+        {
+            cache.overlayPreparedAudio(previousPrepared, 0, preparedSamples, 0, 48000, 1);
+            for (int i = 0; i < preparedSamples; ++i)
+                previousPreparedNonZero = previousPreparedNonZero
+                    || previousPrepared.getSample(0, i) != 0.0f;
+        }
+        passed = passed && previousPreparedNonZero;
+
+        // 新一代：同一计划，旧 audio 与旧可听快照保留，两个 chunk 重新入队。
+        cache.reconcileFullPlanAndRequest(plan, {{0, 512}}, 2);
+        auto nextJobs = cache.getPendingJobs();
+        passed = passed && checkRenderContract(nextJobs.size() == 2,
+                                              "blank_prepared_requeue_failed");
+        const auto findJob = [](const std::vector<OpenTune::RenderCache::PendingJob>& list,
+                                int64_t startSample) {
+            for (const auto& job : list)
+                if (job.startSample == startSample)
+                    return job;
+            return OpenTune::RenderCache::PendingJob{};
+        };
+
+        // 先把另一 chunk 结算到新代际，使 Blank 完成时 canonical 仍 settled 且非空，
+        // 这样 prepared 重建必然需要新的预算。
+        const auto settledJob = findJob(nextJobs, 256);
+        passed = passed && cache.claimPendingJob(settledJob)
+            && runChunkCompletion(cache, settledJob.startSample, settledJob.endSampleExclusive,
+                                  std::vector<float>(256, 3.0f), settledJob.targetRevision)
+                == OpenTune::RenderCache::ChunkRenderResult::Published;
+
+        const auto blankJob = findJob(nextJobs, 0);
+        passed = passed && cache.claimPendingJob(blankJob);
+        const size_t beforeBlankBytes =
+            OpenTune::RenderCache::renderCacheCurrentBytes().load(std::memory_order_acquire);
+        limit.store(beforeBlankBytes, std::memory_order_release);
+        passed = passed && runChunkCompletion(cache, blankJob.startSample,
+                                              blankJob.endSampleExclusive, std::nullopt,
+                                              blankJob.targetRevision)
+            == OpenTune::RenderCache::ChunkRenderResult::MemoryLimitExceeded;
+
+        juce::AudioBuffer<float> canonical(1, 512);
+        canonical.clear();
+        cache.overlayCanonicalAudio(canonical, 0, 512, 0);
+        juce::AudioBuffer<float> preparedOverlay(1, preparedSamples);
+        preparedOverlay.clear();
+        cache.overlayPreparedAudio(preparedOverlay, 0, preparedSamples, 0, 48000, 1);
+        bool preparedUnchanged = true;
+        for (int i = 0; i < preparedSamples; ++i)
+            preparedUnchanged = preparedUnchanged
+                && preparedOverlay.getSample(0, i) == previousPrepared.getSample(0, i);
+        const auto rejectedStats = cache.getChunkStats();
+        passed = passed && rejectedStats.running == 1 && rejectedStats.idle == 1
+            && rejectedStats.blank == 0
+            && canonical.getSample(0, 0) == 1.0f
+            && canonical.getSample(0, 256) == 2.0f
+            && preparedUnchanged
+            && OpenTune::RenderCache::renderCacheCurrentBytes().load(std::memory_order_acquire)
+                == beforeBlankBytes;
+        // 恢复后的 claim 只能被精确结算一次。
+        passed = passed && cache.completeChunkRenderFailure(blankJob.startSample,
+                                                            blankJob.targetRevision)
+            && !cache.completeChunkRenderFailure(blankJob.startSample, blankJob.targetRevision)
+            && cache.getChunkStats().failed == 1;
     }
 
     passed = passed
@@ -388,8 +539,9 @@ bool runRenderCacheCapacityContract()
         registry.remove(staleKey);
         passed = checkRenderContract(
             staleClaimed
-                && staleCache->completeChunkRenderWithAudio(
-                       0, 256, std::vector<float>(256, 1.0f), staleJobs.front().targetRevision)
+                && runChunkCompletion(
+                       *staleCache, 0, 256, std::vector<float>(256, 1.0f),
+                       staleJobs.front().targetRevision)
                     == OpenTune::RenderCache::ChunkRenderResult::Stale,
             "cleared_cache_accepted_claimed_completion") && passed;
     }
@@ -411,11 +563,12 @@ bool runRenderCacheCapacityContract()
             if (ready)
             {
                 const float sample = job.startSample == 0 ? 1.0f : 2.0f;
-                ready = cache.completeChunkRenderWithAudio(
-                    job.startSample,
-                    job.endSampleExclusive,
-                    std::vector<float>(static_cast<size_t>(job.endSampleExclusive - job.startSample), sample),
-                    job.targetRevision)
+                ready = runChunkCompletion(
+                            cache,
+                            job.startSample,
+                            job.endSampleExclusive,
+                            std::vector<float>(static_cast<size_t>(job.endSampleExclusive - job.startSample), sample),
+                            job.targetRevision)
                     == OpenTune::RenderCache::ChunkRenderResult::Published;
             }
         }
@@ -449,8 +602,8 @@ bool runRenderCacheCapacityContract()
                 && cache.claimPendingJob(jobs.front());
             if (edited)
             {
-                edited = cache.completeChunkRenderWithAudio(
-                    0, 256, std::vector<float>(256, 3.0f), jobs.front().targetRevision)
+                edited = runChunkCompletion(
+                    cache, 0, 256, std::vector<float>(256, 3.0f), jobs.front().targetRevision)
                     == OpenTune::RenderCache::ChunkRenderResult::Published;
             }
             passed = checkRenderContract(
@@ -496,8 +649,8 @@ bool runQueuedRevisionReplacementAtCapacityContract()
         if (job.kind != RenderJob::Kind::Stage1Render)
             return;
         executedRevision.store(job.targetRevision, std::memory_order_release);
-        job.renderCache->completeChunkRenderWithAudio(
-            job.startSample, job.endSampleExclusive,
+        runChunkCompletion(
+            *job.renderCache, job.startSample, job.endSampleExclusive,
             std::vector<float>(static_cast<std::size_t>(job.endSampleExclusive - job.startSample), 1.0f),
             job.targetRevision);
     }});
@@ -686,6 +839,89 @@ bool runClaimBeyondAudioSettlesFailureContract()
                                "claim_beyond_audio_reason_is_boundary_identity");
 }
 
+// 完成事务契约（cache 层）：候选在 commit 之前完成预算记账与 canonical 构建
+// （用现有 renderCacheCurrentBytes 观测），commit 内不分配、不释放被替代 owner；
+// reconcile 推进 cache 代际后，旧 revision 的完成被拒绝。本用例不涉及 vocoder
+// 域锁、双 token 或 Silent 路径。
+bool runChunkCompletionTransactionContract()
+{
+    auto& limit = OpenTune::RenderCache::renderCachePcmLimitBytes();
+    const size_t oldLimit = limit.load(std::memory_order_acquire);
+    const size_t baseline = OpenTune::RenderCache::renderCacheCurrentBytes().load(
+        std::memory_order_acquire);
+    bool passed = true;
+
+    {
+        limit.store(baseline + 65536, std::memory_order_release);
+        OpenTune::RenderCache cache;
+        cache.reconcileFullPlanAndRequest({{0, 256}}, {{0, 256}}, 1);
+        auto jobs = cache.getPendingJobs();
+        passed = passed && checkRenderContract(
+            jobs.size() == 1 && cache.claimPendingJob(jobs.front()),
+            "completion_transaction_setup_failed");
+        if (passed)
+        {
+            auto transaction = cache.prepareChunkCompletion(
+                0, 256, jobs.front().targetRevision,
+                std::optional<std::vector<float>>(std::vector<float>(256, 1.0f)));
+            const size_t afterPrepare = OpenTune::RenderCache::renderCacheCurrentBytes().load(
+                std::memory_order_acquire);
+            passed = passed && checkRenderContract(
+                afterPrepare == baseline + 256 * sizeof(float)
+                    && cache.getChunkStats().running == 1,
+                "candidate_not_built_before_commit");
+            passed = passed && checkRenderContract(transaction.commit(),
+                                                   "completion_transaction_commit_rejected");
+            passed = passed && checkRenderContract(
+                OpenTune::RenderCache::renderCacheCurrentBytes().load(std::memory_order_acquire)
+                        == afterPrepare
+                    && cache.getChunkStats().idle == 1,
+                "commit_released_replaced_owner_or_skipped_chunk_write");
+            passed = passed && checkRenderContract(
+                transaction.finish() == OpenTune::RenderCache::ChunkRenderResult::Published,
+                "completion_transaction_finish_not_published");
+        }
+        cache.clear();
+    }
+
+    // reconcile 推进 cache 代际后，旧 revision 的候选不得被接纳（不涉及 vocoder）。
+    {
+        limit.store(baseline + 65536, std::memory_order_release);
+        OpenTune::RenderCache cache;
+        cache.reconcileFullPlanAndRequest({{0, 256}}, {{0, 256}}, 1);
+        auto jobs = cache.getPendingJobs();
+        passed = passed && checkRenderContract(
+            jobs.size() == 1 && cache.claimPendingJob(jobs.front()),
+            "stale_revision_setup_failed");
+        const uint64_t staleRevision = jobs.empty() ? 0 : jobs.front().targetRevision;
+        cache.reconcileFullPlanAndRequest({{0, 256}}, {{0, 256}}, 2);
+        bool commitRejected = false;
+        OpenTune::RenderCache::ChunkRenderResult result =
+            OpenTune::RenderCache::ChunkRenderResult::Published;
+        {
+            auto transaction = cache.prepareChunkCompletion(
+                0, 256, staleRevision,
+                std::optional<std::vector<float>>(std::vector<float>(256, 1.0f)));
+            commitRejected = !transaction.commit();
+            result = transaction.finish();
+        }
+        const auto stats = cache.getChunkStats();
+        const auto pending = cache.getPendingJobs();
+        passed = passed && checkRenderContract(
+            commitRejected && result == OpenTune::RenderCache::ChunkRenderResult::Stale
+                && stats.pending == 1 && stats.running == 0 && stats.idle == 0
+                && pending.size() == 1 && pending.front().targetRevision != staleRevision,
+            "stale_revision_was_accepted");
+        cache.clear();
+    }
+
+    passed = passed && checkRenderContract(
+        OpenTune::RenderCache::renderCacheCurrentBytes().load(std::memory_order_acquire) == baseline,
+        "completion_transaction_bytes_not_at_baseline");
+    limit.store(oldLimit, std::memory_order_release);
+    return passed;
+}
+
 int runChild(int argc, char** argv)
 {
     juce::ignoreUnused(argc, argv);
@@ -701,6 +937,8 @@ int runChild(int argc, char** argv)
         return 1;
     }
     if (!runTimeStretchCacheInvalidationContract())
+        return 1;
+    if (!runChunkCompletionTransactionContract())
         return 1;
     if (! runRenderCacheCompletionContract())
         return 1;
