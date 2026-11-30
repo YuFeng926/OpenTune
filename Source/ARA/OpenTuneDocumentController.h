@@ -80,11 +80,6 @@ public:
     // Per ARA2 spec: ARA object persistence uses doStoreObjectsToStream/doRestoreObjectsFromStream,
     // NOT VST3 processor state. Legacy getContentSnapshot/restoreContentPayloadInto removed.
 
-    static constexpr int kContentArchiveVersion = 10;
-    static constexpr int kContentArchiveVersionExplicitSourceEnd = 9;
-    static constexpr int kContentArchiveVersionF0Continuation = 10;
-
-    static void writeSourceWindowToArchive(const SourceWindow& window, juce::XmlElement& element);
     static std::optional<SourceWindow> readSourceWindowFromArchive(
         const juce::XmlElement& element,
         const juce::ARAAudioSource& parentSource,

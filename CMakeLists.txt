@@ -1075,6 +1075,8 @@ set(OPENTUNE_ARA_SOURCES
     Source/ARA/AudioModification.h
     Source/ARA/PlaybackRegion.cpp
     Source/ARA/PlaybackRegion.h
+    Source/ARA/AraContentArchive.cpp
+    Source/ARA/AraContentArchive.h
     Source/ARA/OpenTuneDocumentController.cpp
     Source/ARA/OpenTuneDocumentController.h
     Source/ARA/OpenTunePlaybackRenderer.cpp
