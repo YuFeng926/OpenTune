@@ -1971,9 +1971,8 @@ bool runZeroRoleScenario()
             && processor->getEditorView() == nullptr,
         "zero_role_binding_invalid");
 
-    // W3: a terminal queued for a document that is then destroyed is dropped on
+    // W3: terminals queued for a document that is then destroyed are dropped on
     // the message thread.
-    int queuedTerminalCalls = 0;
     auto* documentControllerRef = processor->getDocumentController();
     if (! check(documentControllerRef != nullptr, "zero_role_document_controller_missing"))
     {
