@@ -74,20 +74,7 @@ SelectedNoteDeletePlan planSelectedNoteDelete(
             }
         }
 
-        std::sort(correctionClearRanges.begin(), correctionClearRanges.end(),
-                  [](const F0FrameRange& left, const F0FrameRange& right) {
-                      return left.startFrame < right.startFrame;
-                  });
-        std::vector<F0FrameRange> mergedRanges;
-        for (const auto& range : correctionClearRanges) {
-            if (!mergedRanges.empty()
-                && range.startFrame <= mergedRanges.back().endFrameExclusive) {
-                mergedRanges.back().endFrameExclusive =
-                    std::max(mergedRanges.back().endFrameExclusive, range.endFrameExclusive);
-            } else {
-                mergedRanges.push_back(range);
-            }
-        }
+        const auto mergedRanges = mergeFrameRanges(std::move(correctionClearRanges));
 
         if (!mergedRanges.empty()) {
             const F0FrameRange affectedRange{

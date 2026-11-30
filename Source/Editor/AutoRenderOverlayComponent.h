@@ -16,17 +16,6 @@ enum class RenderStatus {
     Ready
 };
 
-inline juce::String buildRenderingOverlayTitle(int completedTasks, int totalTasks, float progress)
-{
-    if (totalTasks <= 0)
-        return LOC(kRendering);
-    const int pct = static_cast<int>(std::round(progress * 100.0f));
-    return LOC(kRendering) + " "
-        + juce::String(pct) + "% ("
-        + juce::String(completedTasks) + "/"
-        + juce::String(totalTasks) + ")";
-}
-
 struct RenderStatusSnapshot {
     RenderStatus status{RenderStatus::Idle};
     RenderCache::ChunkStats chunkStats;

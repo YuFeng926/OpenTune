@@ -516,6 +516,8 @@ private:
     bool handlePointerShortcut(const KeyShortcutConfig::KeyBinding& binding);
 
     void onScrollVBlankCallback(double timestampSec);
+    /** 播放头呈现唯一提交点：写呈现位置并按传入脏区 repaint（空脏区不 repaint）。 */
+    void commitPlayheadPresentation(double seconds, const juce::Rectangle<int>& dirtyArea);
     int getTimelineContentViewportWidth() const;
     int getTimelineContentViewportHeight() const;
 
@@ -597,6 +599,9 @@ private:
                                              const std::vector<Note>& notes,
                                              const std::vector<PitchCorrectionSegment>& segments,
                                              const std::vector<F0FrameRange>& affectedRanges);
+    // 提交成功后的唯一 UI 缓存同步段：notes 缓存、选区 trim、曲线、undo 描述、
+    // revision、redraw 与参数目标通知，顺序固定。
+    void applyCommittedContentEditSync(const ContentCommitSnapshot& committed);
     AutoTuneApplyResult applyAutoSnapToAllNotes(
         const std::shared_ptr<const EditableContentSnapshot>& contentSnapshot);
     bool selectNotesOverlappingFrames(int startFrame, int endFrameExclusive);

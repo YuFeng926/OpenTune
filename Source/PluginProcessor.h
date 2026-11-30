@@ -446,6 +446,14 @@ private:
     // Runtime-owned preferences. It is constructed with the other runtime
     // services so scanner-only processor construction remains side-effect free.
     std::unique_ptr<AppPreferences> appPreferences_;
+    // 编辑器离散状态置脏位（唯一形态）。owner 在其既有状态变更点 release fetch_or 置位，
+    // 编辑器心跳 acquire exchange(0) 一次消费；任意线程（含工作线程/音频线程）可写，
+    // 无锁、无分配、不注册回调。mask 由 shared_ptr 持有：render worker 的回调可能在
+    // processor 析构后收尾，捕获 shared_ptr 副本即可继续安全写。
+    std::shared_ptr<std::atomic<std::uint32_t>> editorDiscreteDirty_ =
+        std::make_shared<std::atomic<std::uint32_t>>(0);
+    // 宿主循环态观察基线（音频线程）：processBlock 观察权威 PlayHeadState 变化后置 LoopState 位。
+    std::atomic<bool> hostLoopStateObserved_{false};
     // Processor-local render path: owned only by instances not bound to ARA
     // (host plugin / Standalone). ARA-bound instances keep this null and render
     // through the DC's CRS.
@@ -664,6 +672,47 @@ public:
     ContentRenderService* getContentRenderService() noexcept { return contentRenderService_.get(); }
     const ContentRenderService* getContentRenderService() const noexcept { return contentRenderService_.get(); }
     RenderCache::ChunkStats getReadableContentChunkStats(ContentKey key) const noexcept;
+
+    // ── 编辑器离散状态置脏（唯一形态，A2/F1） ────────────────────────────────
+    // owner 在其既有状态变更点 markEditorDiscreteDirty(位)；编辑器心跳一次
+    // exchange(0) 消费并按位读取一次对应查询。位与 owner 一一对应：
+    //   RenderWork   : 渲染 job 完成 / 每 chunk 结算 / 失败终态 / 内容 revision / 活动内容切换
+    //   Analysis     : 原始 F0 与参考特征提取状态（遮罩显隐；编辑器本地 latch 复用同一位）
+    //   Capture      : CaptureSession 存在性 / 全局状态 / 片段集合发布 / Failed 迁移
+    //   ExternalEdit : 外部编辑应用完成（无障碍播报）
+    //   LoopState    : 宿主 transport 循环态（音频线程可写）
+    //   DemoTourStep / ActiveContent : 编辑器自有离散状态（编辑器本地位）
+    enum class EditorDiscrete : std::uint32_t
+    {
+        None          = 0,
+        RenderWork    = 1u << 0,
+        Analysis      = 1u << 1,
+        Capture       = 1u << 2,
+        ExternalEdit  = 1u << 3,
+        LoopState     = 1u << 4,
+        DemoTourStep  = 1u << 6,
+        ActiveContent = 1u << 7,
+    };
+
+    // 置脏必须是 release 发布：编辑器 acquire 消费后可观察到置位前的所有写入
+    // （循环态、内容快照指针等），否则存在读到旧值而位已被消费的永久丢更新路径。
+    void markEditorDiscreteDirty(EditorDiscrete state) noexcept
+    {
+        markEditorDiscreteDirtyOnMask(editorDiscreteDirty_, state);
+    }
+
+    /** 跨 processor 生命周期的置脏（捕获 mask 的 shared_ptr 副本调用）。 */
+    static void markEditorDiscreteDirtyOnMask(const std::shared_ptr<std::atomic<std::uint32_t>>& mask,
+                                              EditorDiscrete state) noexcept
+    {
+        mask->fetch_or(static_cast<std::uint32_t>(state), std::memory_order_release);
+    }
+
+    /** 心跳唯一消费点：一次取走全部置位（含编辑器本地位由编辑器自行合并）。 */
+    std::uint32_t consumeEditorDiscreteDirty() noexcept
+    {
+        return editorDiscreteDirty_->exchange(0, std::memory_order_acquire);
+    }
 #if !JucePlugin_Build_Standalone
     /** Returns the unbound host-plugin Capture session, or nullptr in Standalone/ARA mode. */
     Capture::CaptureSession* getCaptureSession() noexcept;
@@ -1152,9 +1201,9 @@ private:
 #endif
     OutputSpectrumAnalyzer outputSpectrumAnalyzer_;
 
-    // Hard-cut render mutation request primitive. This is the only path
-    // that builds RenderJob and enqueues into ContentRenderService; every other
-    // mutation entry point funnels through the two sinks above.
+    // Hard-cut render mutation request primitive (local owner). Range mapping stays
+    // here; RenderJob assembly and enqueue are owned by the single
+    // ContentRenderService::submitRenderRequest used by both owners.
     void requestRenderForLocalMutationRanges(
         ContentKey key,
         const std::vector<NoteRangeSeconds>& affectedRanges,

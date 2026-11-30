@@ -1,7 +1,6 @@
 #include "PianoRollComponent.h"
 #include "PianoRollNoteEntry.h"
 #include "../../Content/EditableContentSnapshot.h"
-#include "../../Content/ContentPatchGeometry.h"
 #include "../../Utils/AppPreferences.h"
 #include "../../Utils/PendingSeekPolicy.h"
 #include "../../Utils/MagnifyZoom.h"
@@ -713,8 +712,7 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
         pendingSeekHostBound_ = hostAccepted;
         pendingSeekHostTimeAtGesture_ = hostTime;
         pendingSeekHostWasPlaying_ = playHeadState_.isPlaying.load(std::memory_order_acquire);
-        playheadTimeForPaint_ = time;
-        repaint();
+        commitPlayheadPresentation(time, getLocalBounds());
         if (!hostAccepted)
             userScrollHold_ = true;
     };
@@ -1619,21 +1617,23 @@ ContentCommitSnapshot PianoRollComponent::commitEditedContentNotesAndSegments(co
     if (edit.snapshot == nullptr)
         return {};
 
-    // Update local caches from committed state
-    cachedNotes_ = edit.snapshot->notes;
+    applyCommittedContentEditSync(edit.snapshot);
+    return edit.snapshot;
+}
+
+void PianoRollComponent::applyCommittedContentEditSync(const ContentCommitSnapshot& committed)
+{
+    cachedNotes_ = committed->notes;
     interactionState_.noteSelection.trimToNoteCount(static_cast<int>(cachedNotes_.size()));
 
-    if (edit.snapshot->pitchCurve) {
-        applyEditedContentCurve(edit.snapshot->pitchCurve);
+    if (committed->pitchCurve) {
+        applyEditedContentCurve(committed->pitchCurve);
     }
     pendingUndoDescription_ = {};
-    lastKnownNotesRevision_ = edit.snapshot->notesRevision;
-    lastKnownPitchRevision_ = edit.snapshot->pitchRevision;
-    {
-        requestContentRedraw();
-    }
+    lastKnownNotesRevision_ = committed->notesRevision;
+    lastKnownPitchRevision_ = committed->pitchRevision;
+    requestContentRedraw();
     parameterTargetDidChange();
-    return edit.snapshot;
 }
 
 std::vector<PitchCorrectionSegment> PianoRollComponent::getCurrentSegments() const
@@ -3440,14 +3440,14 @@ AudioEditingScheme::ParameterEditResult PianoRollComponent::editParameter(AudioE
         const auto postSnapCfg = makeScaleSnapConfigFromUi(scaleRootNote_, scaleType_);
         auto edit = contentCommands_->commitAutoTuneRangesUndoable(
             editedContentKey_, ranges, getCurrentAutoTuneParams(), postSnapCfg, LOC_RAW("Split note"));
-        if (edit.snapshot == nullptr) {
+        if (edit.status != ContentAutoTuneRangesCommitResult::Status::Committed) {
             result.status = AudioEditingScheme::ParameterEditStatus::Failed;
             return result;
         }
 
-        lastKnownNotesRevision_ = edit.snapshot->notesRevision;
-        lastKnownPitchRevision_ = edit.snapshot->pitchRevision;
-        setEditedContent(editedContentKey_, edit.snapshot->pitchCurve, audioBuffer_, audioBufferSampleRate_);
+        lastKnownNotesRevision_ = edit.commit.snapshot->notesRevision;
+        lastKnownPitchRevision_ = edit.commit.snapshot->pitchRevision;
+        setEditedContent(editedContentKey_, edit.commit.snapshot->pitchCurve, audioBuffer_, audioBufferSampleRate_);
         pendingUndoDescription_ = {};
 
         result.status = AudioEditingScheme::ParameterEditStatus::Applied;
@@ -3525,71 +3525,37 @@ AudioEditingScheme::ParameterEditResult PianoRollComponent::editParameter(AudioE
             case AudioEditingScheme::ParameterId::VibratoDepth: effectiveVibratoDepth = value; break;
             case AudioEditingScheme::ParameterId::VibratoRate: effectiveVibratoRate = value; break;
         }
-        auto scratchCurve = PitchCurve::fromSnapshot(currentCurve_);
-        auto snap = currentCurve_;
-        bool anyBaked = false;
-        for (const auto& [startFrame, endFrameExclusive] : frameSel.ranges) {
-            if (endFrameExclusive <= startFrame) continue;
-            if (!currentCurve_->hasCorrectionInRange(startFrame, endFrameExclusive)) continue;
-            snap = scratchCurve->applyCorrectionToRange(
-                notes,
-                startFrame,
-                endFrameExclusive,
-                static_cast<float>(contentSnapshot->pitchShiftSettings.getPitchRatio()),
-                effectiveRetuneSpeed,
-                effectiveVibratoDepth,
-                effectiveVibratoRate);
-            anyBaked = true;
-        }
-        if (!anyBaked) {
-            result.status = AudioEditingScheme::ParameterEditStatus::Failed;
-            return result;
-        }
+        std::vector<F0FrameRange> frameRanges;
+        frameRanges.reserve(frameSel.ranges.size());
+        for (const auto& [startFrame, endFrameExclusive] : frameSel.ranges)
+            frameRanges.push_back({startFrame, endFrameExclusive});
 
-        const auto& allSegments = snap->getCorrectionSegments();
-        int unionStart = frameSel.ranges.front().first;
-        int unionEnd = frameSel.ranges.front().second;
-        for (const auto& [s, e] : frameSel.ranges) {
-            unionStart = std::min(unionStart, s);
-            unionEnd = std::max(unionEnd, e);
-        }
-        // 范围先扩展到完整覆盖相交的手工段：手工段整体穿过提交/撤销机器，
-        // 不被范围边界切分成多段。
-        const auto affectedRange = expandRangeToCoverWholeManualSegments(
-            currentCurve_->getCorrectionSegments(),
-            PitchCurve::expandNoteBasedCorrectionRange(
-                unionStart, unionEnd, f0tl.endFrameExclusive()));
-
-        // 无实际变化短路（如纯手工段选区重算后逐值相同）：不产生空撤销条目与 dirty。
-        // notes 在本分支不变，段内容逐值相等即整次提交无变化。
-        const auto& currentSegments = currentCurve_->getCorrectionSegments();
-        const bool segmentsChanged = allSegments.size() != currentSegments.size()
-            || !std::equal(allSegments.begin(), allSegments.end(), currentSegments.begin(),
-                [](const PitchCorrectionSegment& left, const PitchCorrectionSegment& right) {
-                    return left.startFrame == right.startFrame
-                        && left.endFrame == right.endFrame
-                        && left.source == right.source
-                        && left.f0Data == right.f0Data
-                        && left.baseF0Data == right.baseF0Data
-                        && left.parameterSnapshot.retuneSpeed == right.parameterSnapshot.retuneSpeed
-                        && left.parameterSnapshot.vibratoDepth == right.parameterSnapshot.vibratoDepth
-                        && left.parameterSnapshot.vibratoRate == right.parameterSnapshot.vibratoRate
-                        && left.parameterSnapshot.pitchDriftScale == right.parameterSnapshot.pitchDriftScale;
-                });
-        if (!segmentsChanged) {
-            result.status = AudioEditingScheme::ParameterEditStatus::Applied;
-            result.changed = false;
-            return result;
-        }
-
+        // 提交前后 UI 的 pending undo 描述契约由调用侧持有，命令只接收字符串。
+        const auto savedUndoDescription = pendingUndoDescription_;
         pendingUndoDescription_ = LOC_RAW("Edit note");
-        if (!commitEditedContentNotesAndSegments(*contentSnapshot, notes, allSegments, {affectedRange})) {
-            result.status = AudioEditingScheme::ParameterEditStatus::Failed;
-            return result;
+        const auto bake = ContentEditCommands::commitFrameParameterBake(
+            contentCommands_.get(), editedContentKey_, currentCurve_, notes, frameRanges,
+            *contentSnapshot, effectiveRetuneSpeed, effectiveVibratoDepth,
+            effectiveVibratoRate, pendingUndoDescription_);
+        switch (bake.status) {
+            case ContentFrameParameterBakeResult::Status::NoCorrection:
+                pendingUndoDescription_ = savedUndoDescription;
+                result.status = AudioEditingScheme::ParameterEditStatus::Failed;
+                return result;
+            case ContentFrameParameterBakeResult::Status::NoChange:
+                pendingUndoDescription_ = savedUndoDescription;
+                result.status = AudioEditingScheme::ParameterEditStatus::Applied;
+                result.changed = false;
+                return result;
+            case ContentFrameParameterBakeResult::Status::CommitFailed:
+                result.status = AudioEditingScheme::ParameterEditStatus::Failed;
+                return result;
+            case ContentFrameParameterBakeResult::Status::Committed:
+                applyCommittedContentEditSync(bake.commit.snapshot);
+                result.status = AudioEditingScheme::ParameterEditStatus::Applied;
+                result.changed = true;
+                return result;
         }
-        result.status = AudioEditingScheme::ParameterEditStatus::Applied;
-        result.changed = true;
-        return result;
     }
 
     result.status = AudioEditingScheme::ParameterEditStatus::NoTarget;
@@ -3995,7 +3961,7 @@ void PianoRollComponent::applyEditedContent(ContentKey contentKey,
         editedContentKey_ = contentKey;
         // 切换编辑目标：清除全部拖拽/绘制瞬态与 note draft（noteDraft 是
         // interactionState_ 成员，resetTransient 的 noteDraft.clear() 已覆盖）
-        interactionState_.resetTransient();
+        toolHandler_->resetTransientInteraction();
         pendingUndoDescription_ = {};
         lastKnownNotesRevision_ = 0;
         lastKnownPitchRevision_ = 0;
@@ -4003,10 +3969,6 @@ void PianoRollComponent::applyEditedContent(ContentKey contentKey,
         // 切换编辑目标时清空全部选择状态，避免旧 clip 选择残留
         interactionState_.noteSelection.clear();
         interactionState_.frameSelection.clear();
-        interactionState_.selection.isSelectingArea = false;
-        interactionState_.selection.isSelectingF0 = false;
-        interactionState_.selection.f0SelectionAnchorFrame = -1;
-        interactionState_.selection.f0SelectionCurrentFrame = -1;
         interactionState_.selection.selectionStartTime = 0.0;
         interactionState_.selection.selectionEndTime = 0.0;
         interactionState_.selection.selectionStartMidi = 0.0f;
@@ -4643,9 +4605,8 @@ void PianoRollComponent::onScrollVBlankCallback(double timestampSec)
             activateTimelineCamera(resolved);
     }
 
-    // 呈现提交：写入本帧呈现位置（手势预览走 notifyPlayheadChange 的独立写入）
+    // 呈现提交：手势预览与 VBlank 都经唯一 commitPlayheadPresentation 写呈现位置。
     const bool timeChanged = (playheadTime != playheadTimeForPaint_);
-    playheadTimeForPaint_ = playheadTime;
 
     const bool cameraChanged = (camera_.visibleStartSeconds != oldCameraStart);
     const bool newIsContFollow = scrollMode_ == ScrollMode::Continuous && !userScrollHold_;
@@ -4690,8 +4651,14 @@ void PianoRollComponent::onScrollVBlankCallback(double timestampSec)
             damage = damage.getUnion(noteHighlightBounds(hit, camera_));
     }
 
-    if (!damage.isEmpty())
-        repaint(damage);
+    commitPlayheadPresentation(playheadTime, damage);
+}
+
+void PianoRollComponent::commitPlayheadPresentation(double seconds, const juce::Rectangle<int>& dirtyArea)
+{
+    playheadTimeForPaint_ = seconds;
+    if (!dirtyArea.isEmpty())
+        repaint(dirtyArea);
 }
 
 void PianoRollComponent::commitViewportRequest(TimelineViewportRequest req)
@@ -4763,9 +4730,7 @@ void PianoRollComponent::applyAudioEditingScheme(AudioEditingScheme::Scheme sche
 
     stopNotePitchAudition();
     // 清除当前 transient drag/resize/drawing/scissors/volume 预览
-    interactionState_.resetTransient();
-    if (interactionState_.isPanning)
-        interactionState_.isPanning = false;
+    toolHandler_->resetTransientInteraction();
     if (openDyneZoomPanActive_)
         endOpenDyneZoomPan();
 
@@ -6526,13 +6491,13 @@ PianoRollComponent::AutoTuneApplyResult PianoRollComponent::applyAutoTuneToSelec
     auto edit = contentCommands_->commitAutoTuneRangesUndoable(
         editedContentKey_, ranges, getCurrentAutoTuneParams(), postSnapCfg,
         LOC_RAW("AUTO correction"));
-    if (edit.snapshot == nullptr) {
+    if (edit.status != ContentAutoTuneRangesCommitResult::Status::Committed) {
         return { AutoTuneApplyStatus::NoContent };
     }
 
-    lastKnownNotesRevision_ = edit.snapshot->notesRevision;
-    lastKnownPitchRevision_ = edit.snapshot->pitchRevision;
-    setEditedContent(editedContentKey_, edit.snapshot->pitchCurve, audioBuffer_, audioBufferSampleRate_);
+    lastKnownNotesRevision_ = edit.commit.snapshot->notesRevision;
+    lastKnownPitchRevision_ = edit.commit.snapshot->pitchRevision;
+    setEditedContent(editedContentKey_, edit.commit.snapshot->pitchCurve, audioBuffer_, audioBufferSampleRate_);
     pendingUndoDescription_ = {};
 
     return { AutoTuneApplyStatus::Applied };

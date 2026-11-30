@@ -79,6 +79,31 @@ bool ContentRenderService::getPlaybackReadSource(ContentKey key, PlaybackReadSou
     return playbackSources_.get(key, out);
 }
 
+bool ContentRenderService::resolveRenderSource(ContentKey key, PlaybackReadSource& out) const
+{
+    // 保留 canonical 判定的原始极性：rate > 0 对 NaN 不等价。
+    if (!getPlaybackReadSource(key, out))
+        return false;
+    return out.canonicalBuffer != nullptr && !(out.canonicalSampleRate <= 0.0);
+}
+
+void ContentRenderService::submitRenderRequest(
+    ContentKey key,
+    const PlaybackReadSource& source,
+    std::shared_ptr<const EditableContentSnapshot> snapshot,
+    const std::vector<PlaybackSampleGeometry::SampleSpan>& ranges)
+{
+    RenderJob job;
+    job.contentKey = key;
+    job.renderCache = getOrCreateRenderCache(key);
+    job.audioBuffer = source.canonicalBuffer;
+    job.audioSampleRate = source.canonicalSampleRate;
+    job.contentSnapshot = std::move(snapshot);
+    job.contentRevision = job.contentSnapshot->contentRevision;
+
+    enqueueRender(std::move(job), ranges);
+}
+
 void ContentRenderService::removePlaybackSource(ContentKey key)
 {
     playbackSources_.remove(key);

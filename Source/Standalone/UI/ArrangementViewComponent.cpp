@@ -1844,20 +1844,6 @@ void ArrangementViewComponent::onHeartbeatTick()
         repaint();
     }
 
-    // BPM / 拍号 / 显示模式变化 → 仅重建背景 tile 平面
-    // Content revision 由 requestContentRedraw() 明确推进，这里只消费双平面签名
-    // Cache 根据双签名自动选择平面；prepare 后同步 last 签名避免下一 heartbeat 重做
-    {
-        const auto currentBgSig = makeBackgroundSignature();
-        const auto currentFgSig = makeForegroundSignature();
-        const bool bgChanged = !(currentBgSig == lastBgSignature_);
-        const bool fgChanged = !(currentFgSig == lastFgSignature_);
-        if (!playbackCoveragePreparationActive_ && (bgChanged || fgChanged)) {
-            rebuildTimelineCoverage();
-            repaint();
-        }
-    }
-
     if (!playingNow)
         commitPresentedPlayhead();
 

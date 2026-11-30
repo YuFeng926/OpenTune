@@ -321,7 +321,7 @@ Result<JsonValue> runEditNotes(ControlOpContext& context, const EditNotesParams&
     std::vector<Note> working = before;
     juce::String description;
     std::size_t plannedOps = 0;
-    std::vector<ContentEditRangeFrames> correctionRanges;
+    std::vector<F0FrameRange> correctionRanges;
     for (std::size_t i = 0; i < params.ops.size(); ++i) {
         const auto& op = params.ops[i];
         const auto previous = working;
@@ -386,23 +386,16 @@ Result<JsonValue> runEditNotes(ControlOpContext& context, const EditNotesParams&
         if (plannedOps == 0)
             description = descriptionOf(op);
         for (const auto& range : affected)
-            correctionRanges.push_back({range.startFrame, range.endFrameExclusive});
+            correctionRanges.push_back(range);
         ++plannedOps;
     }
 
     std::vector<Note> after = planning.notes;
-    std::sort(correctionRanges.begin(), correctionRanges.end(), [](const auto& a, const auto& b) {
-        return a.startFrame < b.startFrame;
-    });
     std::vector<ContentEditRangeFrames> affectedRanges;
-    for (const auto& range : correctionRanges) {
-        if (!affectedRanges.empty() && range.startFrame <= affectedRanges.back().endFrameExclusive) {
-            affectedRanges.back().endFrameExclusive =
-                std::max(affectedRanges.back().endFrameExclusive, range.endFrameExclusive);
-        } else {
-            affectedRanges.push_back(range);
-        }
-    }
+    const auto mergedCorrectionRanges = mergeFrameRanges(std::move(correctionRanges));
+    affectedRanges.reserve(mergedCorrectionRanges.size());
+    for (const auto& range : mergedCorrectionRanges)
+        affectedRanges.push_back({range.startFrame, range.endFrameExclusive});
 
     std::vector<PitchCorrectionSegment> segments;
     if (plannedOps != 0 && planning.pitchCurve != nullptr) {

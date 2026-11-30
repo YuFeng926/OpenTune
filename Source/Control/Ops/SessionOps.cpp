@@ -6,6 +6,7 @@
 #include "PrefsModels.h"
 
 #include "Audio/AudioFormatRegistry.h"
+#include "Inference/FCPEExtractor.h"
 #include "PluginProcessor.h"
 #include "Utils/AppPreferences.h"
 
@@ -15,9 +16,6 @@ namespace OpenTune {
 
 namespace {
 
-/** Longest audio the pitch analysis accepts, in seconds: the F0 extractor's limit (10 minutes, the
-    private FCPEExtractor::kMaxAudioDurationSec). */
-constexpr double kImportMaxAnalysisSec = 600.0;
 /** Export format: WAV, 44100 Hz, float32, mono clips and tracks, a stereo master. */
 constexpr double kExportSampleRateHz = 44100.0;
 
@@ -162,7 +160,7 @@ Result<JsonValue> runSessionInfo(ControlOpContext& context, const ControlNoParam
     auto import = JsonValue::object();
     import.appendMember("extensions", importExtensions());
     import.appendMember("maxChannels", JsonValue::integer(OpenTuneAudioProcessor::kMaxImportChannels));
-    import.appendMember("maxAnalysisSec", controlJsonNumber(kImportMaxAnalysisSec, 0));
+    import.appendMember("maxAnalysisSec", controlJsonNumber(FCPEExtractor::kMaxAudioDurationSec, 0));
     result.appendMember("import", std::move(import));
     result.appendMember("export", exportJson());
     result.appendMember("limits", controlLimitsToJson(facts.limits));

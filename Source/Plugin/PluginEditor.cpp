@@ -78,12 +78,22 @@ TimelineContentPlacement makePlacement(ContentKey contentKey,
     return placement;
 }
 
-ContentKey chooseActiveCaptureContentKey(Capture::CaptureSession& session,
+ContentKey chooseActiveCaptureContentKey(const std::vector<TimelineContentPlacement>& placements,
+                                      uint64_t activeDisplaySegmentId,
                                       double hostTimeSeconds)
 {
-    Capture::SegmentInfo activeSegment;
-    if (session.resolveDisplaySegment(hostTimeSeconds, activeSegment))
-        return activeSegment.contentKey;
+    // 与 CaptureSession::resolveDisplaySegment 同语义：先按位置倒序取覆盖的片段，
+    // 再回退到当前显示片段。数据来自离散缓存，稳态不触碰会话锁。
+    for (auto it = placements.rbegin(); it != placements.rend(); ++it) {
+        const auto& projection = it->projection;
+        if (hostTimeSeconds >= projection.timelineStartSeconds
+            && hostTimeSeconds < projection.timelineStartSeconds + projection.timelineDurationSeconds)
+            return it->contentKey;
+    }
+    for (const auto& placement : placements) {
+        if (placement.contentKey.objectId == activeDisplaySegmentId)
+            return placement.contentKey;
+    }
     return {};
 }
 
@@ -307,6 +317,8 @@ OpenTuneAudioProcessorEditor::OpenTuneAudioProcessorEditor(OpenTuneAudioProcesso
     // new editor stayed in the default scheme: OpenDyne users got the classic mode, F1-F6
     // went to the host and Read Audio made no notes (user test). Apply the saved state once.
     syncSharedAppPreferences();
+    // 首帧投影缓存：构造函数内的选择参数同步需要非空的 placements（心跳首拍之前）。
+    refreshCaptureProjectionCache();
     syncParameterPanelFromSelection(true);
 
     startTimerHz(kHeartbeatHz);
@@ -314,6 +326,14 @@ OpenTuneAudioProcessorEditor::OpenTuneAudioProcessorEditor(OpenTuneAudioProcesso
     // heartbeat when the processor's RT-safe generation counter moves; also
     // synced once here for the initial state.
     syncHostTransportMetadata();
+
+    // 首帧离散初值收敛：渲染徽标、capture 呈现与宿主循环态各置一次本地消费位；
+    // 显示模式偏好由代际哨兵在首拍读一次；外部编辑计数取一次基线。
+    // 此后心跳只在 owner 置位/代际变化时读一次。
+    markEditorLocalDiscreteDirty(OpenTuneAudioProcessor::EditorDiscrete::RenderWork);
+    markEditorLocalDiscreteDirty(OpenTuneAudioProcessor::EditorDiscrete::Capture);
+    markEditorLocalDiscreteDirty(OpenTuneAudioProcessor::EditorDiscrete::LoopState);
+    lastExternalEditAppliedCount_ = processorRef_.getExternalEditAppliedCount();
 
     const auto f0Type = appPreferences_.getState().shared.f0ModelType;
     juce::String f0InitializationError;
@@ -419,8 +439,6 @@ void OpenTuneAudioProcessorEditor::resized()
     auto bounds = contentRoot_.getLocalBounds();
     constexpr int gap = 4;
 
-    maybeStartOnboarding();
-
     bounds.reduce(gap, gap);
 
     // TopBar: 固定高度
@@ -474,7 +492,6 @@ void OpenTuneAudioProcessorEditor::visibilityChanged()
         lastSavedEditorSize_ = { getWidth(), getHeight() };
         editorSizePersistenceEnabled_ = true;
     }
-    maybeStartOnboarding();
 }
 
 void OpenTuneAudioProcessorEditor::mouseDown(const juce::MouseEvent& e)
@@ -573,8 +590,49 @@ void OpenTuneAudioProcessorEditor::maybeStartOnboarding()
     onboardingRequested();
 }
 
+// ============================================================================
+// 心跳职责清单（唯一展示消费点；周期 = 构造处 startTimerHz(kHeartbeatHz)，未改动）
+//
+// 触发源：JUCE Timer。
+//
+//   [连续呈现 / 已批准退休职责 —— 保持原节拍]
+//   - collectPlaybackSnapshots()（ARA 绑定）：snapshot 回收
+//   - applyUiZoomIfNeeded()：UI zoom
+//   - getHostTransportMetadataGeneration()：host transport metadata generation acquire
+//   - getTimelineDisplayModeGeneration()：显示模式偏好代际（原子读，非产品查询；变化才读模式）
+//   - maybeStartOnboarding()：宿主模态关闭没有 owner 事件（原节拍保留的兜底触发）
+//   - pianoRoll_/overviewStrip_ 既有 heartbeat：位置、瓦片预热、ARA projection
+//   - 活动 segment 选择：每拍用连续 position 从捕获投影缓存选择（原节拍），缓存本身只在离散位刷新
+//   - transportBar_.setPositionSeconds() 位置、transportBar_.isPlaying() 设备边沿同步
+//
+//   [离散产品状态 —— 只在 owner 置位后读一次；稳态零查询]
+//   唯一消费：dirty = processorRef_.consumeEditorDiscreteDirty()
+//                    | editorLocalDiscreteDirty_.exchange(0)
+//   同拍并入：syncContentProjectionToPianoRoll() 返回的 presentedIdentityChanged 在本拍
+//   OR 进同一 dirty（ActiveContent 位），徽标/修订同步不再等下一次心跳。
+//   位表（OpenTuneAudioProcessor::EditorDiscrete）：
+//     RenderWork    processor：job 完成 / 每 chunk 结算 / 失败终态 / 内容 revision
+//                   → updateRenderBadgeFromDiscreteState()，并刷新捕获投影缓存
+//     Capture       processor：CaptureSession 存在性 / 全局状态 / 片段集合发布 / Failed 迁移
+//                   → updateCapturePresentationFromDiscreteState()，并刷新捕获投影缓存
+//     ExternalEdit  processor：外部编辑应用完成 → 读一次计数并播报
+//     LoopState     processor：宿主 transport 循环态（音频线程 release 置位）→ 循环按钮同步
+//     ActiveContent 本地：活动内容切换（事件路径置位）→ 徽标 + snapshot/revision + 缓存刷新
+//     Analysis      processor：本编辑器不消费（ARA 遮罩由 refreshAraPresentation 事件驱动）
+//   [已合并删除] 每拍 getGlobalState()/getExternalEditAppliedCount()/isLoopEnabled()/
+//   getTimelineDisplayMode()/listEditedSegments()/逐 placement getContentSnapshot() 离散查询。
+// ============================================================================
 void OpenTuneAudioProcessorEditor::timerCallback()
 {
+    // 本拍消费掩码：顶部各取一次（processor 位 release 发布 → acquire 消费；编辑器本地位）；
+    // 本拍中段由投影切换置出的 ActiveContent 同拍 OR 进同一掩码。
+    std::uint32_t dirty = processorRef_.consumeEditorDiscreteDirty()
+        | editorLocalDiscreteDirty_.exchange(0, std::memory_order_relaxed);
+    const auto hasDirty = [&dirty](OpenTuneAudioProcessor::EditorDiscrete bit) {
+        return (dirty & static_cast<std::uint32_t>(bit)) != 0;
+    };
+    using EditorDiscrete = OpenTuneAudioProcessor::EditorDiscrete;
+
 #if JucePlugin_Enable_ARA
     if (processorRef_.isBoundToARA())
         processorRef_.collectPlaybackSnapshots();
@@ -594,39 +652,9 @@ void OpenTuneAudioProcessorEditor::timerCallback()
 #endif
 
     // Cheap predicate re-check: host may close modals without any editor-side
-    // hook (visibility/resized), so keep this as a fallback trigger.
+    // hook (visibility/resized), so keep this as a fallback trigger. 宿主模态
+    // 状态没有 owner 事件可置位，因此按原节拍保留（职责清单保留项）。
     maybeStartOnboarding();
-
-    // External Edit 按钮可用性跟随 Capture Session 对象的存在（ARA 绑定会清空
-    // CaptureSession）。心跳内低成本比对，setter 相同值时为 no-op，不触发 resized。
-    transportBar_.setExternalEditAvailable(processorRef_.getCaptureSession() != nullptr);
-
-    // Non-ARA capture state is driven by the processor's own Timer (tick()).
-    // Editor only syncs UI state from the capture session.
-    if (auto* session = processorRef_.getCaptureSession()) {
-        // Sync record button visual state
-        using OpenTune::Capture::SessionState;
-        const auto captureState = session->getGlobalState();
-        pianoRoll_.setTrackCaptureTint(captureState == SessionState::HasCapturing);
-        if (captureState == SessionState::HasCapturing)
-            transportBar_.setRecordButtonState(RecordButtonState::Capturing);
-        else if (captureState == SessionState::HasProcessing)
-            transportBar_.setRecordButtonState(RecordButtonState::Processing);
-        else
-            transportBar_.setRecordButtonState(RecordButtonState::Idle);
-    }
-
-    // External edit 返回检查由 Processor 拥有（pollReturnedExternalEdit，在
-    // Processor 的 30Hz timer 内执行）：Editor 销毁（宿主关窗）不会中断进行中的
-    // 外部编辑会话；损坏曲线的一次性提示也由 Processor 发出（无父组件依赖，
-    // 窗口关闭后仍可见）。
-
-    // Accessibility: the notes change without any other sign; say so. The check itself lives
-    // in the processor now, so watch its counter (-1: first tick, nothing to say yet).
-    const int externalEditApplied = processorRef_.getExternalEditAppliedCount();
-    if (lastExternalEditAppliedCount_ >= 0 && externalEditApplied != lastExternalEditAppliedCount_)
-        a11y::announce(pianoRoll_, LOC_RAW("External edit applied"), a11y::SpeechQueue::keepAll);
-    lastExternalEditAppliedCount_ = externalEditApplied;
 
     // Heartbeat ticks first — match Standalone pattern: overview/camera
     // state is stable before any content projection runs.
@@ -634,17 +662,30 @@ void OpenTuneAudioProcessorEditor::timerCallback()
     // WaveformMipmapCache even before the PianoRoll is showing.
     pianoRoll_.onHeartbeatTick();
 
-    if (processorRef_.getCaptureSession() != nullptr) {
+    // 离散：捕获投影缓存（非 ARA）只在离散位刷新；心跳本体不扫描会话、不读快照。
+    if (hasDirty(EditorDiscrete::Capture) || hasDirty(EditorDiscrete::RenderWork)
+        || hasDirty(EditorDiscrete::ActiveContent))
+        refreshCaptureProjectionCache();
+
+    // 离散：Capture（session 存在性 / 全局状态 / 片段集合）→ 外部编辑可用性、录制按钮、tint。
+    if (hasDirty(EditorDiscrete::Capture))
+        updateCapturePresentationFromDiscreteState();
+
+    if (hasCaptureSession_) {
+        // 每拍只做缓存 + position 的活动 segment 选择（原节拍）；快照来自缓存。
         const auto sync = syncContentProjectionToPianoRoll();
-        const auto snapshot = processorRef_.getContentSnapshot(sync.activeContentKey);
-        syncPresentedContentRevisions(sync.activeContentKey, snapshot.get());
+        if (sync.presentedIdentityChanged)
+            dirty |= static_cast<std::uint32_t>(EditorDiscrete::ActiveContent);
+        // 离散：活动内容 revision（owner 事件置位后才读；与徽标共用同一缓存快照）。
+        if (hasDirty(EditorDiscrete::Capture) || hasDirty(EditorDiscrete::RenderWork)
+            || hasDirty(EditorDiscrete::ActiveContent)) {
+            syncPresentedContentRevisions(sync.activeContentKey, sync.activeSnapshot.get());
+        }
         if (pianoRoll_.isShowing()) {
             std::vector<double> overviewSampleRates;
-            overviewSampleRates.reserve(sync.placements.size());
-            for (const auto& placement : sync.placements) {
-                const auto snap = processorRef_.getContentSnapshot(placement.contentKey);
-                overviewSampleRates.push_back(snap != nullptr ? snap->audioSampleRate : 0.0);
-            }
+            overviewSampleRates.reserve(capturePlacementSnapshots_.size());
+            for (const auto& snapshot : capturePlacementSnapshots_)
+                overviewSampleRates.push_back(snapshot != nullptr ? snapshot->audioSampleRate : 0.0);
             overviewStrip_.onHeartbeatTickRegular(sync.placements,
                                                   sync.timelineViewStartSeconds,
                                                   sync.timelineViewEndSeconds,
@@ -661,6 +702,53 @@ void OpenTuneAudioProcessorEditor::timerCallback()
                                       lastPianoRollSampleRate_);
     }
 
+    // 离散：渲染徽标（活动内容 chunk stats）与无障碍播报。
+    if (hasDirty(EditorDiscrete::RenderWork) || hasDirty(EditorDiscrete::ActiveContent))
+        updateRenderBadgeFromDiscreteState();
+
+    // 离散：外部编辑应用完成 → 播报一次（count 只在置位后读）。
+    if (hasDirty(EditorDiscrete::ExternalEdit)) {
+        // Accessibility: the notes change without any other sign; say so. The check itself
+        // lives in the processor now, so watch its counter (-1: first tick, nothing to say yet).
+        const int externalEditApplied = processorRef_.getExternalEditAppliedCount();
+        if (lastExternalEditAppliedCount_ >= 0 && externalEditApplied != lastExternalEditAppliedCount_)
+            a11y::announce(pianoRoll_, LOC_RAW("External edit applied"), a11y::SpeechQueue::keepAll);
+        lastExternalEditAppliedCount_ = externalEditApplied;
+    }
+
+    // Playhead position: TransportBar gets presented position via processorRef_.getPosition()
+    // which maps to the shared PlayHeadState projection. PianoRoll reads presented position
+    // directly from PlayHeadState in its VBlank callback.
+    const double positionSeconds = processorRef_.getPosition();
+    transportBar_.setPositionSeconds(positionSeconds);
+
+    // Playing state sync: TransportBar reflects canonical state from the processor.
+    if (transportBar_.isPlaying() != processorRef_.isPlaying()) {
+        transportBar_.setPlaying(processorRef_.isPlaying());
+    }
+
+    // 离散：宿主循环态（音频线程 release 置位，acquire 消费）→ 循环值只读一次再比较/设置。
+    if (hasDirty(EditorDiscrete::LoopState)) {
+        const bool loopEnabled = processorRef_.isLoopEnabled();
+        if (transportBar_.isLoopEnabled() != loopEnabled)
+            transportBar_.setLoopEnabled(loopEnabled);
+    }
+
+    // 显示模式偏好：owner 代际自增（原子读，不算产品查询）；变化时才读一次模式。
+    const std::uint32_t displayModeGeneration = appPreferences_.getTimelineDisplayModeGeneration();
+    if (displayModeGeneration != lastSeenDisplayModeGeneration_) {
+        lastSeenDisplayModeGeneration_ = displayModeGeneration;
+        const auto prefMode = appPreferences_.getTimelineDisplayMode();
+        if (prefMode != timelineDisplayMode_) {
+            timelineDisplayMode_ = prefMode;
+            transportBar_.setTimelineDisplayMode(timelineDisplayMode_);
+            pianoRoll_.setTimelineDisplayMode(timelineDisplayMode_);
+        }
+    }
+}
+
+void OpenTuneAudioProcessorEditor::updateRenderBadgeFromDiscreteState()
+{
     const auto activeKey = pianoRoll_.editedContentKey();
     bool shouldShowBadge = false;
     const auto chunkStats = processorRef_.getReadableContentChunkStats(activeKey);
@@ -685,29 +773,29 @@ void OpenTuneAudioProcessorEditor::timerCallback()
 
     if (renderBadge_.isVisible() != shouldShowBadge)
         renderBadge_.setVisible(shouldShowBadge);
+}
 
-    // Playhead position: TransportBar gets presented position via processorRef_.getPosition()
-    // which maps to the shared PlayHeadState projection. PianoRoll reads presented position
-    // directly from PlayHeadState in its VBlank callback.
-    const double positionSeconds = processorRef_.getPosition();
-    transportBar_.setPositionSeconds(positionSeconds);
+// Capture 位消费点：外部编辑可用性、录制按钮、PianoRoll tint。
+void OpenTuneAudioProcessorEditor::updateCapturePresentationFromDiscreteState()
+{
+    // External Edit 按钮可用性跟随 Capture Session 对象的存在（ARA 绑定会清空
+    // CaptureSession）。setter 相同值时为 no-op，不触发 resized。
+    const bool hasCaptureSession = processorRef_.getCaptureSession() != nullptr;
+    transportBar_.setExternalEditAvailable(hasCaptureSession);
 
-    // Playing state sync: TransportBar reflects canonical state from the processor.
-    if (transportBar_.isPlaying() != processorRef_.isPlaying()) {
-        transportBar_.setPlaying(processorRef_.isPlaying());
-    }
-
-    // Loop state sync: TransportBar reflects canonical state from the processor.
-    if (transportBar_.isLoopEnabled() != processorRef_.isLoopEnabled()) {
-        transportBar_.setLoopEnabled(processorRef_.isLoopEnabled());
-    }
-
-    // Timeline display mode sync from preferences
-    const auto prefMode = appPreferences_.getTimelineDisplayMode();
-    if (prefMode != timelineDisplayMode_) {
-        timelineDisplayMode_ = prefMode;
-        transportBar_.setTimelineDisplayMode(timelineDisplayMode_);
-        pianoRoll_.setTimelineDisplayMode(timelineDisplayMode_);
+    // Non-ARA capture state is driven by the processor's own Timer (tick()).
+    // Editor only syncs UI state from the capture session.
+    if (auto* session = processorRef_.getCaptureSession()) {
+        // Sync record button visual state
+        using OpenTune::Capture::SessionState;
+        const auto captureState = session->getGlobalState();
+        pianoRoll_.setTrackCaptureTint(captureState == SessionState::HasCapturing);
+        if (captureState == SessionState::HasCapturing)
+            transportBar_.setRecordButtonState(RecordButtonState::Capturing);
+        else if (captureState == SessionState::HasProcessing)
+            transportBar_.setRecordButtonState(RecordButtonState::Processing);
+        else
+            transportBar_.setRecordButtonState(RecordButtonState::Idle);
     }
 }
 
@@ -895,6 +983,9 @@ void OpenTuneAudioProcessorEditor::refreshAraPresentation()
         syncSharedAppPreferences();
 
     const auto sync = syncContentProjectionToPianoRoll();
+    // ARA 事件路径的活动内容切换在此置位，供下一次心跳消费（心跳路径只用返回值同拍并入）。
+    if (sync.presentedIdentityChanged)
+        markEditorLocalDiscreteDirty(OpenTuneAudioProcessor::EditorDiscrete::ActiveContent);
     transportBar_.setRecordButtonEnabled(sync.hasPlacements());
     const auto snapshot = processorRef_.getContentSnapshot(sync.activeContentKey);
     syncPresentedContentRevisions(sync.activeContentKey, snapshot.get());
@@ -922,7 +1013,6 @@ void OpenTuneAudioProcessorEditor::syncOriginalF0Overlay()
     }
     originalF0OverlayTargetContentKey_ = {};
     autoRenderOverlay_.setVisible(false);
-    maybeStartOnboarding();
 }
 #endif
 
@@ -982,35 +1072,62 @@ OpenTuneAudioProcessorEditor::resolveCurrentContentSync()
     }
 #endif
 
-    if (auto* session = processorRef_.getCaptureSession()) {
-        sync.isRegularVst3Capture = true;
-        double viewEndSeconds = 0.0;
-        for (const auto& segment : session->listEditedSegments()) {
-            const auto projection = makeCaptureSegmentProjection(segment);
-            sync.placements.push_back(makePlacement(segment.contentKey, projection, UIColors::noteBlock));
-            viewEndSeconds = std::max(viewEndSeconds, projection.timelineEndSeconds());
-        }
+    // 非 ARA（VST3 捕获）：placements 与快照来自离散缓存；活动 segment 由连续
+    // position 从缓存选择（原节拍），稳态不再扫描会话或读快照。
+    sync.isRegularVst3Capture = true;
+    sync.placements = capturePlacements_;
+    if (sync.placements.empty())
+        return sync;
 
-        if (!sync.placements.empty()) {
-            sync.activeContentKey = chooseActiveCaptureContentKey(*session, processorRef_.getPosition());
-            const auto activeIt = std::find_if(sync.placements.begin(),
-                                               sync.placements.end(),
-                                               [&sync](const auto& placement) {
-                                                   return placement.contentKey == sync.activeContentKey;
-                                               });
-            if (activeIt == sync.placements.end()) {
-                sync.activeContentKey = {};
-            } else {
-                sync.activePlacementIdentity = PianoRollPlacementIdentity{
-                    activeIt->contentKey, activeIt->projection};
-            }
-
-            sync.timelineViewStartSeconds = 0.0;
-            sync.timelineViewEndSeconds = viewEndSeconds;
+    sync.activeContentKey = chooseActiveCaptureContentKey(capturePlacements_,
+                                                          captureActiveDisplaySegmentId_,
+                                                          processorRef_.getPosition());
+    for (size_t i = 0; i < sync.placements.size(); ++i) {
+        if (sync.placements[i].contentKey == sync.activeContentKey) {
+            sync.activePlacementIdentity = PianoRollPlacementIdentity{
+                sync.placements[i].contentKey, sync.placements[i].projection};
+            sync.activeSnapshot = capturePlacementSnapshots_[i];
+            break;
         }
     }
+    if (!sync.activePlacementIdentity.has_value())
+        sync.activeContentKey = {};
+
+    sync.timelineViewStartSeconds = 0.0;
+    sync.timelineViewEndSeconds = captureTimelineViewEndSeconds_;
 
     return sync;
+}
+
+void OpenTuneAudioProcessorEditor::refreshCaptureProjectionCache()
+{
+    capturePlacements_.clear();
+    capturePlacementSnapshots_.clear();
+    captureActiveDisplaySegmentId_ = 0;
+    captureTimelineViewEndSeconds_ = 0.0;
+
+#if JucePlugin_Enable_ARA
+    // ARA 绑定实例的投影来自 DC，不走捕获缓存（绑定会清空 CaptureSession）。
+    if (processorRef_.getDocumentController() != nullptr) {
+        hasCaptureSession_ = false;
+        return;
+    }
+#endif
+
+    auto* session = processorRef_.getCaptureSession();
+    hasCaptureSession_ = session != nullptr;
+    if (session == nullptr)
+        return;
+
+    captureActiveDisplaySegmentId_ = session->getActiveDisplaySegmentId();
+    for (const auto& segment : session->listEditedSegments()) {
+        const auto projection = makeCaptureSegmentProjection(segment);
+        capturePlacements_.push_back(makePlacement(segment.contentKey, projection, UIColors::noteBlock));
+        // 同一次读取同时服务活动内容 snapshot/revision 与概览条采样率。
+        capturePlacementSnapshots_.push_back(processorRef_.getContentSnapshot(segment.contentKey));
+        captureTimelineViewEndSeconds_ = std::max(captureTimelineViewEndSeconds_,
+                                                  projection.timelineEndSeconds());
+    }
 }
 
 bool OpenTuneAudioProcessorEditor::keyPressed(const juce::KeyPress& key)
@@ -1226,8 +1343,9 @@ void OpenTuneAudioProcessorEditor::showPreferencesDialog()
         juce::ModalCallbackFunction::create([safeEditor, safeDialog](int) {
             if (safeEditor != nullptr
                 && safeDialog != nullptr
-                && safeEditor->preferencesDialog_.get() == safeDialog.getComponent())
+                && safeEditor->preferencesDialog_.get() == safeDialog.getComponent()) {
                 safeEditor->preferencesDialog_.reset();
+            }
         }),
         false);
 }
@@ -1328,7 +1446,9 @@ void OpenTuneAudioProcessorEditor::undoRequested()
     parameterPanel_.commitPendingEdits();
     // Accessibility: sighted users see what came back; tell screen readers which action was undone.
     if (auto* action = processorRef_.getUndoManager().undo()) {
-        syncContentProjectionToPianoRoll();
+        refreshCaptureProjectionCache();
+        if (syncContentProjectionToPianoRoll().presentedIdentityChanged)
+            markEditorLocalDiscreteDirty(OpenTuneAudioProcessor::EditorDiscrete::ActiveContent);
         pianoRoll_.onNotesRevisionChanged();
         a11y::announce(pianoRoll_, Loc::format(LOC_RAW("Undone: {0}"), action->getDescription()));
     } else {
@@ -1340,7 +1460,9 @@ void OpenTuneAudioProcessorEditor::redoRequested()
 {
     parameterPanel_.commitPendingEdits();
     if (auto* action = processorRef_.getUndoManager().redo()) {
-        syncContentProjectionToPianoRoll();
+        refreshCaptureProjectionCache();
+        if (syncContentProjectionToPianoRoll().presentedIdentityChanged)
+            markEditorLocalDiscreteDirty(OpenTuneAudioProcessor::EditorDiscrete::ActiveContent);
         pianoRoll_.onNotesRevisionChanged();
         a11y::announce(pianoRoll_, Loc::format(LOC_RAW("Redone: {0}"), action->getDescription()));
     } else {
@@ -1434,7 +1556,9 @@ void OpenTuneAudioProcessorEditor::externalEditRequested()
     const auto activeKey = resolveCurrentContentKey();
     const auto snapshot = processorRef_.getContentSnapshot(activeKey);
     if (processorRef_.externalEditLaunchRequested(activeKey, snapshot ? *snapshot : EditableContentSnapshot{})) {
-        syncContentProjectionToPianoRoll();
+        refreshCaptureProjectionCache();
+        if (syncContentProjectionToPianoRoll().presentedIdentityChanged)
+            markEditorLocalDiscreteDirty(OpenTuneAudioProcessor::EditorDiscrete::ActiveContent);
         return;
     }
 
@@ -1723,9 +1847,12 @@ void OpenTuneAudioProcessorEditor::overviewNavigateRequested(double visibleStart
 OpenTuneAudioProcessorEditor::PianoRollContentSync
 OpenTuneAudioProcessorEditor::syncContentProjectionToPianoRoll()
 {
-    const auto sync = resolveCurrentContentSync();
+    auto sync = resolveCurrentContentSync();
     const bool identityChanged = sync.activePlacementIdentity.has_value() != presentedPlacementIdentity_.has_value()
         || (sync.activePlacementIdentity.has_value() && !(*sync.activePlacementIdentity == *presentedPlacementIdentity_));
+    // 活动内容切换（投影 identity 的 owner 修改点）：由返回值同拍并入心跳消费；
+    // 事件路径（ARA/撤销/外部编辑）在调用点置 ActiveContent 位。
+    sync.presentedIdentityChanged = identityChanged;
     // Save old placement viewport before switch
     if (identityChanged)
         rememberPresentedPianoRollViewport();
@@ -1777,7 +1904,8 @@ OpenTuneAudioProcessorEditor::syncContentProjectionToPianoRoll()
     } else
 #endif
     {
-        auto snap = processorRef_.getContentSnapshot(sync.activeContentKey);
+        // 非 ARA：快照来自离散缓存（与心跳修订同步、概览采样率共用同一次读取）。
+        const auto& snap = sync.activeSnapshot;
         syncBuffer = snap ? snap->audioBuffer : nullptr;
         curveSnapshot = snap ? snap->pitchCurve : nullptr;
         detectedKey = snap ? snap->detectedKey : DetectedKey{};

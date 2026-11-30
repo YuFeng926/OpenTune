@@ -131,6 +131,10 @@ private:
         double timelineViewStartSeconds = 0.0;
         double timelineViewEndSeconds = 0.0;
         bool isRegularVst3Capture = false;
+        /** 本拍投影切换了活动内容（placement identity 变化）：ActiveContent 位的同拍来源。 */
+        bool presentedIdentityChanged = false;
+        /** 非 ARA 捕获的活动内容快照（离散缓存，心跳与修订同步共用同一次读取）。 */
+        std::shared_ptr<const EditableContentSnapshot> activeSnapshot;
 
         bool hasPlacements() const noexcept
         {
@@ -144,6 +148,19 @@ private:
     };
 
     void timerCallback() override;
+    // 编辑器自有离散状态置脏（与 processor 侧 EditorDiscrete 同一形状，心跳合并消费）：
+    // 活动内容切换（事件路径）。
+    void markEditorLocalDiscreteDirty(OpenTuneAudioProcessor::EditorDiscrete state) noexcept
+    {
+        editorLocalDiscreteDirty_.fetch_or(static_cast<std::uint32_t>(state),
+                                           std::memory_order_relaxed);
+    }
+    // 离散消费点。
+    void updateRenderBadgeFromDiscreteState();
+    void updateCapturePresentationFromDiscreteState();
+    // 非 ARA 捕获投影缓存：Capture/RenderWork/ActiveContent 置位或事件路径刷新；
+    // 心跳每拍只按连续 position 从缓存选活动 segment（F1：稳态零离散查询）。
+    void refreshCaptureProjectionCache();
     // Host transport metadata (BPM / time signature) UI application; called
     // from the heartbeat when the processor's RT-safe generation counter moved.
     void syncHostTransportMetadata();
@@ -229,6 +246,16 @@ private:
     bool renderBadgeWasShown_ = false;
     int lastExternalEditAppliedCount_ = -1;
     juce::uint32 renderStartedMs_ = 0;
+    // 编辑器自有离散位（与 processor 的 editorDiscreteDirty_ 同一消费形状）。
+    std::atomic<std::uint32_t> editorLocalDiscreteDirty_{0};
+    // 非 ARA 捕获投影缓存：placements 与快照一一对齐，刷新只发生在离散位/事件路径。
+    std::vector<TimelineContentPlacement> capturePlacements_;
+    std::vector<std::shared_ptr<const EditableContentSnapshot>> capturePlacementSnapshots_;
+    uint64_t captureActiveDisplaySegmentId_{0};
+    double captureTimelineViewEndSeconds_{0.0};
+    bool hasCaptureSession_{false};
+    // 显示模式偏好 owner 代际：哨兵值让首拍读一次当前偏好。
+    std::uint32_t lastSeenDisplayModeGeneration_{~0u};
     // Revisions last presented for the active content.
     ContentKey lastRevisionObservedContentKey_;
     std::optional<PianoRollPlacementIdentity> presentedPlacementIdentity_;

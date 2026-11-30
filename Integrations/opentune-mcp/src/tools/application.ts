@@ -11,7 +11,7 @@ export const applicationTools = [
   tool('ui.setWorkspace', 'ui.workspace', obj({ workspace: z.enum(['arrangement', 'pianoRoll']) }),
     'Switch the editor workspace; product side effects including tempo changes are returned.'),
   tool('project.save', 'project.io', obj({}), 'Start saving the current project as a non-cancellable job. A new project needs project_save_as.', { open: true }),
-  tool('project.saveAs', 'project.io', obj({ path: filePath, confirm: bool }), 'Save as an absolute .otproj path. confirm controls replacing an existing file. Returns a non-cancellable job.', { open: true }),
+  tool('project.saveAs', 'project.io', obj({ path: filePath, confirm: bool }), 'Save as an absolute .otproj path. Replacing another existing file needs confirm true; the project\'s own file is replaced without it. Returns a non-cancellable job.', { open: true }),
   tool('project.open', 'project.io', obj({ path: filePath, discardUnsaved: bool }), 'Open a local .otproj project as a job. discardUnsaved explicitly allows replacing dirty state. Handles change with the project epoch.', { open: true }),
   tool('project.clearRecent', 'project.io', obj({}), 'Clear the application’s recent-project list.', { idempotent: true, open: true }),
   tool('project.saveCopy', 'project.copy', obj({ path: filePath }), 'Write a project copy to an absolute .otproj path while retaining current project identity. Returns a job.', { open: true }),

@@ -12,8 +12,8 @@ namespace OpenTune {
 
 namespace {
 
-// 裁到 [0, frameCount) 后按起点排序，合并重叠或相接的帧区间，空区间丢弃。
-std::vector<F0FrameRange> mergeFrameRanges(std::vector<F0FrameRange> ranges, int frameCount)
+// 裁到 [0, frameCount)：F0 帧域裁剪只属于本文件的两处调用点。
+std::vector<F0FrameRange> clipFrameRanges(const std::vector<F0FrameRange>& ranges, int frameCount)
 {
     std::vector<F0FrameRange> clipped;
     clipped.reserve(ranges.size());
@@ -23,19 +23,7 @@ std::vector<F0FrameRange> mergeFrameRanges(std::vector<F0FrameRange> ranges, int
         if (!bounded.isEmpty())
             clipped.push_back(bounded);
     }
-    std::sort(clipped.begin(), clipped.end(), [](const F0FrameRange& a, const F0FrameRange& b) {
-        return a.startFrame < b.startFrame;
-    });
-    std::vector<F0FrameRange> merged;
-    merged.reserve(clipped.size());
-    for (const auto& range : clipped) {
-        if (!merged.empty() && range.startFrame <= merged.back().endFrameExclusive)
-            merged.back().endFrameExclusive = std::max(merged.back().endFrameExclusive,
-                                                       range.endFrameExclusive);
-        else
-            merged.push_back(range);
-    }
-    return merged;
+    return clipped;
 }
 
 } // namespace
@@ -176,7 +164,7 @@ std::vector<F0FrameRange> ContentEditCommands::noteFrameRanges(
         if (!range.isEmpty())
             ranges.push_back(range);
     }
-    return mergeFrameRanges(std::move(ranges), count);
+    return mergeFrameRanges(clipFrameRanges(ranges, count));
 }
 
 std::optional<ContentCorrectionRangesPlan> ContentEditCommands::planNoteCorrectionInRanges(
@@ -191,7 +179,7 @@ std::optional<ContentCorrectionRangesPlan> ContentEditCommands::planNoteCorrecti
     const int count = static_cast<int>(curve.size());
     if (count <= 0)
         return std::nullopt;
-    const auto mergeable = mergeFrameRanges(ranges, count);
+    const auto mergeable = mergeFrameRanges(clipFrameRanges(ranges, count));
     if (mergeable.empty())
         return std::nullopt;
 
@@ -219,6 +207,91 @@ std::optional<ContentCorrectionRangesPlan> ContentEditCommands::planNoteCorrecti
                         }))
             plan.segments.push_back(segment);
     return plan;
+}
+
+ContentFrameParameterBakeResult ContentEditCommands::commitFrameParameterBake(
+    ContentEditCommands* commands,
+    ContentKey key,
+    std::shared_ptr<const PitchCurveSnapshot> displayedCurve,
+    const std::vector<Note>& displayedNotes,
+    const std::vector<F0FrameRange>& ranges,
+    const EditableContentSnapshot& presentedSnapshot,
+    float retuneSpeed,
+    float vibratoDepth,
+    float vibratoRate,
+    const juce::String& description)
+{
+    ContentFrameParameterBakeResult result;
+
+    // 多段按选择顺序作用于同一个 scratch；是否烘焙按原 displayedCurve 判定。
+    auto scratchCurve = PitchCurve::fromSnapshot(displayedCurve);
+    auto snap = displayedCurve;
+    bool anyBaked = false;
+    for (const auto& range : ranges) {
+        if (range.endFrameExclusive <= range.startFrame)
+            continue;
+        if (!displayedCurve->hasCorrectionInRange(range.startFrame, range.endFrameExclusive))
+            continue;
+        snap = scratchCurve->applyCorrectionToRange(
+            displayedNotes,
+            range.startFrame,
+            range.endFrameExclusive,
+            static_cast<float>(presentedSnapshot.pitchShiftSettings.getPitchRatio()),
+            retuneSpeed,
+            vibratoDepth,
+            vibratoRate);
+        anyBaked = true;
+    }
+    if (!anyBaked)
+        return result;
+
+    const auto& allSegments = snap->getCorrectionSegments();
+    int unionStart = ranges.front().startFrame;
+    int unionEnd = ranges.front().endFrameExclusive;
+    for (const auto& range : ranges) {
+        unionStart = std::min(unionStart, range.startFrame);
+        unionEnd = std::max(unionEnd, range.endFrameExclusive);
+    }
+    // 范围先扩展到完整覆盖相交的手工段：手工段整体穿过提交/撤销机器，
+    // 不被范围边界切分成多段。上下文扩张用原曲线的帧域。
+    const auto affectedRange = expandRangeToCoverWholeManualSegments(
+        displayedCurve->getCorrectionSegments(),
+        PitchCurve::expandNoteBasedCorrectionRange(
+            unionStart, unionEnd, static_cast<int>(displayedCurve->size())));
+
+    // 无实际变化短路（如纯手工段选区重算后逐值相同）：不产生空撤销条目与 dirty。
+    // notes 在本操作不变，段内容逐值相等即整次提交无变化。
+    const auto& currentSegments = displayedCurve->getCorrectionSegments();
+    const bool segmentsChanged = allSegments.size() != currentSegments.size()
+        || !std::equal(allSegments.begin(), allSegments.end(), currentSegments.begin(),
+            [](const PitchCorrectionSegment& left, const PitchCorrectionSegment& right) {
+                return left.startFrame == right.startFrame
+                    && left.endFrame == right.endFrame
+                    && left.source == right.source
+                    && left.f0Data == right.f0Data
+                    && left.baseF0Data == right.baseF0Data
+                    && left.parameterSnapshot.retuneSpeed == right.parameterSnapshot.retuneSpeed
+                    && left.parameterSnapshot.vibratoDepth == right.parameterSnapshot.vibratoDepth
+                    && left.parameterSnapshot.vibratoRate == right.parameterSnapshot.vibratoRate
+                    && left.parameterSnapshot.pitchDriftScale == right.parameterSnapshot.pitchDriftScale;
+            });
+    if (!segmentsChanged) {
+        result.status = ContentFrameParameterBakeResult::Status::NoChange;
+        return result;
+    }
+
+    result.status = ContentFrameParameterBakeResult::Status::CommitFailed;
+    if (commands == nullptr || !key.isValid() || presentedSnapshot.pitchCurve == nullptr)
+        return result;
+
+    result.commit = commands->commitNotesAndSegmentsUndoableInRanges(
+        key, displayedNotes, allSegments,
+        std::vector<ContentEditRangeFrames>{{affectedRange.startFrame,
+                                            affectedRange.endFrameExclusive}},
+        description);
+    if (result.commit.snapshot != nullptr)
+        result.status = ContentFrameParameterBakeResult::Status::Committed;
+    return result;
 }
 
 std::optional<ContentAutoTuneRangesPlan> ContentEditCommands::planAutoTuneRanges(

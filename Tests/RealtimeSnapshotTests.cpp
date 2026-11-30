@@ -205,6 +205,68 @@ bool testConcurrentReadersAndContinuousPublication()
         && !destroyedOffControl.load(std::memory_order_relaxed);
 }
 
+bool testClearAtRetirementCapacity()
+{
+    OpenTune::RealtimeSnapshot<int, 2> snapshot;
+    snapshot.publish(std::make_shared<const int>(0));
+    auto held = snapshot.read();
+
+    snapshot.publish(std::make_shared<const int>(1));
+    snapshot.publish(std::make_shared<const int>(2));
+    snapshot.publish(std::make_shared<const int>(3));
+    if (snapshot.retiredCount() != 2 || !snapshot.hasPending() || !snapshot.hasReaders())
+        return false;
+
+    snapshot.clear();
+    if (!held || *held != 0 || snapshot.latestOwner() != nullptr
+        || !snapshot.hasPending() || snapshot.retiredCount() != 2)
+        return false;
+
+    // 活跃读者仍持有旧版本；新读者只能借到已发布的版本，empty pending 未提升。
+    auto late = snapshot.read();
+    const bool lateBorrowsPublished = late && *late == 2;
+    late = {};
+    if (!lateBorrowsPublished)
+        return false;
+
+    held = {};
+    if (!snapshot.collect() || snapshot.hasPending() || snapshot.retiredCount() != 0)
+        return false;
+    auto empty = snapshot.read();
+    return !empty && snapshot.latestOwner() == nullptr;
+}
+
+bool testReadAcrossConsecutivePublishes()
+{
+    OpenTune::RealtimeSnapshot<int, 1> snapshot;
+    snapshot.publish(std::make_shared<const int>(1));
+    auto pinned = snapshot.read();
+
+    snapshot.publish(std::make_shared<const int>(2));
+    snapshot.publish(std::make_shared<const int>(3));
+    snapshot.publish(std::make_shared<const int>(4));
+
+    auto latest = snapshot.read();
+    if (!pinned || *pinned != 1 || !latest || *latest != 2)
+        return false;
+    if (*snapshot.latestOwner() != 4 || !snapshot.hasPending())
+        return false;
+
+    // 活跃读者阻止回收：collect() == false 不推断 pending 已清空。
+    if (snapshot.collect() || !snapshot.hasPending() || snapshot.retiredCount() != 1)
+        return false;
+
+    pinned = {};
+    if (snapshot.collect())
+        return false;
+    latest = {};
+    if (!snapshot.collect() || snapshot.hasPending() || snapshot.retiredCount() != 0)
+        return false;
+
+    auto promoted = snapshot.read();
+    return promoted && *promoted == 4 && *snapshot.latestOwner() == 4;
+}
+
 } // namespace
 
 int main()
@@ -223,6 +285,14 @@ int main()
     }
     if (!testClearRetainsVersionForActiveReader()) {
         std::fputs("FAIL: clear retains the old version for active readers\n", stderr);
+        return 1;
+    }
+    if (!testClearAtRetirementCapacity()) {
+        std::fputs("FAIL: clear at retirement capacity retains the published version\n", stderr);
+        return 1;
+    }
+    if (!testReadAcrossConsecutivePublishes()) {
+        std::fputs("FAIL: a reader across consecutive publications pins its version and blocks promotion\n", stderr);
         return 1;
     }
     if (!testConcurrentReadersAndContinuousPublication()) {

@@ -997,6 +997,12 @@ OpenTuneAudioProcessorEditor::OpenTuneAudioProcessorEditor(OpenTuneAudioProcesso
     // The editor's side of the control API, last: it registers itself with the processor's side, and is null
     // when this build has no API.
     uiControlBridge_ = makeUiControl(*this);
+
+    // 首帧离散初值收敛：徽标（渲染工作态/活动内容）与 F0 遮罩各置一次本地消费位，
+    // 此后心跳只在 owner 置位时读取。
+    markEditorLocalDiscreteDirty(OpenTuneAudioProcessor::EditorDiscrete::RenderWork);
+    markEditorLocalDiscreteDirty(OpenTuneAudioProcessor::EditorDiscrete::ActiveContent);
+    markEditorLocalDiscreteDirty(OpenTuneAudioProcessor::EditorDiscrete::Analysis);
 }
 
 OpenTuneAudioProcessorEditor::~OpenTuneAudioProcessorEditor()
@@ -1285,6 +1291,8 @@ void OpenTuneAudioProcessorEditor::startDemoTourIfFirstRun()
 void OpenTuneAudioProcessorEditor::showDemoTourStep(DemoTourStep step)
 {
     demoTourStep_ = step;
+    // 引导步骤是徽标文本（Rendering 0/0）的离散输入：owner 修改点置位，心跳消费。
+    markEditorLocalDiscreteDirty(OpenTuneAudioProcessor::EditorDiscrete::DemoTourStep);
     const auto skip = LOC_RAW("Skip Tour");
     switch (step)
     {
@@ -1332,7 +1340,7 @@ void OpenTuneAudioProcessorEditor::updateDemoTour()
             {
                 // 打开已经结束，工程里仍然没有音频。不记消费，下次启动再试。
                 demoTourOpenStarted_ = false;
-                demoTourStep_ = DemoTourStep::None;
+                showDemoTourStep(DemoTourStep::None);
                 demoTourSettled_ = true;
                 return;
             }
@@ -1388,8 +1396,7 @@ void OpenTuneAudioProcessorEditor::endDemoTour()
 {
     markDemoTourDone();
     demoTourSettled_ = true;
-    demoTourStep_ = DemoTourStep::None;
-    demoTourCallout_.setVisible(false);
+    showDemoTourStep(DemoTourStep::None);
 }
 
 void OpenTuneAudioProcessorEditor::startOpenProject(const juce::File& file, bool discardUnsaved)
@@ -1905,14 +1912,39 @@ void OpenTuneAudioProcessorEditor::applyUiZoomIfNeeded()
     repaint();
 }
 
+// ============================================================================
+// 心跳职责清单（唯一展示消费点；周期 = 构造处 startTimerHz，未改动）
+//
+// 触发源：JUCE Timer（编辑器构造 startTimerHz，既有周期）。
+//
+//   [连续呈现 / 已批准退休职责 —— 保持原节拍]
+//   - collectPlaybackSnapshots()：snapshot 回收（已批准退休职责）
+//   - applyUiZoomIfNeeded() / restoreStandaloneWindowGeometryOnce()：UI zoom、窗口一次性恢复
+//   - arrangementView_/pianoRoll_/overviewStrip_ 的既有 onHeartbeatTick：位置、瓦片预热、遮罩动画
+//   - transportBar_.setPositionSeconds(processorRef_.getPosition())：transport 位置
+//   - takeOriginalF0FailureEvents()：F0 失败事件（已批准退休职责）
+//   - transportBar_.isPlaying() 设备边沿同步、trackPanel_ RMS 电平
+//
+//   [离散产品状态 —— 只在 owner 置位后读一次；稳态零查询]
+//   消费者读取：dirty = processorRef_.consumeEditorDiscreteDirty()
+//                      | editorLocalDiscreteDirty_.exchange(0)（唯一一次消费）
+//   位表（OpenTuneAudioProcessor::EditorDiscrete）：
+//     RenderWork    processor：渲染 job 完成/队列拒绝/失败终态/内容 revision/活动内容切换
+//     Analysis      processor：setContentOriginalF0State / setContentReferenceFeatures
+//                   本地：import latch、viewToggled
+//                   → updateAutoRenderOverlayFromDiscreteState()
+//     DemoTourStep  本地：showDemoTourStep（唯一修改点）→ updateRenderBadgeFromDiscreteState()
+//     ActiveContent 本地：applyPlacementSelectionContext（选择提交点）
+//                   → 上面两个消费点都读一次
+//     Capture / ExternalEdit / LoopState / DisplayMode / Onboarding：本编辑器不消费
+//   [已合并删除] 每拍 isVocoderReady()/chunk stats/F0 snapshot 查询/JS 诊断快照。
+// ============================================================================
 void OpenTuneAudioProcessorEditor::timerCallback()
 {
     processorRef_.collectPlaybackSnapshots();
     applyUiZoomIfNeeded();
 
     restoreStandaloneWindowGeometryOnce();
-
-    const bool vocoderReady = processorRef_.isVocoderReady();
 
     if (arrangementView_.isShowing()) {
         arrangementView_.onHeartbeatTick();
@@ -1952,6 +1984,36 @@ void OpenTuneAudioProcessorEditor::timerCallback()
                 reason));
     }
 
+    // 离散产品状态：唯一一次消费（processor 位 | 编辑器本地位）；稳态（无置位）零查询。
+    const std::uint32_t dirty = processorRef_.consumeEditorDiscreteDirty()
+        | editorLocalDiscreteDirty_.exchange(0, std::memory_order_relaxed);
+    const auto hasDirty = [dirty](OpenTuneAudioProcessor::EditorDiscrete bit) {
+        return (dirty & static_cast<std::uint32_t>(bit)) != 0;
+    };
+    using EditorDiscrete = OpenTuneAudioProcessor::EditorDiscrete;
+
+    if (hasDirty(EditorDiscrete::Analysis) || hasDirty(EditorDiscrete::ActiveContent))
+        updateAutoRenderOverlayFromDiscreteState();
+
+    if (hasDirty(EditorDiscrete::RenderWork) || hasDirty(EditorDiscrete::DemoTourStep)
+        || hasDirty(EditorDiscrete::ActiveContent))
+        updateRenderBadgeFromDiscreteState();
+
+    // Sync playing state (Fix for inconsistent UI state)
+    if (transportBar_.isPlaying() != processorRef_.isPlaying())
+    {
+        transportBar_.setPlaying(processorRef_.isPlaying());
+    }
+
+    for (int i = 0; i < OpenTuneAudioProcessor::MAX_TRACKS; ++i) {
+        const float rmsDb = getStandaloneTrackRms(processorRef_, i);
+        trackPanel_.setTrackLevel(i, rmsDb);
+    }
+}
+
+// F0/分析遮罩显隐（Analysis 位消费点）：原始 F0 状态与参考特征提取状态各读一次。
+void OpenTuneAudioProcessorEditor::updateAutoRenderOverlayFromDiscreteState()
+{
     if (originalF0OverlayLatched_ && !isWorkspaceView_) {
         const ContentKey targetContentKey = originalF0OverlayTargetContentKey_;
 
@@ -1997,17 +2059,25 @@ void OpenTuneAudioProcessorEditor::timerCallback()
         }
     }
 
+    if (autoRenderOverlay_.isVisible() != shouldShowOverlay) {
+        autoRenderOverlay_.setVisible(shouldShowOverlay);
+    }
+}
+
+// 渲染徽标（RenderWork/DemoTourStep/ActiveContent 位消费点）：vocoder readiness 与
+// 活动内容 chunk stats 各读一次；Debug 诊断快照同属该消费点。
+void OpenTuneAudioProcessorEditor::updateRenderBadgeFromDiscreteState()
+{
     // ============================================================================
-    // Render badge logic — Stage 2 (time-stretch) is now synchronous inside CRS,
+    // Render badge logic — Stage 2 (time-stretch) is synchronous inside CRS,
     // so there is no async "in-flight" state to display. Badge reflects Stage 1 only.
     // ============================================================================
-    const bool isAutoProcessing = false;
 
     // Stage 1 — meaningful only when vocoder loaded
     bool stage1HasWork = false;
     int  stage1Done = 0;
     int  stage1Total = 0;
-    if (vocoderReady) {
+    if (processorRef_.isVocoderReady()) {
         const int activeTrack = getStandaloneActiveTrack(processorRef_);
         const int activePlacementIndex = getStandaloneSelectedPlacementIndex(processorRef_, activeTrack);
 
@@ -2018,17 +2088,10 @@ void OpenTuneAudioProcessorEditor::timerCallback()
         stage1HasWork = chunkStats.hasActiveWork();
         stage1Done    = chunkStats.idle + chunkStats.blank;
         stage1Total   = chunkStats.total();
-
-        if (isAutoProcessing) {
-            const float olProgress = (stage1Total > 0)
-                ? static_cast<float>(stage1Done) / static_cast<float>(stage1Total) : 0.0f;
-            autoRenderOverlay_.setMessageText(buildRenderingOverlayTitle(stage1Done, stage1Total, olProgress));
-            shouldShowOverlay = true;
-        }
     }
 
     // Combined badge visibility — Stage 1 only (Stage 2 is synchronous in CRS).
-    bool shouldShowBadge = stage1HasWork && !isAutoProcessing;
+    bool shouldShowBadge = stage1HasWork;
     if (shouldShowBadge) {
         renderBadge_.setMessageText(LOC_RAW("Rendering (")
             + juce::String(stage1Done) + "/" + juce::String(stage1Total) + ")");
@@ -2042,10 +2105,6 @@ void OpenTuneAudioProcessorEditor::timerCallback()
         renderBadge_.setVisible(shouldShowBadge);
         if (demoTourStep_ != DemoTourStep::None)
             updateDemoTour();
-    }
-
-    if (autoRenderOverlay_.isVisible() != shouldShowOverlay) {
-        autoRenderOverlay_.setVisible(shouldShowOverlay);
     }
 
 #if JUCE_DEBUG
@@ -2063,17 +2122,6 @@ void OpenTuneAudioProcessorEditor::timerCallback()
             + " lastControl=" + diagnosticInfo.lastControlCall);
     }
 #endif
-
-    // Sync playing state (Fix for inconsistent UI state)
-    if (transportBar_.isPlaying() != processorRef_.isPlaying())
-    {
-        transportBar_.setPlaying(processorRef_.isPlaying());
-    }
-
-    for (int i = 0; i < OpenTuneAudioProcessor::MAX_TRACKS; ++i) {
-        const float rmsDb = getStandaloneTrackRms(processorRef_, i);
-        trackPanel_.setTrackLevel(i, rmsDb);
-    }
 }
 
 void OpenTuneAudioProcessorEditor::handleAsyncUpdate()
@@ -2348,6 +2396,9 @@ bool OpenTuneAudioProcessorEditor::applyPlacementSelectionPlan(
 
 void OpenTuneAudioProcessorEditor::applyPlacementSelectionContext(int trackId, uint64_t placementId)
 {
+    // 活动内容切换（选择提交点）：徽标 chunk stats 与 F0 遮罩的离散输入，owner 置位。
+    markEditorLocalDiscreteDirty(OpenTuneAudioProcessor::EditorDiscrete::ActiveContent);
+
     parameterPanel_.commitPendingEdits();
 
     if (trackId < 0 || trackId >= OpenTuneAudioProcessor::MAX_TRACKS)
@@ -2708,6 +2759,8 @@ void OpenTuneAudioProcessorEditor::advanceImport()
         if (item.analysisRequested) {
             originalF0OverlayLatched_ = true;
             originalF0OverlayTargetContentKey_ = item.contentKey;
+            // 遮罩 latch 的 owner 修改点：心跳下一拍读一次原始 F0 状态。
+            markEditorLocalDiscreteDirty(OpenTuneAudioProcessor::EditorDiscrete::Analysis);
         }
     }
     presentedImportCount_ = presented;
@@ -3647,6 +3700,8 @@ void OpenTuneAudioProcessorEditor::viewToggled(bool workspaceView)
     const bool preserveInitialF0View = !workspaceView && pianoRoll_.hasPendingInitialF0View();
 
     isWorkspaceView_ = workspaceView;
+    // 视图切换改变遮罩可见性判定（workspace 视图不显示遮罩）：置 Analysis 位。
+    markEditorLocalDiscreteDirty(OpenTuneAudioProcessor::EditorDiscrete::Analysis);
     arrangementView_.setVisible(isWorkspaceView_);
     pianoRoll_.setVisible(!isWorkspaceView_);
     overviewStrip_.setVisible(!isWorkspaceView_);

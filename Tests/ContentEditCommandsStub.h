@@ -24,10 +24,14 @@ public:
     ContentEditCommitResult commitNotesAndSegmentsUndoableInRanges(
         ContentKey, std::vector<Note>, std::vector<PitchCorrectionSegment>,
         const std::vector<ContentEditRangeFrames>&, const juce::String&) override { return {}; }
+    ContentEditCommitResult commitNotesAndSegmentsWithUndoInRanges(
+        ContentKey, std::vector<Note>, std::vector<PitchCorrectionSegment>,
+        const std::vector<ContentEditRangeFrames>&, const juce::String&,
+        UndoRangeReference) override { return {}; }
     std::unique_ptr<PianoRollEditAction> createPianoRollEditAction(
         ContentKey, const std::vector<Note>&, const std::vector<PitchCorrectionSegment>&,
         ContentCommitSnapshot, const std::vector<ContentEditRangeFrames>&,
-        const juce::String&) const override { return {}; }
+        const PitchCurveSnapshot&, const juce::String&) const override { return {}; }
     ContentAutoSnapPlan planAutoSnap(
         const EditableContentSnapshot&, const std::optional<std::vector<std::size_t>>&,
         const ScaleSnapConfig&, const NoteGeneratorParams&) const override { return {}; }
@@ -41,7 +45,7 @@ public:
     }
     bool applyPitchShiftState(ContentKey, const PitchShiftEditState&) override { return false; }
     PitchShiftEditAction* commitPitchShiftEdit(ContentKey, const PitchShiftSettings&) override { return nullptr; }
-    ContentEditCommitResult commitAutoTuneRangesUndoable(
+    ContentAutoTuneRangesCommitResult commitAutoTuneRangesUndoable(
         ContentKey, const std::vector<F0FrameRange>&, const NoteGeneratorParams&,
         const std::optional<ScaleSnapConfig>&, const juce::String&) override { return {}; }
     bool generateNotesOnly(ContentKey, const NoteGeneratorParams&) override { return false; }

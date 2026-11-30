@@ -2142,31 +2142,34 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
     if (route != RenderRoute::Blank)
         publishedAudio = applyPerNoteEq(contentSnap->notes, boundaries, std::move(publishedAudio));
 
-    // ---- 阶段 C：裁决 + 提交（持域锁；只做提交）----
-    // 发布只碰 RenderCache 与代际计数，不触碰 vocoderDomain_。发布资格由域锁内的
-    // 双代际判定给出：retireVocoderDomain 在 vocoderMutex_ 内推进 epoch 之后才取
-    // 执行权销毁旧域，判定与发布相对退役线性化，本阶段不需要执行权。
+    // ---- 阶段 C：候选就绪 + 域锁内短提交 ----
+    // 候选（PCM 预算、canonical 快照、被替代 owner）在域锁外构建；域锁内只复核
+    // 双代际、写 chunk 状态并发布候选。prepared 收尾在域锁外由 finish() 完成。
+    // 事务在走完 finish/丢弃后先析构，再进入失败结算（结算需要 cache 写事务）。
     bool retired = false;
     RenderCache::ChunkRenderResult publishResult = RenderCache::ChunkRenderResult::Stale;
     const std::size_t publishedAudioSamples = publishedAudio.size();
     {
-        std::unique_lock<std::mutex> domainLock(vocoderMutex_, std::defer_lock);
-        if (route == RenderRoute::Vocoder)
+        auto completionTx = coreJob.renderCache->prepareChunkCompletion(
+            route == RenderRoute::Blank ? coreJob.startSample : boundaries.trueStartSample,
+            boundaries.trueEndSample,
+            coreJob.targetRevision,
+            route == RenderRoute::Blank
+                ? std::optional<std::vector<float>>{}
+                : std::optional<std::vector<float>>(std::move(publishedAudio)));
         {
-            domainLock.lock();
-            retired = !isVocoderEpochCurrentLocked(vocoderEpoch)
-                || crs->leaseEpoch() != laneEpoch;
+            std::unique_lock<std::mutex> domainLock(vocoderMutex_, std::defer_lock);
+            if (route == RenderRoute::Vocoder)
+            {
+                domainLock.lock();
+                retired = !isVocoderEpochCurrentLocked(vocoderEpoch)
+                    || crs->leaseEpoch() != laneEpoch;
+            }
+            if (!retired)
+                completionTx.commit();
         }
         if (!retired)
-        {
-            if (route == RenderRoute::Blank)
-                publishResult = coreJob.renderCache->markChunkAsBlank(
-                    coreJob.startSample, coreJob.targetRevision);
-            else
-                publishResult = coreJob.renderCache->completeChunkRenderWithAudio(
-                    boundaries.trueStartSample, boundaries.trueEndSample,
-                    std::move(publishedAudio), coreJob.targetRevision);
-        }
+            publishResult = completionTx.finish();
     }
 
     if (route == RenderRoute::AutoTune)

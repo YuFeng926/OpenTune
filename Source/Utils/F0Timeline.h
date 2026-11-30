@@ -1,8 +1,10 @@
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <optional>
 #include <utility>
+#include <vector>
 #include <cassert>
 
 namespace OpenTune {
@@ -18,6 +20,28 @@ template <typename T>
 constexpr bool halfOpenRangesOverlap(T aStart, T aEnd, T bStart, T bEnd) noexcept
 {
     return aStart < bEnd && bStart < aEnd;
+}
+
+// 唯一同型帧区间归并：按起点排序，半开区间相邻/重叠合并，空区间丢弃。
+// 不做帧域裁剪（手工段扩张可能越界）。
+inline std::vector<F0FrameRange> mergeFrameRanges(std::vector<F0FrameRange> ranges)
+{
+    ranges.erase(std::remove_if(ranges.begin(), ranges.end(),
+                                [](const F0FrameRange& range) { return range.isEmpty(); }),
+                 ranges.end());
+    std::sort(ranges.begin(), ranges.end(), [](const F0FrameRange& a, const F0FrameRange& b) {
+        return a.startFrame < b.startFrame;
+    });
+    std::vector<F0FrameRange> merged;
+    merged.reserve(ranges.size());
+    for (const auto& range : ranges) {
+        if (!merged.empty() && range.startFrame <= merged.back().endFrameExclusive)
+            merged.back().endFrameExclusive = std::max(merged.back().endFrameExclusive,
+                                                       range.endFrameExclusive);
+        else
+            merged.push_back(range);
+    }
+    return merged;
 }
 
 class F0Timeline {

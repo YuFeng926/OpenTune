@@ -25,7 +25,7 @@ export const arrangementTools = [
   tool('arrangement.edit', 'arrangement.v1', obj({ expectedArrangementRevision: revision, ops: z.array(op).min(1).max(64), dryRun: bool, confirm: bool })
     .refine(v => v.ops.length === 1 || !v.ops.some(o => ['split', 'merge', 'delete'].includes(o.op)), 'split, merge and delete each require a single-op call.')
     .refine(v => v.confirm === undefined || v.ops.some(o => o.op === 'delete'), 'Only delete accepts confirm.'),
-  'Edit placements using current arrangement revision. Positions use absolute timeline seconds; fade fields are durations. split/merge/delete must be the sole op. delete accepts confirm. dryRun previews the owner operation.'),
+  'Edit placements using current arrangement revision. Positions use absolute timeline seconds. Fade fields are durations. split/merge/delete must be the sole op. Only delete accepts confirm, and committing delete requires confirm true. dryRun previews the owner operation.'),
   tool('arrangement.copy', 'arrangement.v1', obj({ sources: z.array(obj(placement)).min(1).max(64),
     mode: z.enum(['window', 'full']), toTrackId: track, startTimelineSec: sec, expectedArrangementRevision: revision,
   }), 'Copy placement windows or full contents to a track at an absolute timeline start. Read current arrangement revision first.', { destructive: false }),
