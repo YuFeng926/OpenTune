@@ -4047,8 +4047,10 @@ OpenTuneAudioProcessor::getTransportStateDiagnostics() const
 void OpenTuneAudioProcessor::postTransportCommand(TransportCommand cmd, double presentationSeconds,
                                                   double completionSeconds, RuntimePhase terminalPhase)
 {
-    // 起点播放位置：只有 Play 与 Seek 写（Play 的 L == F，Seek 的 L == 目标秒）。
-    if (cmd == TransportCommand::Play || cmd == TransportCommand::Seek)
+    // 起点播放位置：只有起点类命令写（Play 的 L == F，Seek 的 L == 目标秒，
+    // 复合命令把同一起点值写回）。
+    if (cmd == TransportCommand::Play || cmd == TransportCommand::Seek
+        || cmd == TransportCommand::PlayFromLastStart)
         playStartPosition_.store(completionSeconds);
 
     controlSequence_.fetch_add(1, std::memory_order_acq_rel);
@@ -4124,6 +4126,16 @@ void OpenTuneAudioProcessor::applyTransportTransition(TransportCommand cmd, int6
         else
             landNow();
         break;
+    case TransportCommand::PlayFromLastStart:
+        // 从起点重新起播：淡出中只改落点与终态；淡入中与稳态播放从当前增益转淡出，
+        // 落到起点后再淡入；空闲直接对齐双游标并起播。
+        if (isFadingOut())
+            continueFadeOut();
+        else if (transitionActive_ || phase_ == RuntimePhase::Playing)
+            startFadeOut();
+        else
+            startPlayback();
+        break;
     case TransportCommand::None:
         break;
     }
@@ -4139,7 +4151,8 @@ void OpenTuneAudioProcessor::play()
 void OpenTuneAudioProcessor::playFromLastStart()
 {
     const double startSeconds = playStartPosition_.load();
-    postTransportCommand(TransportCommand::Play, startSeconds, startSeconds, RuntimePhase::Playing);
+    postTransportCommand(TransportCommand::PlayFromLastStart, startSeconds, startSeconds,
+                         RuntimePhase::Playing);
     AppLogger::log("Playback: playFromLastStart posSec=" + juce::String(startSeconds, 3));
 }
 

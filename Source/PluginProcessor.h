@@ -404,7 +404,8 @@ public:
         Pause,
         Stop,
         Seek,
-        PauseAtPosition
+        PauseAtPosition,
+        PlayFromLastStart    // 复合产品命令：从当前 playStart 重新起播；运行中/淡入中先淡出落到起点再淡入
     };
 
     // Audio-thread runtime phase. Only Stopped/Paused/Playing exist.
@@ -521,14 +522,14 @@ private:
     std::atomic<RuntimePhase> pendingTerminalPhase_{RuntimePhase::Stopped};
     uint64_t appliedControlSequence_{0};  // audio-thread only
 
-    // 走带命令统一提交：五条命令共用一次 seqlock 提交。
+    // 走带命令统一提交：每条命令一次 seqlock 提交。
     // presentationSeconds = F（受理时的呈现秒或冻结秒；Seek 等于目标秒）
     // completionSeconds   = L（完成秒；Play/Pause 取 F，Stop 取 0，定点暂停取显式秒，Seek 取目标秒）
     // terminalPhase       = Q（命令终态；Seek 取受理时公开的播放态）
     void postTransportCommand(TransportCommand cmd, double presentationSeconds,
                               double completionSeconds, RuntimePhase terminalPhase);
 
-    // 块首命令转移：五命令 × 四状态的唯一实现。
+    // 块首命令转移：六命令 × 四状态的唯一实现。
     void applyTransportTransition(TransportCommand cmd, int64_t presentationSample,
                                   int64_t completionSample, RuntimePhase terminalPhase, int rampTotal);
 
