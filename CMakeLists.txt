@@ -2440,6 +2440,9 @@ if(OPENTUNE_BUILD_TESTS)
         endif()
     endforeach()
 
+    # Three watchdog-guarded child scenarios run sequentially (3 s each).
+    set_tests_properties(ARALifecycleContractTests PROPERTIES TIMEOUT 15)
+
     # Linking the production SharedCode into the runtime lifecycle tests pulls
     # the JUCE ARA model object implementations.  Keep the SDK plug-in side
     # dispatch test-only, just as for the dedicated ARA host harness.

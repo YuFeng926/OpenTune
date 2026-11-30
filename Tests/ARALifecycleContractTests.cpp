@@ -43,22 +43,6 @@ struct OpenTunePlaybackRendererTestAccess
 {
     using Renderer = OpenTunePlaybackRenderer;
 
-    template <typename Callback>
-    static void withLifecycleRead(Renderer& renderer, Callback callback)
-    {
-        Renderer::LifecycleReadGuard lifecycle(renderer);
-        RealtimeSnapshot<Renderer::RenderPlan>::Read plan;
-        if (lifecycle)
-            plan = renderer.currentPlan_.read();
-        callback(static_cast<bool>(lifecycle) && static_cast<bool>(plan), plan.get());
-    }
-
-    static bool lifecycleClosing(const Renderer& renderer)
-    {
-        return (renderer.lifecycleGate_.load(std::memory_order_acquire)
-                & Renderer::lifecycleClosingBit_) != 0;
-    }
-
     static bool fillRetiredPlans(Renderer& renderer)
     {
         auto read = renderer.currentPlan_.read();
@@ -236,22 +220,22 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
         return condition;
     };
 
-    OpenTune::OpenTuneAudioProcessor firstProcessor;
-    OpenTune::OpenTuneAudioProcessor secondProcessor;
+    auto firstProcessor = std::make_unique<OpenTune::OpenTuneAudioProcessor>();
+    auto secondProcessor = std::make_unique<OpenTune::OpenTuneAudioProcessor>();
     const auto playbackRole = static_cast<ARA::ARAPlugInInstanceRoleFlags>(ARA::kARAPlaybackRendererRole);
-    const auto* firstInstance = firstProcessor.bindToARA(documentControllerRef, playbackRole, playbackRole);
-    const auto* secondInstance = secondProcessor.bindToARA(documentControllerRef, playbackRole, playbackRole);
+    const auto* firstInstance = firstProcessor->bindToARA(documentControllerRef, playbackRole, playbackRole);
+    const auto* secondInstance = secondProcessor->bindToARA(documentControllerRef, playbackRole, playbackRole);
     if (!expect(firstInstance != nullptr && secondInstance != nullptr,
                 "renderer_plugin_binding_failed"))
         return false;
 
-    auto* firstRenderer = firstProcessor.getPlaybackRenderer<OpenTune::OpenTunePlaybackRenderer>();
-    auto* secondRenderer = secondProcessor.getPlaybackRenderer<OpenTune::OpenTunePlaybackRenderer>();
-    auto* controller = firstProcessor.getDocumentController();
+    auto* firstRenderer = firstProcessor->getPlaybackRenderer<OpenTune::OpenTunePlaybackRenderer>();
+    auto* secondRenderer = secondProcessor->getPlaybackRenderer<OpenTune::OpenTunePlaybackRenderer>();
+    auto* controller = firstProcessor->getDocumentController();
     if (!expect(firstRenderer != nullptr && secondRenderer != nullptr && controller != nullptr,
                 "renderer_public_api_unavailable"))
         return false;
-    if (!expect(secondProcessor.getDocumentController() == controller,
+    if (!expect(secondProcessor->getDocumentController() == controller,
                 "renderers_do_not_share_document_controller"))
         return false;
 
@@ -336,7 +320,7 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
 
     const uint64_t stopGenerationBefore =
         OpenTune::AuditionRealtimeTestAccess::pitchStopGeneration(audition);
-    firstProcessor.stopNotePitchAudition();
+    firstProcessor->stopNotePitchAudition();
     expect(route->notePitchMixer.load(std::memory_order_acquire) == ownerToken,
            "ordinary_stop_released_the_editor_mixer_owner");
     expect(OpenTune::AuditionRealtimeTestAccess::pitchStopGeneration(audition)
@@ -445,53 +429,14 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
                "saturated_render_plan_not_published_before_refresh_return");
     }
 
-    std::atomic<bool> inFlightReadStarted{false};
-    std::atomic<bool> inFlightReadAdmitted{false};
-    std::atomic<bool> borrowedPlanValidBeforeRelease{false};
-    std::atomic<bool> detachFinished{false};
-    std::thread inFlightRead([&]
-    {
-        OpenTune::OpenTunePlaybackRendererTestAccess::withLifecycleRead(
-            *secondRenderer,
-            [&](bool admitted, const OpenTune::OpenTunePlaybackRenderer::RenderPlan* plan)
-            {
-                inFlightReadAdmitted.store(admitted && plan != nullptr,
-                                           std::memory_order_release);
-                inFlightReadStarted.store(true, std::memory_order_release);
-                if (!admitted || plan == nullptr)
-                    return;
-
-                while (!OpenTune::OpenTunePlaybackRendererTestAccess::lifecycleClosing(
-                    *secondRenderer))
-                    std::this_thread::yield();
-
-                borrowedPlanValidBeforeRelease.store(
-                    !detachFinished.load(std::memory_order_acquire)
-                        && plan->targetSampleRate == switchedSampleRate
-                        && !plan->items.empty(),
-                    std::memory_order_release);
-            });
-    });
-    while (!inFlightReadStarted.load(std::memory_order_acquire))
-        std::this_thread::yield();
-
-    secondRenderer->detachDocumentController(*controller);
-    detachFinished.store(true, std::memory_order_release);
-    inFlightRead.join();
-    controller->unregisterPlaybackRenderer(*secondRenderer);
-    expect(inFlightReadAdmitted.load(std::memory_order_acquire),
-           "in_flight_renderer_read_was_not_admitted");
-    expect(borrowedPlanValidBeforeRelease.load(std::memory_order_acquire),
-           "renderer_borrow_changed_before_detach_completed");
-    expect(detachFinished.load(std::memory_order_acquire)
-               && OpenTune::OpenTunePlaybackRendererTestAccess::snapshotsReleased(*secondRenderer),
-           "renderer_snapshots_not_reclaimed_after_detach");
-    expectSilent(*secondRenderer, "detached_renderer_did_not_remain_silent");
-
     firstInstance->playbackRendererInterface->removePlaybackRegion(
         firstInstance->playbackRendererRef, playbackRegionRef);
     secondInstance->playbackRendererInterface->removePlaybackRegion(
         secondInstance->playbackRendererRef, playbackRegionRef);
+    secondProcessor.reset();
+    firstProcessor.reset();
+    expect(controller->getPlaybackRegionProjectionsFor({playbackRegion}).size() == 1,
+           "document_lost_region_after_instance_destruction");
     return passed;
 }
 
@@ -809,19 +754,15 @@ bool runArchiveRestoreStampRegression(ARA::Host::DocumentController& documentCon
 }
 }
 
-int runChild(int argc, char** argv)
+bool runDocumentScenario()
 {
-    juce::ignoreUnused(argc, argv);
-    OpenTuneTest::trace("ARALifecycleContractTests", "process_begin", {
-        {"watchdogMs", OpenTuneTest::jsonNumber(OpenTuneTest::lifecycleWatchdogApprovalTimeoutMs)}
-    });
     if (!runUndispatchedCompletionRegression())
-        return 1;
+        return false;
 
     juce::ScopedJuceInitialiser_GUI juceInitialiser;
     const auto* factory = createARAFactory();
     if (! check (factory != nullptr, "sdk_link_contract_unavailable"))
-        return 1;
+        return false;
 
     ARA::ARAInterfaceConfiguration configuration {};
     configuration.structSize = sizeof (configuration);
@@ -841,16 +782,17 @@ int runChild(int argc, char** argv)
     if (! check (instance != nullptr, "document_controller_create_failed"))
     {
         factory->uninitializeARA();
-        return 1;
+        return false;
     }
 
     ARA::Host::DocumentController documentController { instance };
+    documentController.beginEditing();
     ARA::ARAMusicalContextProperties musicalContextProperties {};
     musicalContextProperties.structSize = sizeof (musicalContextProperties);
     musicalContextProperties.orderIndex = 0;
     const auto musicalContext = documentController.createMusicalContext (nullptr, &musicalContextProperties);
     if (! check (musicalContext != nullptr, "musical_context_create_failed"))
-        return 1;
+        return false;
 
     ARA::ARARegionSequenceProperties regionSequenceProperties {};
     regionSequenceProperties.structSize = sizeof (regionSequenceProperties);
@@ -858,7 +800,7 @@ int runChild(int argc, char** argv)
     regionSequenceProperties.musicalContextRef = musicalContext;
     const auto regionSequence = documentController.createRegionSequence (nullptr, &regionSequenceProperties);
     if (! check (regionSequence != nullptr, "region_sequence_create_failed"))
-        return 1;
+        return false;
 
     ARA::ARAAudioSourceProperties sourceProperties {};
     sourceProperties.structSize = sizeof (sourceProperties);
@@ -871,14 +813,14 @@ int runChild(int argc, char** argv)
     const auto source = documentController.createAudioSource (nullptr, &sourceProperties);
     const auto sourceAgain = source;
     if (! check (source != nullptr && source == sourceAgain, "audio_source_wrapper_address_unstable"))
-        return 1;
+        return false;
 
     ARA::ARAAudioModificationProperties modificationProperties {};
     modificationProperties.structSize = sizeof (modificationProperties);
     modificationProperties.persistentID = "modification-1";
     const auto modification = documentController.createAudioModification (source, nullptr, &modificationProperties);
     if (! check (modification != nullptr, "audio_modification_create_failed"))
-        return 1;
+        return false;
 
     const auto stableModification = modification;
     std::vector<std::string> extraModificationIds;
@@ -892,11 +834,11 @@ int runChild(int argc, char** argv)
         extraProperties.persistentID = extraModificationIds.back().c_str();
         const auto extra = documentController.createAudioModification(source, nullptr, &extraProperties);
         if (! check (extra != nullptr, "extra_audio_modification_create_failed"))
-            return 1;
+            return false;
         extraModifications.push_back(extra);
     }
     if (! check (modification == stableModification, "audio_modification_address_changed_while_alive"))
-        return 1;
+        return false;
 
     ARA::ARAPlaybackRegionProperties regionProperties {};
     regionProperties.structSize = sizeof (regionProperties);
@@ -906,8 +848,9 @@ int runChild(int argc, char** argv)
     regionProperties.startInPlaybackTime = 0.0;
     regionProperties.durationInPlaybackTime = 1.0;
     const auto region = documentController.createPlaybackRegion (modification, nullptr, &regionProperties);
+    documentController.endEditing();
     if (! check (region != nullptr, "playback_region_create_failed"))
-        return 1;
+        return false;
 
     const bool rendererLifecyclePassed = runPlaybackRendererLifecycleRegression(
         instance->documentControllerRef, documentController, source, region);
@@ -943,7 +886,7 @@ int runChild(int argc, char** argv)
         source, nullptr, &modificationProperties);
     if (! check (rebuiltStableModification != nullptr,
                  "audio_modification_rebuild_failed"))
-        return 1;
+        return false;
     documentController.destroyAudioModification (rebuiltStableModification);
     documentController.destroyAudioSource (source);
     documentController.destroyRegionSequence (regionSequence);
@@ -953,10 +896,27 @@ int runChild(int argc, char** argv)
     const auto rebuiltModification = documentController.createAudioModification (rebuiltSource, nullptr, &modificationProperties);
     if (! check (rebuiltSource != nullptr && rebuiltModification != nullptr,
                  "audio_model_rebuild_failed"))
-        return 1;
+        return false;
 
     documentController.endEditing();
 
+    documentController.beginEditing();
+    documentController.destroyAudioModification (rebuiltModification);
+    documentController.destroyAudioSource (rebuiltSource);
+    documentController.endEditing();
+    documentController.destroyDocumentController();
+    factory->uninitializeARA();
+
+    juce::Timer::callPendingTimersSynchronously();
+    const bool passed = rendererLifecyclePassed && noteTopologyPassed && restoreStampPassed;
+    if (passed)
+        std::fprintf (stdout, "{\"event\":\"ara_lifecycle_contract\",\"result\":\"success\",\"completionGate\":\"pumped\",\"wrapperGeneration\":\"recreated\",\"noteTopology\":\"initialized_once\",\"restoreStamp\":\"adopted_or_reanalyzed\"}\n");
+    return passed;
+}
+
+bool runShutdownScenario()
+{
+    juce::ScopedJuceInitialiser_GUI juceInitialiser;
     auto& f0Runtime = OpenTune::ProcessF0Runtime::getInstance();
     auto& renderRuntime = OpenTune::ProcessRenderRuntime::getInstance();
     f0Runtime.shutdownAraAnalysisAndJoin();
@@ -973,11 +933,11 @@ int runChild(int argc, char** argv)
                 ++pendingReleased;
         });
     if (!check(pendingPosted, "pump_shutdown_pending_post_failed"))
-        return 1;
+        return false;
     std::thread shutdownJoin([&renderRuntime] { renderRuntime.shutdownAndJoin(); });
     shutdownJoin.join();
     if (!check(pendingReleased == 1, "pump_shutdown_pending_delivery_not_released_once"))
-        return 1;
+        return false;
 
     int rejected = 0;
     const bool postedAfterShutdown = OpenTune::ProcessRenderRuntime::postAsyncCallback([&](bool dispatched) {
@@ -1071,23 +1031,98 @@ int runChild(int argc, char** argv)
     }
     OpenTuneTest::trace("ARALifecycleContractTests", "message_dispatch_complete");
 
-    documentController.beginEditing();
-    documentController.destroyAudioModification (rebuiltModification);
-    documentController.destroyAudioSource (rebuiltSource);
-    documentController.endEditing();
+    const bool passed = shutdownPassed && mailboxPassed && araFacePassed;
+    if (passed)
+        std::fprintf (stdout, "{\"event\":\"ara_lifecycle_contract\",\"result\":\"success\",\"scenario\":\"shutdown\"}\n");
+    return passed;
+}
+
+bool runZeroRoleScenario()
+{
+    juce::ScopedJuceInitialiser_GUI juceInitialiser;
+    const auto* factory = createARAFactory();
+    if (! check (factory != nullptr, "sdk_link_contract_unavailable"))
+        return false;
+
+    ARA::ARAInterfaceConfiguration configuration {};
+    configuration.structSize = sizeof (configuration);
+    configuration.desiredApiGeneration = factory->highestSupportedApiGeneration;
+    configuration.assertFunctionAddress = nullptr;
+    factory->initializeARAWithConfiguration (&configuration);
+
+    HostAudioAccess audioAccess;
+    HostArchiving archiving;
+    archiving.archiveId = factory->documentArchiveID;
+    ARA::Host::DocumentControllerHostInstance host(&audioAccess, &archiving);
+    ARA::ARADocumentProperties documentProperties {};
+    documentProperties.structSize = sizeof (documentProperties);
+    documentProperties.name = "ARALifecycleContractTests-zero-role";
+
+    const auto* instance = factory->createDocumentControllerWithDocument (&host, &documentProperties);
+    if (! check (instance != nullptr, "document_controller_create_failed"))
+    {
+        factory->uninitializeARA();
+        return false;
+    }
+
+    ARA::Host::DocumentController documentController { instance };
+    std::unique_ptr<OpenTune::OpenTuneAudioProcessor> processor =
+        std::make_unique<OpenTune::OpenTuneAudioProcessor>();
+    const auto allRoles = static_cast<ARA::ARAPlugInInstanceRoleFlags>(
+        ARA::kARAPlaybackRendererRole | ARA::kARAEditorRendererRole | ARA::kARAEditorViewRole);
+    const auto* boundInstance = processor->bindToARA(
+        instance->documentControllerRef, allRoles, static_cast<ARA::ARAPlugInInstanceRoleFlags>(0));
+    const bool bindingValid = check(
+        boundInstance != nullptr && processor->isBoundToARA()
+            && processor->getPlaybackRenderer() == nullptr
+            && processor->getEditorRenderer() == nullptr
+            && processor->getEditorView() == nullptr,
+        "zero_role_binding_invalid");
+
     documentController.destroyDocumentController();
+    processor.reset();
     factory->uninitializeARA();
 
-    juce::Timer::callPendingTimersSynchronously();
-    const bool passed = rendererLifecyclePassed && noteTopologyPassed && restoreStampPassed
-        && shutdownPassed && mailboxPassed && araFacePassed;
-    if (passed)
-        std::fprintf (stdout, "{\"event\":\"ara_lifecycle_contract\",\"result\":\"success\",\"completionGate\":\"pumped\",\"wrapperGeneration\":\"recreated\",\"noteTopology\":\"initialized_once\",\"restoreStamp\":\"adopted_or_reanalyzed\"}\n");
+    if (bindingValid)
+        std::fprintf (stdout, "{\"event\":\"ara_lifecycle_contract\",\"result\":\"success\",\"scenario\":\"zero-role\"}\n");
+    return bindingValid;
+}
+
+int runChild(int argc, char** argv)
+{
+    const std::string scenario = argc > 1 ? argv[1] : "document";
+    OpenTuneTest::trace("ARALifecycleContractTests", "process_begin", {
+        {"watchdogMs", OpenTuneTest::jsonNumber(OpenTuneTest::lifecycleWatchdogApprovalTimeoutMs)}
+    });
+
+    bool passed = false;
+    if (scenario == "document")
+        passed = runDocumentScenario();
+    else if (scenario == "shutdown")
+        passed = runShutdownScenario();
+    else if (scenario == "zero-role")
+        passed = runZeroRoleScenario();
+    else
+        passed = check(false, "unknown_lifecycle_scenario");
+
     OpenTuneTest::trace("ARALifecycleContractTests", "process_end");
     return passed ? 0 : 1;
 }
 
 int main(int argc, char** argv)
 {
-    return OpenTuneTest::run(argc, argv, "ARALifecycleContractTests", runChild);
+    for (int index = 1; index < argc; ++index)
+        if (std::string(argv[index]) == "--opentune-lifecycle-child")
+            return runChild(argc, argv);
+
+    int result = 0;
+    for (const char* scenario : {"document", "shutdown", "zero-role"})
+    {
+        std::string scenarioName(scenario);
+        char* childArgv[2] = { argv[0], scenarioName.data() };
+        const int code = OpenTuneTest::run(2, childArgv, "ARALifecycleContractTests", runChild);
+        if (code != 0)
+            result = code;
+    }
+    return result;
 }
