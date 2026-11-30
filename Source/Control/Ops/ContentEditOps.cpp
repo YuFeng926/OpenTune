@@ -125,6 +125,9 @@ bool parseSelect(const JsonValue* value, NoteSelection& out, ControlParamReader&
         std::optional<ControlTimeRange> range;
         if (!controlParseRange(reader, "range", false, range) || !range)
             return outer.fail("select." + reader.why());
+        // 空区间与反向区间不是合法选择，与 autoTune.ranges 同一校验。
+        if (range->end <= range->start)
+            return outer.fail("select.range needs end greater than start");
         out.kind = NoteSelection::Kind::Range;
         out.startSec = range->start;
         out.endSec = range->end;
@@ -337,14 +340,15 @@ Result<JsonValue> runEditNotes(ControlOpContext& context, const EditNotesParams&
             const std::optional<std::vector<std::size_t>> targets{selections[i]};
             const auto scaleSnap = makeScaleSnapConfig(op.clipKey ? snapshot.detectedKey : *op.key)
                                        .value_or(ScaleSnapConfig{});
-            auto snap = commands->planAutoSnap(planning, targets, scaleSnap, NoteGeneratorParams{});
-            if (snap.status != ContentAutoSnapPlan::Status::Commit
-                || snap.correction.affectedRange.isEmpty())
+            auto snap = commands->planAutoSnap(planning, targets, scaleSnap,
+                                               productNoteGenerationDefaults(context));
+            if (snap.status != ContentAutoSnapPlan::Status::Commit)
                 continue;
-            working = std::move(snap.correction.notes);
+            working = snap.notes;
             planning.notes = working;
-            planning.pitchCurve = std::move(snap.correction.correctedCurve);
-            affected.push_back(snap.correction.affectedRange);
+            planning.pitchCurve = snap.correction.curve;
+            affected.insert(affected.end(), snap.correction.affectedRanges.begin(),
+                            snap.correction.affectedRanges.end());
         } else {
             ContentNoteValueEditRequest request;
             for (const auto position : selections[i]) {
@@ -379,7 +383,8 @@ Result<JsonValue> runEditNotes(ControlOpContext& context, const EditNotesParams&
             // 每个改动音符各自的精确帧界：逐段重算曲线，不做首尾包络。
             const auto ranges = ContentEditCommands::noteFrameRanges(*planning.pitchCurve, working, changed);
             const auto correction = ContentEditCommands::planNoteCorrectionInRanges(
-                planning, working, ranges, NoteGeneratorParams{});
+                planning, working, ranges,
+                                                      productNoteGenerationDefaults(context));
             if (!correction) {
                 working = previous;
                 continue;

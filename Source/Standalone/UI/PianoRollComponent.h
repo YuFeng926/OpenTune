@@ -596,7 +596,7 @@ private:
     ContentCommitSnapshot commitEditedContentNotesAndSegments(const EditableContentSnapshot& snapshot,
                                              const std::vector<Note>& notes,
                                              const std::vector<PitchCorrectionSegment>& segments,
-                                             F0FrameRange affectedRange);
+                                             const std::vector<F0FrameRange>& affectedRanges);
     AutoTuneApplyResult applyAutoSnapToAllNotes(
         const std::shared_ptr<const EditableContentSnapshot>& contentSnapshot);
     bool selectNotesOverlappingFrames(int startFrame, int endFrameExclusive);

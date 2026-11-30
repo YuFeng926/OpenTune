@@ -966,8 +966,6 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
             if (indices.empty())
                 return plan;
 
-            double dirtyStart = 1e30;
-            double dirtyEnd = -1e30;
             bool pitchChanged = false;
             for (const auto index : indices) {
                 auto& note = plan.notes[index];
@@ -978,107 +976,37 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
                 note.pitchOffset = offset;
                 note.dirty = true;
                 pitchChanged = true;
-                dirtyStart = std::min(dirtyStart, note.startTime);
-                dirtyEnd = std::max(dirtyEnd, note.endTime);
             }
 
-            std::vector<Note> targetNotes;
-            double targetStart = 1e30;
-            double targetEnd = -1e30;
-            targetNotes.reserve(indices.size());
+            // 写集 = 每个目标音符各自的区间：目标之间的音符与手工段不参与写入。
+            std::vector<F0FrameRange> targetRanges;
+            targetRanges.reserve(indices.size());
             for (const auto index : indices) {
                 const auto& note = plan.notes[index];
-                targetStart = std::min(targetStart, note.startTime);
-                targetEnd = std::max(targetEnd, note.endTime);
-                targetNotes.push_back(note);
+                const auto frames = timeline.rangeForTimes(note.startTime, note.endTime);
+                if (!frames.isEmpty())
+                    targetRanges.push_back(frames);
             }
-            const auto noteFrames = timeline.rangeForTimes(targetStart, targetEnd);
-            if (!pitchChanged && fullyCorrected(curve, noteFrames.startFrame, noteFrames.endFrameExclusive))
-                return plan;
-
-            if (pitchChanged) {
-                dirtyStart = std::min(dirtyStart, targetStart);
-                dirtyEnd = std::max(dirtyEnd, targetEnd);
-            } else {
-                dirtyStart = targetStart;
-                dirtyEnd = targetEnd;
-            }
-            const auto editRange = timeline.rangeForTimes(dirtyStart, dirtyEnd);
-            if (editRange.isEmpty()) {
+            if (targetRanges.empty()) {
                 plan.status = ContentAutoSnapPlan::Status::EmptyRange;
                 return plan;
             }
-
-            auto scratch = PitchCurve::fromSnapshot(snapshot.pitchCurve);
-            const auto corrected = scratch->applyCorrectionToRange(
-                targetNotes, editRange.startFrame, editRange.endFrameExclusive,
-                static_cast<float>(snapshot.pitchShiftSettings.getPitchRatio()),
-                params.retuneSpeed, params.vibratoDepth, params.vibratoRate);
-            const auto affected = PitchCurve::expandNoteBasedCorrectionRange(
-                editRange.startFrame, editRange.endFrameExclusive, timeline.endFrameExclusive());
-
-            std::vector<PitchCorrectionSegment> segments;
-            if (!selectionActive) {
-                for (const auto& segment : corrected->getCorrectionSegments())
-                    if (segment.startFrame < affected.endFrameExclusive && segment.endFrame > affected.startFrame)
-                        segments.push_back(segment);
-            } else {
-                std::vector<F0FrameRange> noteFrames;
-                for (const auto& note : targetNotes) {
-                    const int start = timeline.exclusiveFrameAt(note.startTime);
-                    const int end = timeline.exclusiveFrameAt(note.endTime);
-                    if (end > start)
-                        noteFrames.push_back({start, end});
-                }
-                std::sort(noteFrames.begin(), noteFrames.end(),
-                          [](const F0FrameRange& a, const F0FrameRange& b) {
-                              return a.startFrame < b.startFrame;
-                          });
-                std::vector<F0FrameRange> targetFrames;
-                for (const auto& frames : noteFrames) {
-                    if (targetFrames.empty() || targetFrames.back().endFrameExclusive < frames.startFrame)
-                        targetFrames.push_back(frames);
-                    else
-                        targetFrames.back().endFrameExclusive =
-                            std::max(targetFrames.back().endFrameExclusive, frames.endFrameExclusive);
-                }
-
-                for (const auto& segment : corrected->getCorrectionSegments())
-                    for (const auto& frames : targetFrames)
-                        if (auto cut = cutSegment(segment, frames.startFrame, frames.endFrameExclusive))
-                            segments.push_back(std::move(*cut));
-
-                for (const auto& segment : curve.getCorrectionSegments()) {
-                    if (segment.endFrame <= affected.startFrame || segment.startFrame >= affected.endFrameExclusive)
-                        continue;
-                    std::vector<F0FrameRange> spans{{segment.startFrame, segment.endFrame}};
-                    for (const auto& frames : targetFrames) {
-                        std::vector<F0FrameRange> remainder;
-                        for (const auto& span : spans) {
-                            if (frames.startFrame >= span.endFrameExclusive || frames.endFrameExclusive <= span.startFrame) {
-                                remainder.push_back(span);
-                                continue;
-                            }
-                            if (span.startFrame < frames.startFrame)
-                                remainder.push_back({span.startFrame, std::min(span.endFrameExclusive, frames.startFrame)});
-                            if (frames.endFrameExclusive < span.endFrameExclusive)
-                                remainder.push_back({std::max(span.startFrame, frames.endFrameExclusive), span.endFrameExclusive});
-                        }
-                        spans = std::move(remainder);
-                        if (spans.empty())
-                            break;
-                    }
-                    for (const auto& span : spans)
-                        if (auto kept = cutSegment(segment, span.startFrame, span.endFrameExclusive))
-                            segments.push_back(std::move(*kept));
-                }
+            if (!pitchChanged) {
+                const bool alreadySnapped = std::all_of(
+                    targetRanges.begin(), targetRanges.end(), [&curve](const F0FrameRange& range) {
+                        return fullyCorrected(curve, range.startFrame, range.endFrameExclusive);
+                    });
+                if (alreadySnapped)
+                    return plan;
             }
 
+            const auto correction = planNoteCorrectionInRanges(snapshot, plan.notes, targetRanges, params);
+            if (!correction) {
+                plan.status = ContentAutoSnapPlan::Status::EmptyRange;
+                return plan;
+            }
             plan.status = ContentAutoSnapPlan::Status::Commit;
-            plan.correction.affectedRange = affected;
-            plan.correction.notes = plan.notes;
-            plan.correction.segments = std::move(segments);
-            plan.correction.correctedCurve = corrected;
+            plan.correction = *correction;
             return plan;
         }
 
@@ -5801,7 +5729,8 @@ ContentCommitSnapshot OpenTuneAudioProcessor::commitContentNotesAndSegmentsInter
     for (const auto& note : notesInRange)
         if (overlapsAffectedRanges(note))
             mergedNotes.push_back(note);
-    auto normalizedNotes = normalizeStoredNotes(std::move(mergedNotes));
+    // 只替换受影响范围内的记录：范围外记录逐字段保留，不做整表归一化。
+    auto storedNotes = sortStoredNotes(std::move(mergedNotes));
 
     auto mergedSegments = snap->pitchCurve->getCorrectionSegments();
     for (const auto& range : affectedRanges) {
@@ -5827,7 +5756,7 @@ ContentCommitSnapshot OpenTuneAudioProcessor::commitContentNotesAndSegmentsInter
         case DomainKind::StandaloneClip: {
             auto* clip = standaloneContentRepository_->findClip(key);
             if (!clip) return {};
-            clip->applyNotes(std::move(normalizedNotes));
+            clip->applyNotes(std::move(storedNotes));
             clip->applyPitchCurve(std::move(newCurve));
             ok = true;
             break;
@@ -5838,7 +5767,7 @@ ContentCommitSnapshot OpenTuneAudioProcessor::commitContentNotesAndSegmentsInter
             auto* dc = getDocumentController();
             if (!dc) return {};
             if (!dc->applyNotesAndPitchCurveToModification(
-                    key, std::move(normalizedNotes), std::move(newCurve)))
+                    key, std::move(storedNotes), std::move(newCurve)))
                 return {};
             ok = true;
             break;
@@ -5848,7 +5777,7 @@ ContentCommitSnapshot OpenTuneAudioProcessor::commitContentNotesAndSegmentsInter
         case DomainKind::RegularVST3Capture: {
             auto* session = getCaptureSession();
             if (session == nullptr
-                || !session->applyNotesAndPitchCurve(key, std::move(normalizedNotes), std::move(newCurve))) {
+                || !session->applyNotesAndPitchCurve(key, std::move(storedNotes), std::move(newCurve))) {
                 return {};
             }
             ok = true;

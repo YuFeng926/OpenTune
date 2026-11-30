@@ -158,6 +158,16 @@ struct LineAnchor {
     bool selected = false;  // 选中状态
 };
 
+// 标准存储顺序：按 (startTime, endTime) 排序，不截短、不删除记录。
+// 值编辑只替换受影响范围内的记录，范围外记录逐字段保留。
+inline std::vector<Note> sortStoredNotes(std::vector<Note> notes)
+{
+    std::sort(notes.begin(), notes.end(), [](const Note& a, const Note& b) {
+        return (a.startTime < b.startTime) || (a.startTime == b.startTime && a.endTime < b.endTime);
+    });
+    return notes;
+}
+
 // 标准化存储的 notes：去重叠、排序、去零时长 note
 inline std::vector<Note> normalizeStoredNotes(const std::vector<Note>& notes)
 {

@@ -520,8 +520,8 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
             return false;
         pendingUndoDescription_ = description;
         if (commitEditedContentNotesAndSegments(
-                *snapshot, plan.correction.notes, plan.correction.segments,
-                plan.correction.affectedRange))
+                *snapshot, plan.notes, plan.correction.segments,
+                plan.correction.affectedRanges))
             return true;
         pendingUndoDescription_ = {};
         return false;
@@ -1604,14 +1604,17 @@ bool PianoRollComponent::removeEqFromSelection()
 ContentCommitSnapshot PianoRollComponent::commitEditedContentNotesAndSegments(const EditableContentSnapshot& snapshot,
                                                                const std::vector<Note>& notes,
                                                                const std::vector<PitchCorrectionSegment>& segments,
-                                                               F0FrameRange affectedRange)
+                                                               const std::vector<F0FrameRange>& affectedRanges)
 {
     if (contentCommands_ == nullptr || !editedContentKey_.isValid() || snapshot.pitchCurve == nullptr)
         return {};
 
-    auto edit = contentCommands_->commitNotesAndSegmentsUndoable(
-        editedContentKey_, notes, segments,
-        ContentEditRangeFrames{affectedRange.startFrame, affectedRange.endFrameExclusive},
+    std::vector<ContentEditRangeFrames> ranges;
+    ranges.reserve(affectedRanges.size());
+    for (const auto& range : affectedRanges)
+        ranges.push_back({range.startFrame, range.endFrameExclusive});
+    auto edit = contentCommands_->commitNotesAndSegmentsUndoableInRanges(
+        editedContentKey_, notes, segments, ranges,
         pendingUndoDescription_.isNotEmpty() ? pendingUndoDescription_ : LOC(kEdit));
     if (edit.snapshot == nullptr)
         return {};
@@ -3580,7 +3583,7 @@ AudioEditingScheme::ParameterEditResult PianoRollComponent::editParameter(AudioE
         }
 
         pendingUndoDescription_ = LOC_RAW("Edit note");
-        if (!commitEditedContentNotesAndSegments(*contentSnapshot, notes, allSegments, affectedRange)) {
+        if (!commitEditedContentNotesAndSegments(*contentSnapshot, notes, allSegments, {affectedRange})) {
             result.status = AudioEditingScheme::ParameterEditStatus::Failed;
             return result;
         }
@@ -6558,8 +6561,8 @@ PianoRollComponent::AutoTuneApplyResult PianoRollComponent::applyAutoSnapToAllNo
 
     pendingUndoDescription_ = LOC_RAW("Pitch snap");
     if (!commitEditedContentNotesAndSegments(
-            *contentSnapshot, plan.correction.notes, plan.correction.segments,
-            plan.correction.affectedRange)) {
+            *contentSnapshot, plan.notes, plan.correction.segments,
+            plan.correction.affectedRanges)) {
         pendingUndoDescription_ = {};
         return { AutoTuneApplyStatus::NoContent };
     }
