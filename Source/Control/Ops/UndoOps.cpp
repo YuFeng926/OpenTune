@@ -6,8 +6,9 @@
 #include "WriteEnvelope.h"
 
 #include "Control/ControlUiBridge.h"
-#include "Control/Edit/ControlOriginAction.h"
+#include "Control/Edit/ControlUndoId.h"
 #include "PluginProcessor.h"
+#include "Utils/UndoManager.h"
 
 #include <algorithm>
 
@@ -57,32 +58,21 @@ bool parseStepParams(const JsonValue& params, StepParams& out, std::string& why)
     return true;
 }
 
-JsonValue entryJson(const ControlHistory::Entry& entry)
+JsonValue entryJson(const std::string& instanceShort, const UndoAction& action, std::uint64_t entryId,
+                    UndoOrigin origin)
 {
     auto json = JsonValue::object();
-    json.appendMember("undoId", entry.undoId ? JsonValue::string(*entry.undoId) : JsonValue());
-    json.appendMember("description", controlJsonText(entry.description.toStdString(), 200));
-    json.appendMember("origin", JsonValue::string(entry.control ? "control" : "ui"));
-    json.appendMember("unsafe", JsonValue::boolean(entry.unsafe));
+    json.appendMember("undoId", JsonValue::string(controlUndoId(instanceShort, entryId)));
+    json.appendMember("description", controlJsonText(action.getDescription().toStdString(), 200));
+    json.appendMember("origin", JsonValue::string(origin == UndoOrigin::Control ? "control" : "ui"));
+    json.appendMember("unsafe", JsonValue::boolean(false));
     return json;
-}
-
-Result<std::shared_ptr<ControlHistory>> historyOf(ControlOpContext& context)
-{
-    auto history = context.history();
-    if (history == nullptr)
-        return controlOpError("INTERNAL", "", "the undo history of the control API is not available");
-    return history;
 }
 
 Result<JsonValue> runGetHistory(ControlOpContext& context, const ControlNoParams&)
 {
-    auto history = historyOf(context);
-    if (!history.ok())
-        return history.error();
     // UndoManager::peekUndo() / peekRedo() / size() / cursor(): the read hook on OpenTune's history.
     auto& manager = context.processor().getUndoManager();
-    const auto epoch = controlContentEpoch(context);
     auto json = JsonValue::object();
     json.appendMember("canUndo", JsonValue::boolean(manager.canUndo()));
     json.appendMember("canRedo", JsonValue::boolean(manager.canRedo()));
@@ -90,11 +80,15 @@ Result<JsonValue> runGetHistory(ControlOpContext& context, const ControlNoParams
     json.appendMember("redoCount", JsonValue::integer(manager.size() - manager.cursor()));
     const auto* undoTop = manager.peekUndo();
     const auto* redoTop = manager.peekRedo();
-    json.appendMember("undoTop", undoTop != nullptr ? entryJson(history.value()->describe(manager, *undoTop,
-                                                                                          manager.cursor() - 1, epoch))
-                                                    : JsonValue());
+    const int undoIndex = manager.cursor() - 1;
+    const int redoIndex = manager.cursor();
+    json.appendMember("undoTop", undoTop != nullptr
+                                     ? entryJson(context.instanceShort(), *undoTop, manager.entryIdAt(undoIndex),
+                                                 manager.entryOriginAt(undoIndex))
+                                     : JsonValue());
     json.appendMember("redoTop", redoTop != nullptr
-                                     ? entryJson(history.value()->describe(manager, *redoTop, manager.cursor(), epoch))
+                                     ? entryJson(context.instanceShort(), *redoTop, manager.entryIdAt(redoIndex),
+                                                 manager.entryOriginAt(redoIndex))
                                      : JsonValue());
     auto result = JsonValue::object();
     result.appendMember("asOf", controlAsOf(controlArrangementRevision(context), {}));
@@ -119,35 +113,31 @@ Result<JsonValue> runStep(ControlOpContext& context, const StepParams& params, b
     const char* const what = undo ? "undo" : "redo";
     if (auto busy = controlCheckBusy(context))
         return *busy;
-    auto history = historyOf(context);
-    if (!history.ok())
-        return history.error();
     auto* bridge = context.bridge();
     if (bridge == nullptr)
         return controlOpError("UNSUPPORTED", "no_editor_window", "undo and redo run through the editor command");
 
     auto& manager = context.processor().getUndoManager();
-    std::optional<ControlHistory::Entry> entry;
     std::optional<ControlEditState> before;
     std::optional<ControlWriteEnvelope> envelope;
     std::optional<Error> refusal;
     int index = 0;
-    std::uint64_t epoch = 0;
     UndoAction* selectedTop = nullptr;
     auto* applied = bridge->performUndoRedo(undo, [&](UndoAction* top) {
         if (top == nullptr) {
             refusal = controlOpError("UNDO_CONFLICT", "history_empty", std::string("there is nothing to ") + what);
             return false;
         }
-        epoch = controlContentEpoch(context);
         // The entry keeps its position in the history: after an undo it is the top of the redo history.
         index = undo ? manager.cursor() - 1 : manager.cursor();
-        entry.emplace(history.value()->describe(manager, *top, index, epoch));
-        if (!params.force && (!entry->undoId || *entry->undoId != *params.expectedUndoId)) {
-            refusal = controlOpError("UNDO_CONFLICT", "top_mismatch",
-                                     std::string("the top of the ") + what
-                                         + " history is not the expected entry; the history changed since it was read");
-            return false;
+        if (!params.force) {
+            const auto expected = controlParseUndoId(*params.expectedUndoId, context.instanceShort());
+            if (!expected || *expected != manager.entryIdOf(top)) {
+                refusal = controlOpError("UNDO_CONFLICT", "top_mismatch",
+                                         std::string("the top of the ") + what
+                                             + " history is not the expected entry; the history changed since it was read");
+                return false;
+            }
         }
         selectedTop = top;
         before.emplace(controlCaptureEditState(context));
@@ -161,12 +151,9 @@ Result<JsonValue> runStep(ControlOpContext& context, const StepParams& params, b
     }
     jassert(applied == selectedTop);
     jassert((undo ? manager.peekRedo() : manager.peekUndo()) == applied);
-    // The step moved the cursor, no entry: the history as it is now is the one describe() checked.
-    history.value()->noteOwnStep(manager);
-    // An entry of the UI applied with force gets an undoId now.
-    const std::string undoId =
-        entry->undoId ? *entry->undoId
-                      : history.value()->assignUndoId(manager, *applied, index, epoch, context.instanceShort());
+    const auto entryId = manager.entryIdAt(index);
+    jassert(entryId == manager.entryIdOf(applied) && entryId != 0);
+    const auto undoId = controlUndoId(context.instanceShort(), entryId);
     const auto after = controlCaptureEditState(context);
     controlDescribeEffect(context, *before, after, *envelope);
     const bool emptyDiff = isEmptyDiff(before->versions, after.versions);
@@ -177,7 +164,7 @@ Result<JsonValue> runStep(ControlOpContext& context, const StepParams& params, b
     envelope->setNotUndoable("ui_parity",
                              controlRevertRecipe(undo ? "edit.redo" : "edit.undo", std::move(revertParams)));
     auto result = envelope->committed(context);
-    result.appendMember("entry", entryJson(history.value()->describe(manager, *applied, index, epoch)));
+    result.appendMember("entry", entryJson(context.instanceShort(), *applied, entryId, manager.entryOriginAt(index)));
     return result;
 }
 

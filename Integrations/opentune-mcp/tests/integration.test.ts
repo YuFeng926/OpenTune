@@ -46,11 +46,20 @@ test('real Standalone: import, preview, edit, undo, export and save/reopen', { s
     assert.equal(response.isError, false, `${name}: ${JSON.stringify(response.structuredContent ?? response.content)}`);
     return response.structuredContent!.result as any;
   };
+  // job_get reads one snapshot at once; the test polls until a terminal state, the product never waits.
+  const waitForTerminal = async (jobId: string) => {
+    for (;;) {
+      const { job } = await call('job_get', { jobId });
+      if (job.state === 'succeeded' || job.state === 'failed' || job.state === 'cancelled')
+        return job;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+  };
   const finish = async (started: any) => {
     if (!started.job) return started;
-    const result = await call('job_get', { jobId: started.job.jobId, waitMs: 30000 });
-    assert.equal(result.job.state, 'succeeded', JSON.stringify(result));
-    return result.job.result;
+    const job = await waitForTerminal(started.job.jobId);
+    assert.equal(job.state, 'succeeded', JSON.stringify(job));
+    return job.result;
   };
   assert.equal((await call('session_info')).protocol, '1.0');
   await call('ui_dismiss', { target: 'onboarding' });
@@ -169,11 +178,10 @@ test('real Standalone: import, preview, edit, undo, export and save/reopen', { s
   assert.equal(stale.isError, true);
   await call('project_clear_recent');
   const cancellable = await call('import_start', { items: [{ path: audioPath }], layout: 'single', newTrack: true, generateNotes: true });
-  const waiting = call('job_get', { jobId: cancellable.job.jobId, waitMs: 30000 });
   await call('project_get');
   const cancellation = await call('job_cancel', { jobId: cancellable.job.jobId });
   assert.equal(cancellation.cancelRequested, true);
-  assert.equal((await waiting).job.state, 'cancelled');
+  assert.equal((await waitForTerminal(cancellable.job.jobId)).state, 'cancelled');
   const peers = await Promise.all([1, 2, 3].map(() => mcp(t, path.join(directory, 'control', 'instances'))));
   for (const peer of peers)
     assert.equal((await peer.client.callTool({ name: 'session_info', arguments: { instanceId } })).isError, false);

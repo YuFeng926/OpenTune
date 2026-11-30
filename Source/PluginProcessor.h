@@ -973,6 +973,7 @@ public:
     ReferenceAnalysisPreheatStatus preheatReferenceFeatures(ContentKey key);
 
 #if JucePlugin_Build_Standalone
+    // 三个数据函数不发结构通知：调用方的产品命令在条目入栈后统一发一次。
     std::optional<SplitOutcome> splitPlacementAtSeconds(int trackId, int placementIndex, double splitSeconds);
     std::optional<MergeOutcome> mergePlacements(int trackId, uint64_t leadingPlacementId, uint64_t trailingPlacementId, int targetPlacementIndex);
     std::optional<DeleteOutcome> deletePlacement(int trackId, int placementIndex);
@@ -1114,7 +1115,6 @@ private:
 #if JucePlugin_Build_Standalone
     UndoReplayState captureStandaloneReplayState() const;
     void settleStandaloneHistory();
-    void synchronizeStandaloneHistory();
 #endif
     UndoManager undoManager_;
     PianoKeyAudition pianoKeyAudition_;

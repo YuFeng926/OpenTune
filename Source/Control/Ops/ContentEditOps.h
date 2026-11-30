@@ -15,7 +15,8 @@ namespace OpenTune {
  *   "Drift correction", in the language of the window). The action's description is the first changed op's. dryRun
  *   predicts the same changes and side effects and commits nothing.
  * - content.setPitchShift: ContentEditCommands::commitPitchShiftEdit()
- *   commits the pitch shift and pushes its native PitchShiftEditAction; the API assigns its history identity. The
+ *   commits the pitch shift and pushes its native PitchShiftEditAction; the returned pointer identifies the
+ *   history entry OpenTune gave it. The
  *   key is not transposed (warning KEY_NOT_TRANSPOSED); the content revision stays fixed while the pitchShift
  *   revision token changes. The current shift, or one
  *   OpenTune refuses as equal (the same total cents), is a no-op.

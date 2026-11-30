@@ -502,10 +502,7 @@ OpenTuneAudioProcessor::OpenTuneAudioProcessor()
     // Pure in-memory state is safe to expose before runtime initialization.
 #if JucePlugin_Build_Standalone
     standaloneArrangement_ = std::make_unique<StandaloneArrangement>();
-    undoManager_.setHistoryPrunedCallback([this] {
-        synchronizeStandaloneHistory();
-        scheduleReclaimSweep();
-    });
+    undoManager_.setHistoryPrunedCallback([this] { scheduleReclaimSweep(); });
 #endif
 #if JucePlugin_Build_Standalone && defined(OPENTUNE_ENABLE_CONTROL_API)
     // Start the external service after construction, guarded by its liveness token.
@@ -3039,7 +3036,6 @@ std::optional<SplitOutcome> OpenTuneAudioProcessor::splitPlacementAtSeconds(int 
     outcome.trailingContentKey = trailingKey;
     outcome.selectionBefore = selectionBefore;
     outcome.selectionAfter = selectionAfter;
-    notifyPlacementChanged();
     return outcome;
 }
 
@@ -3191,7 +3187,6 @@ std::optional<MergeOutcome> OpenTuneAudioProcessor::mergePlacements(int trackId,
     outcome.mergedContentKey = mergedKey;
     outcome.selectionBefore = selectionBefore;
     outcome.selectionAfter = selectionAfter;
-    notifyPlacementChanged();
     return outcome;
 }
 
@@ -3218,7 +3213,6 @@ std::optional<DeleteOutcome> OpenTuneAudioProcessor::deletePlacement(int trackId
     outcome.sourceId = sourceId;
     outcome.placementId = placement.placementId;
     outcome.contentKey = placement.contentKey;
-    notifyPlacementChanged();
     return outcome;
 }
 
@@ -3438,16 +3432,6 @@ void OpenTuneAudioProcessor::settleStandaloneHistory()
         }
 #endif
     }
-    synchronizeStandaloneHistory();
-}
-
-void OpenTuneAudioProcessor::synchronizeStandaloneHistory()
-{
-    jassert(juce::MessageManager::existsAndIsCurrentThread());
-#if defined(OPENTUNE_ENABLE_CONTROL_API)
-    if (controlService_ != nullptr && standaloneContentRepository_ != nullptr)
-        controlService_->synchronizeHistory(undoManager_, standaloneContentRepository_->getContentEpoch());
-#endif
 }
 #endif // JucePlugin_Build_Standalone
 
@@ -3529,6 +3513,10 @@ void OpenTuneAudioProcessor::notifyPlacementChanged()
     JUCE_ASSERT_MESSAGE_THREAD
     if (placementChangedCallback_)
         placementChangedCallback_();
+#if JucePlugin_Build_Standalone && defined(OPENTUNE_ENABLE_CONTROL_API)
+    // 结构变更（含内容退役）：等待内容事件的作业在下一次 step 看到退役或消失的内容。
+    controlService_->wakeJobs();
+#endif
 }
 
 #if JucePlugin_Build_Standalone

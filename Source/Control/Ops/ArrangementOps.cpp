@@ -8,10 +8,11 @@
 
 #include "Content/EditableContentSnapshot.h"
 #include "Control/ControlUiBridge.h"
-#include "Control/Edit/ControlOriginAction.h"
+#include "Control/Edit/ControlUndoId.h"
 #include "PluginProcessor.h"
 #include "Utils/PlacementActions.h"
 #include "Utils/TimeCoordinate.h"
+#include "Utils/UndoManager.h"
 
 #include <algorithm>
 #include <cmath>
@@ -177,38 +178,6 @@ void revealTracks(ControlOpContext& context, ControlWriteEnvelope& envelope, con
     effect.appendMember("trackIds", std::move(ids));
     effect.appendMember("revert", JsonValue());
     envelope.addSideEffect("tracksRevealed", std::move(effect));
-}
-
-/** One of OpenTune's clip undo actions in a ControlOriginAction. */
-ControlOriginAction::Inner innerOf(std::unique_ptr<UndoAction> action, std::string name)
-{
-    ControlOriginAction::Inner inner;
-    inner.action = std::move(action);
-    inner.name = std::move(name);
-    return inner;
-}
-
-struct PushedEntry
-{
-    std::string undoId;
-    std::string description;
-    std::vector<std::string> names;
-};
-
-/** Pushes the actions as one entry of OpenTune's undo history (UndoManager::addAction(), as the arrangement view
-    pushes its actions), wrapped with a new undoId. The entry takes the given description, or that of its first
-    action. */
-PushedEntry pushEntry(ControlOpContext& context, const std::shared_ptr<ControlHistory>& history,
-                      std::vector<ControlOriginAction::Inner> inner, std::optional<juce::String> name = std::nullopt)
-{
-    PushedEntry pushed;
-    const auto description = name.value_or(inner.front().action->getDescription());
-    pushed.undoId = history->nextUndoId(context.instanceShort());
-    pushed.description = description.toStdString();
-    auto action = std::make_unique<ControlOriginAction>(pushed.undoId, description, std::move(inner));
-    pushed.names = action->innerActionNames();
-    history->record(context.processor().getUndoManager(), std::move(action));
-    return pushed;
 }
 
 /** After a change of the arrangement, let the editor synchronize its active selection. */
@@ -572,9 +541,6 @@ Result<JsonValue> runSplit(ControlOpContext& context, const EditParams& params, 
     if (plan.issue != PlacementSplitIssue::None)
         return splitIssueError(context, clip, snapshot, plan.issue);
     auto& processor = context.processor();
-    const auto history = context.history();
-    if (history == nullptr)
-        return controlOpError("INTERNAL", "", "the undo history of the control API is not available");
 
     ControlWriteEnvelope envelope(context);
     const auto label = placementLabel(clip);
@@ -593,23 +559,23 @@ Result<JsonValue> runSplit(ControlOpContext& context, const EditParams& params, 
         return envelope.predicted(context);
     }
 
-    auto committed = commitPlacementSplit(processor, clip.trackId, clip.placement.placementId, plan);
-    if (!committed)
+    SplitOutcome outcome;
+    UndoOriginScope originScope(processor.getUndoManager(), UndoOrigin::Control);
+    const auto split = performPlacementSplit(processor, clip.trackId, clip.placement.placementId, plan, outcome);
+    if (split.undoEntryId == 0)
         return controlOpError("UNSUPPORTED", "upstream_absent", "OpenTune did not split the clip at this position");
-    std::vector<ControlOriginAction::Inner> inner;
-    inner.push_back(innerOf(std::move(committed->undoAction), "SplitPlacementAction"));
-    const auto pushed = pushEntry(context, history, std::move(inner));
     afterChange(context);
 
     const auto after = controlLivePlacements(context);
     envelope.addRemoved("placement", placementRef(clip.placementId), JsonValue::string(label));
-    addCreatedClip(envelope, after, committed->outcome.leadingPlacementId);
-    addCreatedClip(envelope, after, committed->outcome.trailingPlacementId);
-    const auto leading = controlPlacementId(context, committed->outcome.leadingPlacementId);
-    const auto trailing = controlPlacementId(context, committed->outcome.trailingPlacementId);
+    addCreatedClip(envelope, after, outcome.leadingPlacementId);
+    addCreatedClip(envelope, after, outcome.trailingPlacementId);
+    const auto leading = controlPlacementId(context, outcome.leadingPlacementId);
+    const auto trailing = controlPlacementId(context, outcome.trailingPlacementId);
     addIdMapEntry(envelope, "split", {clip.placementId}, {leading, trailing});
     addWarnings();
-    envelope.setUndoable(pushed.undoId, pushed.description, pushed.names);
+    envelope.setUndoable(controlUndoId(context.instanceShort(), split.undoEntryId),
+                         split.description.toStdString(), split.innerNames);
     return envelope.committed(context);
 }
 
@@ -626,9 +592,6 @@ Result<JsonValue> runMerge(ControlOpContext& context, const EditParams& params, 
     if (auto refused = mergeIssueError(plan.issue))
         return *refused;
     auto& processor = context.processor();
-    const auto history = context.history();
-    if (history == nullptr)
-        return controlOpError("INTERNAL", "", "the undo history is not available");
 
     ControlWriteEnvelope envelope(context);
     const auto addRemoved = [&] {
@@ -641,21 +604,21 @@ Result<JsonValue> runMerge(ControlOpContext& context, const EditParams& params, 
         return envelope.predicted(context);
     }
 
-    auto committed = commitPlacementMerge(processor, plan);
-    if (!committed)
+    MergeOutcome outcome;
+    UndoOriginScope originScope(processor.getUndoManager(), UndoOrigin::Control);
+    const auto merge = performPlacementMerge(processor, plan, outcome);
+    if (merge.undoEntryId == 0)
         return controlOpError("INVALID_ARGUMENT", "merge_not_possible",
                               "OpenTune did not merge the clips: their keys or their pitch analyses do not join");
-    std::vector<ControlOriginAction::Inner> inner;
-    inner.push_back(innerOf(std::move(committed->undoAction), "MergePlacementAction"));
-    const auto pushed = pushEntry(context, history, std::move(inner));
     afterChange(context);
 
     const auto after = controlLivePlacements(context);
     addRemoved();
-    addCreatedClip(envelope, after, committed->outcome.mergedPlacementId);
-    const auto merged = controlPlacementId(context, committed->outcome.mergedPlacementId);
+    addCreatedClip(envelope, after, outcome.mergedPlacementId);
+    const auto merged = controlPlacementId(context, outcome.mergedPlacementId);
     addIdMapEntry(envelope, "merge", {leading.placementId, trailing.placementId}, {merged});
-    envelope.setUndoable(pushed.undoId, pushed.description, pushed.names);
+    envelope.setUndoable(controlUndoId(context.instanceShort(), merge.undoEntryId),
+                         merge.description.toStdString(), merge.innerNames);
     return envelope.committed(context);
 }
 
@@ -665,32 +628,23 @@ Result<JsonValue> runDelete(ControlOpContext& context, const EditParams& params,
         return controlOpError("INVALID_ARGUMENT", "confirm_required",
                               "deleting clips requires explicit confirmation, and confirm must be true");
     auto& processor = context.processor();
-    const auto history = context.history();
-    if (history == nullptr)
-        return controlOpError("INTERNAL", "", "the undo history of the control API is not available");
 
     ControlWriteEnvelope envelope(context);
-    PushedEntry pushed;
-    PlacementDeleteCommit deletion;
+    PlacementCommandResult deletion;
     if (!params.dryRun) {
         std::vector<PlacementKey> keys;
         keys.reserve(item.clips.size());
         for (const auto& clip : item.clips)
             keys.push_back({clip.trackId, clip.placement.placementId});
-        deletion = commitPlacementDelete(processor, keys);
-
-        if (deletion.undoAction != nullptr) {
-            std::vector<ControlOriginAction::Inner> inner;
-            inner.push_back(innerOf(std::move(deletion.undoAction), "DeletePlacementAction"));
-            pushed = pushEntry(context, history, std::move(inner));
-            afterChange(context);
-        }
-        if (pushed.undoId.empty() || item.clips.size() != deletion.outcomes.size()) {
-            if (pushed.undoId.empty())
-                return controlOpError("INTERNAL", "", "OpenTune did not delete the clip");
+        std::vector<DeleteOutcome> outcomes;
+        UndoOriginScope originScope(processor.getUndoManager(), UndoOrigin::Control);
+        deletion = performPlacementDelete(processor, keys, outcomes);
+        if (deletion.undoEntryId == 0)
+            return controlOpError("INTERNAL", "", "OpenTune did not delete the clip");
+        afterChange(context);
+        if (item.clips.size() != outcomes.size())
             return controlOpErrorAfterChange("INTERNAL", "",
                                              "OpenTune did not delete every clip; read the project again");
-        }
     }
 
     // Removed: the clips, then the contents that left with them. deletePlacement()
@@ -712,7 +666,8 @@ Result<JsonValue> runDelete(ControlOpContext& context, const EditParams& params,
     }
     if (params.dryRun)
         return envelope.predicted(context);
-    envelope.setUndoable(pushed.undoId, pushed.description, pushed.names);
+    envelope.setUndoable(controlUndoId(context.instanceShort(), deletion.undoEntryId),
+                         deletion.description.toStdString(), deletion.innerNames);
     return envelope.committed(context);
 }
 
@@ -722,9 +677,8 @@ Result<JsonValue> runInPlace(ControlOpContext& context, const EditParams& params
 {
     auto& processor = context.processor();
     auto* arrangement = processor.getStandaloneArrangement();
-    const auto history = context.history();
-    if (arrangement == nullptr || (history == nullptr && !params.dryRun))
-        return controlOpError("INTERNAL", "", "the arrangement or the undo history is not available");
+    if (arrangement == nullptr && !params.dryRun)
+        return controlOpError("INTERNAL", "", "the arrangement is not available");
 
     ControlWriteEnvelope envelope(context);
     const auto before = controlLivePlacements(context);
@@ -732,9 +686,8 @@ Result<JsonValue> runInPlace(ControlOpContext& context, const EditParams& params
     auto model = before;
     std::vector<PlacementEditPlan> plan;
     std::vector<std::uint64_t> reshaped;
-    // The tracks that clips move to: all of the plan for a prediction, only the steps OpenTune applied for a commit.
+    // The tracks that clips move to, for the reveal of a call that applied the whole plan.
     std::vector<int> plannedReceiving;
-    std::vector<int> receivingTracks;
     for (const auto& item : ops) {
         const auto& op = *item.op;
         auto* clip = findIn(model, item.clip.placement.placementId);
@@ -818,47 +771,27 @@ Result<JsonValue> runInPlace(ControlOpContext& context, const EditParams& params
         return envelope.predicted(context);
     }
 
-    std::vector<ControlOriginAction::Inner> inner;
-    // The entry is described by the action of the first op that changed something (a trim's own action comes after
-    // the record of its fades).
-    std::optional<juce::String> description;
-    bool refused = false;
-    for (const auto& step : plan) {
-        const auto count = inner.size();
-        std::vector<std::unique_ptr<UndoAction>> undoActions;
-        if (!commitPlacementEdit(processor, step, undoActions)) {
-            refused = true;
-            break;
-        }
-        for (auto& action : undoActions) {
-            const auto name = controlUndoActionName(*action);
-            inner.push_back(innerOf(std::move(action), name));
-        }
-        if (step.trackBefore != step.trackAfter)
-            receivingTracks.push_back(step.trackAfter);
-        if (!description && inner.size() > count)
-            description = inner.back().action->getDescription();
-    }
-    PushedEntry pushed;
-    const bool changed = !inner.empty();
+    UndoOriginScope originScope(processor.getUndoManager(), UndoOrigin::Control);
+    const auto applied = performPlacementEdit(processor, plan);
+    const bool changed = applied.undoEntryId != 0;
     if (changed) {
-        pushed = pushEntry(context, history, std::move(inner), description);
         afterChange(context);
-        revealTracks(context, envelope, receivingTracks, false);
+        // A partially applied call returns an error and its envelope is discarded: reveal only tracks that a
+        // call without a refused plan received clips on.
+        if (!applied.refusedAfterChange)
+            revealTracks(context, envelope, plannedReceiving, false);
     }
-    if (refused) {
-        if (!changed)
-            return controlOpError("INTERNAL", "", "OpenTune refused to change the clip");
+    if (applied.refusedAfterChange)
         return controlOpErrorAfterChange(
             "INTERNAL", "",
             "OpenTune refused one of the ops after earlier ones changed clips; the changes "
             "made are one undo entry; read the project again");
-    }
     const auto after = controlLivePlacements(context);
     describeChanges(envelope, before, after);
     warnOverlaps(envelope, after, reshaped);
     if (changed)
-        envelope.setUndoable(pushed.undoId, pushed.description, pushed.names);
+        envelope.setUndoable(controlUndoId(context.instanceShort(), applied.undoEntryId),
+                             applied.description.toStdString(), applied.innerNames);
     return envelope.committed(context);
 }
 
@@ -997,11 +930,12 @@ Result<JsonValue> runCopy(ControlOpContext& context, const CopyParams& params)
         requests.push_back({source.placement, params.toTrackId,
                             params.startTimelineSec + (source.placement.timelineStartSeconds - earliest), params.full});
     }
-    auto copies = commitPlacementCopies(processor, requests);
-    if (copies.failure == PlacementCopyCommit::Failure::ContentCopy)
-        return controlOpError("INTERNAL", "", "OpenTune could not copy the content of a clip");
-    if (copies.failure == PlacementCopyCommit::Failure::PlacementInsert)
-        return controlOpError("INTERNAL", "", "OpenTune could not insert a copied clip");
+    std::vector<PlacementCopyResult> copies;
+    UndoOriginScope originScope(processor.getUndoManager(), UndoOrigin::Control);
+    performPlacementCopy(processor, requests, copies);
+    if (copies.empty())
+        return controlOpError("INTERNAL", "",
+                              "OpenTune could not copy the content of a clip or insert the copied clip");
     afterChange(context);
 
     // created: the new clips, then their contents; idMap relates every source to its copy.
@@ -1011,10 +945,10 @@ Result<JsonValue> runCopy(ControlOpContext& context, const CopyParams& params)
     std::vector<std::string> to;
     std::vector<ContentKey> contents;
     std::vector<std::uint64_t> made;
-    for (std::size_t i = 0; i < copies.copies.size(); ++i) {
-        const auto placementId = copies.copies[i].placement.placementId;
+    for (std::size_t i = 0; i < copies.size(); ++i) {
+        const auto placementId = copies[i].placement.placementId;
         made.push_back(placementId);
-        contents.push_back(copies.copies[i].contentKey);
+        contents.push_back(copies[i].contentKey);
         labels.push_back(addCreatedClip(envelope, after, placementId));
         from.push_back(sources[i].placementId);
         to.push_back(controlPlacementId(context, placementId));
@@ -1026,7 +960,7 @@ Result<JsonValue> runCopy(ControlOpContext& context, const CopyParams& params)
     }
     addIdMapEntry(envelope, "copy", from, to);
     for (std::size_t i = 0; i < made.size(); ++i)
-        if (std::abs(copies.copies[i].placement.timelineStartSeconds - sources[i].placement.timelineStartSeconds)
+        if (std::abs(copies[i].placement.timelineStartSeconds - sources[i].placement.timelineStartSeconds)
             <= kTimelineEpsilon)
             envelope.addWarning("STACKED_ON_SOURCE", placementRef(to[i]));
     warnOverlaps(envelope, after, made);

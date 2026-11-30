@@ -45,9 +45,8 @@ class OpenTuneAudioProcessor;
  *    with SHUTTING_DOWN; the exit step stops the control service (connections close, the discovery file goes) and
  *    quits the application.
  *
- * Methods with ControlMethod::runJobCommand (job.get, job.cancel) use post() for asynchronous registry
- * commands. The dispatcher reaches the registry only on the message thread; job.get with
- * waitMs leaves the connection available for the session's other requests meanwhile.
+ * job.get and job.cancel are ordinary methods of the message thread: the registry is reached in step 4
+ * like every other method, and both answer at once with the snapshot of the job.
  *
  * Every access to OpenTune state goes through ControlOpContext, which refuses any thread other than the
  * message thread, always (not only in debug builds). Methods that run off the message thread get no
@@ -80,9 +79,6 @@ public:
         /** The jobs of the instance (job.get, job.cancel and the methods that start jobs); stopped by
             ControlService::stop() before the listener. */
         ControlJobs* jobs = nullptr;
-        /** What the instance knows about OpenTune's undo history (edit.*, and every write that records an
-            undo entry); message thread only. */
-        std::shared_ptr<ControlHistory> history;
     };
 
     explicit ControlDispatcher(Setup setup);

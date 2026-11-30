@@ -14,7 +14,6 @@
 
 #if defined(OPENTUNE_ENABLE_CONTROL_API)
 #include "../Source/Control/ControlUiBridge.h"
-#include "../Source/Control/Edit/ControlOriginAction.h"
 #include "../Source/Control/Ops/ArrangementOps.h"
 #include "../Source/Control/Ops/ContentEditOps.h"
 #include "../Source/Control/Ops/ContentTuneOps.h"
@@ -101,10 +100,9 @@ bool commitGain(OpenTune::OpenTuneAudioProcessor& processor, int trackId, uint64
     if (!plan)
         return expect(false, failureMessage);
 
-    std::vector<std::unique_ptr<OpenTune::UndoAction>> actions;
-    if (!OpenTune::commitPlacementEdit(processor, *plan, actions) || actions.size() != 1)
+    const auto result = OpenTune::performPlacementEdit(processor, {*plan});
+    if (result.undoEntryId == 0 || result.innerNames.size() != 1)
         return expect(false, failureMessage);
-    processor.getUndoManager().addAction(std::move(actions.front()));
     return true;
 }
 
@@ -112,10 +110,8 @@ bool commitMoveBatch(OpenTune::OpenTuneAudioProcessor& processor,
                      const std::vector<OpenTune::MultiMovePlacementAction::Entry>& entries,
                      OpenTune::PlacementKey primaryAfter, const char* failureMessage)
 {
-    std::unique_ptr<OpenTune::UndoAction> action;
-    if (!OpenTune::applyPlacementMoveBatch(processor, entries, primaryAfter, action) || action == nullptr)
+    if (OpenTune::performPlacementMove(processor, entries, primaryAfter).undoEntryId == 0)
         return expect(false, failureMessage);
-    processor.getUndoManager().addAction(std::move(action));
     return true;
 }
 
@@ -123,10 +119,10 @@ bool commitDeleteBatch(OpenTune::OpenTuneAudioProcessor& processor,
                        const std::vector<OpenTune::PlacementKey>& placements,
                        const char* failureMessage)
 {
-    auto deletion = OpenTune::commitPlacementDelete(processor, placements);
-    if (deletion.undoAction == nullptr || deletion.outcomes.size() != placements.size())
+    std::vector<OpenTune::DeleteOutcome> outcomes;
+    const auto result = OpenTune::performPlacementDelete(processor, placements, outcomes);
+    if (result.undoEntryId == 0 || outcomes.size() != placements.size())
         return expect(false, failureMessage);
-    processor.getUndoManager().addAction(std::move(deletion.undoAction));
     return true;
 }
 
@@ -492,25 +488,26 @@ bool testSplitMergeHistorySurvivesBothReplayDirections()
     if (!commitGain(processor, 0, original.placementId, 0.5, "could not commit pre-split gain"))
         return false;
     const auto snapshot = processor.getContentSnapshot(original.contentKey);
-    auto split = OpenTune::commitPlacementSplit(processor, 0, original.placementId,
-        OpenTune::planPlacementSplit(original, *snapshot, 2.0));
-    if (!expect(split.has_value(), "could not split the original placement"))
+    OpenTune::SplitOutcome splitOutcome;
+    if (!expect(OpenTune::performPlacementSplit(processor, 0, original.placementId,
+                                                OpenTune::planPlacementSplit(original, *snapshot, 2.0),
+                                                splitOutcome).undoEntryId != 0,
+                "could not split the original placement"))
         return false;
-    const auto splitOutcome = split->outcome;
-    history.addAction(std::move(split->undoAction));
 
     StandaloneArrangement::Placement leading, trailing;
     if (!expect(arrangement->getPlacementById(0, splitOutcome.leadingPlacementId, leading)
                     && arrangement->getPlacementById(0, splitOutcome.trailingPlacementId, trailing),
                 "split must create both child placements"))
         return false;
-    auto merge = OpenTune::commitPlacementMerge(processor, OpenTune::planPlacementMerge(
-        0, leading, *processor.getContentSnapshot(leading.contentKey),
-        0, trailing, *processor.getContentSnapshot(trailing.contentKey)));
-    if (!expect(merge.has_value(), "could not merge the split placements"))
+    OpenTune::MergeOutcome mergeOutcome;
+    if (!expect(OpenTune::performPlacementMerge(processor, OpenTune::planPlacementMerge(
+                    0, leading, *processor.getContentSnapshot(leading.contentKey),
+                    0, trailing, *processor.getContentSnapshot(trailing.contentKey)),
+                                                mergeOutcome).undoEntryId != 0,
+                "could not merge the split placements"))
         return false;
-    const auto mergedId = merge->outcome.mergedPlacementId;
-    history.addAction(std::move(merge->undoAction));
+    const auto mergedId = mergeOutcome.mergedPlacementId;
     if (!commitGain(processor, 0, mergedId, 0.75, "could not commit post-merge gain"))
         return false;
 
@@ -669,8 +666,7 @@ bool testControlDeleteUndoSurvivesSweep()
     ArrangementUndoBridge bridge(processor);
     OpenTune::ControlInstanceFacts facts;
     facts.instanceId = "0123456789abcdef0123456789abcdef";
-    auto history = std::make_shared<OpenTune::ControlHistory>();
-    OpenTune::ControlOpContext context(processor, &bridge, facts, nullptr, {}, history);
+    OpenTune::ControlOpContext context(processor, &bridge, facts, nullptr, {});
     OpenTune::ControlMethodTable methods;
     OpenTune::registerProjectReadOps(methods);
     OpenTune::registerArrangementOps(methods);
@@ -1011,8 +1007,7 @@ bool testControlAutoTunePreservesUnrequestedCorrectionGap()
     ArrangementUndoBridge bridge(processor);
     OpenTune::ControlInstanceFacts facts;
     facts.instanceId = "0123456789abcdef0123456789abcdef";
-    auto history = std::make_shared<OpenTune::ControlHistory>();
-    OpenTune::ControlOpContext context(processor, &bridge, facts, nullptr, {}, history);
+    OpenTune::ControlOpContext context(processor, &bridge, facts, nullptr, {});
     const auto contentId = OpenTune::controlContentId(context, key);
     const auto revision = OpenTune::controlContentVersions(context, contentId, *before).revision();
 
@@ -1187,8 +1182,7 @@ bool requestAutoTuneRegenerate(OpenTune::OpenTuneAudioProcessor& processor, Open
     ArrangementUndoBridge bridge(processor);
     OpenTune::ControlInstanceFacts facts;
     facts.instanceId = "0123456789abcdef0123456789abcdef";
-    auto history = std::make_shared<OpenTune::ControlHistory>();
-    OpenTune::ControlOpContext context(processor, &bridge, facts, nullptr, {}, history);
+    OpenTune::ControlOpContext context(processor, &bridge, facts, nullptr, {});
     const auto snapshot = processor.getContentSnapshot(key);
     if (snapshot == nullptr)
         return false;
@@ -1419,8 +1413,7 @@ bool testControlEditNotesKeepsUnrequestedCorrectionGap()
     ArrangementUndoBridge bridge(processor);
     OpenTune::ControlInstanceFacts facts;
     facts.instanceId = "0123456789abcdef0123456789abcdef";
-    auto history = std::make_shared<OpenTune::ControlHistory>();
-    OpenTune::ControlOpContext context(processor, &bridge, facts, nullptr, {}, history);
+    OpenTune::ControlOpContext context(processor, &bridge, facts, nullptr, {});
     const auto contentId = OpenTune::controlContentId(context, key);
     auto params = OpenTune::JsonValue::object();
     params.appendMember("contentId", OpenTune::JsonValue::string(contentId));

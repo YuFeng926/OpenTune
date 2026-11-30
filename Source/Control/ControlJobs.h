@@ -7,7 +7,6 @@
 
 #include <juce_events/juce_events.h>
 
-#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -62,8 +61,6 @@ public:
     void cancel(JsonValue result = JsonValue(), bool changedState = false);
     /** True once one of succeed(), fail() or cancel() was called. */
     bool finished() const noexcept { return finished_; }
-    /** Schedules one message-thread step at deadline, unless an event wakes the registry first. */
-    void wakeAt(std::chrono::steady_clock::time_point deadline);
     /** A thread-safe wake callback for work completed outside the message thread. */
     std::function<void()> wakeCallback() const;
 
@@ -83,8 +80,10 @@ private:
 using ControlJobWork = std::function<void(ControlJobStep& step)>;
 
 /**
- * The jobs of one instance. All registry state and job work belong to the message thread; connection
- * threads submit asynchronous commands through ControlMessageThread.
+ * The jobs of one instance: a registry that advances its jobs from product events only.
+ *
+ * All registry state and job work belong to the message thread; connection threads submit asynchronous
+ * commands through ControlMessageThread.
  *
  * - Ids are j:<instanceIdShort>:<seq>, seq from 1. A job is created queued, becomes running at its first
  *   step and ends succeeded, failed or cancelled; terminal states never change again.
@@ -93,8 +92,10 @@ using ControlJobWork = std::function<void(ControlJobStep& step)>;
  *   Jobs that are not terminal are never evicted; when all retained jobs are active, start() refuses with
  *   BUSY(job_limit). Retention is measured with a monotonic clock, so that a change of the system time
  *   never evicts a job early; the timestamps of the job object are wall-clock time.
- * - job.get with waitMs keeps its request pending without blocking the message or connection thread.
- *   The message thread responds when the job becomes terminal, waitMs passes, or the registry stops.
+ * - Progress: a job advances only when a product event wakes the registry (start() for its first step,
+ *   wake() or a retained wakeCallback() for every later one); tick() then runs one step of every job that
+ *   is not terminal. There is no timer, no deadline, and no request that waits for a job: job.get reads
+ *   the snapshot of a job at once, and the client decides when to read it again.
  * - Cancellation: a job created cancellable stays so until it ends, until its work calls
  *   ControlJobStep::endCancellability(), or until job.cancel requests cancellation; the work sees the
  *   request at its next step and stops there.
@@ -102,13 +103,10 @@ using ControlJobWork = std::function<void(ControlJobStep& step)>;
  * Threading: registry operations, stop() and destruction run on the message thread. Connection
  * commands are posted by ControlDispatcher. Cross-thread producers retain wakeCallback().
  *
- * Re-entrancy: when a step runs a nested message loop, a queued async update may run inside it; that nested
- * update does nothing and the outer dispatch schedules another update after the step returns. stop() called
- * from such a loop cancels queued updates; the works of the jobs that
- * the interrupted tick was running are destroyed when it returns, and none of them is called again.
- * Replies are independent snapshots delivered after the outermost operation has finished its state,
- * work destruction and scheduling. A responder may synchronously destroy the registry. Direct
- * destruction from inside a work step remains invalid: the step must first return.
+ * Re-entrancy: a step runs on the message thread and must not destroy the registry. stop() called from
+ * inside a step cancels the queued update; the works of the jobs that the interrupted tick was running
+ * are destroyed when it returns, and none of them is called again. Direct destruction from inside a
+ * work step remains invalid: the step must first return.
  */
 class ControlJobs : private juce::AsyncUpdater
 {
@@ -119,7 +117,7 @@ public:
         NotFound,
         Stopped
     };
-    /** How job.cancel ended. */
+    /** How cancel() ended. */
     enum class Cancel {
         Requested,
         AlreadyRequested,
@@ -135,8 +133,7 @@ public:
         std::string refusal;
     };
     ControlJobs(const ControlLimits& limits, ControlMessageThread::Handle messageThread);
-    /** Calls stop() when it was not called; see the class threading rules. Never inside the nested
-        message loop of a step (see Re-entrancy). */
+    /** Calls stop() when it was not called; see the class threading rules. Never inside a step. */
     ~ControlJobs() override;
 
     ControlJobs(const ControlJobs&) = delete;
@@ -161,40 +158,29 @@ public:
         (export.start). Message thread. */
     std::string findActiveByDigest(const std::string& kind, const std::string& paramsDigest) const;
 
-    /** The job object. Message thread. */
+    /** The job object: Lookup::Found with the complete snapshot, Lookup::NotFound, or Lookup::Stopped.
+        Message thread. */
     Lookup get(const std::string& jobId, JsonValue& job) const;
     /** {jobId, kind, state} of a job, or null. Message thread. */
     JsonValue jobRef(const std::string& jobId) const;
 
-    /** Responder of waitAsync(): called exactly once with the lookup result and the job object. */
-    using WaitResponder = std::function<void(Lookup, JsonValue job)>;
-    /**
-     * job.get responds at once when waitMs is 0, the job is terminal or unknown;
-     * otherwise when the job becomes terminal or waitMs passes, whichever comes first, and with Stopped
-     * when stop() is called meanwhile. Message thread; never blocks. Responses follow the outermost
-     * owner operation's cleanup and may destroy the owner.
-     */
-    void waitAsync(const std::string& jobId, int waitMs, WaitResponder respond);
-
-    /** Cancels a job and delivers its snapshot after owner cleanup. Message thread. */
-    using CancelResponder = std::function<void(Cancel, JsonValue job)>;
-    void cancelAsync(const std::string& jobId, CancelResponder respond);
+    /** Requests cancellation of a job, fills the snapshot of its state after the request and returns how it
+        ended: Requested, AlreadyRequested, Terminal, NotCancellable, NotFound or Stopped. The work sees the
+        request at its next step; job.cancel answers at once. Message thread. */
+    Cancel cancel(const std::string& jobId, JsonValue& job);
 
     /**
-     * Stops the registry: waiting job.get requests are answered with Stopped at once, the deadline
-     * scheduler stops, and the work of every job is destroyed on this thread (called from a nested message
-     * loop inside a step: the works of the interrupted tick when it returns); no work is scheduled afterwards.
-     * start() refuses from now on. Message thread; idempotent.
+     * Stops the registry: no job work runs again, and the work of every job is destroyed on this thread
+     * (called from inside a step: the works of the interrupted tick when it returns). Every later lookup
+     * answers Stopped. start() refuses from now on. Message thread; idempotent.
      */
     void stop();
 
-    /** Wakes active work after a state change. Message thread. */
+    /** Wakes active work after a product event. Message thread. */
     void wake() noexcept;
     /** A callback safe to retain beyond this registry's lifetime. Any thread. */
     std::function<void()> wakeCallback() const;
 
-    /** True once stop() was called. Message thread. */
-    bool isStopped() const;
     /** The kinds of the jobs that are not terminal (queued or running), one entry per job, in the order the jobs were
         started. app.quit refuses while there is one. Message thread. */
     std::vector<std::string> activeKinds() const;
@@ -202,10 +188,7 @@ public:
 private:
     friend class ControlJobStep;
     struct Job;
-    struct Waiter;
-    struct Operation;
     struct WakeState;
-    struct DeadlineScheduler;
 
     /** Wall-clock time of the timestamps. */
     std::int64_t now() const;
@@ -219,10 +202,6 @@ private:
     Job* find(const std::string& jobId) const;
     JsonValue jobJson(const Job& job) const;
     void finish(Job& job, const char* state, std::optional<ControlJobError> error, JsonValue result);
-    void deadlineReached();
-    void rescheduleDeadline();
-    void resolveWaiters(std::uint64_t seq, Lookup lookup, const JsonValue& job);
-    void dispatchReadyWaiters();
     void wakeOnOwner() noexcept;
     void handleAsyncUpdate() override;
 
@@ -230,15 +209,8 @@ private:
     std::string instanceShort_ = "00000000";
     std::uint64_t nextSeq_ = 1;
     std::map<std::uint64_t, std::unique_ptr<Job>> jobs_;
-    std::vector<Waiter> waiters_;
-    std::vector<std::function<void()>> readyWaiters_;
     std::shared_ptr<WakeState> wakeState_;
-    std::unique_ptr<DeadlineScheduler> deadlineScheduler_;
     bool stopped_ = false;
-    /** Outermost operation owns cleanup and result delivery, including nested message-loop calls. */
-    int operationDepth_ = 0;
-    /** A nested async callback was consumed while an outer tick still owned the work. Message thread only. */
-    bool deferredUpdate_ = false;
 };
 
 } // namespace OpenTune

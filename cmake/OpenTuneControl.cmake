@@ -84,8 +84,8 @@ if(OPENTUNE_ENABLE_CONTROL_API)
         Source/Control/Ops/ExportOps.h
         # Undo and redo metadata, content wire validation and shared product-command adapters:
         # edit.getHistory, edit.undo, edit.redo, content.setKey and content.autoTune.
-        Source/Control/Edit/ControlOriginAction.cpp
-        Source/Control/Edit/ControlOriginAction.h
+        Source/Control/Edit/ControlUndoId.cpp
+        Source/Control/Edit/ControlUndoId.h
         Source/Control/Ops/EditSupport.cpp
         Source/Control/Ops/EditSupport.h
         Source/Control/Ops/UndoOps.cpp

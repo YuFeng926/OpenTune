@@ -55,7 +55,7 @@ Windows 使用 `OpenTune.exe --control-api`。环境变量 `OPENTUNE_CONTROL_API
   claude mcp add --transport stdio --scope user opentune -- node /absolute/path/opentune-mcp/dist/main.js
   ```
 
-- **Codex CLI**：合入 `~/.codex/config.toml`，结构见 [examples/codex.toml](examples/codex.toml)。示例将单次工具预算设为 60 秒，可容纳一次 30 秒任务等待。
+- **Codex CLI**：合入 `~/.codex/config.toml`，结构见 [examples/codex.toml](examples/codex.toml)。示例将单次工具预算设为 60 秒；任务是否完成由 `job_get` 快照判定，轮询节奏由调用方决定。
 
 工具权限沿用客户端自身的授权机制。SDK 2.4.0 的 stdio 入口同时支持经典 `initialize` 与 MCP 2026-07-28，自动化测试覆盖两条握手流程。
 
@@ -84,13 +84,13 @@ API handles、cursor、revision 和绝对秒数原样传递。`ContentSec`、`Ti
 }
 ```
 
-等待一次任务，工具 `job_get`：
+读取任务，工具 `job_get`：
 
 ```json
-{ "instanceId": "<instance>", "jobId": "<returned jobId>", "waitMs": 30000 }
+{ "instanceId": "<instance>", "jobId": "<returned jobId>" }
 ```
 
-完成状态为 `succeeded`、`failed`、`cancelled`。工具成功启动任务时会立即返回 job 引用，任务成功取决于 `job.state`。一次 `job_get` 对应一次 OTCP 等待；返回仍在运行的快照时，由调用方决定下一次查询。取消 MCP 等待后，已发送的产品请求继续执行；`job_cancel` 请求取消产品任务。保存任务遵循 API 的不可取消语义。
+每次调用立即返回当前快照，不等待。完成状态为 `succeeded`、`failed`、`cancelled`；工具成功启动任务时会立即返回 job 引用，任务成功取决于 `job.state`。需要等待完成时由调用方自行决定轮询节奏：`job_get` 返回仍在运行的快照后，由调用方决定何时再次读取。取消 MCP 调用后，已发送的产品请求继续执行；`job_cancel` 请求取消产品任务。保存任务遵循 API 的不可取消语义。
 
 预览音符修改，工具 `content_edit_notes`：
 

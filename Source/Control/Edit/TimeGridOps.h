@@ -100,8 +100,8 @@ public:
 
     /**
      * Applies a plan through ContentEditCommands::commitTimeGridEdit(), the same owner entry used by the piano roll.
-     * The owner publishes the grid and pushes the native action; the returned pointer is non-owning and is used by the
-     * API to assign its history identity.
+     * The owner publishes the grid and pushes the native action; the returned pointer is non-owning and identifies
+     * the history entry OpenTune gave it.
      */
     static TimeGridEditAction* commit(OpenTuneAudioProcessor& processor, const ContentKey& key,
                                       const Plan& plan, const juce::String& description);

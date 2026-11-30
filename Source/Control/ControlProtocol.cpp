@@ -178,7 +178,6 @@ JsonValue controlLimitsToJson(const ControlLimits& limits)
     json.appendMember("maxInFlightPerSession", JsonValue::integer(limits.maxInFlightPerSession));
     json.appendMember("idleTimeoutMs", JsonValue::integer(limits.idleTimeoutMs));
     json.appendMember("dispatchTimeoutMs", JsonValue::integer(limits.dispatchTimeoutMs));
-    json.appendMember("jobWaitMaxMs", JsonValue::integer(limits.jobWaitMaxMs));
     json.appendMember("jobRetentionMs", JsonValue::integer(limits.jobRetentionMs));
     json.appendMember("jobRetentionCount", JsonValue::integer(limits.jobRetentionCount));
     return json;

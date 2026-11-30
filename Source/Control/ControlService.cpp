@@ -4,7 +4,6 @@
 #include "ControlDispatcher.h"
 #include "ControlJobs.h"
 #include "ControlServer.h"
-#include "Edit/ControlOriginAction.h"
 
 #include "PluginProcessor.h"
 #include "Utils/AppLogger.h"
@@ -157,9 +156,6 @@ bool ControlService::startListening()
     // used inside a message-thread post while the submission token is alive.
     auto jobs = std::make_unique<ControlJobs>(config.limits, setup.messageThread);
     setup.jobs = jobs.get();
-    // The undo entries the API records keep it alive beyond the service (OpenTune's UndoManager outlives it).
-    history_ = std::make_shared<ControlHistory>();
-    setup.history = history_;
     auto dispatcher = std::make_shared<ControlDispatcher>(std::move(setup));
     config.handler = dispatcher;
     auto gate = logGate_;
@@ -239,12 +235,6 @@ void ControlService::wakeJobs() const noexcept
 {
     if (jobs_ != nullptr)
         jobs_->wake();
-}
-
-void ControlService::synchronizeHistory(const UndoManager& manager, std::uint64_t epoch)
-{
-    if (history_ != nullptr)
-        history_->synchronize(manager, epoch);
 }
 
 std::function<void()> ControlService::jobWakeCallback() const

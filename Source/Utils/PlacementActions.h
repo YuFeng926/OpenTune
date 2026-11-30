@@ -7,6 +7,7 @@
 #include "../Content/EditableContentSnapshot.h"
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace OpenTune {
@@ -112,17 +113,25 @@ struct PlacementEditPlan {
     StandaloneArrangement::Placement after;
 };
 
+// 编排产品完整命令的返回值：一次完成「数据修改 + 条目入栈 + 结构通知」后，GUI 与 API 只读它组织表现层。
+// undoEntryId == 0 表示没有入栈的撤销条目；performPlacementCopy 的复制本身不是可撤销操作，成功时仍为 0，
+// 复制的成功判定用 copies 非空。
+// refusedAfterChange == true 只在 performPlacementEdit 出现：前面的 plan 已生效并入栈，第 k 个 plan 被产品拒绝；
+// 此时 undoEntryId 是已生效部分的那一个条目 id。其余命令全有或全无，失败时 undoEntryId=0、
+// refusedAfterChange=false。
+struct PlacementCommandResult {
+    std::uint64_t undoEntryId = 0;
+    juce::String description;
+    std::vector<std::string> innerNames;
+    bool refusedAfterChange = false;
+};
+
 enum class PlacementSplitIssue { None, OutOfRange, ContentUnavailable, TimeGridEdited, F0NotReady,
                                  InvalidSampleRate, BoundaryOutsideAudio };
 
 struct PlacementSplitPlan {
     PlacementSplitIssue issue = PlacementSplitIssue::None;
     double timelineSeconds = 0.0;
-};
-
-struct PlacementSplitCommit {
-    SplitOutcome outcome;
-    std::unique_ptr<UndoAction> undoAction;
 };
 
 enum class PlacementMergeIssue { None, SamePlacement, DifferentTracks, NotAdjacent, MetadataMismatch,
@@ -137,18 +146,6 @@ struct PlacementMergePlan {
     uint64_t trailingPlacementId = 0;
 };
 
-struct PlacementMergeCommit {
-    MergeOutcome outcome;
-    std::unique_ptr<UndoAction> undoAction;
-};
-
-struct PlacementDeleteCommit {
-    std::vector<DeleteOutcome> outcomes;
-    std::unique_ptr<UndoAction> undoAction;
-    StandaloneArrangement::SelectionState selectionBefore;
-    StandaloneArrangement::SelectionState selectionAfter;
-};
-
 struct PlacementCopyRequest {
     StandaloneArrangement::Placement source;
     int targetTrackId = 0;
@@ -160,12 +157,6 @@ struct PlacementCopyRequest {
 struct PlacementCopyResult {
     ContentKey contentKey;
     StandaloneArrangement::Placement placement;
-};
-
-struct PlacementCopyCommit {
-    enum class Failure { None, ContentCopy, PlacementInsert };
-    std::vector<PlacementCopyResult> copies;
-    Failure failure = Failure::None;
 };
 
 std::optional<PlacementEditPlan> planPlacementMove(const StandaloneArrangement::Placement& placement,
@@ -190,22 +181,8 @@ PlacementMergePlan planPlacementMerge(int leadingTrackId, const StandaloneArrang
                                       const EditableContentSnapshot& leadingContent, int trailingTrackId,
                                       const StandaloneArrangement::Placement& trailing,
                                       const EditableContentSnapshot& trailingContent);
+// 数据修改 + 通知（不入栈）：GUI 拖动中的实时预览。
 bool applyPlacementEdit(OpenTuneAudioProcessor& processor, const PlacementEditPlan& plan);
-std::vector<std::unique_ptr<UndoAction>> placementEditUndoActions(OpenTuneAudioProcessor& processor,
-                                                                 const PlacementEditPlan& plan,
-                                                                 const StandaloneArrangement::SelectionState& selectionBefore,
-                                                                 const StandaloneArrangement::SelectionState& selectionAfter);
-bool commitPlacementEdit(OpenTuneAudioProcessor& processor, const PlacementEditPlan& plan,
-                         std::vector<std::unique_ptr<UndoAction>>& undoActions);
-std::optional<PlacementSplitCommit> commitPlacementSplit(OpenTuneAudioProcessor& processor, int trackId,
-                                                         uint64_t placementId,
-                                                         const PlacementSplitPlan& plan);
-std::optional<PlacementMergeCommit> commitPlacementMerge(OpenTuneAudioProcessor& processor,
-                                                          const PlacementMergePlan& plan);
-PlacementDeleteCommit commitPlacementDelete(OpenTuneAudioProcessor& processor,
-                                            const std::vector<PlacementKey>& placements);
-PlacementCopyCommit commitPlacementCopies(OpenTuneAudioProcessor& processor,
-                                          const std::vector<PlacementCopyRequest>& requests);
 
 class MultiMovePlacementAction : public UndoAction {
 public:
@@ -241,10 +218,25 @@ private:
     StandaloneArrangement::SelectionState selectionAfter_;
 };
 
-bool applyPlacementMoveBatch(OpenTuneAudioProcessor& processor,
-                             const std::vector<MultiMovePlacementAction::Entry>& entries,
-                             PlacementKey primaryAfter,
-                             std::unique_ptr<UndoAction>& undoAction);
+// ---- 产品完整命令：数据修改 + 条目入栈（一次）+ 结构通知（一次），返回值即表现层输入 --------------
+// 失败时（非法 plan / 空 outcome / 复制失败）不改数据、不入栈、不通知，返回 undoEntryId == 0。
+// 只有 performPlacementEdit 可能部分生效：后面的 plan 被拒绝时为 refusedAfterChange == true。
+PlacementCommandResult performPlacementEdit(OpenTuneAudioProcessor& processor,
+                                            const std::vector<PlacementEditPlan>& plans);
+PlacementCommandResult performPlacementSplit(OpenTuneAudioProcessor& processor, int trackId,
+                                             uint64_t placementId, const PlacementSplitPlan& plan,
+                                             SplitOutcome& outcome);
+PlacementCommandResult performPlacementMerge(OpenTuneAudioProcessor& processor, const PlacementMergePlan& plan,
+                                             MergeOutcome& outcome);
+PlacementCommandResult performPlacementDelete(OpenTuneAudioProcessor& processor,
+                                              const std::vector<PlacementKey>& placements,
+                                              std::vector<DeleteOutcome>& outcomes);
+PlacementCommandResult performPlacementMove(OpenTuneAudioProcessor& processor,
+                                            const std::vector<MultiMovePlacementAction::Entry>& entries,
+                                            PlacementKey primaryAfter);
+PlacementCommandResult performPlacementCopy(OpenTuneAudioProcessor& processor,
+                                            const std::vector<PlacementCopyRequest>& requests,
+                                            std::vector<PlacementCopyResult>& copies);
 
 // Gain undo: 恢复原始增益
 class GainChangeAction : public UndoAction {

@@ -43,7 +43,7 @@ export function createServer(discovery: Discovery, client = new OtcpClient(disco
     'Discover with instances_list and pass the selected instanceId on every call. Read session_info and project_get before editing. '
     + 'Preserve handles, cursors, revisions and absolute time values from the API. Read current revisions, preview where supported, then commit with the same revision. '
     + 'Results preserve OpenTune dirty, undo, warnings and sideEffects. Jobs are complete only when job.state is succeeded, failed or cancelled; '
-    + 'job_get waits once for up to 30000 ms. Cancelling an MCP wait leaves the product task running; use job_cancel to request task cancellation. '
+    + 'job_get reads the current snapshot at once and never waits, so read it again while the task runs. Cancelling an MCP call leaves the sent product request running; use job_cancel to request task cancellation. '
     + 'Read back state after executionState unknown before deciding the next operation. A new instance or project requires freshly read handles.',
   });
   server.server.onclose = () => client.close();

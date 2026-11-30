@@ -7,10 +7,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
-#include <condition_variable>
 #include <limits>
-#include <mutex>
-#include <thread>
 #include <utility>
 
 namespace OpenTune {
@@ -118,30 +115,11 @@ struct ControlJobs::Job
     std::string idempotencyKey;
     std::string paramsDigest;
     std::shared_ptr<ControlJobWork> work;
-    std::optional<SteadyClock::time_point> wakeAt;
 
     bool terminal() const { return isTerminalState(state); }
 };
 
-/** A job.get request waiting for its job. */
-struct ControlJobs::Waiter
-{
-    std::uint64_t seq = 0;
-    SteadyClock::time_point deadline;
-    WaitResponder respond;
-};
-
-struct ControlJobs::Operation
-{
-    explicit Operation(ControlJobs& ownerIn) : owner(ownerIn) { ++owner.operationDepth_; }
-    ~Operation()
-    {
-        if (--owner.operationDepth_ == 0)
-            owner.dispatchReadyWaiters();
-    }
-    ControlJobs& owner;
-};
-
+/** The wake entry of the registry, shared with the callbacks other threads retain. */
 struct ControlJobs::WakeState : std::enable_shared_from_this<WakeState>
 {
     explicit WakeState(ControlJobs& jobsIn, ControlMessageThread::Handle messageThreadIn)
@@ -175,73 +153,6 @@ struct ControlJobs::WakeState : std::enable_shared_from_this<WakeState>
     ControlJobs* owner;
     ControlMessageThread::Handle messageThread;
     std::atomic<bool> wakeQueued{false};
-};
-
-struct ControlJobs::DeadlineScheduler
-{
-    explicit DeadlineScheduler(std::function<void()> dueIn) : due(std::move(dueIn)) {}
-
-    ~DeadlineScheduler() { stop(); }
-
-    void schedule(std::optional<SteadyClock::time_point> next)
-    {
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            if (stopping)
-                return;
-            deadline = next;
-            ++revision;
-            if (deadline && !worker.joinable())
-                worker = std::thread(&DeadlineScheduler::run, this);
-        }
-        changed.notify_all();
-    }
-
-    void stop()
-    {
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            if (stopping)
-                return;
-            stopping = true;
-            deadline.reset();
-            ++revision;
-        }
-        changed.notify_all();
-        if (worker.joinable())
-            worker.join();
-    }
-
-    void run()
-    {
-        std::unique_lock<std::mutex> lock(mutex);
-        while (!stopping) {
-            if (!deadline) {
-                changed.wait(lock, [this] { return stopping || deadline.has_value(); });
-                continue;
-            }
-
-            const auto scheduledRevision = revision;
-            const auto scheduledDeadline = *deadline;
-            if (changed.wait_until(lock, scheduledDeadline,
-                                   [this, scheduledRevision] { return stopping || revision != scheduledRevision; }))
-                continue;
-
-            deadline.reset();
-            ++revision;
-            lock.unlock();
-            due();
-            lock.lock();
-        }
-    }
-
-    std::mutex mutex;
-    std::condition_variable changed;
-    std::thread worker;
-    std::optional<SteadyClock::time_point> deadline;
-    std::uint64_t revision = 0;
-    bool stopping = false;
-    std::function<void()> due;
 };
 
 // ---- ControlJobStep -----------------------------------------------------------------------------
@@ -313,21 +224,6 @@ void ControlJobStep::cancel(JsonValue result, bool changedState)
     finished_ = true;
 }
 
-void ControlJobStep::wakeAt(std::chrono::steady_clock::time_point deadline)
-{
-    jassert(juce::MessageManager::existsAndIsCurrentThread());
-    const auto it = jobs_.jobs_.find(seq_);
-    if (it == jobs_.jobs_.end() || it->second->terminal())
-        return;
-    if (deadline <= SteadyClock::now()) {
-        it->second->wakeAt.reset();
-        jobs_.wakeOnOwner();
-    } else {
-        it->second->wakeAt = deadline;
-        jobs_.rescheduleDeadline();
-    }
-}
-
 std::function<void()> ControlJobStep::wakeCallback() const
 {
     return jobs_.wakeCallback();
@@ -340,19 +236,11 @@ ControlJobs::ControlJobs(const ControlLimits& limits, ControlMessageThread::Hand
     , wakeState_(std::make_shared<WakeState>(*this, messageThread))
 {
     jassert(juce::MessageManager::existsAndIsCurrentThread());
-    const std::weak_ptr<WakeState> weakWake = wakeState_;
-    deadlineScheduler_ = std::make_unique<DeadlineScheduler>([weakWake, messageThread] {
-        messageThread.post([weakWake] {
-            if (const auto state = weakWake.lock(); state && state->owner != nullptr)
-                state->owner->deadlineReached();
-        });
-    });
 }
 
 ControlJobs::~ControlJobs()
 {
     jassert(juce::MessageManager::existsAndIsCurrentThread());
-    jassert(operationDepth_ == 0);
     wakeState_->owner = nullptr;
     stop();
 }
@@ -521,9 +409,6 @@ void ControlJobs::finish(Job& job, const char* state, std::optional<ControlJobEr
     job.finishedAtMs = now();
     job.finishedSteadyMs = steadyNow();
     job.updatedAtMs = job.finishedAtMs;
-    job.wakeAt.reset();
-    resolveWaiters(job.seq, Lookup::Found, jobJson(job));
-    rescheduleDeadline();
 }
 
 ControlJobs::Lookup ControlJobs::get(const std::string& jobId, JsonValue& job) const
@@ -551,149 +436,64 @@ JsonValue ControlJobs::jobRef(const std::string& jobId) const
     return ref;
 }
 
-void ControlJobs::waitAsync(const std::string& jobId, int waitMs, WaitResponder respond)
+ControlJobs::Cancel ControlJobs::cancel(const std::string& jobId, JsonValue& job)
 {
     jassert(juce::MessageManager::existsAndIsCurrentThread());
-    Operation operation(*this);
-    if (stopped_) {
-        readyWaiters_.push_back([respond = std::move(respond)] { respond(Lookup::Stopped, JsonValue()); });
-        return;
-    }
-    const Job* found = find(jobId);
-    if (found == nullptr) {
-        readyWaiters_.push_back([respond = std::move(respond)] { respond(Lookup::NotFound, JsonValue()); });
-        return;
-    }
-    if (waitMs > 0 && !found->terminal()) {
-        waiters_.push_back({found->seq, SteadyClock::now() + std::chrono::milliseconds(waitMs),
-                            std::move(respond)});
-        rescheduleDeadline();
-        return;
-    }
-    readyWaiters_.push_back([respond = std::move(respond), job = jobJson(*found)]() mutable {
-        respond(Lookup::Found, std::move(job));
-    });
-}
-
-void ControlJobs::cancelAsync(const std::string& jobId, CancelResponder respond)
-{
-    jassert(juce::MessageManager::existsAndIsCurrentThread());
-    Operation operation(*this);
-    Cancel outcome = Cancel::NotFound;
-    if (stopped_) {
-        readyWaiters_.push_back([respond = std::move(respond)] { respond(Cancel::Stopped, JsonValue()); });
-        return;
-    }
+    if (stopped_)
+        return Cancel::Stopped;
     Job* found = find(jobId);
-    if (found == nullptr) {
-        readyWaiters_.push_back([respond = std::move(respond)] { respond(Cancel::NotFound, JsonValue()); });
-        return;
+    if (found == nullptr)
+        return Cancel::NotFound;
+    Cancel outcome = Cancel::Terminal;
+    if (!found->terminal()) {
+        if (found->cancelRequested) {
+            outcome = Cancel::AlreadyRequested;
+        } else if (!found->cancellable) {
+            outcome = Cancel::NotCancellable;
+        } else {
+            found->cancelRequested = true;
+            found->updatedAtMs = now();
+            outcome = Cancel::Requested;
+        }
     }
-    if (found->terminal()) {
-        outcome = Cancel::Terminal;
-    } else if (found->cancelRequested) {
-        outcome = Cancel::AlreadyRequested;
-    } else if (!found->cancellable) {
-        outcome = Cancel::NotCancellable;
-    } else {
-        found->cancelRequested = true;
-        found->updatedAtMs = now();
-        outcome = Cancel::Requested;
-    }
+    job = jobJson(*found);
     if (outcome == Cancel::Requested)
         wakeOnOwner();
-    readyWaiters_.push_back([respond = std::move(respond), outcome, job = jobJson(*found)]() mutable {
-        respond(outcome, std::move(job));
-    });
+    return outcome;
 }
 
-void ControlJobs::resolveWaiters(std::uint64_t seq, Lookup lookup, const JsonValue& job)
-{
-    for (auto it = waiters_.begin(); it != waiters_.end();) {
-        if (it->seq != seq) {
-            ++it;
-            continue;
-        }
-        readyWaiters_.push_back([respond = std::move(it->respond), lookup, job]() mutable {
-            respond(lookup, std::move(job));
-        });
-        it = waiters_.erase(it);
-    }
-}
-
-void ControlJobs::dispatchReadyWaiters()
-{
-    auto ready = std::move(readyWaiters_);
-    readyWaiters_.clear();
-    // From this point only independent snapshots are touched. A responder may delete the registry.
-    for (auto& respond : ready)
-        respond();
-}
-
-void ControlJobs::rescheduleDeadline()
+void ControlJobs::stop()
 {
     jassert(juce::MessageManager::existsAndIsCurrentThread());
     if (stopped_)
         return;
-    std::optional<SteadyClock::time_point> next;
-    for (const auto& waiter : waiters_)
-        if (!next || waiter.deadline < *next)
-            next = waiter.deadline;
-    for (const auto& [seq, job] : jobs_) {
-        (void)seq;
-        if (job->wakeAt && (!next || *job->wakeAt < *next))
-            next = job->wakeAt;
-    }
-    deadlineScheduler_->schedule(next);
-}
+    stopped_ = true;
 
-void ControlJobs::deadlineReached()
-{
-    jassert(juce::MessageManager::existsAndIsCurrentThread());
-    Operation operation(*this);
-    if (stopped_)
-        return;
-
-    const auto current = SteadyClock::now();
-    bool jobsDue = false;
+    std::vector<std::shared_ptr<ControlJobWork>> works;
     for (auto& [seq, job] : jobs_) {
         (void)seq;
-        if (job->wakeAt && *job->wakeAt <= current) {
-            job->wakeAt.reset();
-            jobsDue = true;
-        }
+        if (job->work != nullptr)
+            works.push_back(std::move(job->work));
     }
-    for (auto it = waiters_.begin(); it != waiters_.end();) {
-        if (it->deadline > current) {
-            ++it;
-            continue;
-        }
-        const auto found = jobs_.find(it->seq);
-        const auto lookup = found == jobs_.end() ? Lookup::NotFound : Lookup::Found;
-        auto job = found == jobs_.end() ? JsonValue() : jobJson(*found->second);
-        readyWaiters_.push_back([respond = std::move(it->respond), lookup, job = std::move(job)]() mutable {
-            respond(lookup, std::move(job));
-        });
-        it = waiters_.erase(it);
-    }
-    rescheduleDeadline();
-    if (jobsDue)
-        wakeOnOwner();
+    cancelPendingUpdate();
+    // The works are destroyed here, after the registry settled; their destructors join their threads.
+    works.clear();
+}
+
+std::vector<std::string> ControlJobs::activeKinds() const
+{
+    jassert(juce::MessageManager::existsAndIsCurrentThread());
+    std::vector<std::string> kinds;
+    // jobs_ is ordered by the sequence number, which is the order the jobs were started in.
+    for (const auto& entry : jobs_)
+        if (!entry.second->terminal())
+            kinds.push_back(entry.second->kind);
+    return kinds;
 }
 
 void ControlJobs::handleAsyncUpdate()
 {
-    if (operationDepth_ > 0) {
-        deferredUpdate_ = true;
-        return;
-    }
-    Operation operation(*this);
-    deferredUpdate_ = false;
     tick();
-    if (deferredUpdate_ && !stopped_) {
-        deferredUpdate_ = false;
-        triggerAsyncUpdate();
-    }
 }
 
 void ControlJobs::tick()
@@ -705,7 +505,6 @@ void ControlJobs::tick()
     for (auto& [seq, job] : jobs_) {
         if (job->terminal() || job->work == nullptr)
             continue;
-        job->wakeAt.reset();
         if (job->state == kQueued) {
             job->state = kRunning;
             job->updatedAtMs = now();
@@ -730,46 +529,6 @@ void ControlJobs::tick()
             work.reset();
         }
     }
-    rescheduleDeadline();
-}
-
-void ControlJobs::stop()
-{
-    jassert(juce::MessageManager::existsAndIsCurrentThread());
-    Operation operation(*this);
-    if (stopped_)
-        return;
-    stopped_ = true;
-    deadlineScheduler_->stop();
-
-    std::vector<std::shared_ptr<ControlJobWork>> works;
-    for (auto& [seq, job] : jobs_) {
-        (void)seq;
-        if (job->work != nullptr)
-            works.push_back(std::move(job->work));
-    }
-    for (auto& waiter : waiters_)
-        readyWaiters_.push_back([respond = std::move(waiter.respond)] { respond(Lookup::Stopped, JsonValue()); });
-    waiters_.clear();
-    cancelPendingUpdate();
-    works.clear();
-}
-
-bool ControlJobs::isStopped() const
-{
-    jassert(juce::MessageManager::existsAndIsCurrentThread());
-    return stopped_;
-}
-
-std::vector<std::string> ControlJobs::activeKinds() const
-{
-    jassert(juce::MessageManager::existsAndIsCurrentThread());
-    std::vector<std::string> kinds;
-    // jobs_ is ordered by the sequence number, which is the order the jobs were started in.
-    for (const auto& entry : jobs_)
-        if (!entry.second->terminal())
-            kinds.push_back(entry.second->kind);
-    return kinds;
 }
 
 } // namespace OpenTune

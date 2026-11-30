@@ -1535,13 +1535,10 @@ void ArrangementViewComponent::finishMoveDrag(const juce::MouseEvent& e)
         }
     }
 
-    std::unique_ptr<UndoAction> moveAction;
-    if (!applyPlacementMoveBatch(processor_, undoEntries,
-                                 PlacementKey{primaryAfterMove.trackId, primaryAfterMove.placementId}, moveAction)
-        || moveAction == nullptr)
+    const auto move = performPlacementMove(processor_, undoEntries,
+                                           PlacementKey{primaryAfterMove.trackId, primaryAfterMove.placementId});
+    if (move.undoEntryId == 0)
         return;
-
-    processor_.getUndoManager().addAction(std::move(moveAction));
 
     jassert(primaryAfterMove.trackId >= 0 && primaryAfterMove.placementId != 0);
     auto selection = getArrangementSelectionState();
@@ -2422,9 +2419,7 @@ void ArrangementViewComponent::mouseUp(const juce::MouseEvent& e)
             else
                 edit.kind = PlacementEditPlan::Kind::Gain;
 
-            const auto selection = processor_.getStandaloneArrangement()->getSelectionState();
-            for (auto& action : placementEditUndoActions(processor_, edit, selection, selection))
-                processor_.getUndoManager().addAction(std::move(action));
+            performPlacementEdit(processor_, {edit});
         }
     }
 
@@ -2755,8 +2750,9 @@ bool ArrangementViewComponent::keyPressed(const juce::KeyPress& key)
                 pasteTime += entry.durationSeconds; // chain placements sequentially
             }
 
-            const auto copies = commitPlacementCopies(processor_, requests);
-            if (copies.failure == PlacementCopyCommit::Failure::None && !copies.copies.empty())
+            std::vector<PlacementCopyResult> copies;
+            performPlacementCopy(processor_, requests, copies);
+            if (!copies.empty())
                 invalidateStableScene();
             }
         return true;
@@ -2770,12 +2766,13 @@ bool ArrangementViewComponent::keyPressed(const juce::KeyPress& key)
             StandaloneArrangement::Placement placement;
             if (getStandalonePlacementById(processor_, selectedTrack_, selectedPlacementId_, placement))
             {
-                auto copies = commitPlacementCopies(processor_,
-                    {{placement, selectedTrack_, placement.timelineStartSeconds, true, true}});
-                if (copies.failure == PlacementCopyCommit::Failure::None && !copies.copies.empty())
+                std::vector<PlacementCopyResult> copies;
+                performPlacementCopy(processor_,
+                    {{placement, selectedTrack_, placement.timelineStartSeconds, true, true}}, copies);
+                if (!copies.empty())
                 {
                     const int dupTrack = selectedTrack_;
-                    const auto duplicateId = copies.copies.front().placement.placementId;
+                    const auto duplicateId = copies.front().placement.placementId;
                     clearPlacementSelection(selectedPlacements);
                     selectedPlacements.insert(PlacementSelectionKey{dupTrack, duplicateId});
                     hasShiftAnchor_ = true;
@@ -2815,13 +2812,9 @@ bool ArrangementViewComponent::keyPressed(const juce::KeyPress& key)
             if (snapshot == nullptr) continue;
             const auto plan = planPlacementSplit(placement, *snapshot, splitSeconds);
             if (plan.issue != PlacementSplitIssue::None) continue;
-            auto split = commitPlacementSplit(processor_, trackId, placementId, plan);
-            if (split)
-            {
-                processor_.getUndoManager().addAction(
-                    std::move(split->undoAction));
+            SplitOutcome outcome;
+            if (performPlacementSplit(processor_, trackId, placementId, plan, outcome).undoEntryId != 0)
                 anySplit = true;
-            }
         }
 
         if (anySplit)
@@ -2867,15 +2860,12 @@ bool ArrangementViewComponent::keyPressed(const juce::KeyPress& key)
                                              selectedTrack_, trailingPlacement, *trailingSnapshot);
         if (plan.issue != PlacementMergeIssue::None)
             return true;
-        auto merge = commitPlacementMerge(processor_, plan);
-        if (merge) {
-            processor_.getUndoManager().addAction(
-                std::move(merge->undoAction));
-
+        MergeOutcome outcome;
+        if (performPlacementMerge(processor_, plan, outcome).undoEntryId != 0) {
             auto updatedSelection = getArrangementSelectionState();
-            if (merge->outcome.mergedPlacementId != 0) {
+            if (outcome.mergedPlacementId != 0) {
                 commitPlacementSelection(std::move(updatedSelection),
-                    PlacementSelectionKey{selectedTrack_, merge->outcome.mergedPlacementId});
+                    PlacementSelectionKey{selectedTrack_, outcome.mergedPlacementId});
             } else {
                 commitEmptyPlacementSelection(std::move(updatedSelection));
             }
@@ -2893,11 +2883,11 @@ bool ArrangementViewComponent::keyPressed(const juce::KeyPress& key)
         toDelete.reserve(selectedPlacements.size());
         for (const auto& sel : selectedPlacements)
             toDelete.push_back({sel.trackId, sel.placementId});
-        auto deletion = commitPlacementDelete(processor_, toDelete);
+        std::vector<DeleteOutcome> outcomes;
+        performPlacementDelete(processor_, toDelete, outcomes);
 
-        if (!deletion.outcomes.empty())
+        if (!outcomes.empty())
         {
-            processor_.getUndoManager().addAction(std::move(deletion.undoAction));
             invalidateStableScene();
             commitEmptyPlacementSelection();
         }
@@ -2925,9 +2915,7 @@ bool ArrangementViewComponent::keyPressed(const juce::KeyPress& key)
         if (!movedEntries.empty())
         {
             const PlacementKey nudgeKey{selectedTrack_, selectedPlacementId_};
-            std::unique_ptr<UndoAction> action;
-            if (applyPlacementMoveBatch(processor_, movedEntries, nudgeKey, action) && action) {
-                processor_.getUndoManager().addAction(std::move(action));
+            if (performPlacementMove(processor_, movedEntries, nudgeKey).undoEntryId != 0) {
                 listeners_.call([this](Listener& l) {
                     l.placementTimingChanged(selectedTrack_, selectedPlacementIndex_);
                 });
@@ -2958,9 +2946,7 @@ bool ArrangementViewComponent::keyPressed(const juce::KeyPress& key)
         if (!movedEntries.empty())
         {
             const PlacementKey nudgeKey{selectedTrack_, selectedPlacementId_};
-            std::unique_ptr<UndoAction> action;
-            if (applyPlacementMoveBatch(processor_, movedEntries, nudgeKey, action) && action) {
-                processor_.getUndoManager().addAction(std::move(action));
+            if (performPlacementMove(processor_, movedEntries, nudgeKey).undoEntryId != 0) {
                 listeners_.call([this](Listener& l) {
                     l.placementTimingChanged(selectedTrack_, selectedPlacementIndex_);
                 });

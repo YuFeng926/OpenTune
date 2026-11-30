@@ -68,7 +68,7 @@ test('upstream BUSY and executed/retryable errors retain their original envelope
 });
 
 test('send-side byte limits use UTF-8 bytes and do not dispatch oversize requests', async t => {
-  const f = await fixture(t, { hello: { limits: { maxLineBytes: 150, maxInFlightPerSession: 16, jobWaitMaxMs: 30000 } } });
+  const f = await fixture(t, { hello: { limits: { maxLineBytes: 150, maxInFlightPerSession: 16 } } });
   await assert.rejects(f.call({ text: '音'.repeat(40) }), { code: 'MESSAGE_TOO_LARGE', executionState: 'not_sent' });
   assert.equal(f.requests.length, 0);
 });
@@ -76,7 +76,7 @@ test('send-side byte limits use UTF-8 bytes and do not dispatch oversize request
 test('oversize, malformed UTF-8, unknown and duplicate response IDs close the connection', async t => {
   for (const kind of ['oversize', 'utf8', 'unknown', 'duplicate']) {
     const f = await fixture(t, {
-      hello: { limits: { maxLineBytes: 128, maxInFlightPerSession: 16, jobWaitMaxMs: 30000 } },
+      hello: { limits: { maxLineBytes: 128, maxInFlightPerSession: 16 } },
       onRequest(r, s) {
         if (kind === 'oversize') s.write('x'.repeat(129));
         if (kind === 'utf8') s.write(Buffer.from([0xff, 10]));
@@ -105,7 +105,7 @@ test('disconnect after send reports unknown; later call reconnects without repla
 
 test('cancelled waits retain in-flight capacity until reply and reserve a slot for job.cancel', async t => {
   const f = await fixture(t, {
-    hello: { limits: { maxLineBytes: 4194304, maxInFlightPerSession: 3, jobWaitMaxMs: 30000 } },
+    hello: { limits: { maxLineBytes: 4194304, maxInFlightPerSession: 3 } },
     onRequest(r, s) { if (r.method === 'job.cancel') s.write(frame(r.id, { cancelRequested: true })); },
   });
   const abort = new AbortController();

@@ -17,7 +17,6 @@
 
 namespace OpenTune {
 
-class ControlHistory;
 class ControlJobs;
 class ControlUiBridge;
 class OpenTuneAudioProcessor;
@@ -63,7 +62,6 @@ struct ControlOpEnvironment
     std::function<ControlUiBridge*()> bridge;
     ControlInstanceFacts facts;
     ControlJobs* jobs = nullptr;
-    std::shared_ptr<ControlHistory> history;
 };
 
 /**
@@ -76,12 +74,10 @@ struct ControlOpEnvironment
 class ControlOpContext
 {
 public:
-    /** jobs and bridgeAccessor may be empty: such a context cannot start jobs. history may be null: such a
-        context cannot run the methods that read or record undo entries. */
+    /** jobs and bridgeAccessor may be empty: such a context cannot start jobs. */
     ControlOpContext(OpenTuneAudioProcessor& processor, ControlUiBridge* bridge, const ControlInstanceFacts& facts,
                      ControlJobs* jobs = nullptr,
-                     std::function<ControlUiBridge*()> bridgeAccessor = {},
-                     std::shared_ptr<ControlHistory> history = nullptr);
+                     std::function<ControlUiBridge*()> bridgeAccessor = {});
     /** A context for one step of a job, from the environment that the operation which started it kept;
         the environment must outlive the context. */
     explicit ControlOpContext(const ControlOpEnvironment& environment);
@@ -100,9 +96,6 @@ public:
     /** What a job started by this operation needs for its later steps. Throws ControlThreadViolation off
         the message thread. */
     ControlOpEnvironment environment();
-    /** What the instance knows about OpenTune's undo history (Edit/ControlOriginAction.h), or nullptr.
-        Throws ControlThreadViolation off the message thread. */
-    std::shared_ptr<ControlHistory> history();
 
     /** Structured members to append to this request's error.data, when the operation fails. */
     void setErrorData(JsonValue data) { errorData_ = std::move(data); }
@@ -130,7 +123,6 @@ private:
     const ControlInstanceFacts& facts_;
     ControlJobs* jobs_;
     std::function<ControlUiBridge*()> bridgeAccessor_;
-    std::shared_ptr<ControlHistory> history_;
     std::string instanceShort_;
     std::function<void()> endInstanceAction_;
     std::optional<JsonValue> errorData_;
@@ -187,17 +179,16 @@ ControlErrorReply controlMapError(const Error& error);
  *
  * run runs on the message thread with what parse kept, and returns the result object or an Error.
  *
- * A method whose schema says x-otcp.mainThread false has one of two functions instead of run:
- * - runOffMainThread (app.getLog) gets only the instance facts (an immutable snapshot) and what parse
- *   kept, never the processor or the editor bridge, so it cannot read or change project content;
- * - runJobCommand (job.get, job.cancel) runs on the message thread after the dispatcher posts it.
- *   It may answer later; the connection thread stays available and the command never answers TIMEOUT.
+ * A method whose schema says x-otcp.mainThread false has runOffMainThread instead of run: it gets only the
+ * instance facts (an immutable snapshot) and what parse kept, never the processor or the editor bridge, so it
+ * cannot read or change project content. Every other method, job.get and job.cancel included, runs on the
+ * message thread and answers once, when it returns.
  */
 struct ControlMethod
 {
     std::string name;
     /** Runs on the message thread (x-otcp.mainThread of the schema): run is set when true,
-        runOffMainThread or runJobCommand when false. */
+        runOffMainThread when false. */
     bool mainThread = true;
     /** Changes state (x-otcp.write is not "no"): decides `executed` of an error that does not state it
         (an exception, or an OpenTune error that is not a controlOpError). */
@@ -207,10 +198,6 @@ struct ControlMethod
     /** Any thread; must not block for long, read files only within a fixed bound, and reach no OpenTune
         state other than what is thread-safe by its own contract (for example AppLogger). */
     std::function<Result<JsonValue>(const ControlInstanceFacts& facts, const void* parsed)> runOffMainThread;
-    /** Answers the request exactly once, possibly later and from another thread. */
-    using Reply = std::function<void(Result<JsonValue>)>;
-    /** Message-thread registry command. Replies carry independent result and connection state. */
-    std::function<void(ControlJobs& jobs, const void* parsed, Reply reply)> runJobCommand;
 };
 
 /**
@@ -260,27 +247,6 @@ ControlMethod controlWriteMethod(std::string name, bool (*parse)(const JsonValue
 {
     auto method = controlReadMethod<Params>(std::move(name), parse, run);
     method.write = true;
-    return method;
-}
-
-/** An asynchronous registry method: connection-thread parsing, message-thread execution. */
-template <typename Params>
-ControlMethod controlJobMethod(std::string name, bool (*parse)(const JsonValue&, Params&, std::string&),
-                               void (*run)(ControlJobs&, const Params&, ControlMethod::Reply))
-{
-    ControlMethod method;
-    method.name = std::move(name);
-    method.mainThread = false;
-    method.parse = [parse](const JsonValue& params, std::shared_ptr<const void>& parsed, std::string& why) {
-        auto value = std::make_shared<Params>();
-        if (!parse(params, *value, why))
-            return false;
-        parsed = std::move(value);
-        return true;
-    };
-    method.runJobCommand = [run](ControlJobs& jobs, const void* parsed, ControlMethod::Reply reply) {
-        run(jobs, *static_cast<const Params*>(parsed), std::move(reply));
-    };
     return method;
 }
 

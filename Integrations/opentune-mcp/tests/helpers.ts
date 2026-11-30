@@ -45,7 +45,7 @@ export async function fixture(t: TestContext, options: {
           const result = {
             instanceId: record.instanceId, pid: record.pid, protocol: '1.0', flavor: 'standalone', serverProof: record.serverProof,
             capabilities: [...new Set(tools.map(t => t.capability))],
-            limits: { maxLineBytes: 4194304, maxInFlightPerSession: 16, jobWaitMaxMs: 30000 }, ...options.hello,
+            limits: { maxLineBytes: 4194304, maxInFlightPerSession: 16 }, ...options.hello,
           };
           if (options.onHello) options.onHello(request, socket, result);
           else socket.write(frame(request.id, result));

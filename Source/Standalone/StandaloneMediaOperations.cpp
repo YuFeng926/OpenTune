@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "StandaloneMediaOperations.h"
 
+#include "Audio/AsyncAudioLoader.h"
 #include "Content/EditableContentSnapshot.h"
 #include "Content/StandaloneClipContent.h"
 #include "Content/StandaloneContentRepository.h"
@@ -8,6 +9,7 @@
 #include "Inference/RenderCache.h"
 #include "Render/ContentRenderService.h"
 #include "Render/PlaybackReadSource.h"
+#include "Utils/AppPreferences.h"
 #include "Utils/NoteGeneratorTypes.h"
 #include "Utils/PlacementFade.h"
 #include "Utils/PlaybackAudioReader.h"
@@ -42,6 +44,9 @@
 
 namespace OpenTune::StandaloneMediaOperations {
 
+namespace {
+
+/** 轨道上最后一个可播放 clip 的结束时间：R1 未给起点时 Single/Sequential 的落点。 */
 double appendStartSeconds(const OpenTuneAudioProcessor& processor, int trackId)
 {
     const auto* arrangement = processor.getStandaloneArrangement();
@@ -60,24 +65,395 @@ double appendStartSeconds(const OpenTuneAudioProcessor& processor, int trackId)
     return end;
 }
 
-OpenTuneAudioProcessor::ImportPlacement planImportPlacement(
-    const OpenTuneAudioProcessor& processor, const ImportPlacementRequest& request)
+ImportError makeImportError(const char* kind, const char* reason, const char* detail)
+{
+    return ImportError{kind, reason, detail};
+}
+
+// R3 / §5.5：容量截断项的固定错误。
+ImportError trimmedItemError()
+{
+    return makeImportError("INVALID_ARGUMENT", "track_capacity", "the item is beyond the target track range");
+}
+
+// R1 + R11 的目标轨与起点判定：产品内唯一一份。
+OpenTuneAudioProcessor::ImportPlacement importPlacement(const OpenTuneAudioProcessor& processor,
+                                                        ImportLayout layout,
+                                                        int firstTrackId,
+                                                        std::size_t itemIndex,
+                                                        const std::optional<double>& startTimelineSec,
+                                                        const std::optional<double>& sequentialCursorSec)
 {
     OpenTuneAudioProcessor::ImportPlacement placement;
-    placement.trackId = request.layout == ImportLayout::SeparateTracks
-                            ? request.firstTrackId + static_cast<int>(request.itemIndex)
-                            : request.firstTrackId;
-    if (request.layout == ImportLayout::Sequential && request.sequentialCursorSec) {
-        placement.timelineStartSeconds = *request.sequentialCursorSec;
-    } else if (request.startTimelineSec) {
-        placement.timelineStartSeconds = *request.startTimelineSec;
-    } else if (request.layout == ImportLayout::SeparateTracks) {
+    placement.trackId = layout == ImportLayout::SeparateTracks
+                            ? firstTrackId + static_cast<int>(itemIndex)
+                            : firstTrackId;
+    if (layout == ImportLayout::Sequential && sequentialCursorSec.has_value()) {
+        placement.timelineStartSeconds = *sequentialCursorSec;
+    } else if (startTimelineSec.has_value()) {
+        placement.timelineStartSeconds = *startTimelineSec;
+    } else if (layout == ImportLayout::SeparateTracks) {
         placement.timelineStartSeconds = 0.0;
     } else {
         placement.timelineStartSeconds = appendStartSeconds(processor, placement.trackId);
     }
     return placement;
 }
+
+} // namespace
+
+ImportPlan planImport(const OpenTuneAudioProcessor& processor, const ImportRequest& request)
+{
+    ImportPlan plan;
+    const auto* arrangement = processor.getStandaloneArrangement();
+    const int visibleTracks = arrangement != nullptr ? arrangement->getVisibleTrackCount() : 0;
+
+    // R2 新轨满槽：该文件失败（其余文件同样是失败，故整批给出同一拒绝原因）。
+    if (request.newTrack && visibleTracks >= OpenTuneAudioProcessor::MAX_TRACKS) {
+        plan.rejection = makeImportError("INVALID_ARGUMENT", "track_capacity", "every track slot is visible");
+        return plan;
+    }
+
+    // R1 目标轨。
+    if (request.trackId.has_value()) {
+        if (*request.trackId < 0 || *request.trackId >= OpenTuneAudioProcessor::MAX_TRACKS) {
+            plan.rejection = makeImportError("NOT_FOUND", "unknown_handle", "the target track does not exist");
+            return plan;
+        }
+        plan.firstTrackId = *request.trackId;
+    } else if (request.newTrack) {
+        plan.firstTrackId = visibleTracks;   // 下一个可见槽（R2 已排除满槽）
+    } else {
+        plan.firstTrackId = arrangement != nullptr ? std::max(0, arrangement->getActiveTrackId()) : 0;
+    }
+
+    const int requested = static_cast<int>(request.files.size());
+    if (requested == 0)
+        return plan;
+
+    // R3 分轨容量；single 恰一项（§5.4），多余项按容量截断。
+    int accepted = requested;
+    if (request.layout == ImportLayout::SeparateTracks)
+        accepted = std::min(requested, OpenTuneAudioProcessor::MAX_TRACKS - plan.firstTrackId);
+    else if (request.layout == ImportLayout::Single)
+        accepted = 1;
+
+    plan.acceptedCount = accepted;
+    plan.trimmedCount = requested - accepted;
+    return plan;
+}
+
+struct ImportOperation::State {
+    State(OpenTuneAudioProcessor& processorIn, ImportRequest requestIn, std::function<void()> busyChangedIn)
+        : processor(processorIn)
+        , request(std::move(requestIn))
+        , busyChanged(std::move(busyChangedIn))
+    {}
+
+    ~State() { lifetime->alive = false; }
+
+    OpenTuneAudioProcessor& processor;
+    ImportRequest request;
+    ImportPlan plan;
+    std::vector<ImportItem> items;
+    AsyncAudioLoader loader;
+    std::function<void()> busyChanged;
+    std::function<void()> wake;
+    std::vector<int> revealed;
+    std::optional<double> sequentialCursorSec;
+    int nextIndex = 0;
+    bool started = false;
+    bool cancelRequested = false;
+    bool done = false;
+    struct Lifetime { bool alive = true; };
+    const std::shared_ptr<Lifetime> lifetime = std::make_shared<Lifetime>();
+
+    // 一次解码：解码线程写入 channelCount/sampleRateHz/prepared（成功）或 loadError（prepare 拒绝），
+    // 完成回调（消息线程）只写 completed 与解码类失败。callAsync 队列给出 happens-before。
+    struct Decode {
+        int itemIndex = -1;
+        bool completed = false;
+        int channelCount = 0;
+        double sampleRateHz = 0.0;
+        OpenTuneAudioProcessor::PreparedImport prepared;
+        std::optional<ImportError> loadError;
+    };
+    std::shared_ptr<Decode> decode;
+
+    void notifyBusy()
+    {
+        if (busyChanged)
+            busyChanged();
+    }
+
+    void wakeCaller()
+    {
+        if (!wake)
+            return;
+        auto guard = lifetime;
+        juce::MessageManager::callAsync([guard, callback = wake]() {
+            if (guard->alive && callback)
+                callback();
+        });
+    }
+
+    void finish()
+    {
+        if (done)
+            return;
+        done = true;
+        decode.reset();
+        notifyBusy();
+    }
+
+    void beginDecode(int index)
+    {
+        auto current = std::make_shared<Decode>();
+        current->itemIndex = index;
+        decode = current;
+
+        const auto file = request.files[static_cast<std::size_t>(index)];
+        const auto fileName = file.getFileName();
+        const auto sourceFilePath = file.getFullPathName();
+        loader.loadAudioFile(
+            file,
+            {},
+            [this, current](AsyncAudioLoader::LoadResult result) {
+                current->completed = true;
+                if (!result.success
+                    && result.failure != AsyncAudioLoader::LoadFailure::PrepareRejected) {
+                    current->loadError = result.failure == AsyncAudioLoader::LoadFailure::ReadFailed
+                                             ? makeImportError("IO_ERROR", "read_failed",
+                                                               "the file could not be read")
+                                             : makeImportError("UNSUPPORTED", "unsupported_format",
+                                                               "no decoder accepted the file");
+                }
+                wakeCaller();
+            },
+            // prepareImport 是静态产品命令，故本 lambda 不引用 State：解码线程不触碰编排状态。
+            [current, fileName, sourceFilePath](juce::AudioBuffer<float>&& buffer,
+                                                double sampleRate,
+                                                juce::String& errorMessage) {
+                current->channelCount = buffer.getNumChannels();
+                current->sampleRateHz = sampleRate;
+                if (OpenTuneAudioProcessor::prepareImport(std::move(buffer), sampleRate, fileName,
+                                                          sourceFilePath, current->prepared)) {
+                    return true;
+                }
+                const bool tooManyChannels = current->channelCount > kMaxImportChannels;
+                const char* const reason = tooManyChannels ? "too_many_channels" : "unsupported_format";
+                const char* const detail = tooManyChannels
+                                               ? "the file has more channels than an import accepts"
+                                               : "the decoded audio could not be prepared";
+                errorMessage = detail;
+                current->loadError = makeImportError("UNSUPPORTED", reason, detail);
+                return false;
+            });
+    }
+
+    // R10：提交在消息线程，顺序等于 files 顺序。
+    void commitDecoded(Decode& decoded)
+    {
+        auto& item = items[static_cast<std::size_t>(decoded.itemIndex)];
+        item.channelCount = decoded.channelCount;
+        item.sampleRateHz = decoded.sampleRateHz;
+
+        auto* arrangement = processor.getStandaloneArrangement();
+        const auto placement = importPlacement(processor, request.layout, plan.firstTrackId,
+                                               static_cast<std::size_t>(decoded.itemIndex),
+                                               request.startTimelineSec, sequentialCursorSec);
+        if (arrangement == nullptr || !placement.isValid()) {
+            item.error = makeImportError("INTERNAL", "import_failed", "the target placement is invalid");
+            return;
+        }
+
+        const int previousActiveTrack = arrangement->getActiveTrackId();
+        const std::uint64_t previousSelection = arrangement->getSelectedPlacementId(placement.trackId);
+        const auto committed = processor.commitPreparedImportAsPlacement(std::move(decoded.prepared),
+                                                                       placement, request.focus);
+        if (!committed.isValid()) {
+            item.error = makeImportError("INTERNAL", "import_failed", "OpenTune did not accept the clip");
+            return;
+        }
+
+        if (request.focus) {
+            arrangement->setActiveTrack(placement.trackId);
+        } else {
+            // 与 GUI 导入的 focus=false 收尾逐条对齐：恢复原选择与原活动轨。
+            if (previousSelection == 0 || !arrangement->selectPlacement(placement.trackId, previousSelection))
+                arrangement->setSelectedPlacementIndex(placement.trackId, -1);
+            arrangement->setActiveTrack(previousActiveTrack);
+        }
+
+        item.imported = true;
+        item.trackId = placement.trackId;
+        item.placementId = committed.placementId;
+        item.contentKey = committed.contentKey;
+        item.startTimelineSec = placement.timelineStartSeconds;
+        StandaloneArrangement::Placement committedPlacement;
+        if (arrangement->getPlacementById(placement.trackId, committed.placementId, committedPlacement)) {
+            item.startTimelineSec = committedPlacement.timelineStartSeconds;
+            item.durationSec = committedPlacement.durationSeconds;
+        }
+
+        reveal(placement.trackId);
+        if (request.layout == ImportLayout::Sequential)
+            sequentialCursorSec = item.startTimelineSec + item.durationSec;
+        requestRefresh(item);
+        // dirty 的单一点：editor 的 placementChangedCallback 恰好执行一次 markDirty。
+        processor.notifyPlacementChanged();
+    }
+
+    void reveal(int trackId)
+    {
+        auto* arrangement = processor.getStandaloneArrangement();
+        const int visibleBefore = arrangement->getVisibleTrackCount();
+        if (trackId < visibleBefore)
+            return;
+        arrangement->setVisibleTrackCount(trackId + 1);
+        for (int revealedTrack = visibleBefore; revealedTrack <= trackId; ++revealedTrack)
+            revealed.push_back(revealedTrack);
+    }
+
+    // R7：每个已提交项立即请求刷新，不等待。
+    void requestRefresh(ImportItem& item)
+    {
+        const bool schemeNotes = !request.generateNotes
+                                 && processor.getAppPreferences().getAudioEditingScheme()
+                                        == AudioEditingScheme::Scheme::NotesPrimary;
+        const bool generateNotes = request.generateNotes || schemeNotes;
+
+        OpenTuneAudioProcessor::ContentRefreshRequest refresh;
+        refresh.contentKey = item.contentKey;
+        if (generateNotes) {
+            refresh.generateNotesWholeContentOnReady = true;
+            if (request.noteParams.has_value())
+                refresh.noteGenerationParams = *request.noteParams;
+        }
+        item.notesRequested = generateNotes;
+        item.notesBy = request.generateNotes ? "request" : schemeNotes ? "focus" : nullptr;
+        item.analysisRequested = processor.requestContentRefresh(refresh);
+    }
+};
+
+ImportOperation::ImportOperation(OpenTuneAudioProcessor& processor, ImportRequest request,
+                                 std::function<void()> busyChanged)
+    : state_(std::make_unique<State>(processor, std::move(request), std::move(busyChanged)))
+{}
+
+ImportOperation::~ImportOperation() = default;
+
+void ImportOperation::start()
+{
+    auto& state = *state_;
+    if (state.started)
+        return;
+    state.started = true;
+
+    state.items.resize(state.request.files.size());
+    for (std::size_t index = 0; index < state.items.size(); ++index)
+        state.items[index].file = state.request.files[index];
+
+    state.plan = planImport(state.processor, state.request);
+    if (state.plan.rejection.has_value()) {
+        // R2：newTrack 满槽时每个文件同样不可接受，整批给出同一原因。
+        for (auto& item : state.items)
+            item.error = state.plan.rejection;
+        state.finish();
+        return;
+    }
+
+    for (int index = state.plan.acceptedCount; index < static_cast<int>(state.items.size()); ++index) {
+        auto& item = state.items[static_cast<std::size_t>(index)];
+        item.trimmed = true;
+        item.error = trimmedItemError();
+    }
+
+    state.notifyBusy();
+    step();
+}
+
+void ImportOperation::step()
+{
+    auto& state = *state_;
+    if (!state.started || state.done)
+        return;
+
+    if (state.decode != nullptr) {
+        if (!state.decode->completed)
+            return;
+        if (state.cancelRequested) {
+            // R13：取消在两次提交之间生效，已提交项保留。
+            state.finish();
+            return;
+        }
+        auto decoded = std::move(state.decode);
+        if (decoded->loadError.has_value()) {
+            auto& item = state.items[static_cast<std::size_t>(decoded->itemIndex)];
+            item.channelCount = decoded->channelCount;
+            item.sampleRateHz = decoded->sampleRateHz;
+            item.error = std::move(decoded->loadError);
+        } else {
+            state.commitDecoded(*decoded);
+        }
+    }
+
+    if (state.cancelRequested) {
+        state.finish();
+        return;
+    }
+
+    // R10：一次一个文件；R12：单个文件失败不中止。
+    while (state.nextIndex < static_cast<int>(state.items.size())) {
+        const int index = state.nextIndex++;
+        if (!state.request.files[static_cast<std::size_t>(index)].existsAsFile()) {
+            state.items[static_cast<std::size_t>(index)].error =
+                makeImportError("NOT_FOUND", "file_not_found", "the file does not exist");
+            continue;
+        }
+        state.beginDecode(index);
+        return;
+    }
+    state.finish();
+}
+
+void ImportOperation::cancel()
+{
+    auto& state = *state_;
+    if (!state.started || state.done)
+        return;
+    state.cancelRequested = true;
+}
+
+bool ImportOperation::finished() const { return state_->done; }
+
+const std::vector<ImportItem>& ImportOperation::items() const { return state_->items; }
+
+int ImportOperation::importedCount() const
+{
+    return static_cast<int>(std::count_if(state_->items.begin(), state_->items.end(),
+                                          [](const ImportItem& item) { return item.imported; }));
+}
+
+int ImportOperation::failedCount() const
+{
+    return static_cast<int>(std::count_if(state_->items.begin(), state_->items.end(),
+                                          [](const ImportItem& item) {
+                                              return item.error.has_value() && !item.trimmed;
+                                          }));
+}
+
+int ImportOperation::trimmedCount() const
+{
+    return static_cast<int>(std::count_if(state_->items.begin(), state_->items.end(),
+                                          [](const ImportItem& item) { return item.trimmed; }));
+}
+
+std::vector<int> ImportOperation::revealedTracks() const { return state_->revealed; }
+
+const std::optional<ImportError>& ImportOperation::rejection() const { return state_->plan.rejection; }
+
+void ImportOperation::setWakeCallback(std::function<void()> wake) { state_->wake = std::move(wake); }
 
 namespace {
 
