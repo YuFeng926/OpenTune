@@ -438,9 +438,6 @@ ArrangementViewComponent::ArrangementViewComponent(OpenTuneAudioProcessor& proce
     : processor_(processor)
     , playHeadState_(processor.getPlayHeadState())
 {
-    // Initial playhead presentation comes from presented position.
-    playheadTimeForPaint_ = playHeadState_.getPresentedPositionSeconds();
-
     setWantsKeyboardFocus(true);
 
     addAndMakeVisible(horizontalScrollBar_);
@@ -485,6 +482,8 @@ ArrangementViewComponent::ArrangementViewComponent(OpenTuneAudioProcessor& proce
         listeners_.call([nextMode](Listener& l) { l.timelineDisplayModeChanged(nextMode); });
     };
     addAndMakeVisible(timeUnitToggleButton_);
+
+    commitPresentedPlayhead();
 
     scrollVBlankAttachment_ = std::make_unique<juce::VBlankAttachment>(
         this, [this](double timestampSec) { onScrollVBlankCallback(timestampSec); });
@@ -1721,6 +1720,24 @@ juce::Rectangle<int> ArrangementViewComponent::playheadDirtyRect() const
         .getIntersection(getLocalBounds());
 }
 
+void ArrangementViewComponent::commitPlayheadPresentation(double seconds)
+{
+    if (seconds == playheadTimeForPaint_)
+        return;
+    const auto oldRect = lastPlayheadRect_;
+    playheadTimeForPaint_ = seconds;
+    const auto newRect = playheadDirtyRect();
+    lastPlayheadRect_ = newRect;
+    const auto dirty = newRect.getUnion(oldRect);
+    if (!dirty.isEmpty())
+        repaint(dirty);
+}
+
+void ArrangementViewComponent::commitPresentedPlayhead()
+{
+    commitPlayheadPresentation(readPlayheadSeconds());
+}
+
 void ArrangementViewComponent::paint(juce::Graphics& g)
 {
     // 有效倍率真值只在 paint 捕获；变化 → 旧缓存失效并按同一倍率重建
@@ -1823,9 +1840,8 @@ void ArrangementViewComponent::onHeartbeatTick()
             requestTransition_ = true;
         }
 
-        playheadTimeForPaint_ = readPlayheadSeconds();
         lastObservedPlayHeadPlaying_ = playingNow;
-        lastPlayheadRect_ = playheadDirtyRect();
+        commitPresentedPlayhead();
         repaint();
     }
 
@@ -1843,18 +1859,8 @@ void ArrangementViewComponent::onHeartbeatTick()
         }
     }
 
-    if (!playingNow) {
-        const double currentPlayheadTime = readPlayheadSeconds();
-        if (currentPlayheadTime != playheadTimeForPaint_) {
-            const auto oldRect = lastPlayheadRect_;
-            playheadTimeForPaint_ = currentPlayheadTime;
-            const auto newRect = playheadDirtyRect();
-            lastPlayheadRect_ = newRect;
-            const auto dirty = newRect.getUnion(oldRect);
-            if (!dirty.isEmpty())
-                repaint(dirty);
-        }
-    }
+    if (!playingNow)
+        commitPresentedPlayhead();
 
     // 非播放期 waveform 构建限频：低频小预算
     bool progressed = false;
@@ -1947,7 +1953,6 @@ void ArrangementViewComponent::onScrollVBlankCallback(double timestampSec)
         return;
 
     const double playheadTime = readPlayheadSeconds();
-    const auto oldPlayheadRect = lastPlayheadRect_;
     const int64_t oldOriginPx = surfaceOriginPx_;
     const double oldPps = surfacePps_;
 
@@ -1994,8 +1999,7 @@ void ArrangementViewComponent::onScrollVBlankCallback(double timestampSec)
     requestTransition_ = false;
 
     camera_ = resolvedCamera;
-    playheadTimeForPaint_ = playheadTime;
-    const auto newPlayheadRect = playheadDirtyRect();
+    commitPlayheadPresentation(playheadTime);
     const int64_t newOriginPx = static_cast<int64_t>(
         std::llround(resolvedCamera.visibleStartSeconds * resolvedCamera.pixelsPerSecond));
     const bool ppsChanged = static_cast<int64_t>(std::llround(oldPps * 1000.0))
@@ -2021,7 +2025,6 @@ void ArrangementViewComponent::onScrollVBlankCallback(double timestampSec)
             for (int row = firstRow; row <= lastRow; ++row) {
                 const auto* tile = compositeCache_.findTile({tt, row});
                 if (!tile || !tile->hasBackgroundFor(bgSig) || !tile->hasForegroundFor(fgSig)) {
-                    lastPlayheadRect_ = newPlayheadRect;
                     repaint(timeAxisRect());
                     return;
                 }
@@ -2035,15 +2038,9 @@ void ArrangementViewComponent::onScrollVBlankCallback(double timestampSec)
             surfaceScrollAndFillExposed(newOriginPx, firstTimeTile, lastTimeTile);
         }
 
-        lastPlayheadRect_ = newPlayheadRect;
         repaint(timeAxisRect());
         return;
     }
-
-    lastPlayheadRect_ = newPlayheadRect;
-    const auto dirty = newPlayheadRect.getUnion(oldPlayheadRect);
-    if (!dirty.isEmpty() && newPlayheadRect != oldPlayheadRect)
-        repaint(dirty);
 }
 
 double ArrangementViewComponent::readPlayheadSeconds() const

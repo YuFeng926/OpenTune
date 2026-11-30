@@ -36,6 +36,8 @@ namespace OpenTune {
 class OpenTuneAudioProcessor;
 struct PlayHeadState;
 
+struct ArrangementViewComponentTestProbe;
+
 // ============================================================================
 // Arrangement Vertical Window — defines the vertical viewport state
 // ============================================================================
@@ -101,6 +103,8 @@ public:
     void paint(juce::Graphics& g) override;
     void resized() override;
     void onHeartbeatTick();
+    // 命令提交当次把呈现秒写入播放头缓存并重绘：暂停 seek 的首个新帧提前一帧。
+    void commitPresentedPlayhead();
 
     void mouseDown(const juce::MouseEvent& e) override;
     void mouseDrag(const juce::MouseEvent& e) override;
@@ -159,6 +163,8 @@ public:
 #endif
 
 private:
+    friend struct ArrangementViewComponentTestProbe;
+
     bool matchesShortcut(KeyShortcutConfig::ShortcutId id, const juce::KeyPress& key) const;
     bool handlePointerShortcut(const KeyShortcutConfig::KeyBinding& binding);
 
@@ -206,6 +212,9 @@ private:
 
     void onScrollVBlankCallback(double timestampSec);
     double readPlayheadSeconds() const;
+
+    // 播放头呈现提交：缓存、脏区账本与重绘的唯一写点。
+    void commitPlayheadPresentation(double seconds);
 
 private:
     void updateScrollBars();

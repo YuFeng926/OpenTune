@@ -2322,6 +2322,26 @@ if(OPENTUNE_BUILD_TESTS)
     endif()
     add_test(NAME PlayFromLastStartTests COMMAND OpenTunePlayFromLastStartTests)
 
+    add_executable(OpenTuneArrangementPlayheadCommitTests
+        Tests/ArrangementPlayheadCommitTests.cpp
+        Tests/HeadlessEditorFactory.cpp
+    )
+    target_include_directories(OpenTuneArrangementPlayheadCommitTests
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/Source
+            ${CMAKE_CURRENT_SOURCE_DIR}/Source/Standalone
+            ${ONNXRUNTIME_INCLUDE_DIR})
+    target_link_libraries(OpenTuneArrangementPlayheadCommitTests PRIVATE
+        OpenTuneStandalone
+        OpenTuneResources
+        juce::juce_audio_basics
+        juce::juce_gui_basics)
+    target_compile_definitions(OpenTuneArrangementPlayheadCommitTests PRIVATE JucePlugin_Build_Standalone=1)
+    if(MSVC)
+        target_compile_options(OpenTuneArrangementPlayheadCommitTests PRIVATE /utf-8 /EHsc)
+    endif()
+    add_test(NAME ArrangementPlayheadCommitTests COMMAND OpenTuneArrangementPlayheadCommitTests)
+
     add_executable(OpenTunePianoRollZoomRenderTests
         Tests/PianoRollZoomRenderTests.cpp
         Tests/HeadlessEditorFactory.cpp
