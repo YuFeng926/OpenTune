@@ -214,8 +214,13 @@ private:
 
     AraF0DocumentFlights f0Flights_;
     std::deque<OriginalF0FailureEvent> pendingF0FailureEvents_;
-    std::shared_ptr<ProcessRenderRuntime::CompletionGate> renderCompletionGate_{
-        std::make_shared<ProcessRenderRuntime::CompletionGate>()};
+    // Render callbacks the runtime still holds resolve this token before they
+    // touch the controller; willDestroyDocument clears it once.
+    struct DocumentReception
+    {
+        std::atomic<bool> alive{true};
+    };
+    std::shared_ptr<DocumentReception> documentReception_ = std::make_shared<DocumentReception>();
     uint64_t nextWrapperGeneration_{1};
 
     // Document-level shared PlayHeadState: all ARA roles within this document
@@ -323,10 +328,17 @@ private:
     std::shared_ptr<const EditableContentSnapshot> snapshotAudioModification(ContentKey key) const;
     void installDocumentRenderExecution();
     struct RenderTerminalRelay;
+    // Posts one render terminal value; the message-thread delivery resolves the
+    // document reception and the relay before touching either.
+    static void postTerminal(const std::weak_ptr<DocumentReception>& reception,
+                             const std::weak_ptr<RenderTerminalRelay>& renderTerminalRelay,
+                             ContentKey key,
+                             bool completed,
+                             uint64_t renderGeneration);
     static void processDocumentRenderJob(std::shared_ptr<ContentRenderService> contentRenderService,
                                          RenderJob& job,
-                                         std::shared_ptr<ProcessRenderRuntime::CompletionGate> completionGate,
-                                         std::shared_ptr<RenderTerminalRelay> renderTerminalRelay);
+                                         std::weak_ptr<DocumentReception> reception,
+                                         std::weak_ptr<RenderTerminalRelay> renderTerminalRelay);
     bool removePlaybackRegion(juce::ARAPlaybackRegion* playbackRegion);
     std::unique_ptr<NotePitchAudition> notePitchAudition_;
     AuditionRoute auditionRoute_;

@@ -182,12 +182,7 @@ OpenTuneDocumentController::OpenTuneDocumentController(const ARA::PlugIn::PlugIn
 OpenTuneDocumentController::~OpenTuneDocumentController()
 {
     // DC/ARA model ownership、F0 completion 和 DC destruction 均在消息线程串行执行。
-    auto* messageManager = juce::MessageManager::getInstance();
-    if (messageManager == nullptr || !messageManager->isThisTheMessageThread())
-    {
-        AppLogger::error("ARA-DIAG: DocumentController destroyed off message thread; ownership contract violated");
-        std::terminate();
-    }
+    jassert(juce::MessageManager::existsAndIsCurrentThread());
     AppLogger::logNoThrow(araDiagnostic(this) + "DocumentController destructor begin");
     revokeDocumentF0();
 
@@ -202,11 +197,10 @@ OpenTuneDocumentController::~OpenTuneDocumentController()
 
     if (renderTerminalRelay_ != nullptr)
         renderTerminalRelay_->clear();
+    auditionRoute_.notePitchAudition.store(nullptr, std::memory_order_release);
     auditionRoute_.keyboardAudition.store(nullptr, std::memory_order_release);
     auditionRoute_.keyboardMixer.store(nullptr, std::memory_order_release);
     auditionRoute_.notePitchMixer.store(nullptr, std::memory_order_release);
-
-    renderCompletionGate_->closeAndWait();
 
     // 停止渲染服务：detach execution lease（清 lease、失败收敛排队 job，
     // 等待同步回调和异步 completion 全部归还）。
@@ -223,7 +217,18 @@ OpenTuneDocumentController::~OpenTuneDocumentController()
 void OpenTuneDocumentController::willDestroyDocument(juce::ARADocument*)
 {
     jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
+    // Revoke the document reception once: render callbacks the runtime still
+    // holds resolve it on the message thread and drop late deliveries.
+    documentReception_->alive.store(false, std::memory_order_release);
     revokeDocumentF0();
+    transportRelay_->alive.store(false, std::memory_order_release);
+#if JUCE_MAC
+    if (auto timer = std::exchange(transportRelay_->pendingFlush, nullptr))
+    {
+        CFRunLoopTimerInvalidate(timer);
+        CFRelease(timer);
+    }
+#endif
     AppLogger::logNoThrow(araDiagnostic(this) + "willDestroyDocument");
 }
 
@@ -1765,58 +1770,64 @@ void OpenTuneDocumentController::installDocumentRenderExecution()
     ContentRenderService::ExecutionLease lease;
     lease.owner = contentRenderService_.get();
     const std::weak_ptr<ContentRenderService> weakContentRenderService = contentRenderService_;
-    const auto renderGate = renderCompletionGate_;
-    const auto renderTerminalRelay = renderTerminalRelay_;
-    lease.renderJobCallback = [weakContentRenderService, renderGate, renderTerminalRelay](RenderJob& job)
+    const std::weak_ptr<DocumentReception> reception = documentReception_;
+    const std::weak_ptr<RenderTerminalRelay> renderTerminalRelay = renderTerminalRelay_;
+    lease.renderJobCallback = [weakContentRenderService, reception, renderTerminalRelay](RenderJob& job)
     {
         if (auto contentRenderService = weakContentRenderService.lock())
             OpenTuneDocumentController::processDocumentRenderJob(
-                std::move(contentRenderService), job, renderGate, renderTerminalRelay);
+                std::move(contentRenderService), job, reception, renderTerminalRelay);
     };
-    lease.renderFailureCallback = [renderGate, renderTerminalRelay](const RenderJob& job, const juce::String& reason) {
+    lease.renderFailureCallback = [reception, renderTerminalRelay](const RenderJob& job, const juce::String& reason) {
         ProcessRenderRuntime::notifyApplicationRenderFailure(
             job.contentKey, job.contentRevision, job.targetRevision,
-            reason, job.renderCache, renderGate);
-        if (renderTerminalRelay != nullptr)
-        {
-            const auto key = job.contentKey;
-            ProcessRenderRuntime::postAsyncCallback([renderGate, renderTerminalRelay, key] {
-                const ProcessRenderRuntime::CompletionCallbackLease callbackLease(*renderGate);
-                if (callbackLease)
-                    renderTerminalRelay->invoke(key, false);
-            });
-        }
+            reason, job.renderCache);
+        postTerminal(reception, renderTerminalRelay, job.contentKey, false, 0);
     };
-    lease.backendChangedCallback = [this, renderGate]() {
-        ProcessRenderRuntime::CompletionCallbackLease callbackLease(*renderGate);
-        if (callbackLease)
-            invalidateAllModificationCaches();
+    lease.backendChangedCallback = [this, reception]() {
+        if (auto alive = reception.lock(); alive == nullptr
+            || !alive->alive.load(std::memory_order_acquire))
+            return;
+        invalidateAllModificationCaches();
     };
 
     contentRenderService_->attachExecutionLease(std::move(lease));
 }
 
+void OpenTuneDocumentController::postTerminal(
+    const std::weak_ptr<DocumentReception>& reception,
+    const std::weak_ptr<RenderTerminalRelay>& renderTerminalRelay,
+    ContentKey key,
+    bool completed,
+    uint64_t renderGeneration)
+{
+    ProcessRenderRuntime::postAsyncCallback([reception, renderTerminalRelay, key, completed, renderGeneration] {
+        if (auto alive = reception.lock(); alive == nullptr
+            || !alive->alive.load(std::memory_order_acquire))
+            return;
+        if (auto terminalRelay = renderTerminalRelay.lock())
+        {
+            if (completed)
+                terminalRelay->invokeCompleted(key, renderGeneration);
+            else
+                terminalRelay->invoke(key, false);
+        }
+    });
+}
+
 void OpenTuneDocumentController::processDocumentRenderJob(
     std::shared_ptr<ContentRenderService> contentRenderService,
     RenderJob& job,
-    std::shared_ptr<ProcessRenderRuntime::CompletionGate> completionGate,
-    std::shared_ptr<RenderTerminalRelay> renderTerminalRelay)
+    std::weak_ptr<DocumentReception> reception,
+    std::weak_ptr<RenderTerminalRelay> renderTerminalRelay)
 {
     if (job.renderCache == nullptr)
     {
         AppLogger::error("ARA-DIAG: render job dropped without cache");
         ProcessRenderRuntime::notifyApplicationRenderFailure(
             job.contentKey, job.contentRevision, job.targetRevision,
-            "ARA render job has no RenderCache", {}, completionGate);
-        if (renderTerminalRelay != nullptr)
-        {
-            const auto key = job.contentKey;
-            ProcessRenderRuntime::postAsyncCallback([completionGate, renderTerminalRelay, key] {
-                const ProcessRenderRuntime::CompletionCallbackLease callbackLease(*completionGate);
-                if (callbackLease)
-                    renderTerminalRelay->invoke(key, false);
-            });
-        }
+            "ARA render job has no RenderCache", {});
+        postTerminal(reception, renderTerminalRelay, job.contentKey, false, 0);
         return;
     }
 
@@ -1827,44 +1838,32 @@ void OpenTuneDocumentController::processDocumentRenderJob(
             ProcessRenderRuntime::notifyApplicationRenderFailure(
                 job.contentKey, job.contentRevision, job.targetRevision,
                 "Render job has no content snapshot",
-                job.renderCache, completionGate);
-        if (renderTerminalRelay != nullptr)
-        {
-            const auto key = job.contentKey;
-            ProcessRenderRuntime::postAsyncCallback([completionGate, renderTerminalRelay, key] {
-                const ProcessRenderRuntime::CompletionCallbackLease callbackLease(*completionGate);
-                if (callbackLease)
-                    renderTerminalRelay->invoke(key, false);
-            });
-        }
+                job.renderCache);
+        postTerminal(reception, renderTerminalRelay, job.contentKey, false, 0);
         return;
     }
 
     ProcessRenderRuntime::CompletionContext completion;
-    completion.gate = std::move(completionGate);
-    completion.applicationFailure = [gate = completion.gate](
+    completion.applicationFailure = [](
         ContentKey key, uint64_t contentRevision, uint64_t targetRevision,
         const juce::String& reason, std::shared_ptr<RenderCache> renderCache) {
         ProcessRenderRuntime::notifyApplicationRenderFailure(
-            key, contentRevision, targetRevision, reason, std::move(renderCache), gate);
+            key, contentRevision, targetRevision, reason, std::move(renderCache));
     };
     const auto renderCache = job.renderCache;
     const auto contentKey = job.contentKey;
-    if (renderTerminalRelay != nullptr)
-    {
-        completion.chunkSettled = [renderTerminalRelay, renderCache, contentKey](
-            ContentKey, std::shared_ptr<const EditableContentSnapshot>,
-            std::shared_ptr<const juce::AudioBuffer<float>>, double) {
-            if (renderCache == nullptr)
-                return;
-            const auto state = renderCache->getStateSnapshot();
-            if (state.canonicalSettled)
-                renderTerminalRelay->invokeCompleted(contentKey, state.renderGeneration);
-        };
-        completion.chunkFailed = [renderTerminalRelay](ContentKey key, const juce::String&) {
-            renderTerminalRelay->invoke(key, false);
-        };
-    }
+    completion.chunkSettled = [reception, renderTerminalRelay, renderCache, contentKey](
+        ContentKey, std::shared_ptr<const EditableContentSnapshot>,
+        std::shared_ptr<const juce::AudioBuffer<float>>, double) {
+        if (renderCache == nullptr)
+            return;
+        const auto state = renderCache->getStateSnapshot();
+        if (state.canonicalSettled)
+            postTerminal(reception, renderTerminalRelay, contentKey, true, state.renderGeneration);
+    };
+    completion.chunkFailed = [reception, renderTerminalRelay](ContentKey key, const juce::String&) {
+        postTerminal(reception, renderTerminalRelay, key, false, 0);
+    };
     ProcessRenderRuntime::getInstance().processChunkRenderJob(
         std::move(contentRenderService), job,
         false, std::move(completion));

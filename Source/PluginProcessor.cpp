@@ -596,7 +596,7 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
                 const bool posted = ProcessRenderRuntime::postAsyncCallback(
                     [this, gate, failedKey]()
                     {
-                        ProcessRenderRuntime::CompletionCallbackLease callbackLease(*gate);
+                        ProcessRenderRuntime::CompletionCallbackLease callbackLease(gate);
                         if (!callbackLease)
                             return;
                         notifyRenderTerminal(failedKey, false);
@@ -607,7 +607,7 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
                 const auto gate = completionGate_;
                 const auto failedKey = job.contentKey;
                 ProcessRenderRuntime::postAsyncCallback([this, gate, failedKey] {
-                    ProcessRenderRuntime::CompletionCallbackLease callbackLease(*gate);
+                    ProcessRenderRuntime::CompletionCallbackLease callbackLease(gate);
                     if (callbackLease)
                         notifyRenderTerminal(failedKey, false);
                 });
@@ -629,7 +629,7 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
                     const bool posted = ProcessRenderRuntime::postAsyncCallback(
                         [this, gate, failedKey]()
                         {
-                            ProcessRenderRuntime::CompletionCallbackLease callbackLease(*gate);
+                            ProcessRenderRuntime::CompletionCallbackLease callbackLease(gate);
                             if (!callbackLease)
                                 return;
                             notifyRenderTerminal(failedKey, false);
@@ -644,7 +644,7 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
                     const auto gate = completionGate_;
                     const auto failedKey = job.contentKey;
                     ProcessRenderRuntime::postAsyncCallback([this, gate, failedKey] {
-                        ProcessRenderRuntime::CompletionCallbackLease callbackLease(*gate);
+                        ProcessRenderRuntime::CompletionCallbackLease callbackLease(gate);
                         if (callbackLease)
                             notifyRenderTerminal(failedKey, false);
                     });
@@ -698,7 +698,7 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
 #if !JucePlugin_Build_Standalone
             const bool posted = ProcessRenderRuntime::postAsyncCallback(
                 [this, renderFailureGate, key = job.contentKey, reason]() {
-                    ProcessRenderRuntime::CompletionCallbackLease callbackLease(*renderFailureGate);
+                    ProcessRenderRuntime::CompletionCallbackLease callbackLease(renderFailureGate);
                     if (!callbackLease)
                         return;
                     notifyRenderTerminal(key, false);
@@ -710,7 +710,7 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
 #else
             ProcessRenderRuntime::postAsyncCallback(
                 [this, renderFailureGate, key = job.contentKey]() {
-                    ProcessRenderRuntime::CompletionCallbackLease callbackLease(*renderFailureGate);
+                    ProcessRenderRuntime::CompletionCallbackLease callbackLease(renderFailureGate);
                     if (callbackLease)
                         notifyRenderTerminal(key, false);
                 });
@@ -718,7 +718,7 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
         };
         const auto backendChangeGate = completionGate_;
         lease.backendChangedCallback = [this, backendChangeGate]() {
-            ProcessRenderRuntime::CompletionCallbackLease callbackLease(*backendChangeGate);
+            ProcessRenderRuntime::CompletionCallbackLease callbackLease(backendChangeGate);
             if (callbackLease)
                 handleSharedBackendChanged();
         };
@@ -1222,7 +1222,7 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
                         return result;
                     },
                     [this, gate, segContentKey](F0ExtractionService::Result&& result) {
-                        ProcessRenderRuntime::CompletionCallbackLease callbackLease(*gate);
+                        ProcessRenderRuntime::CompletionCallbackLease callbackLease(gate);
                         if (!callbackLease)
                             return;
                         if (auto* session = getCaptureSession()) {
@@ -1257,7 +1257,7 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
                         // Dispatcher rejection path: the mailbox re-delivers the
                         // failed result on the message thread so the waiting
                         // segment settles as Failed with its reason.
-                        ProcessRenderRuntime::CompletionCallbackLease callbackLease(*gate);
+                        ProcessRenderRuntime::CompletionCallbackLease callbackLease(gate);
                         if (!callbackLease)
                             return;
                         const auto reason = result.errorMessage.empty()
@@ -4484,7 +4484,7 @@ bool OpenTuneAudioProcessor::requestContentRefresh(const OpenTuneAudioProcessor:
         },
         [processor, gate, capturedRequest, capturedContentRevision]
         (F0ExtractionService::Result&& result) {
-            ProcessRenderRuntime::CompletionCallbackLease callbackLease(*gate);
+            ProcessRenderRuntime::CompletionCallbackLease callbackLease(gate);
             if (!callbackLease)
                 return;
 
@@ -4617,7 +4617,7 @@ bool OpenTuneAudioProcessor::requestContentRefresh(const OpenTuneAudioProcessor:
             // Dispatcher rejection path: the processor mailbox re-delivers the
             // failed result on the message thread so waiting content settles
             // as Failed with its reason.
-            ProcessRenderRuntime::CompletionCallbackLease callbackLease(*gate);
+            ProcessRenderRuntime::CompletionCallbackLease callbackLease(gate);
             if (!callbackLease)
                 return;
             const auto currentSnap = processor->getContentSnapshot(capturedRequest.contentKey);
@@ -4880,7 +4880,7 @@ OpenTuneAudioProcessor::preheatReferenceFeatures(ContentKey key)
     auto completion = [processor, gate](const ReferenceAnalysisService::AnalysisJobKey& jobKey,
                                          const ReferenceFeatureSet& result) {
         // ReferenceAnalysisService posts this completion to the message thread.
-        ProcessRenderRuntime::CompletionCallbackLease callbackLease(*gate);
+        ProcessRenderRuntime::CompletionCallbackLease callbackLease(gate);
         if (!callbackLease)
             return;
         processor->analysisFinished(jobKey.contentKey, result);

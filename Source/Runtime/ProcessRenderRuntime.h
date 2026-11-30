@@ -72,8 +72,10 @@ public:
 
     struct CompletionCallbackLease
     {
-        explicit CompletionCallbackLease(CompletionGate& gate) noexcept
-            : gate_(gate), entered_(gate_.tryEnter()) {}
+        // A null gate admits unconditionally: the owner then fences its own
+        // teardown through the reception token it hands to its callbacks.
+        explicit CompletionCallbackLease(std::shared_ptr<CompletionGate> gate) noexcept
+            : gate_(std::move(gate)), entered_(gate_ == nullptr || gate_->tryEnter()) {}
 
         CompletionCallbackLease(const CompletionCallbackLease&) = delete;
         CompletionCallbackLease& operator=(const CompletionCallbackLease&) = delete;
@@ -82,13 +84,13 @@ public:
 
         ~CompletionCallbackLease()
         {
-            if (entered_)
-                gate_.leave();
+            if (entered_ && gate_ != nullptr)
+                gate_->leave();
         }
 
         explicit operator bool() const noexcept { return entered_; }
 
-        CompletionGate& gate_;
+        std::shared_ptr<CompletionGate> gate_;
         bool entered_{false};
     };
 
@@ -125,6 +127,13 @@ public:
                                                 const juce::String& reason,
                                                 std::shared_ptr<RenderCache> renderCache,
                                                 std::shared_ptr<CompletionGate> gate);
+    // Gate-less variant for owners that fence teardown with their own reception
+    // token instead of a runtime completion gate.
+    static void notifyApplicationRenderFailure(ContentKey key,
+                                                uint64_t contentRevision,
+                                                uint64_t targetRevision,
+                                                const juce::String& reason,
+                                                std::shared_ptr<RenderCache> renderCache);
     void retainOwner();
     void releaseOwner() noexcept;
 

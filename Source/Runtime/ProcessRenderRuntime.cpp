@@ -36,15 +36,16 @@ bool dispatchNextMessageOnSystemQueue(bool returnIfNoPendingMessages);
 
 namespace OpenTune {
 
-void ProcessRenderRuntime::notifyApplicationRenderFailure(ContentKey key,
-                                                           uint64_t contentRevision,
-                                                           uint64_t targetRevision,
-                                                           const juce::String& reason,
-                                                           std::shared_ptr<RenderCache> renderCache,
-                                                           std::shared_ptr<CompletionGate> gate)
+namespace {
+void postApplicationRenderFailure(ContentKey key,
+                                 uint64_t contentRevision,
+                                 uint64_t targetRevision,
+                                 const juce::String& reason,
+                                 std::shared_ptr<RenderCache> renderCache,
+                                 std::shared_ptr<ProcessRenderRuntime::CompletionGate> gate)
 {
     const auto failureReason = reason;
-    const bool posted = postAsyncCallback(
+    const bool posted = ProcessRenderRuntime::postAsyncCallback(
         [key, contentRevision, targetRevision, failureReason,
          renderCache = std::move(renderCache), gate]()
     {
@@ -66,12 +67,34 @@ void ProcessRenderRuntime::notifyApplicationRenderFailure(ContentKey key,
                 AppLogger::makeDiagnosticText("Render", displayedReason));
         };
 
-        CompletionCallbackLease callbackLease(*gate);
+        ProcessRenderRuntime::CompletionCallbackLease callbackLease(std::move(gate));
         if (callbackLease)
             displayFailure();
     });
     if (!posted)
         AppLogger::error("[ProcessRenderRuntime] render failure notification dispatcher rejected");
+}
+} // namespace
+
+void ProcessRenderRuntime::notifyApplicationRenderFailure(ContentKey key,
+                                                           uint64_t contentRevision,
+                                                           uint64_t targetRevision,
+                                                           const juce::String& reason,
+                                                           std::shared_ptr<RenderCache> renderCache,
+                                                           std::shared_ptr<CompletionGate> gate)
+{
+    postApplicationRenderFailure(key, contentRevision, targetRevision, reason,
+                                 std::move(renderCache), std::move(gate));
+}
+
+void ProcessRenderRuntime::notifyApplicationRenderFailure(ContentKey key,
+                                                           uint64_t contentRevision,
+                                                           uint64_t targetRevision,
+                                                           const juce::String& reason,
+                                                           std::shared_ptr<RenderCache> renderCache)
+{
+    postApplicationRenderFailure(key, contentRevision, targetRevision, reason,
+                                 std::move(renderCache), nullptr);
 }
 
 namespace {
@@ -190,7 +213,7 @@ void notifyChunkSettled(const ProcessRenderRuntime::CompletionContext& completio
     const bool posted = ProcessRenderRuntime::postAsyncCallback(
         [gate, callback = std::move(callback), key,
          contentSnapshot = std::move(contentSnapshot), audioBuffer = std::move(audioBuffer), audioSampleRate]() mutable {
-            ProcessRenderRuntime::CompletionCallbackLease callbackLease(*gate);
+            ProcessRenderRuntime::CompletionCallbackLease callbackLease(gate);
             if (!callbackLease)
                 return;
             callback(key, std::move(contentSnapshot), std::move(audioBuffer), audioSampleRate);
@@ -224,7 +247,7 @@ void notifyChunkFailed(const ProcessRenderRuntime::CompletionContext& completion
     const auto failureReason = reason;
     const bool posted = ProcessRenderRuntime::postAsyncCallback(
         [gate, callback = std::move(callback), key, failureReason]() mutable {
-            ProcessRenderRuntime::CompletionCallbackLease callbackLease(*gate);
+            ProcessRenderRuntime::CompletionCallbackLease callbackLease(gate);
             if (!callbackLease)
                 return;
             callback(key, failureReason);
@@ -1290,7 +1313,7 @@ bool ProcessRenderRuntime::postControlCommand(ControlCommand command)
                     };
                     if (completionGate != nullptr)
                     {
-                        CompletionCallbackLease callbackLease(*completionGate);
+                        CompletionCallbackLease callbackLease(completionGate);
                         if (callbackLease)
                             invokeCompletion();
                     }
@@ -1465,7 +1488,7 @@ void ProcessRenderRuntime::controlWorkerLoop()
                 };
                 if (completionGate != nullptr)
                 {
-                    CompletionCallbackLease callbackLease(*completionGate);
+                    CompletionCallbackLease callbackLease(completionGate);
                     if (callbackLease)
                         invokeCompletion();
                 }
