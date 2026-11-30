@@ -1053,14 +1053,7 @@ RenderCache::ChunkRenderResult ChunkCompletionTransaction::finish()
     }
 
     // 尾收集：canonical 后 prepared（与基线 collectPlaybackSnapshots 一致）。
-    {
-        const juce::SpinLock::ScopedLockType guard(cache_->lock_);
-        cache_->publishedSnapshot_.collect();
-    }
-    {
-        std::lock_guard<std::mutex> lg(cache_->preparedBuildMutex_);
-        cache_->preparedSnapshot_.collect();
-    }
+    cache_->collectPlaybackSnapshotsLocked_();
     return result;
 }
 
