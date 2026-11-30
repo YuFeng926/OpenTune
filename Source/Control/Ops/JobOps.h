@@ -5,8 +5,9 @@ namespace OpenTune {
 
 class ControlMethodTable;
 
-/** Registers job.get and job.cancel (capability jobs.v1). Both run on the connection thread with the
-    jobs registry only, never on the message thread. */
+/** Registers job.get and job.cancel (capability jobs.v1). Both are ordinary methods on the message thread:
+    job.get returns the snapshot of a job at once, job.cancel requests cancellation and returns the snapshot
+    of its state at once. Neither waits for the job. */
 void registerJobOps(ControlMethodTable& table);
 
 } // namespace OpenTune

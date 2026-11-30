@@ -21,7 +21,8 @@ namespace OpenTune {
  * Both check, in order: the handle, the busy state, the readiness gate, the expected
  * tokens. Changes without an undo entry (setKey, notesOnly) are never taken back by an undo step: entries
  * recorded through the API stop putting back the aspect they changed, and the redo history is cleared
- * (ControlHistory::onChangeWithoutEntry()). The shared content owner handles completed-edit notification.
+ * (UndoManager::clearRedo(), which the shared content owner calls for the change). The shared content owner
+ * handles completed-edit notification.
  */
 void registerContentTuneOps(ControlMethodTable& table);
 

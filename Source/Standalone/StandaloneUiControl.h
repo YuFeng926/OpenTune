@@ -10,10 +10,6 @@
 #include "Content/ContentEditCommands.h"
 #include "Utils/ProjectSession.h"
 
-#if JucePlugin_Build_Standalone
-#include "Standalone/StandaloneMediaOperations.h"
-#endif
-
 namespace juce {
 class AudioDeviceManager;
 class ThreadPool;
@@ -40,20 +36,21 @@ enum class ControlTrackCommandResult
  * Narrow interface through which the control API reaches what only the Standalone editor owns: the
  * project session and its worker pool, the view, the busy state of the UI, the audio device manager.
  * The processor does not take over any of this (docs/code-architecture-review.md: no new data model in
- * PluginProcessor); the editor implements the interface in a thin adapter and registers it with
- * ControlService::setUiBridge(). Without an editor the pointer is null.
+ * PluginProcessor); the editor's implementation of this interface is made by makeUiControl() and
+ * registered with the processor's control host (StandaloneProcessorControl::setUiControl()). Without
+ * an editor the pointer is null.
  *
  * Every function has a default that reports "not supported" (an empty optional or nullptr) or does
  * nothing, so that each group of methods overrides only what it needs, and a missing editor
  * reduces results instead of breaking them. The sections follow the domains of the API.
  *
- * Threading: message thread only, like the editor itself. The owner unregisters the bridge
- * (ControlService::setUiBridge(nullptr)) before destroying it.
+ * Threading: message thread only, like the editor itself. The owner unregisters the interface
+ * (StandaloneProcessorControl::setUiControl(nullptr)) before destroying it.
  */
-class ControlUiBridge
+class StandaloneUiControl
 {
 public:
-    virtual ~ControlUiBridge() = default;
+    virtual ~StandaloneUiControl() = default;
 
     // ---- Project information ------------------------------------------------------------------
 
@@ -89,6 +86,10 @@ public:
     /** The busy state; nullopt when not supported (the control API then cannot tell). */
     virtual std::optional<BusyState> queryBusy() const { return std::nullopt; }
 
+    /** One of the reasons of queryBusy() changed (a gesture, a dialog, a project operation, an import, an
+        export): the control API re-evaluates its BUSY checks. Default: nothing. Message thread. */
+    virtual void busyStateChanged() {}
+
     // ---- Notifications after changes made through the control API -----------------------------
 
     /** Tracks or placements were added, removed or moved. Default: nothing. */
@@ -105,10 +106,6 @@ public:
         new project). Default: nothing. */
     virtual void onProjectReloaded() {}
 
-    /** The list of recent projects changed through the control API (project.clearRecent): the editor refreshes its
-        recent-projects menu. Default: nothing. */
-    virtual void onRecentProjectsChanged() {}
-
     // ---- Project operations ---------------------------------------------------------------------
 
     /** Sets or clears the editor's own flag of a running project save or open, which the editor's file commands check
@@ -123,34 +120,11 @@ public:
         their grids. Default: nothing. */
     virtual void onTimeGridChanged() {}
 
-    // ---- View changes that a write makes as the UI does ----------------------------------------
-
-    /** Focuses a placement the way the editor does after its own import: it becomes the active track's
-        selected placement and the piano roll loads its content. The view is not switched: the workspace that the
-        window shows stays as it was, so no switch and no tempo rounding follow.
-        Returns false when not supported. */
-    virtual bool focusPlacement(int /*trackId*/, std::uint64_t /*placementId*/) { return false; }
-
-    /** Makes the arrangement show at least count track slots, as the editor does when an import fills
-        tracks beyond the visible ones. Returns false when not supported. */
-    virtual bool revealTracks(int /*count*/) { return false; }
+    // ---- Parameters the editor would use ---------------------------------------------------------
 
     /** The note generation parameters the editor would use for an AUTO or for the notes of an import
         right now. Returns false, leaving out unchanged, when not supported. */
     virtual bool currentNoteGenerationParams(NoteGeneratorParams& /*out*/) const { return false; }
-
-#if JucePlugin_Build_Standalone
-    /** Commits imported media through the Standalone editor's complete product operation. */
-    virtual StandaloneMediaOperations::ImportCommitResult commitImportedAudio(
-        OpenTuneAudioProcessor::PreparedImport&&,
-        const StandaloneMediaOperations::ImportPlacementRequest&,
-        bool /*focus*/,
-        bool /*generateNotes*/,
-        std::function<void()> /*onNotesGenerated*/ = {})
-    {
-        return {};
-    }
-#endif
 
     // ---- View ---------------------------------------------------------------------------------
 
@@ -357,9 +331,6 @@ public:
     {
         return std::nullopt;
     }
-
-    /** Registers a one-shot wake for current busy UI state to end. */
-    virtual void watchBusyState(std::function<void()> wake) { (void) wake; }
 };
 
 } // namespace OpenTune

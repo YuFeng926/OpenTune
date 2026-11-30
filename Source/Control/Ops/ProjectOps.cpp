@@ -7,7 +7,7 @@
 #include "Control/ControlFileIdentity.h"
 #include "Control/ControlJobs.h"
 #include "Control/ControlPathPolicy.h"
-#include "Control/ControlUiBridge.h"
+#include "Standalone/StandaloneUiControl.h"
 #include "PluginProcessor.h"
 #include "Utils/AppLogger.h"
 #include "Utils/AppPreferences.h"
@@ -20,7 +20,6 @@
 #include <atomic>
 #include <memory>
 #include <optional>
-#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -138,7 +137,7 @@ bool parseOpen(const JsonValue& params, PathParams& out, std::string& why)
 /** What the editor owns and a project job needs, all reached through the bridge. */
 struct ProjectParts
 {
-    ControlUiBridge* bridge = nullptr;
+    StandaloneUiControl* bridge = nullptr;
     ProjectSession* session = nullptr;
     juce::ThreadPool* pool = nullptr;
 };
@@ -208,11 +207,8 @@ Error startRefusal(const std::string& refusal)
 struct SaveShared
 {
     std::atomic<bool> done{false};
-    /** The job is gone (the control API stopped): the worker deletes its temporary file itself. */
-    std::atomic<bool> abandoned{false};
     /** Written before done is set. */
-    bool written = false;
-    juce::File temporary;
+    Result<void> result;
 };
 
 /** What a save job needs to know of its request. */
@@ -220,8 +216,12 @@ struct SaveSpec
 {
     /** project.saveAs: the target may be another file than the project's, and the project's file becomes it. */
     bool saveAs = false;
-    /** The caller confirmed to replace another project file (project.saveAs confirm). */
-    bool confirm = false;
+    /** The target is another file than the project's (or there is no file yet): the result reports the path change. */
+    bool pathChanges = false;
+    /** Another project file exists at the target: the result warns that it was replaced. */
+    bool replacingAnother = false;
+    /** Replace when the write must take the target over (the project's own file, or a file the caller confirmed). */
+    ProjectSession::SavePolicy policy = ProjectSession::SavePolicy::Replace;
     juce::File target;
     /** The dirty generation of the snapshot: the unsaved-changes flag is cleared only if it is still current. */
     std::uint64_t generation = 0;
@@ -231,12 +231,11 @@ struct SaveSpec
 /**
  * The job of project.save and project.saveAs. It follows OpenTuneAudioProcessorEditor::saveProject: the snapshot was
  * taken on the message thread when the request came (ProjectSession::prepareSave), a worker of the editor's pool wrote
- * the project and copied its media (ProjectSession::executeSaveToFile), and the message thread then makes the project
- * file the current one, clears the unsaved-changes flag if the project did not change meanwhile, pushes the file to the
- * recent projects and lets the editor update its menu and title. GUI and API share editor-owned preparation and commit.
- * The API writes to a temporary file
- * in the target directory, which the job moves into place with a final rename once the
- * identity of the target was checked again.
+ * the project and copied its media (ProjectSession::executeSaveToFile, the product's single atomic write entry), and
+ * the message thread then makes the project file the current one, clears the unsaved-changes flag if the project did
+ * not change meanwhile, pushes the file to the recent projects and lets the editor update its menu and title. GUI and
+ * API share editor-owned preparation, the write and the commit; the write takes over the target only when the call
+ * confirmed that file (Replace), and never replaces one that appears otherwise (NoReplace).
  */
 class SaveJob
 {
@@ -251,11 +250,7 @@ public:
     {
         if (finished_)
             return;
-        // The registry stopped before the job ended: the worker deletes what it wrote, and the editor's flag of a
-        // running project operation is released.
-        shared_->abandoned = true;
-        if (shared_->done.load())
-            shared_->temporary.deleteFile();
+        // The registry stopped before the job ended: the editor's flag of a running project operation is released.
         endOperation();
     }
 
@@ -270,69 +265,31 @@ public:
             fail(step, jobError("INTERNAL", "", "the editor's project session is gone"));
             return;
         }
-        if (!shared_->written) {
+        if (!shared_->result.ok()) {
+            // NoReplace: a project file appeared at the target of a save that confirmed no replacement.
+            if (shared_->result.error().context == "target_exists") {
+                fail(step, jobError("INVALID_ARGUMENT", "confirm_required",
+                                    "a project file appeared at the target and was not replaced"));
+                return;
+            }
             AppLogger::logNoThrow("control API: project save: OpenTune could not write the project file");
             fail(step, jobError("IO_ERROR", "write_failed", "OpenTune could not write the project file"));
             return;
         }
         const auto target = utf8PathOf(spec_.target);
 
-        // Whether the target is the project's file, another file or none is decided again on the message thread
-        // right before the final rename.
-        bool sameCurrent = !spec_.saveAs;
-        bool targetExists = true;
-        if (spec_.saveAs) {
-            ControlFileId id;
-            const auto status = controlFileIdentity(target, id);
-            if (status != ControlFileIdStatus::Found && status != ControlFileIdStatus::Missing) {
-                fail(step, jobError("IO_ERROR", "read_failed", "the identity of the target cannot be determined"));
-                return;
-            }
-            targetExists = status == ControlFileIdStatus::Found;
-            if (session->hasProjectPath()) {
-                const auto same = controlSameFile(target, utf8PathOf(session->getCurrentProjectFile()));
-                if (!same) {
-                    fail(step,
-                         jobError("IO_ERROR", "read_failed", "the identity of the project file cannot be determined"));
-                    return;
-                }
-                sameCurrent = *same;
-            }
-        }
-        // Another project file is replaced only with the caller's confirmation; without it the rename never replaces.
-        const bool replace = sameCurrent || spec_.confirm;
-        const bool overwroteOther = spec_.saveAs && targetExists && !sameCurrent;
-        const auto from = utf8PathOf(shared_->temporary);
-        switch (controlRenameFile(from, target, replace)) {
-            case ControlRenameResult::DoneSourceRemains:
-                // The target holds the data; only the temporary name is left over. Remove it again now.
-                if (!shared_->temporary.deleteFile() && shared_->temporary.exists())
-                    AppLogger::logNoThrow("control API: project save: the temporary file could not be removed");
-                [[fallthrough]];
-            case ControlRenameResult::Done:
-                break;
-            case ControlRenameResult::TargetExists:
-                fail(step, jobError("INVALID_ARGUMENT", "confirm_required",
-                                    "a project file appeared at the target and was not replaced"));
-                return;
-            case ControlRenameResult::Failed:
-                AppLogger::logNoThrow("control API: project save: the project file could not be moved to the target");
-                fail(step, jobError("IO_ERROR", "write_failed", "the project file could not be moved to the target"));
-                return;
-        }
-
         // The envelope starts immediately before the project takes its new file and loses its flag.
         ControlWriteEnvelope envelope(context);
         const auto previousPath =
             session->hasProjectPath() ? utf8PathOf(session->getCurrentProjectFile()) : std::string();
         bridge->commitProjectSave(spec_.target, spec_.mode, spec_.generation);
-        if (spec_.saveAs && !sameCurrent)
+        if (spec_.saveAs && spec_.pathChanges)
             envelope.addChange("project", projectRef(), JsonValue::string("Project file"),
                                pathFields(previousPath, target));
         envelope.markEffective();
         envelope.setNotUndoable("no_upstream_undo");
         addProjectIrreversible(envelope);
-        if (overwroteOther) {
+        if (spec_.replacingAnother) {
             auto path = JsonValue::object();
             path.appendMember("path", controlJsonText(target, kMaxPathCodePoints));
             auto data = path;
@@ -356,7 +313,6 @@ public:
 private:
     void fail(ControlJobStep& step, const ControlJobError& error)
     {
-        shared_->temporary.deleteFile();
         finished_ = true;
         endOperation();
         step.fail(error);
@@ -392,11 +348,6 @@ Result<JsonValue> startSave(ControlOpContext& context, const ProjectParts& parts
     spec.generation = task->dirtyGeneration;
     spec.mode = task->mode;
     auto shared = std::make_shared<SaveShared>();
-    // The write goes to a name of its own in the target directory, so that the final rename never moves data between
-    // volumes; the media directory stays next to the target (prepareSave derived it from the target).
-    shared->temporary = spec.target.getParentDirectory().getNonexistentChildFile(
-        "." + spec.target.getFileNameWithoutExtension() + ".save", ".tmp", false);
-    task->targetFile = shared->temporary;
 
     auto job = std::make_shared<SaveJob>(context.environment(), spec, shared);
     auto wake = jobs->wakeCallback();
@@ -404,13 +355,12 @@ Result<JsonValue> startSave(ControlOpContext& context, const ProjectParts& parts
     if (started.jobId.empty())
         return startRefusal(started.refusal);
     parts.bridge->setProjectOperationRunning(true);
-    // ProjectSession::executeSaveToFile(): the editor's own file I/O (media copy and project write), a static function
-    // that touches no state of the session.
-    parts.pool->addJob([shared, task, wake = std::move(wake)] {
-        shared->written = ProjectSession::executeSaveToFile(*task).ok();
+    // ProjectSession::executeSaveToFile(): the editor's own file I/O (media copy, the project write and its commit),
+    // a static function that touches no state of the session. The target is the one prepareSave derived the media
+    // directory from; the entry writes next to it and commits with the policy of the request.
+    parts.pool->addJob([shared, task, policy = spec.policy, wake = std::move(wake)] {
+        shared->result = ProjectSession::executeSaveToFile(*task, policy);
         shared->done = true;
-        if (shared->abandoned.load())
-            shared->temporary.deleteFile();
         wake();
     });
     ControlWriteEnvelope envelope(context);
@@ -449,24 +399,24 @@ Result<JsonValue> runSaveAs(ControlOpContext& context, const PathParams& params)
     if (!hasProjectExtension(params.path))
         return controlOpError("INVALID_ARGUMENT", "path_bad_extension", "a project file ends in .otproj");
 
-    // Determine by file identity whether the target is the project's file, another existing file or no file;
-    // the job checks again right before the rename.
+    // Determine by file identity whether the target is the project's file, another existing file or no file; the
+    // write entry's Replace policy then replaces exactly what this call confirmed, as the GUI's save does.
     ControlFileId id;
     const auto status = controlFileIdentity(params.path, id);
     if (status != ControlFileIdStatus::Found && status != ControlFileIdStatus::Missing)
         return controlOpError("IO_ERROR", "read_failed", "the identity of the target cannot be determined");
     const auto target = fileOf(params.path);
-    if (status == ControlFileIdStatus::Found) {
+    const bool targetExists = status == ControlFileIdStatus::Found;
+    bool sameCurrent = false;
+    if (parts.value().session->hasProjectPath()) {
+        const auto same = controlSameFile(params.path, utf8PathOf(parts.value().session->getCurrentProjectFile()));
+        if (!same)
+            return controlOpError("IO_ERROR", "read_failed", "the identity of the project file cannot be determined");
+        sameCurrent = *same;
+    }
+    if (targetExists) {
         if (target.isDirectory())
             return controlOpError("IO_ERROR", "write_failed", "the target is a directory");
-        bool sameCurrent = false;
-        if (parts.value().session->hasProjectPath()) {
-            const auto same = controlSameFile(params.path, utf8PathOf(parts.value().session->getCurrentProjectFile()));
-            if (!same)
-                return controlOpError("IO_ERROR", "read_failed",
-                                      "the identity of the project file cannot be determined");
-            sameCurrent = *same;
-        }
         if (!sameCurrent && !params.consent)
             return controlOpError("INVALID_ARGUMENT", "confirm_required",
                                   "the target is another existing file, and replacing it needs confirm true");
@@ -476,7 +426,10 @@ Result<JsonValue> runSaveAs(ControlOpContext& context, const PathParams& params)
 
     SaveSpec spec;
     spec.saveAs = true;
-    spec.confirm = params.consent;
+    spec.pathChanges = !sameCurrent;
+    spec.replacingAnother = targetExists && !sameCurrent;
+    // A file the caller did not confirm is never replaced: the write fails instead when one appears meanwhile.
+    spec.policy = targetExists ? ProjectSession::SavePolicy::Replace : ProjectSession::SavePolicy::NoReplace;
     spec.target = target;
     return startSave(context, parts.value(), spec);
 }
@@ -485,11 +438,10 @@ Result<JsonValue> runSaveAs(ControlOpContext& context, const PathParams& params)
 
 /**
  * The job of project.saveCopy. It uses the same save preparation and file writer as project.save, with Copy mode so the
- * snapshot does not initialize or change the active session. The snapshot is taken on the message thread;
- * a worker of the editor's pool writes the project and copies its media
- * (ProjectSession::executeSaveToFile) into a temporary file in the target directory, and the job moves that file into
- * place with a final rename, which never replaces. The result reports the written file and unchanged project state.
- * The worker's state is that of SaveJob (SaveShared).
+ * snapshot does not initialize or change the active session. The snapshot is taken on the message thread; a worker of
+ * the editor's pool writes the project and copies its media (ProjectSession::executeSaveToFile with NoReplace, the
+ * product's single atomic write entry, which never replaces a file). The result reports the written file and unchanged
+ * project state. The worker's state is that of SaveJob (SaveShared).
  */
 class CopyJob
 {
@@ -504,11 +456,7 @@ public:
     {
         if (finished_)
             return;
-        // The registry stopped before the job ended: the worker deletes what it wrote, and the editor's flag of a
-        // running project operation is released.
-        shared_->abandoned = true;
-        if (shared_->done.load())
-            shared_->temporary.deleteFile();
+        // The registry stopped before the job ended: the editor's flag of a running project operation is released.
         endOperation();
     }
 
@@ -523,47 +471,19 @@ public:
             fail(step, jobError("INTERNAL", "", "the editor's project session is gone"));
             return;
         }
-        if (!shared_->written) {
+        if (!shared_->result.ok()) {
+            // The copy never replaces a file: the write entry says when one appeared at the target.
+            if (shared_->result.error().context == "target_exists") {
+                fail(step, jobError("ALREADY_EXISTS", "target_exists",
+                                    "a file appeared at the target and was not replaced"));
+                return;
+            }
             AppLogger::logNoThrow("control API: project copy: OpenTune could not write the project file");
             fail(step, jobError("IO_ERROR", "write_failed",
                                 "OpenTune could not copy the project's media or write the project file"));
             return;
         }
         const auto target = utf8PathOf(target_);
-
-        // The copy never replaces a file. Whether the target names the project's own file is decided again right
-        // before the rename: a project file that was deleted meanwhile would
-        // otherwise be created again by the rename, which is a save and not a copy.
-        if (session->hasProjectPath()) {
-            const auto same = controlSameFile(target, utf8PathOf(session->getCurrentProjectFile()));
-            if (!same) {
-                fail(step,
-                     jobError("IO_ERROR", "read_failed", "the identity of the project file cannot be determined"));
-                return;
-            }
-            if (*same) {
-                fail(step, jobError("ALREADY_EXISTS", "target_exists", "the target is the project's own file"));
-                return;
-            }
-        }
-        const auto from = utf8PathOf(shared_->temporary);
-        switch (controlRenameFile(from, target, false)) {
-            case ControlRenameResult::DoneSourceRemains:
-                // The target holds the data; only the temporary name is left over. Remove it again now.
-                if (!shared_->temporary.deleteFile() && shared_->temporary.exists())
-                    AppLogger::logNoThrow("control API: project copy: the temporary file could not be removed");
-                [[fallthrough]];
-            case ControlRenameResult::Done:
-                break;
-            case ControlRenameResult::TargetExists:
-                fail(step,
-                     jobError("ALREADY_EXISTS", "target_exists", "a file appeared at the target and was not replaced"));
-                return;
-            case ControlRenameResult::Failed:
-                AppLogger::logNoThrow("control API: project copy: the project file could not be moved to the target");
-                fail(step, jobError("IO_ERROR", "write_failed", "the project file could not be moved to the target"));
-                return;
-        }
 
         // The result is no write envelope: the project did not change. It names the project's file and the flag as
         // they are now, which this job did not touch.
@@ -601,7 +521,6 @@ public:
 private:
     void fail(ControlJobStep& step, const ControlJobError& error)
     {
-        shared_->temporary.deleteFile();
         finished_ = true;
         endOperation();
         step.fail(error);
@@ -634,11 +553,6 @@ Result<JsonValue> startCopy(ControlOpContext& context, const ProjectParts& parts
         return controlOpError("UNSUPPORTED", "capability_missing", "the editor cannot prepare a project copy");
     auto task = std::make_shared<ProjectSession::SaveTask>(std::move(*preparedTask));
     auto shared = std::make_shared<SaveShared>();
-    // A name of its own in the target directory, so that the final rename never moves data between volumes; the media
-    // directory stays next to the target (prepareSave derived it from the target).
-    shared->temporary = target.getParentDirectory().getNonexistentChildFile(
-        "." + target.getFileNameWithoutExtension() + ".copy", ".tmp", false);
-    task->targetFile = shared->temporary;
 
     auto job = std::make_shared<CopyJob>(context.environment(), target, shared);
     auto wake = jobs->wakeCallback();
@@ -646,13 +560,12 @@ Result<JsonValue> startCopy(ControlOpContext& context, const ProjectParts& parts
     if (started.jobId.empty())
         return startRefusal(started.refusal);
     parts.bridge->setProjectOperationRunning(true);
-    // ProjectSession::executeSaveToFile(): the editor's own file I/O (media copy and project write), a static function
-    // that touches no state of the session.
+    // ProjectSession::executeSaveToFile(): the editor's own file I/O (media copy, the project write and its commit),
+    // a static function that touches no state of the session. NoReplace is the copy's policy: an existing file at the
+    // target is never replaced.
     parts.pool->addJob([shared, task, wake = std::move(wake)] {
-        shared->written = ProjectSession::executeSaveToFile(*task).ok();
+        shared->result = ProjectSession::executeSaveToFile(*task, ProjectSession::SavePolicy::NoReplace);
         shared->done = true;
-        if (shared->abandoned.load())
-            shared->temporary.deleteFile();
         wake();
     });
     ControlWriteEnvelope envelope(context);
@@ -676,7 +589,7 @@ Result<JsonValue> runSaveCopy(ControlOpContext& context, const PathParams& param
         return controlOpError("INVALID_ARGUMENT", "path_bad_extension", "a project file ends in .otproj");
 
     // The copy never replaces anything: a file or directory at the target, the project's own file included, ends the
-    // call, and the job's rename (which never replaces) and its second identity check decide again.
+    // call, and the write entry's NoReplace policy fails again when a file appears at the target.
     ControlFileId id;
     const auto status = controlFileIdentity(params.path, id);
     if (status != ControlFileIdStatus::Found && status != ControlFileIdStatus::Missing)
@@ -737,7 +650,7 @@ std::vector<ListedEntity> listWorld(ControlOpContext& context)
     return out;
 }
 
-/** A media file the project references that could not be loaded. */
+/** A media file of the owner's open result as the protocol names it. */
 struct SkippedMedia
 {
     std::string path;
@@ -745,38 +658,23 @@ struct SkippedMedia
     std::string reason;
 };
 
-/** What an open needs of the project file to report what it skipped, taken before the commit consumes it. */
-struct OpenedFileFacts
+/** The owner's skipped media as protocol fields: field transport only, the owner decided what it could not load. */
+std::vector<SkippedMedia> skippedMediaOf(const ProjectSession::OpenedProjectFacts& facts)
 {
-    std::vector<SkippedMedia> skippedMedia;
-    int placementCount = 0;
-};
+    std::vector<SkippedMedia> out;
+    out.reserve(facts.skippedMedia.size());
+    for (const auto& media : facts.skippedMedia)
+        out.push_back({media.path.toStdString(), media.missing ? "missing" : "unreadable"});
+    return out;
+}
 
-OpenedFileFacts factsOf(const ProjectSession::PreparedOpen& prepared)
+/** How many placements the project file holds (project state, not a media probe). */
+int placementCountOf(const ProjectSession::PreparedOpen& prepared)
 {
-    OpenedFileFacts facts;
-    std::set<std::uint64_t> loaded;
-    for (const auto& source : prepared.sources)
-        if (source.importPrepared)
-            loaded.insert(source.sourceId);
-    const auto directory = prepared.projectFile.getParentDirectory();
-    for (const auto& source : prepared.snapshot.sources) {
-        if (loaded.count(source.sourceId) != 0)
-            continue;
-        // ProjectSession::prepareOpen() looks for the copy next to the project first, then for the original.
-        juce::File inProject;
-        if (source.relativeMediaPath.isNotEmpty())
-            inProject = directory.getChildFile(source.relativeMediaPath);
-        const juce::File original =
-            source.originalImportPath.isNotEmpty() ? juce::File(source.originalImportPath) : juce::File();
-        SkippedMedia skipped;
-        skipped.reason = inProject.existsAsFile() || original.existsAsFile() ? "unreadable" : "missing";
-        skipped.path = utf8PathOf(inProject != juce::File() ? inProject : original);
-        facts.skippedMedia.push_back(std::move(skipped));
-    }
+    int placementCount = 0;
     for (const auto& track : prepared.snapshot.tracks)
-        facts.placementCount += static_cast<int>(track.placements.size());
-    return facts;
+        placementCount += static_cast<int>(track.placements.size());
+    return placementCount;
 }
 
 /**
@@ -785,7 +683,7 @@ OpenedFileFacts factsOf(const ProjectSession::PreparedOpen& prepared)
  * in one step (ProjectSession::commitPreparedOpen) and lets the editor refresh from it. The worker performs file I/O;
  * media preparation and the project commit stay on the message thread. Until the file is prepared the
  * job can be cancelled and the open project is untouched. The editor shows a dialog when an open fails; the job reports
- * the failure instead.
+ * the failure instead. The media the owner could not load are its result (ProjectSession::OpenedProjectFacts).
  */
 class OpenJob
 {
@@ -837,7 +735,7 @@ public:
     }
 
 private:
-    void commit(ControlOpContext& context, ControlJobStep& step, ControlUiBridge& bridge, ProjectSession& session)
+    void commit(ControlOpContext& context, ControlJobStep& step, StandaloneUiControl& bridge, ProjectSession& session)
     {
         // The envelope starts immediately before the project is replaced.
         ControlWriteEnvelope envelope(context);
@@ -855,6 +753,7 @@ private:
 
         auto prepared = std::move(*shared_->prepared).value();
         const auto openedFile = utf8PathOf(prepared.projectFile);
+        const int filePlacementCount = placementCountOf(prepared);
         const auto committed = session.commitPreparedOpen(std::move(prepared), policy_);
         if (!committed.ok()) {
             if (committed.error().context == "project_dirty") {
@@ -866,7 +765,8 @@ private:
             fail(step, jobError("INTERNAL", "", "OpenTune could not commit the project"));
             return;
         }
-        const auto facts = factsOf(prepared);
+        // What the owner could not load: its result, mapped to protocol fields.
+        const auto facts = skippedMediaOf(committed.value());
         const bool wasDirty = policy_.wasDirty;
 
         // The track count is project state: commitPreparedOpen() restored it into the arrangement (the saved count,
@@ -916,7 +816,7 @@ private:
         if (!revertible)
             addProjectIrreversible(envelope);
         auto missing = JsonValue::array();
-        for (const auto& media : facts.skippedMedia)
+        for (const auto& media : facts)
             if (media.reason == "missing")
                 missing.append(controlJsonText(media.path, kMaxPathCodePoints));
         if (missing.size() != 0) {
@@ -945,14 +845,15 @@ private:
         result.appendMember("restored", std::move(restored));
         auto skipped = JsonValue::object();
         auto media = JsonValue::array();
-        for (const auto& entry : facts.skippedMedia) {
+        for (const auto& entry : facts) {
             auto item = JsonValue::object();
             item.appendMember("path", controlJsonText(entry.path, kMaxPathCodePoints));
             item.appendMember("reason", JsonValue::string(entry.reason));
             media.append(std::move(item));
         }
         skipped.appendMember("media", std::move(media));
-        skipped.appendMember("placementCount", JsonValue::integer(std::max(0, facts.placementCount - placementCount)));
+        skipped.appendMember("placementCount",
+                             JsonValue::integer(std::max(0, filePlacementCount - placementCount)));
         result.appendMember("skipped", std::move(skipped));
         auto cleared = JsonValue::object();
         cleared.appendMember("undoCount", JsonValue::integer(undoCount));
@@ -1067,16 +968,13 @@ Result<JsonValue> runClearRecent(ControlOpContext& context, const ControlNoParam
 {
     if (auto busy = controlCheckBusy(context))
         return *busy;
-    // AppPreferences::getRecentProjects() and clearRecentProjects(): the list the editor's recent-projects menu is
-    // made from and the call behind its command to clear it (ProjectSession::clearRecentProjects), on the same
-    // preferences, so that the list is cleared also without an editor.
+    // AppPreferences::getRecentProjects() and clearRecentProjects(): the one list the recent-projects menu is made
+    // from, and the one command that clears it. The preferences notify the menu, so this needs no editor.
     auto& preferences = context.processor().getAppPreferences();
     const auto before = preferences.getRecentProjects();
     ControlWriteEnvelope envelope(context);
     if (!before.empty()) {
         preferences.clearRecentProjects();
-        if (auto* bridge = context.bridge())
-            bridge->onRecentProjectsChanged();
         auto paths = JsonValue::array();
         for (const auto& path : before)
             paths.append(controlJsonText(path.toStdString(), kMaxPathCodePoints));

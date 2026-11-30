@@ -164,11 +164,17 @@ public:
 
     std::vector<juce::String> getRecentProjects() const;
     void pushRecentProject(const juce::String& projectPath);
+    /** 清空最近工程列表：唯一命令。列表变化的通知由 onRecentProjectsChanged 回调给出。 */
     void clearRecentProjects();
+
+    /** 最近工程列表变化的回调（清空命令之后）：显示该列表的菜单据此同步。 */
+    using RecentProjectsChanged = std::function<void()>;
+    void setOnRecentProjectsChanged(RecentProjectsChanged callback);
 
 private:
     StorageOptions storageOptions_;
     AudioEditingSchemeChanged onAudioEditingSchemeChanged_;
+    RecentProjectsChanged onRecentProjectsChanged_;
     mutable std::mutex mutex_;
     AppPreferencesState state_;
     std::unique_ptr<juce::InterProcessLock> processLock_;

@@ -8,7 +8,7 @@
 
 namespace OpenTune {
 
-std::optional<ControlUiBridge::SelectionPlan> ControlEditorBridge::planSelection(
+std::optional<StandaloneUiControl::SelectionPlan> ControlEditorBridge::planSelection(
     int trackId, std::uint64_t placementId, bool openEditor) const
 {
     return editor_.planPlacementSelectionContext(trackId, placementId, openEditor);

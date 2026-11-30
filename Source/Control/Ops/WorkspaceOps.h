@@ -9,7 +9,7 @@ class ControlMethodTable;
  * Registers ui.setWorkspace (capability ui.workspace).
  *
  * The call switches the window between the arrangement view and the piano roll through the editor
- * (ControlUiBridge::setWorkspace()), as the two view buttons of the transport bar do. Only the view changes: no
+ * (StandaloneUiControl::setWorkspace()), as the two view buttons of the transport bar do. Only the view changes: no
  * content, key, note, clip or track is touched and nothing is generated or queued, in either editing scheme, so
  * revisionDiff is empty and dirty does not change (the workspace is not saved with the project). Switching to the
  * piano roll with no clip selected shows an empty piano roll, as the window does, and is no error.

@@ -41,8 +41,6 @@ struct ControlApiOptions
      * text names the option and the rule, never the value, so that it can be logged.
      */
     std::string error;
-
-    bool canStart() const { return enabled && error.empty(); }
 };
 
 /**
@@ -56,5 +54,12 @@ struct ControlApiOptions
  */
 ControlApiOptions parseControlApiOptions(const std::vector<std::string>& args, const ControlEnvironmentLookup& env,
                                          ControlPathStyle style = controlNativePathStyle());
+
+/**
+ * The options of this process: its command line, as JUCE reads it (without the executable name), and its
+ * environment. It is what ControlService runs on, and what the factories of the API's two halves ask to learn
+ * whether this run has the API at all.
+ */
+ControlApiOptions controlProcessApiOptions();
 
 } // namespace OpenTune

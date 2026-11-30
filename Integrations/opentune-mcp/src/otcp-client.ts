@@ -14,7 +14,6 @@ const hello = z.object({
   serverProof: z.string(), capabilities: z.array(z.string()),
   limits: z.object({
     maxLineBytes: z.number().int().positive(), maxInFlightPerSession: z.number().int().min(2),
-    jobWaitMaxMs: z.number().int().nonnegative(),
   }),
 });
 type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => void; cleanup: () => void };
@@ -26,7 +25,6 @@ class Connection {
   private buffer: Buffer = Buffer.alloc(0);
   private maxLineBytes = 4194304;
   private maxInFlight = 16;
-  private jobWaitMaxMs = 30000;
   private capabilities = new Set<string>();
   closed = false;
   readonly ready: Promise<void>;
@@ -53,7 +51,6 @@ class Connection {
           this.capabilities = new Set(h.capabilities);
           this.maxLineBytes = h.limits.maxLineBytes;
           this.maxInFlight = h.limits.maxInFlightPerSession;
-          this.jobWaitMaxMs = h.limits.jobWaitMaxMs;
           resolve();
         }).catch(error => {
           reject(error instanceof OtcpError && error.error.code === -32001
@@ -70,8 +67,6 @@ class Connection {
   call(method: string, capability: string, params: Record<string, unknown>, signal?: AbortSignal) {
     if (!this.capabilities.has(capability))
       return Promise.reject(new AdapterError('CAPABILITY_UNAVAILABLE', `OpenTune does not advertise ${capability}.`));
-    if (method === 'job.get' && typeof params.waitMs === 'number' && params.waitMs > this.jobWaitMaxMs)
-      return Promise.reject(new AdapterError('LIMIT_EXCEEDED', 'waitMs exceeds the connected instance limit.'));
     if (this.pending.size >= this.maxInFlight - (method === 'job.cancel' ? 0 : 1))
       return Promise.reject(new AdapterError('CAPACITY_EXCEEDED', 'OpenTune connection has reached its in-flight request capacity.'));
     return this.send(method, params, signal);

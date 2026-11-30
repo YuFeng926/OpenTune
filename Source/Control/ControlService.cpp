@@ -4,7 +4,6 @@
 #include "ControlDispatcher.h"
 #include "ControlJobs.h"
 #include "ControlServer.h"
-#include "Edit/ControlOriginAction.h"
 
 #include "PluginProcessor.h"
 #include "Utils/AppLogger.h"
@@ -34,16 +33,6 @@
 namespace OpenTune {
 
 namespace {
-
-/** The process's command-line arguments (UTF-8, without the executable) as JUCE reads them:
-    juce::JUCEApplicationBase::getCommandLineParameterArray(), on Windows parsed from GetCommandLineW(). */
-std::vector<std::string> commandLineArguments()
-{
-    std::vector<std::string> arguments;
-    for (const auto& argument : juce::JUCEApplicationBase::getCommandLineParameterArray())
-        arguments.push_back(argument.toStdString());
-    return arguments;
-}
 
 std::optional<std::string> nonEmpty(const char* text)
 {
@@ -82,7 +71,7 @@ struct ControlService::LogGate
 
 ControlService::ControlService(OpenTuneAudioProcessor& processor)
     : processor_(processor)
-    , options_(parseControlApiOptions(commandLineArguments(), controlSystemEnvironment))
+    , options_(controlProcessApiOptions())
     , logGate_(std::make_shared<LogGate>())
 {}
 
@@ -152,14 +141,11 @@ bool ControlService::startListening()
     setup.messageThread = messageThread_.handle();
     setup.limits = config.limits;
     setup.build = config.build;
-    setup.uiBridge = [this] { return uiBridge_; };
+    setup.uiBridge = [this] { return uiControl_; };
     // The service alone owns the registry. Connection dispatchers retain only its borrowed pointer,
     // used inside a message-thread post while the submission token is alive.
     auto jobs = std::make_unique<ControlJobs>(config.limits, setup.messageThread);
     setup.jobs = jobs.get();
-    // The undo entries the API records keep it alive beyond the service (OpenTune's UndoManager outlives it).
-    history_ = std::make_shared<ControlHistory>();
-    setup.history = history_;
     auto dispatcher = std::make_shared<ControlDispatcher>(std::move(setup));
     config.handler = dispatcher;
     auto gate = logGate_;
@@ -176,8 +162,6 @@ bool ControlService::startListening()
     dispatcher_ = std::move(dispatcher);
     jobs_ = std::move(jobs);
     processor_.setControlJobWakeCallback(jobs_->wakeCallback());
-    discoveryFile_ = server->discoveryFilePath();
-    port_ = server->port();
     if (options_.readyFile) {
         // The listener writes the ready file and only logs a failure; remember it only when it holds
         // this instance's content, so that stop() never deletes a file it did not write.
@@ -202,7 +186,7 @@ void ControlService::stop() noexcept
         if (dispatcher_ != nullptr)
             dispatcher_->serverStopping();
         messageThread_.close();
-        // 3. The jobs: waiting job.get requests are answered with SHUTTING_DOWN, no job work runs again,
+        // 3. The jobs: job.get and job.cancel answer SHUTTING_DOWN from now on, no job work runs again,
         //    and the work of every job is destroyed on this thread, joining whatever thread it owns.
         if (jobs_ != nullptr)
             jobs_->stop();
@@ -220,7 +204,6 @@ void ControlService::stop() noexcept
         log("control API: unexpected error while stopping");
     }
     running_ = false;
-    port_ = 0;
     // 6. No connection thread reaches AppLogger through this service after this point.
     logGate_->close();
 }
@@ -239,17 +222,6 @@ void ControlService::wakeJobs() const noexcept
 {
     if (jobs_ != nullptr)
         jobs_->wake();
-}
-
-void ControlService::synchronizeHistory(const UndoManager& manager, std::uint64_t epoch)
-{
-    if (history_ != nullptr)
-        history_->synchronize(manager, epoch);
-}
-
-std::function<void()> ControlService::jobWakeCallback() const
-{
-    return jobs_ != nullptr ? jobs_->wakeCallback() : std::function<void()>{};
 }
 
 void ControlService::log(const std::string& message) const

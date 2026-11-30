@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "WriteEnvelope.h"
 
-#include "Control/ControlUiBridge.h"
+#include "Standalone/StandaloneUiControl.h"
 #include "PluginProcessor.h"
 
 #include <algorithm>
@@ -70,7 +70,7 @@ bool hasWarning(const JsonValue& warnings, const char* code)
 
 std::optional<Error> controlCheckBusy(ControlOpContext& context, ControlBusyScope scope)
 {
-    // ControlUiBridge::queryBusy(): the editor's own flags of gestures, modal dialogs and running
+    // StandaloneUiControl::queryBusy(): the editor's own flags of gestures, modal dialogs and running
     // operations. The UI has priority: the write is refused rather than queued.
     auto* bridge = context.bridge();
     const auto busy = bridge != nullptr ? bridge->queryBusy() : std::nullopt;

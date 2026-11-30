@@ -4,7 +4,7 @@
 #include "OpsSupport.h"
 #include "WriteEnvelope.h"
 
-#include "Control/ControlUiBridge.h"
+#include "Standalone/StandaloneUiControl.h"
 #include "PluginProcessor.h"
 
 #include <algorithm>
@@ -18,10 +18,12 @@ namespace {
 /** Positions closer than this are the same position: a position read twice during playback differs by the time
     between the reads, and the presented position is only as exact as the clock. */
 constexpr double kSamePositionSec = 1e-6;
-/** The tempo and time signature the schemas allow (OpenTune's setters accept more, and limit silently). */
+/** The tempo and time signature the schema expresses. The meter values are OpenTune's own domain (a numerator
+    from 1 to 64 and a denominator that is a power of two up to 64); which pairs the setter accepts is its decision,
+    and the result reports the pair it holds afterwards. */
 constexpr double kMinBpm = 1.0;
 constexpr double kMaxBpm = 999.0;
-constexpr int kMaxTimeSignatureNumerator = 32;
+constexpr int kMaxTimeSignatureValue = 64;
 
 JsonValue singletonRef(const char* name)
 {
@@ -242,15 +244,10 @@ bool parseTempo(const JsonValue& params, TempoParams& out, std::string& why)
         std::optional<std::int64_t> denominator;
         if (!signatureReader.onlyMembers({"numerator", "denominator"}) || signatureReader.member("numerator") == nullptr
             || signatureReader.member("denominator") == nullptr
-            || !signatureReader.optionalInteger("numerator", 1, kMaxTimeSignatureNumerator, numerator)
-            || !signatureReader.optionalInteger("denominator", 1, 32, denominator)) {
+            || !signatureReader.optionalInteger("numerator", 1, kMaxTimeSignatureValue, numerator)
+            || !signatureReader.optionalInteger("denominator", 1, kMaxTimeSignatureValue, denominator)) {
             why = signatureReader.why().empty() ? "timeSignature needs a numerator and a denominator"
                                                 : signatureReader.why();
-            return false;
-        }
-        // A power of two from 1 to 32: OpenTune's setter would ignore any other denominator without saying so.
-        if ((*denominator & (*denominator - 1)) != 0) {
-            why = "timeSignature.denominator must be a power of two";
             return false;
         }
         out.numerator = static_cast<int>(*numerator);
@@ -265,14 +262,6 @@ JsonValue tempoJson(double bpm, int numerator, int denominator)
     tempo.appendMember("bpm", controlJsonNumber(bpm, 3));
     tempo.appendMember("timeSignature", signatureJson(numerator, denominator));
     return tempo;
-}
-
-/** True when transport.setTempo's schema accepts the time signature: a numerator from 1 to 32 and a denominator
-    that is a power of two from 1 to 32 (parseTempo() checks the same). */
-bool signatureCanBeSet(int numerator, int denominator)
-{
-    return numerator >= 1 && numerator <= kMaxTimeSignatureNumerator && denominator >= 1 && denominator <= 32
-           && (denominator & (denominator - 1)) == 0;
 }
 
 Result<JsonValue> runSetTempo(ControlOpContext& context, const TempoParams& params)
@@ -306,25 +295,13 @@ Result<JsonValue> runSetTempo(ControlOpContext& context, const TempoParams& para
                                                          signatureJson(numeratorAfter, denominatorAfter), nullptr));
     if (fields.size() != 0) {
         addTempoChange(envelope, std::move(fields));
-        // No undo entry, as in the UI (ui_parity); the previous tempo and time signature restore the state. The
-        // recipe carries what the call changed: a time signature only when it changed, and a time signature that
-        // this method's schema cannot express (a denominator of 64, or a numerator above 32, which the project
-        // may hold from a file or from OpenTune's own fields) leaves no recipe that could restore it.
-        const bool signatureChanged = numeratorAfter != numeratorBefore || denominatorAfter != denominatorBefore;
-        if (signatureChanged && !signatureCanBeSet(numeratorBefore, denominatorBefore)) {
-            auto data = JsonValue::object();
-            data.appendMember("reason", JsonValue::string("previous_time_signature_not_settable"));
-            data.appendMember("timeSignature", signatureJson(numeratorBefore, denominatorBefore));
-            envelope.addWarning("IRREVERSIBLE", JsonValue(), std::move(data));
-            envelope.setNotUndoable("ui_parity");
-        } else {
-            auto revert = JsonValue::object();
-            if (bpmChanged)
-                revert.appendMember("bpm", controlJsonNumber(bpmBefore, 3));
-            if (signatureChanged)
-                revert.appendMember("timeSignature", signatureJson(numeratorBefore, denominatorBefore));
-            envelope.setNotUndoable("ui_parity", controlRevertRecipe("transport.setTempo", std::move(revert)));
-        }
+        // No undo entry, as in the UI (ui_parity); the previous tempo and time signature restore the state.
+        auto revert = JsonValue::object();
+        if (bpmChanged)
+            revert.appendMember("bpm", controlJsonNumber(bpmBefore, 3));
+        if (numeratorAfter != numeratorBefore || denominatorAfter != denominatorBefore)
+            revert.appendMember("timeSignature", signatureJson(numeratorBefore, denominatorBefore));
+        envelope.setNotUndoable("ui_parity", controlRevertRecipe("transport.setTempo", std::move(revert)));
     }
     auto result = envelope.committed(context);
     result.appendMember("tempo", tempoJson(bpmAfter, numeratorAfter, denominatorAfter));

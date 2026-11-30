@@ -94,29 +94,21 @@ void registerControlMethods(ControlMethodTable& table)
     registerAppQuitOps(table);     // app.quit
 }
 
-ControlOpContext::ControlOpContext(OpenTuneAudioProcessor& processor, ControlUiBridge* bridge,
+ControlOpContext::ControlOpContext(OpenTuneAudioProcessor& processor, StandaloneUiControl* bridge,
                                    const ControlInstanceFacts& facts, ControlJobs* jobs,
-                                   std::function<ControlUiBridge*()> bridgeAccessor,
-                                   std::shared_ptr<ControlHistory> history)
+                                   std::function<StandaloneUiControl*()> bridgeAccessor)
     : processor_(processor)
     , bridge_(bridge)
     , facts_(facts)
     , jobs_(jobs)
     , bridgeAccessor_(std::move(bridgeAccessor))
-    , history_(std::move(history))
     , instanceShort_(controlInstanceShort(facts.instanceId))
 {}
 
 ControlOpContext::ControlOpContext(const ControlOpEnvironment& environment)
     : ControlOpContext(*environment.processor, environment.bridge ? environment.bridge() : nullptr, environment.facts,
-                       environment.jobs, environment.bridge, environment.history)
+                       environment.jobs, environment.bridge)
 {}
-
-std::shared_ptr<ControlHistory> ControlOpContext::history()
-{
-    requireMessageThread();
-    return history_;
-}
 
 ControlJobs* ControlOpContext::jobs()
 {
@@ -137,7 +129,6 @@ ControlOpEnvironment ControlOpContext::environment()
     }
     environment.facts = facts_;
     environment.jobs = jobs_;
-    environment.history = history_;
     return environment;
 }
 
@@ -162,7 +153,7 @@ OpenTuneAudioProcessor& ControlOpContext::processor()
     return processor_;
 }
 
-ControlUiBridge* ControlOpContext::bridge()
+StandaloneUiControl* ControlOpContext::bridge()
 {
     requireMessageThread();
     return bridge_;
@@ -224,13 +215,12 @@ ControlErrorReply controlMapError(const Error& error)
 void ControlMethodTable::add(ControlMethod method)
 {
     jassert(controlMethodCapability(method.name) != nullptr && find(method.name) == nullptr);
-    // mainThread selects deadline-bound run. Other methods use either connection-thread facts
-    // (app.getLog) or a posted registry command (job.get/job.cancel); both are protocol reads.
+    // mainThread selects the message-thread dispatch of run. The other methods run on the connection
+    // thread with the instance facts only (app.getLog), and are reads.
     const bool withFacts = static_cast<bool>(method.runOffMainThread);
-    const bool withJobs = static_cast<bool>(method.runJobCommand);
-    jassert(method.mainThread ? (method.run && !withFacts && !withJobs)
-                              : (withFacts != withJobs && !method.run && !method.write));
-    juce::ignoreUnused(withFacts, withJobs);
+    jassert(method.mainThread ? (method.run && !withFacts)
+                              : (withFacts && !method.run && !method.write));
+    juce::ignoreUnused(withFacts);
     methods_.push_back(std::move(method));
 }
 

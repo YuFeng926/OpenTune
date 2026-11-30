@@ -8,11 +8,13 @@
 #include "../Standalone/StandaloneArrangementHelpers.h"
 #include "AppLogger.h"
 #include "AppPreferences.h"
+#include "AtomicFileCommit.h"
 #include "ProjectPersistence.h"
 #include "LocalizationManager.h"
 #include "PlaybackSampleGeometry.h"
 #include "VisibleTrackCount.h"
 #include <algorithm>
+#include <cerrno>
 #include <set>
 
 namespace OpenTune {
@@ -355,11 +357,11 @@ Result<ProjectSession::PreparedOpen> ProjectSession::prepareOpen(const juce::Fil
         if (!audioFile.existsAsFile() && sourceEntry.originalImportPath.isNotEmpty())
             audioFile = juce::File(sourceEntry.originalImportPath);
 
+        const bool exists = audioFile.existsAsFile();
         double loadedSampleRate = 0.0;
-        auto audioBuffer = audioFile.existsAsFile()
-            ? loadAudioFile(audioFile, loadedSampleRate)
-            : nullptr;
+        auto audioBuffer = exists ? loadAudioFile(audioFile, loadedSampleRate) : nullptr;
         if (!audioBuffer) {
+            preparedOpen.skippedMedia.push_back({audioFile.getFullPathName(), !exists});
             AppLogger::log("ProjectSession: Failed to load audio for source "
                 + juce::String(sourceEntry.sourceId) + " (" + sourceEntry.displayName + "), skipping");
             continue;
@@ -382,14 +384,15 @@ ProjectSession::OpenCommitPolicy ProjectSession::captureOpenCommitPolicy(bool di
     return { dirtyGeneration_, dirty_, discardUnsaved };
 }
 
-Result<void> ProjectSession::commitPreparedOpen(PreparedOpen&& preparedOpen, const OpenCommitPolicy& policy)
+Result<ProjectSession::OpenedProjectFacts> ProjectSession::commitPreparedOpen(PreparedOpen&& preparedOpen,
+                                                                            const OpenCommitPolicy& policy)
 {
     const auto& snapshot = preparedOpen.snapshot;
 
     if (dirtyGeneration_ != policy.dirtyGeneration
         || (policy.wasDirty && !policy.discardUnsaved)
         || (dirty_ && !policy.discardUnsaved)) {
-        return Result<void>::failure(
+        return Result<OpenedProjectFacts>::failure(
             Error(ErrorCode::OperationCancelled, "The project changed while it was opening", "project_dirty"));
     }
 
@@ -401,7 +404,7 @@ Result<void> ProjectSession::commitPreparedOpen(PreparedOpen&& preparedOpen, con
     // All three stores are essential for committing a project.
     if (!sourceStore || !contentRepo || !arrangement) {
         AppLogger::error("ProjectSession: Cannot commit project —one or more core stores are unavailable");
-        return Result<void>::failure(
+        return Result<OpenedProjectFacts>::failure(
             Error::fromCode(ErrorCode::InvalidParameter,
                 Loc::get(preparedOpen.language, Loc::Keys::kProjectCoreStoresUnavailable).toStdString()));
     }
@@ -412,6 +415,8 @@ Result<void> ProjectSession::commitPreparedOpen(PreparedOpen&& preparedOpen, con
             preparedSource.displayName, preparedSource.sourceFilePath,
             preparedSource.preparedImport, "project-open");
         if (!preparedSource.importPrepared) {
+            // 文件读到了，但运行时准备拒绝了这个源：媒体事实里记为不可读。
+            preparedOpen.skippedMedia.push_back({preparedSource.sourceFilePath, false});
             AppLogger::log("ProjectSession: prepareImport rejected source "
                 + juce::String(preparedSource.sourceId) + " (" + preparedSource.displayName + "), skipping");
         }
@@ -718,7 +723,7 @@ Result<void> ProjectSession::commitPreparedOpen(PreparedOpen&& preparedOpen, con
     clearDirty();
     pushRecentProject(preparedOpen.projectFile);
 
-    return Result<void>::success();
+    return Result<OpenedProjectFacts>::success({std::move(preparedOpen.skippedMedia)});
 }
 
 // ============================================================================
@@ -750,7 +755,7 @@ void ProjectSession::commitSave(const juce::File& file, SaveTask::Mode mode, uin
     pushRecentProject(file);
 }
 
-Result<void> ProjectSession::executeSaveToFile(SaveTask& task)
+Result<void> ProjectSession::executeSaveToFile(SaveTask& task, SavePolicy policy)
 {
     // 1. Copy media files (pure file I/O)
     if (task.targetFile != juce::File{} && task.mediaDirectory != juce::File{}) {
@@ -760,16 +765,25 @@ Result<void> ProjectSession::executeSaveToFile(SaveTask& task)
         }
     }
 
-    // 2. Write .otproj (pure file I/O)
-    ProjectPersistence persistence(task.language);
-    if (!persistence.writeProjectFile(task.snapshot, task.targetFile)) {
+    // 2. Write .otproj into a temporary file of the target directory, then put it in place: the target keeps its
+    // content when anything fails, and NoReplace never replaces one that exists.
+    const auto writeFailed = [&task] {
         return Result<void>::failure(
             Error::fromCode(ErrorCode::UnknownError,
                 Loc::format(Loc::get(task.language, Loc::Keys::kProjectWriteFailed),
                             task.targetFile.getFullPathName()).toStdString()));
-    }
-
-    return Result<void>::success();
+    };
+    juce::TemporaryFile temporary(task.targetFile);
+    ProjectPersistence persistence(task.language);
+    if (!persistence.writeProjectFile(task.snapshot, temporary.getFile()))
+        return writeFailed();
+    const auto committed = commitFileAtomically(temporary.getFile(), task.targetFile, policy == SavePolicy::Replace);
+    if (committed == FileCommitResult::Done)
+        return Result<void>::success();
+    if (committed == FileCommitResult::TargetExists)
+        return Result<void>::failure(
+            Error(ErrorCode::UnknownError, "a file exists at the target", "target_exists"));
+    return writeFailed();
 }
 
 // ============================================================================
@@ -864,11 +878,6 @@ std::vector<juce::File> ProjectSession::getRecentProjects() const
         if (f.existsAsFile()) { result.push_back(f); }
     }
     return result;
-}
-
-void ProjectSession::clearRecentProjects()
-{
-    appPreferencesRef_.clearRecentProjects();
 }
 
 } // namespace OpenTune

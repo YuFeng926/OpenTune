@@ -1,11 +1,14 @@
 #include "PlacementActions.h"
 
+#include "UndoActionNames.h"
 #include "Utils/F0Timeline.h"
 #include "Utils/TimeCoordinate.h"
 #include "Utils/PlaybackSampleGeometry.h"
 
 #include <algorithm>
 #include <cmath>
+#include <set>
+#include <string>
 
 namespace OpenTune {
 
@@ -759,11 +762,19 @@ PlacementMergePlan planPlacementMerge(int leadingTrackId, const StandaloneArrang
     return plan;
 }
 
-bool applyPlacementEdit(OpenTuneAudioProcessor& processor, const PlacementEditPlan& plan)
+namespace {
+
+// 只改数据：不通知、不入栈。GUI 拖动预览与产品命令共用同一份数据修改。
+struct PlacementEditApplied {
+    bool accepted = false;
+    bool changed = false;
+};
+
+PlacementEditApplied applyPlacementEditData(OpenTuneAudioProcessor& processor, const PlacementEditPlan& plan)
 {
     auto* arrangement = processor.getStandaloneArrangement();
     if (arrangement == nullptr)
-        return false;
+        return {};
     const auto id = plan.before.placementId;
     bool applied = false;
     bool changed = false;
@@ -772,7 +783,7 @@ bool applyPlacementEdit(OpenTuneAudioProcessor& processor, const PlacementEditPl
             const auto result = arrangement->applyPlacementMoves({StandaloneArrangement::PlacementMove{
                 plan.trackBefore, plan.trackAfter, id, plan.after.timelineStartSeconds}});
             if (result == StandaloneArrangement::PlacementMoveResult::Rejected)
-                return false;
+                return {};
             applied = true;
             changed = result == StandaloneArrangement::PlacementMoveResult::Applied;
             break;
@@ -801,10 +812,20 @@ bool applyPlacementEdit(OpenTuneAudioProcessor& processor, const PlacementEditPl
                 || plan.before.fadeOutDuration != plan.after.fadeOutDuration;
             break;
     }
-    if (applied && changed)
-        processor.notifyPlacementChanged();
-    return applied;
+    return {applied, changed};
 }
+
+} // namespace
+
+bool applyPlacementEdit(OpenTuneAudioProcessor& processor, const PlacementEditPlan& plan)
+{
+    const auto edited = applyPlacementEditData(processor, plan);
+    if (edited.accepted && edited.changed)
+        processor.notifyPlacementChanged();
+    return edited.accepted;
+}
+
+namespace {
 
 std::vector<std::unique_ptr<UndoAction>> placementEditUndoActions(OpenTuneAudioProcessor& processor,
                                                                  const PlacementEditPlan& plan,
@@ -850,101 +871,214 @@ std::vector<std::unique_ptr<UndoAction>> placementEditUndoActions(OpenTuneAudioP
     return actions;
 }
 
-bool commitPlacementEdit(OpenTuneAudioProcessor& processor, const PlacementEditPlan& plan,
-                         std::vector<std::unique_ptr<UndoAction>>& undoActions)
+// 把动作作为同一个撤销条目入栈，并填好返回值；空动作 = 没有改变，不入栈。
+PlacementCommandResult pushEntry(OpenTuneAudioProcessor& processor,
+                                 std::vector<std::unique_ptr<UndoAction>> actions)
 {
-    auto* arrangement = processor.getStandaloneArrangement();
-    if (arrangement == nullptr)
-        return false;
-    const auto selectionBefore = arrangement->getSelectionState();
-    if (!applyPlacementEdit(processor, plan))
-        return false;
-    undoActions = placementEditUndoActions(processor, plan, selectionBefore, arrangement->getSelectionState());
-    return true;
+    PlacementCommandResult result;
+    if (actions.empty())
+        return result;
+    result.description = actions.front()->getDescription();
+    result.innerNames.reserve(actions.size());
+    for (const auto& action : actions)
+        result.innerNames.push_back(undoActionName(*action));
+    result.undoEntryId = processor.getUndoManager().addActions(std::move(actions));
+    return result;
 }
 
-std::optional<PlacementSplitCommit> commitPlacementSplit(OpenTuneAudioProcessor& processor, int trackId,
-                                                         uint64_t placementId,
-                                                         const PlacementSplitPlan& plan)
+// 显轨规则（与 ImportOperation::reveal() 相同）：可见轨数增长到 max(当前, 最高目标轨 + 1)，返回新显示的轨号。
+std::vector<int> revealTargetTracks(OpenTuneAudioProcessor& processor, const std::vector<int>& targetTrackIds)
+{
+    std::vector<int> revealed;
+    auto* arrangement = processor.getStandaloneArrangement();
+    if (arrangement == nullptr || targetTrackIds.empty())
+        return revealed;
+    const int highestTarget = *std::max_element(targetTrackIds.begin(), targetTrackIds.end());
+    const int visibleBefore = arrangement->getVisibleTrackCount();
+    if (highestTarget < visibleBefore)
+        return revealed;
+    arrangement->setVisibleTrackCount(std::max(visibleBefore, highestTarget + 1));
+    for (int trackId = visibleBefore; trackId <= highestTarget; ++trackId)
+        revealed.push_back(trackId);
+    return revealed;
+}
+
+} // namespace
+
+PlacementCommandResult performPlacementEdit(OpenTuneAudioProcessor& processor,
+                                            const std::vector<PlacementEditPlan>& plans)
+{
+    auto* arrangement = processor.getStandaloneArrangement();
+    if (arrangement == nullptr || plans.empty())
+        return {};
+
+    // 编辑计划不改选择：所有 plan 共用同一份选择上下文。
+    const auto selection = arrangement->getSelectionState();
+    std::vector<std::unique_ptr<UndoAction>> actions;
+    std::size_t applied = 0;
+    for (; applied < plans.size(); ++applied) {
+        const auto& plan = plans[applied];
+        if (!applyPlacementEditData(processor, plan).accepted)
+            break;  // 被拒绝的 plan 起不再改数据；已应用的部分仍作为一个条目入栈
+        for (auto& action : placementEditUndoActions(processor, plan, selection, selection))
+            actions.push_back(std::move(action));
+    }
+
+    if (actions.empty())
+        return {};  // 没有数据改变：不入栈、不通知，也没有部分生效
+    auto result = pushEntry(processor, std::move(actions));
+    result.refusedAfterChange = applied < plans.size();
+    // 部分生效的调用返回错误、信封被丢弃：只为整体生效的调用显轨。
+    if (!result.refusedAfterChange) {
+        std::vector<int> targetTrackIds;
+        for (std::size_t i = 0; i < applied; ++i)
+            if (plans[i].kind == PlacementEditPlan::Kind::Move && plans[i].trackBefore != plans[i].trackAfter)
+                targetTrackIds.push_back(plans[i].trackAfter);
+        result.revealedTracks = revealTargetTracks(processor, targetTrackIds);
+    }
+    processor.notifyPlacementChanged();
+    return result;
+}
+
+PlacementCommandResult performPlacementSplit(OpenTuneAudioProcessor& processor, int trackId,
+                                             uint64_t placementId, const PlacementSplitPlan& plan,
+                                             SplitOutcome& outcome)
 {
     if (plan.issue != PlacementSplitIssue::None)
-        return std::nullopt;
+        return {};
     const int index = processor.findPlacementIndexById(trackId, placementId);
-    const auto outcome = processor.splitPlacementAtSeconds(trackId, index, plan.timelineSeconds);
-    if (!outcome)
-        return std::nullopt;
-    return PlacementSplitCommit{*outcome, std::make_unique<SplitPlacementAction>(processor, *outcome)};
+    const auto split = processor.splitPlacementAtSeconds(trackId, index, plan.timelineSeconds);
+    if (!split)
+        return {};
+    outcome = *split;
+
+    std::vector<std::unique_ptr<UndoAction>> actions;
+    actions.push_back(std::make_unique<SplitPlacementAction>(processor, outcome));
+    // 数据修改 → 条目入栈 → 结构通知：通知只在条目入栈后发一次。
+    auto result = pushEntry(processor, std::move(actions));
+    processor.notifyPlacementChanged();
+    return result;
 }
 
-std::optional<PlacementMergeCommit> commitPlacementMerge(OpenTuneAudioProcessor& processor,
-                                                          const PlacementMergePlan& plan)
+PlacementCommandResult performPlacementMerge(OpenTuneAudioProcessor& processor, const PlacementMergePlan& plan,
+                                             MergeOutcome& outcome)
 {
     if (plan.issue != PlacementMergeIssue::None)
-        return std::nullopt;
+        return {};
     const int index = processor.findPlacementIndexById(plan.trackId, plan.leadingPlacementId);
-    const auto outcome = processor.mergePlacements(plan.trackId, plan.leadingPlacementId,
-                                                   plan.trailingPlacementId, index);
-    if (!outcome)
-        return std::nullopt;
-    return PlacementMergeCommit{*outcome, std::make_unique<MergePlacementAction>(processor, *outcome)};
+    const auto merged = processor.mergePlacements(plan.trackId, plan.leadingPlacementId,
+                                                  plan.trailingPlacementId, index);
+    if (!merged)
+        return {};
+    outcome = *merged;
+
+    std::vector<std::unique_ptr<UndoAction>> actions;
+    actions.push_back(std::make_unique<MergePlacementAction>(processor, outcome));
+    // 数据修改 → 条目入栈 → 结构通知：通知只在条目入栈后发一次。
+    auto result = pushEntry(processor, std::move(actions));
+    processor.notifyPlacementChanged();
+    return result;
 }
 
-PlacementDeleteCommit commitPlacementDelete(OpenTuneAudioProcessor& processor,
-                                             const std::vector<PlacementKey>& placements)
+PlacementCommandResult performPlacementDelete(OpenTuneAudioProcessor& processor,
+                                              const std::vector<PlacementKey>& placements,
+                                              std::vector<DeleteOutcome>& outcomes)
 {
-    PlacementDeleteCommit result;
     auto* arrangement = processor.getStandaloneArrangement();
     if (arrangement == nullptr || placements.empty())
-        return result;
+        return {};
 
-    result.selectionBefore = arrangement->getSelectionState();
+    // 先验证全部目标：任一目标不是活跃放置则不改数据、不入栈、不通知。
     std::set<StandaloneArrangement::PlacementSelectionKey> unique;
     for (const auto& placement : placements) {
         StandaloneArrangement::Placement active;
         if (!unique.insert({placement.trackId, placement.placementId}).second
             || !arrangement->getPlacementById(placement.trackId, placement.placementId, active))
-            return result;
+            return {};
     }
 
-    result.outcomes.reserve(placements.size());
+    const auto selectionBefore = arrangement->getSelectionState();
+    std::vector<DeleteOutcome> deleted;
+    deleted.reserve(placements.size());
     for (const auto& placement : placements) {
         const int index = processor.findPlacementIndexById(placement.trackId, placement.placementId);
         const auto outcome = processor.deletePlacement(placement.trackId, index);
         if (!outcome)
             break;
-        result.outcomes.push_back(*outcome);
+        deleted.push_back(*outcome);
     }
-    if (!result.outcomes.empty()) {
-        result.selectionAfter = arrangement->getSelectionState();
-        result.selectionAfter.placements.clear();
-        result.selectionAfter.selectedPlacementIds.fill(0);
-        arrangement->setSelectionState(result.selectionAfter);
-        result.undoAction = std::make_unique<DeletePlacementAction>(processor, result.outcomes,
-                                                                   result.selectionBefore, result.selectionAfter);
-    }
+    if (deleted.empty())
+        return {};
+
+    auto selectionAfter = arrangement->getSelectionState();
+    selectionAfter.placements.clear();
+    selectionAfter.selectedPlacementIds.fill(0);
+    arrangement->setSelectionState(selectionAfter);
+
+    std::vector<std::unique_ptr<UndoAction>> actions;
+    actions.push_back(std::make_unique<DeletePlacementAction>(processor, deleted,
+                                                              selectionBefore, selectionAfter));
+    outcomes = std::move(deleted);
+    // 数据修改 → 条目入栈 → 结构通知：通知只在条目入栈后发一次。
+    auto result = pushEntry(processor, std::move(actions));
+    processor.notifyPlacementChanged();
     return result;
 }
 
-PlacementCopyCommit commitPlacementCopies(OpenTuneAudioProcessor& processor,
-                                          const std::vector<PlacementCopyRequest>& requests)
+PlacementCommandResult performPlacementMove(OpenTuneAudioProcessor& processor,
+                                            const std::vector<MultiMovePlacementAction::Entry>& entries,
+                                            PlacementKey primaryAfter)
 {
-    PlacementCopyCommit result;
+    auto* arrangement = processor.getStandaloneArrangement();
+    if (arrangement == nullptr)
+        return {};
+
+    const auto selectionBefore = arrangement->getSelectionState();
+    std::vector<StandaloneArrangement::PlacementMove> moves;
+    moves.reserve(entries.size());
+    for (const auto& entry : entries)
+        moves.push_back({entry.sourceTrackId, entry.targetTrackId, entry.placementId, entry.newStartSeconds});
+    if (arrangement->applyPlacementMoves(moves) != StandaloneArrangement::PlacementMoveResult::Applied)
+        return {};
+
+    auto selectionAfter = arrangement->getSelectionState();
+    selectionAfter.activeTrackId = primaryAfter.trackId;
+    selectionAfter.activeTrackIdentity = arrangement->getTrackIdentity(primaryAfter.trackId);
+    selectionAfter.selectedTrackIdentities[static_cast<size_t>(primaryAfter.trackId)] =
+        selectionAfter.activeTrackIdentity;
+    selectionAfter.selectedPlacementIds[static_cast<size_t>(primaryAfter.trackId)] = primaryAfter.placementId;
+    arrangement->setSelectionState(selectionAfter);
+
+    std::vector<std::unique_ptr<UndoAction>> actions;
+    actions.push_back(std::make_unique<MultiMovePlacementAction>(processor, entries,
+                                                                 selectionBefore, selectionAfter));
+    auto result = pushEntry(processor, std::move(actions));
+    // 数据修改 → 条目入栈 → 显轨 → 结构通知：显轨与通知都在条目入栈后各做一次。
+    std::vector<int> targetTrackIds;
+    targetTrackIds.reserve(entries.size());
+    for (const auto& entry : entries)
+        targetTrackIds.push_back(entry.targetTrackId);
+    result.revealedTracks = revealTargetTracks(processor, targetTrackIds);
+    processor.notifyPlacementChanged();
+    return result;
+}
+
+PlacementCommandResult performPlacementCopy(OpenTuneAudioProcessor& processor,
+                                            const std::vector<PlacementCopyRequest>& requests,
+                                            std::vector<PlacementCopyResult>& copies)
+{
     auto* arrangement = processor.getStandaloneArrangement();
     auto* repository = processor.getStandaloneContentRepository();
     if (arrangement == nullptr || repository == nullptr || requests.empty())
-        return result;
+        return {};
 
     const int targetTrackId = requests.front().targetTrackId;
-    if (targetTrackId < 0 || targetTrackId >= arrangement->getNumTracks()) {
-        result.failure = PlacementCopyCommit::Failure::PlacementInsert;
-        return result;
-    }
+    if (targetTrackId < 0 || targetTrackId >= arrangement->getNumTracks())
+        return {};
     if (std::any_of(requests.begin(), requests.end(), [targetTrackId](const PlacementCopyRequest& request) {
             return request.targetTrackId != targetTrackId;
-        })) {
-        result.failure = PlacementCopyCommit::Failure::PlacementInsert;
-        return result;
-    }
+        }))
+        return {};
 
     std::vector<ContentKey> contents;
     contents.reserve(requests.size());
@@ -959,8 +1093,7 @@ PlacementCopyCommit commitPlacementCopies(OpenTuneAudioProcessor& processor,
                 repository->retireClip(made);
             if (!contents.empty())
                 processor.scheduleReclaimSweep();
-            result.failure = PlacementCopyCommit::Failure::ContentCopy;
-            return result;
+            return {};
         }
         contents.push_back(content);
     }
@@ -990,15 +1123,13 @@ PlacementCopyCommit commitPlacementCopies(OpenTuneAudioProcessor& processor,
         for (const auto& content : contents)
             repository->retireClip(content);
         processor.scheduleReclaimSweep();
-        result.failure = PlacementCopyCommit::Failure::PlacementInsert;
-        return result;
+        return {};
     }
 
-    result.copies.reserve(requests.size());
+    std::vector<PlacementCopyResult> made;
+    made.reserve(requests.size());
     for (std::size_t i = 0; i < requests.size(); ++i)
-        result.copies.push_back({contents[i], std::move(placements[i])});
-
-    processor.notifyPlacementChanged();
+        made.push_back({contents[i], std::move(placements[i])});
 
     if (std::any_of(requests.begin(), requests.end(), [](const PlacementCopyRequest& request) {
             return request.selectCopies;
@@ -1008,45 +1139,18 @@ PlacementCopyCommit commitPlacementCopies(OpenTuneAudioProcessor& processor,
         selection.activeTrackId = targetTrackId;
         selection.activeTrackIdentity = arrangement->getTrackIdentity(targetTrackId);
         selection.selectedTrackIdentities[static_cast<size_t>(targetTrackId)] = selection.activeTrackIdentity;
-        for (const auto& copy : result.copies)
+        for (const auto& copy : made)
             selection.placements.insert({targetTrackId, copy.placement.placementId, selection.activeTrackIdentity});
-        selection.selectedPlacementIds[static_cast<size_t>(targetTrackId)] =
-            result.copies.back().placement.placementId;
+        selection.selectedPlacementIds[static_cast<size_t>(targetTrackId)] = made.back().placement.placementId;
         arrangement->setSelectionState(selection);
     }
-    return result;
-}
 
-bool applyPlacementMoveBatch(OpenTuneAudioProcessor& processor,
-                             const std::vector<MultiMovePlacementAction::Entry>& entries,
-                             PlacementKey primaryAfter,
-                             std::unique_ptr<UndoAction>& undoAction)
-{
-    auto* arrangement = processor.getStandaloneArrangement();
-    if (arrangement == nullptr)
-        return false;
-    const auto selectionBefore = arrangement->getSelectionState();
-    const auto result = arrangement->applyPlacementMoves([&entries] {
-        std::vector<StandaloneArrangement::PlacementMove> moves;
-        moves.reserve(entries.size());
-        for (const auto& entry : entries)
-            moves.push_back({entry.sourceTrackId, entry.targetTrackId, entry.placementId, entry.newStartSeconds});
-        return moves;
-    }());
-    if (result == StandaloneArrangement::PlacementMoveResult::Rejected)
-        return false;
-    if (result == StandaloneArrangement::PlacementMoveResult::Applied) {
-        auto selectionAfter = arrangement->getSelectionState();
-        selectionAfter.activeTrackId = primaryAfter.trackId;
-        selectionAfter.activeTrackIdentity = arrangement->getTrackIdentity(primaryAfter.trackId);
-        selectionAfter.selectedTrackIdentities[static_cast<size_t>(primaryAfter.trackId)] =
-            selectionAfter.activeTrackIdentity;
-        selectionAfter.selectedPlacementIds[static_cast<size_t>(primaryAfter.trackId)] = primaryAfter.placementId;
-        arrangement->setSelectionState(selectionAfter);
-        undoAction = std::make_unique<MultiMovePlacementAction>(processor, entries, selectionBefore, selectionAfter);
-        processor.notifyPlacementChanged();
-    }
-    return true;
+    copies = std::move(made);
+    // 复制不是可撤销的产品操作：没有条目入栈，调用方以 copies 非空判定成功；显轨与通知各做一次。
+    PlacementCommandResult result;
+    result.revealedTracks = revealTargetTracks(processor, {targetTrackId});
+    processor.notifyPlacementChanged();
+    return result;
 }
 
 } // namespace OpenTune

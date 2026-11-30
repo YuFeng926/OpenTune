@@ -130,35 +130,11 @@ void ControlDispatcher::handleRequest(ControlRequest request, ControlCompletion 
         completion.respondError("INVALID_ARGUMENT", "invalid_params", why, false);
         return;
     }
-    if (method->runJobCommand) {
-        const auto stopped = [completion] {
-            completion.respondError("SHUTTING_DOWN", {}, "the control API is stopping", false);
-        };
-        setup_.messageThread.post([this, run = method->runJobCommand, parsed, completion, stopped] {
-            if (stopping_.load()) {
-                stopped();
-                return;
-            }
-            if (setup_.jobs == nullptr) {
-                completion.respondError("INTERNAL", {}, "the method is not available", false);
-                return;
-            }
-            run(*setup_.jobs, parsed.get(), [completion](Result<JsonValue> result) {
-                if (result.ok()) {
-                    completion.respondResult(result.value());
-                    return;
-                }
-                const auto reply = controlMapError(result.error());
-                completion.respondError(reply.kind, reply.reason, reply.detail, reply.executed.value_or(false));
-            });
-        }, stopped);
-        return;
-    }
 
     auto outcome = std::make_shared<Outcome>();
     if (!method->mainThread) {
-        // x-otcp.mainThread false without the jobs registry (app.getLog): runs here, on the connection
-        // thread, and never waits for the message thread, so a busy main thread never delays it and it
+        // x-otcp.mainThread false without a run on the message thread (app.getLog): runs here, on the
+        // connection thread, with the instance facts only, so a busy main thread never delays it and it
         // never answers TIMEOUT.
         executeOffMainThread(*method, parsed.get(), *outcome);
         respond(*outcome, completion, setup_.messageThread);
@@ -204,7 +180,7 @@ void ControlDispatcher::execute(const ControlMethod& method, const void* parsed,
     const auto facts = currentFacts();
     try {
         ControlOpContext context(*setup_.processor, setup_.uiBridge ? setup_.uiBridge() : nullptr, *facts,
-                                 setup_.jobs, setup_.uiBridge, setup_.history);
+                                 setup_.jobs, setup_.uiBridge);
         auto result = method.run(context, parsed);
         if (result.ok()) {
             outcome.result = std::move(result).value();

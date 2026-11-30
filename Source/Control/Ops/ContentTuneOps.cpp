@@ -8,8 +8,8 @@
 
 #include "Content/ContentEditCommands.h"
 #include "Content/EditableContentSnapshot.h"
-#include "Control/ControlUiBridge.h"
-#include "Control/Edit/ControlOriginAction.h"
+#include "Standalone/StandaloneUiControl.h"
+#include "Control/Edit/ControlUndoId.h"
 #include "PluginProcessor.h"
 #include "Utils/F0Timeline.h"
 #include "Utils/LocalizationManager.h"
@@ -17,6 +17,7 @@
 #include "Utils/PianoRollEditAction.h"
 #include "Utils/PitchCurve.h"
 #include "Utils/ScaleUiMapping.h"
+#include "Utils/UndoActionNames.h"
 
 #include <algorithm>
 #include <cmath>
@@ -28,14 +29,6 @@ namespace {
 
 /** Changes, created and removed list at most this many entries each. */
 constexpr std::size_t kMaxListedEntries = 200;
-
-Result<std::shared_ptr<ControlHistory>> historyOf(ControlOpContext& context)
-{
-    auto history = context.history();
-    if (history == nullptr)
-        return controlOpError("INTERNAL", "", "the undo history of the control API is not available");
-    return history;
-}
 
 JsonValue contentRef(const std::string& contentId)
 {
@@ -144,9 +137,6 @@ Result<JsonValue> runSetKey(ControlOpContext& context, const SetKeyParams& param
     if (auto conflict = controlCheckExpectedTokens(controlContentVersions(context, ref.contentId, *ref.snapshot),
                                                    std::nullopt, params.expectedKeyRevision))
         return *conflict;
-    auto history = historyOf(context);
-    if (!history.ok())
-        return history.error();
 
     ControlWriteEnvelope envelope(context);
     envelope.touchContent(ref.contentId);
@@ -159,8 +149,6 @@ Result<JsonValue> runSetKey(ControlOpContext& context, const SetKeyParams& param
         return envelope.committed(context);
 
     // setDetectedKey() already clears redo and notifies the product owner.
-    history.value()->onChangeWithoutEntry(context.processor().getUndoManager());
-
     auto fields = JsonValue::object();
     if (previous.root != params.key.root || previous.origin == Origin::Unset)
         fields.appendMember(
@@ -504,9 +492,6 @@ std::vector<F0FrameRange> frameRanges(const PitchCurveSnapshot& curve, const Aut
 Result<JsonValue> runRegenerate(ControlOpContext& context, const AutoTuneParams& params, const ControlContentRef& ref,
                                 const ControlContentVersions& versions, const DetectedKey& key)
 {
-    auto history = historyOf(context);
-    if (!history.ok())
-        return history.error();
     auto& processor = context.processor();
     auto commands = processor.getContentCommands();
     const auto generator = generatorParams(context, params);
@@ -531,15 +516,15 @@ Result<JsonValue> runRegenerate(ControlOpContext& context, const AutoTuneParams&
 
     std::string revisionAfter = versions.revision();
     if (!params.dryRun && plan) {
+        // The commit's entries are the API's, not the user's.
+        UndoOriginScope originScope(processor.getUndoManager(), UndoOrigin::Control);
         auto edit = commands->commitAutoTuneRangesUndoable(ref.key, ranges, generator, scaleSnap, description);
         if (edit.snapshot == nullptr || edit.undoAction == nullptr)
             return controlOpError("INTERNAL", "", "OpenTune did not commit the generated notes");
         afterNotes = edit.snapshot->notes;
-        auto& manager = processor.getUndoManager();
-        const auto undoId = history.value()->assignUndoId(
-            manager, *edit.undoAction, manager.cursor() - 1, controlContentEpoch(context),
-            context.instanceShort());
-        const std::vector<std::string> names{controlUndoActionName(*edit.undoAction)};
+        const auto undoId =
+            controlUndoId(context.instanceShort(), processor.getUndoManager().entryIdOf(edit.undoAction));
+        const std::vector<std::string> names{undoActionName(*edit.undoAction)};
         envelope.setUndoable(undoId, description.toStdString(), names);
         if (const auto now = controlLiveSnapshot(context, ref.key))
             revisionAfter = controlContentVersions(context, ref.contentId, *now).revision();
@@ -627,6 +612,7 @@ Result<JsonValue> runNotesOnly(ControlOpContext& context, const AutoTuneParams& 
     if (!params.dryRun) {
         // Replaces all notes through the same command as OpenTune's note-generation entry. A generator that returns
         // no valid result changes nothing.
+        UndoOriginScope originScope(context.processor().getUndoManager(), UndoOrigin::Control);
         if (!commands->generateNotesOnly(ref.key, generator))
             return controlOpError("INTERNAL", "", "OpenTune's note generator returned no valid result");
         auto committed = controlReadCommittedNotes(context, ref, std::nullopt);
@@ -675,9 +661,6 @@ Result<JsonValue> runNotesOnly(ControlOpContext& context, const AutoTuneParams& 
 Result<JsonValue> runSnapNotes(ControlOpContext& context, const AutoTuneParams& params, const ControlContentRef& ref,
                                const ControlContentVersions& versions, const DetectedKey& key)
 {
-    auto history = historyOf(context);
-    if (!history.ok())
-        return history.error();
     auto& processor = context.processor();
     auto commands = processor.getContentCommands();
     // makeScaleSnapConfig(); chromatic (no scale snap) quantizes to semitones, as the button's ScaleSnapConfig{}.
@@ -714,16 +697,16 @@ Result<JsonValue> runSnapNotes(ControlOpContext& context, const AutoTuneParams& 
         snapRanges.reserve(plan.correction.affectedRanges.size());
         for (const auto& range : plan.correction.affectedRanges)
             snapRanges.push_back({range.startFrame, range.endFrameExclusive});
+        // The commit's entries are the API's, not the user's.
+        UndoOriginScope originScope(processor.getUndoManager(), UndoOrigin::Control);
         auto edit = commands->commitNotesAndSegmentsUndoableInRanges(
             ref.key, plan.notes, plan.correction.segments, snapRanges, description);
         if (edit.snapshot == nullptr || edit.undoAction == nullptr)
             return controlOpError("INTERNAL", "", "OpenTune did not commit the snap");
         afterNotes = edit.snapshot->notes;
-        auto& manager = processor.getUndoManager();
-        const auto undoId = history.value()->assignUndoId(
-            manager, *edit.undoAction, manager.cursor() - 1, controlContentEpoch(context),
-            context.instanceShort());
-        const std::vector<std::string> names{controlUndoActionName(*edit.undoAction)};
+        const auto undoId =
+            controlUndoId(context.instanceShort(), processor.getUndoManager().entryIdOf(edit.undoAction));
+        const std::vector<std::string> names{undoActionName(*edit.undoAction)};
         envelope.setUndoable(undoId, description.toStdString(), names);
         auto committed = controlReadCommittedNotes(context, ref, beforeNotes.size());
         if (!committed.ok())

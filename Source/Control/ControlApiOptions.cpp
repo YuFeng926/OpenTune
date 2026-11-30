@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "ControlApiOptions.h"
 
+#include <juce_events/juce_events.h>
+
 #include <cstdlib>
+#include <string>
 #include <string_view>
+#include <vector>
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -138,6 +142,14 @@ ControlApiOptions parseControlApiOptions(const std::vector<std::string>& args, c
             addError(options.error, "OPENTUNE_DATA_DIR is not an accepted absolute path (" + reason + ")");
     }
     return options;
+}
+
+ControlApiOptions controlProcessApiOptions()
+{
+    std::vector<std::string> arguments;
+    for (const auto& argument : juce::JUCEApplicationBase::getCommandLineParameterArray())
+        arguments.push_back(argument.toStdString());
+    return parseControlApiOptions(arguments, controlSystemEnvironment);
 }
 
 } // namespace OpenTune

@@ -61,7 +61,7 @@ bool controlBpmDiffers(double a, double b);
 void controlReportTempoRounded(ControlOpContext& context, ControlWriteEnvelope& envelope, double fromBpm, double toBpm);
 
 /**
- * The error of a call that asked the editor to switch the view (ControlUiBridge::setWorkspace(), or select() with
+ * The error of a call that asked the editor to switch the view (StandaloneUiControl::setWorkspace(), or select() with
  * openEditor) and found that the editor reports a failure. The view switch moves the keyboard focus, and the BPM field
  * that loses it rewrites a tempo with more than one decimal (see controlReportTempoRounded()), also when the switch
  * breaks off afterwards. So the failure promises `executed` false only while the tempo is still bpmBefore, the tempo

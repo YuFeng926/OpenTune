@@ -28,13 +28,6 @@ void ControlEditorBridge::commitProjectSave(const juce::File& file, ProjectSessi
     editor_.commitProjectSave(file, mode, snapshotGeneration);
 }
 
-void ControlEditorBridge::onRecentProjectsChanged()
-{
-    // OpenTuneAudioProcessorEditor::syncRecentProjectsToMenu(), as the editor's clearRecentProjectsRequested() does
-    // after it cleared the list.
-    editor_.syncRecentProjectsToMenu();
-}
-
 void ControlEditorBridge::setProjectOperationRunning(bool running)
 {
     // The flag that rejectProjectOperationIfBusy() checks, which saveProject, openProjectFile and the file commands set

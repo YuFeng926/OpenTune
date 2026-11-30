@@ -157,10 +157,9 @@ public:
     int getRulerHeight() const noexcept { return rulerHeight_; }
     juce::Rectangle<int> getClipBounds(int trackId, int placementIndex) const { return getPlacementBounds(trackId, placementIndex); }
 
-#if JucePlugin_Build_Standalone && defined(OPENTUNE_ENABLE_CONTROL_API)
-    // OpenTune Control API hook: public selection commit, see Source/Control/README.md#hooks
-    void commitControlSelection(int trackId, uint64_t placementId);
-#endif
+    // Commits a plain click on one clip, or an empty area when placementId is 0: the selection the editor's
+    // selection context and the control API's ui.setSelection both predict and observe.
+    void commitSinglePlacementSelection(int trackId, uint64_t placementId);
 
 private:
     friend struct ArrangementViewComponentTestProbe;

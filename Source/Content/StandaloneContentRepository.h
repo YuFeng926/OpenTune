@@ -2,6 +2,7 @@
 #include "ContentKey.h"
 #include "StandaloneClipContent.h"
 #include <juce_core/juce_core.h>
+#include <atomic>
 #include <map>
 #include <memory>
 #include <vector>
@@ -56,19 +57,16 @@ public:
 
     void clear();
 
+    /// 内容纪元：区分不同项目会话的句柄；clear() 递增。
+    uint64_t getContentEpoch() const noexcept { return contentEpoch_.load(std::memory_order_relaxed); }
+
 private:
     StandaloneClipContent* findClipImpl(StandaloneClipId clipId) const;
 
     juce::ReadWriteLock lock_;
     std::map<StandaloneClipId, std::unique_ptr<StandaloneClipContent>> clips_;
     StandaloneClipId nextClipId_{1};
-#if JucePlugin_Build_Standalone && defined(OPENTUNE_ENABLE_CONTROL_API)
-public:
-    // Content epoch distinguishes handles from different project sessions.
-    uint64_t getContentEpoch() const noexcept { return contentEpoch_.load(std::memory_order_relaxed); }
-private:
     std::atomic<uint64_t> contentEpoch_{0};
-#endif
 };
 
 } // namespace OpenTune

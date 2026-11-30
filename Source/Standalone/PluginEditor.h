@@ -10,11 +10,9 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <functional>
-#include <future>
 #include <memory>
 #include <optional>
 #include <vector>
-#include <unordered_map>
 #include <mutex>
 #include "PluginProcessor.h"
 #include "UI/ToolIds.h"
@@ -42,9 +40,8 @@
 #include "Utils/ProjectSession.h"
 #include "Utils/LocalizationManager.h"
 #include "Utils/ScaleUiMapping.h"
-#include "Audio/AsyncAudioLoader.h"
 #include "Editor/OnboardingOverlayComponent.h"
-#include "Control/ControlUiBridge.h"
+#include "StandaloneUiControl.h"
 #include "StandaloneMediaOperations.h"
 
 namespace OpenTune {
@@ -59,14 +56,11 @@ class ProjectSession;
 // ============================================================================
 
 struct ImportDropTarget {
-    enum class Kind { ExistingTrack, NewTrack, FallbackActiveTrack, Reject };
+    enum class Kind { ExistingTrack, NewTrack, FallbackActiveTrack };
 
     Kind kind = Kind::FallbackActiveTrack;
     int trackId = 0;
     std::optional<double> timelineStartSeconds;
-    juce::String rejectReason;  // Only for Kind::Reject
-
-    bool isActionable() const { return kind != Kind::Reject; }
 };
 
 class OpenTuneAudioProcessorEditor : public juce::AudioProcessorEditor,
@@ -187,7 +181,6 @@ public:
     bool requestExit(bool discardUnsaved = false);
 
 private:
-    struct PendingImport;
     struct PendingExport;
 
     bool shouldAcceptUndoRedoShortcut();
@@ -203,9 +196,9 @@ private:
     void syncActiveContentFromProcessor(int trackId, int placementIndex, bool initializeSelection);
     void syncActiveSelectionFromProcessor();
     void applyPlacementSelectionContext(int trackId, uint64_t placementId);
-    std::optional<ControlUiBridge::SelectionPlan> planPlacementSelectionContext(
+    std::optional<StandaloneUiControl::SelectionPlan> planPlacementSelectionContext(
         int trackId, uint64_t placementId, bool openEditor) const;
-    bool applyPlacementSelectionPlan(ControlUiBridge::SelectionPlan plan,
+    bool applyPlacementSelectionPlan(StandaloneUiControl::SelectionPlan plan,
                                      bool commitArrangementSelection,
                                      bool synchronizeSelectionContext);
     void openSelectedPlacementInPianoRoll();
@@ -251,27 +244,16 @@ private:
     void launchOpenProjectChooser(bool discardUnsaved = false);
     void saveProjectAsThenOpenProject();
     void playFromStartToggleRequested();  // 播放/暂停并回到起始位置
-    void importAudioFileToTrack(int trackId, const juce::File& file,
-                                std::optional<double> timelineStartSeconds = std::nullopt);
-    StandaloneMediaOperations::ImportCommitResult commitImportedAudio(
-        OpenTuneAudioProcessor::PreparedImport&& prepared,
-        const StandaloneMediaOperations::ImportPlacementRequest& request,
-        bool focus,
-        bool generateNotes,
-        std::function<void()> onNotesGenerated = {});
+    void startImport(StandaloneMediaOperations::ImportRequest request);
+    void advanceImport();
     void advancePendingExport();
     void finishPendingExport(bool succeeded, const juce::String& error);
     ImportDropTarget resolveImportDropTarget(int globalX, int globalY) const;
     void applyImportDropTarget(ImportDropTarget target, const juce::File& file);
     void updateImportDropPreview(ImportDropTarget target);
     void clearImportDropPreview();
-    void queuePendingImport(PendingImport pendingImport);
-    void startPendingImport(PendingImport pendingImport);
-    void processNextImportInQueue();  // 处理导入队列中的下一个文件
     void notifyControlBusyStateChanged();
-    void launchBackgroundUiTask(std::function<void()> task);
-    void waitForBackgroundUiTasks();
-    void releaseImportBatchSlot(int batchId);
+    void finishImport();
 
     bool rejectProjectOperationIfBusy();
     ProjectSession::SaveTask prepareProjectSave(const juce::File& file, ProjectSession::SaveTask::Mode mode);
@@ -322,21 +304,6 @@ private:
 
     // Project Session
     ProjectSession projectSession_;
-
-    // Async loaders
-    AsyncAudioLoader asyncAudioLoader_;
-    bool isImportInProgress_ = false;
-    
-    // 多文件导入队列（解决并发导入问题）
-    struct PendingImport {
-        StandaloneMediaOperations::ImportPlacementRequest placementRequest;
-        juce::File file;
-        int batchId{0};
-    };
-    std::vector<PendingImport> importQueue_;
-    std::unordered_map<int, double> importBatchNextStartSeconds_;
-    std::unordered_map<int, int> importBatchRemainingItems_;
-    int nextImportBatchId_{1};
 
     bool isWorkspaceView_ = true;
     bool externalEditActive_ = false;
@@ -401,9 +368,10 @@ private:
     // 加载工程回写轨道头时，避免把恢复动作记成新的未保存修改。
     bool applyingLoadedProjectUi_{false};
     std::unique_ptr<PendingExport> pendingExport_;
-
-    // Detached-safe background tasks (import/deferred post-process)
-    std::vector<std::future<void>> backgroundTasks_;
+    // 导入进行态由产品唯一编排提供：非空且未 finished() 即「导入进行中」。
+    std::unique_ptr<StandaloneMediaOperations::ImportOperation> importOperation_;
+    // 已做过表现层（选择/钢琴卷帘/F0/显轨）的已提交项数。
+    int presentedImportCount_ = 0;
 
     // Layout constants
     static constexpr int MENU_BAR_HEIGHT = 25;
@@ -417,10 +385,10 @@ private:
     void closeTrackColourPicker(juce::CallOutBox* picker, int trackId, juce::Colour selected, bool modalFinished);
     std::vector<juce::CallOutBox*> committedTrackColourPickers_;
 
-#if JucePlugin_Build_Standalone && defined(OPENTUNE_ENABLE_CONTROL_API)
     friend class ControlEditorBridge;
-    std::unique_ptr<class ControlEditorBridge> controlEditorBridge_;
-#endif
+    /** The editor's side of the control API; null when this build has none. Created last in the constructor,
+        reset first in the destructor. */
+    std::unique_ptr<StandaloneUiControl> uiControlBridge_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(OpenTuneAudioProcessorEditor)
 };

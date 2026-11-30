@@ -7,12 +7,13 @@
 
 #include "Content/ContentEditCommands.h"
 #include "Content/EditableContentSnapshot.h"
-#include "Control/Edit/ControlOriginAction.h"
+#include "Control/Edit/ControlUndoId.h"
 #include "PluginProcessor.h"
 #include "Utils/LocalizationManager.h"
 #include "Utils/PianoRollEditAction.h"
 #include "Utils/PitchShiftEditAction.h"
 #include "Utils/ScaleUiMapping.h"
+#include "Utils/UndoActionNames.h"
 
 #include <algorithm>
 #include <cmath>
@@ -23,14 +24,6 @@ namespace {
 
 /** Changes lists at most this many notes. */
 constexpr std::size_t kMaxListedNotes = 200;
-
-Result<std::shared_ptr<ControlHistory>> historyOf(ControlOpContext& context)
-{
-    auto history = context.history();
-    if (history == nullptr)
-        return controlOpError("INTERNAL", "", "the undo history of the control API is not available");
-    return history;
-}
 
 JsonValue contentRef(const std::string& contentId)
 {
@@ -319,9 +312,6 @@ Result<JsonValue> runEditNotes(ControlOpContext& context, const EditNotesParams&
             return positions.error();
         selections.push_back(std::move(positions).value());
     }
-    auto history = historyOf(context);
-    if (!history.ok())
-        return history.error();
 
     auto& processor = context.processor();
     auto commands = processor.getContentCommands();
@@ -425,16 +415,16 @@ Result<JsonValue> runEditNotes(ControlOpContext& context, const EditNotesParams&
     std::string revisionAfter = versions.revision();
     if (plannedOps != 0) {
         if (!params.dryRun) {
+            // The commit's entries are the API's, not the user's.
+            UndoOriginScope originScope(processor.getUndoManager(), UndoOrigin::Control);
             auto edit = commands->commitNotesAndSegmentsUndoableInRanges(
                 ref.key, after, segments, affectedRanges, description);
             if (edit.snapshot == nullptr || edit.undoAction == nullptr)
                 return controlOpError("INTERNAL", "", "OpenTune did not commit the note edit");
 
-            auto& manager = processor.getUndoManager();
-            const auto undoId = history.value()->assignUndoId(
-                manager, *edit.undoAction, manager.cursor() - 1, controlContentEpoch(context),
-                context.instanceShort());
-            const std::vector<std::string> names{controlUndoActionName(*edit.undoAction)};
+            const auto undoId = controlUndoId(
+                context.instanceShort(), processor.getUndoManager().entryIdOf(edit.undoAction));
+            const std::vector<std::string> names{undoActionName(*edit.undoAction)};
             envelope.setUndoable(undoId, description.toStdString(), names);
         }
     }
@@ -508,9 +498,6 @@ Result<JsonValue> runSetPitchShift(ControlOpContext& context, const SetPitchShif
         return *busy;
     if (auto notReady = controlCheckContentReady(context, ref))
         return *notReady;
-    auto history = historyOf(context);
-    if (!history.ok())
-        return history.error();
 
     auto& processor = context.processor();
     ControlWriteEnvelope envelope(context);
@@ -518,14 +505,13 @@ Result<JsonValue> runSetPitchShift(ControlOpContext& context, const SetPitchShif
     const auto before = controlCaptureEditState(context);
     // The shared command applies the shift and pushes its action; its non-owning result identifies that history entry.
     auto commands = processor.getContentCommands();
+    UndoOriginScope originScope(processor.getUndoManager(), UndoOrigin::Control);
     auto* shift = commands->commitPitchShiftEdit(ref.key, params.shift);
     if (shift == nullptr)
         return envelope.committed(context);
     const auto description = shift->getDescription();
-    auto& manager = processor.getUndoManager();
-    const auto undoId = history.value()->assignUndoId(
-        manager, *shift, manager.cursor() - 1, controlContentEpoch(context), context.instanceShort());
-    const std::vector<std::string> names{controlUndoActionName(*shift)};
+    const auto undoId = controlUndoId(context.instanceShort(), processor.getUndoManager().entryIdOf(shift));
+    const std::vector<std::string> names{undoActionName(*shift)};
 
     // Pitch-shift-only edits keep the content revision; the pitchShift token reflects the change.
     controlDescribeEffect(context, before, controlCaptureEditState(context), envelope);

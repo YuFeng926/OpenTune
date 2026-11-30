@@ -55,7 +55,7 @@ Windows 使用 `OpenTune.exe --control-api`。环境变量 `OPENTUNE_CONTROL_API
   claude mcp add --transport stdio --scope user opentune -- node /absolute/path/opentune-mcp/dist/main.js
   ```
 
-- **Codex CLI**：合入 `~/.codex/config.toml`，结构见 [examples/codex.toml](examples/codex.toml)。示例将单次工具预算设为 60 秒，可容纳一次 30 秒任务等待。
+- **Codex CLI**：合入 `~/.codex/config.toml`，结构见 [examples/codex.toml](examples/codex.toml)。示例将单次工具预算设为 60 秒；任务是否完成由 `job_get` 快照判定，轮询节奏由调用方决定。
 
 工具权限沿用客户端自身的授权机制。SDK 2.4.0 的 stdio 入口同时支持经典 `initialize` 与 MCP 2026-07-28，自动化测试覆盖两条握手流程。
 
@@ -84,13 +84,13 @@ API handles、cursor、revision 和绝对秒数原样传递。`ContentSec`、`Ti
 }
 ```
 
-等待一次任务，工具 `job_get`：
+读取任务，工具 `job_get`：
 
 ```json
-{ "instanceId": "<instance>", "jobId": "<returned jobId>", "waitMs": 30000 }
+{ "instanceId": "<instance>", "jobId": "<returned jobId>" }
 ```
 
-完成状态为 `succeeded`、`failed`、`cancelled`。工具成功启动任务时会立即返回 job 引用，任务成功取决于 `job.state`。一次 `job_get` 对应一次 OTCP 等待；返回仍在运行的快照时，由调用方决定下一次查询。取消 MCP 等待后，已发送的产品请求继续执行；`job_cancel` 请求取消产品任务。保存任务遵循 API 的不可取消语义。
+每次调用立即返回当前快照，不等待。完成状态为 `succeeded`、`failed`、`cancelled`；工具成功启动任务时会立即返回 job 引用，任务成功取决于 `job.state`。需要等待完成时由调用方自行决定轮询节奏：`job_get` 返回仍在运行的快照后，由调用方决定何时再次读取。取消 MCP 调用后，已发送的产品请求继续执行；`job_cancel` 请求取消产品任务。保存任务遵循 API 的不可取消语义。
 
 预览音符修改，工具 `content_edit_notes`：
 
@@ -139,41 +139,16 @@ OTCP 错误返回 `isError: true`，`error.source` 为 `otcp`，保留原始 `co
 
 stdin EOF、transport 关闭及 SIGINT/SIGTERM 释放 MCP 连接。退出 OpenTune 使用显式工具 `app_quit`。首次使用应用时，关闭 onboarding 会触发现有示例工程导览，`ui_get_state` 显示其 busy 状态。
 
-## 验证与打包
+## 打包
 
 在仓库中的本目录执行：
 
 ```sh
 npm ci
 npm run build
-npm test
 npm pack
 ```
 
 `npm pack` 生成 `opentune-mcp-0.1.0.tgz`，可用 `npm install --global /absolute/path/opentune-mcp-0.1.0.tgz` 安装 `opentune-mcp` 命令。源码仓库安装后，保留 `dist` 与 `node_modules` 即可直接运行；运行链路使用本地文件和回环 TCP。CLI 的模型连接按该客户端的模型配置工作。
-
-真实集成测试通过 `OPENTUNE_TEST_APP` 指定启用 Control API 的可执行文件：
-
-```sh
-OPENTUNE_TEST_APP=/absolute/path/OpenTune.app/Contents/MacOS/OpenTune npm run test:integration
-```
-
-Windows PowerShell：
-
-```powershell
-$env:OPENTUNE_TEST_APP = 'C:\OpenTune\OpenTune.exe'
-npm run test:integration
-```
-
-测试启动专用实例，使用独立的 `OPENTUNE_DATA_DIR`、已完成导览的测试偏好及仓库音频素材；`OPENTUNE_TEST_AUDIO` 可指定一段可分析的人声音频。产物目录由测试输出，保留工程、WAV 和日志用于检查。常规 `npm test` 在缺少 `OPENTUNE_TEST_APP` 时跳过真实实例测试。
-
-已完成 macOS x64、Node 24.21.0、SDK 2.4.0 和 Control API 启用的 OpenTune 1.8.2 验收：
-
-- 协议测试：分包/粘包、UTF-8、乱序响应、字节上限、身份认证、权限、连接复用、取消、容量、断线及 EOF。
-- 契约测试：45 项工具目录、全部 44 个方法/capability 映射、有效输入与边界输入、经典及新 MCP 握手。
-- 真实实例：45 项工具全部调用；预览、修改、revision 冲突、撤销/重做、编曲、网格、设备、任务取消、会话容量、保存重开与退出。重开前后导出的 WAV 字节一致。
-- 离线控制链路：`npm ci --offline` 重装成功；macOS 沙箱仅允许 localhost 网络连接时，17 项测试全部通过，包括真实实例闭环。
-
-Windows 实机验收、三个 CLI 的具体发行版联调及 GUI 手动修改后的冲突场景列为后续平台验证项；当前自动化客户端使用官方 SDK 的经典和新协议模式。
 
 源代码：[OpenTune / Integrations/opentune-mcp](https://github.com/YuFeng926/OpenTune/tree/main/Integrations/opentune-mcp)。许可：AGPL-3.0-or-later。

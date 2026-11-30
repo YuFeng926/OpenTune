@@ -961,10 +961,14 @@ set(OPENTUNE_STANDALONE_SOURCES
         Source/Utils/ProjectModel.h
         Source/Utils/ProjectPersistence.cpp
         Source/Utils/ProjectPersistence.h
+        Source/Utils/AtomicFileCommit.cpp
+        Source/Utils/AtomicFileCommit.h
         Source/Utils/ProjectSession.cpp
         Source/Utils/ProjectSession.h
         Source/Utils/PlacementActions.cpp
         Source/Utils/PlacementActions.h
+        Source/Utils/UndoActionNames.cpp
+        Source/Utils/UndoActionNames.h
 
         Source/Content/StandaloneRetiredContentRecord.h
         Source/Content/StandaloneClipContent.h

@@ -174,10 +174,8 @@ void StandaloneContentRepository::clear()
     juce::ScopedWriteLock wl(lock_);
     clips_.clear();
     nextClipId_ = 1;
-#if JucePlugin_Build_Standalone && defined(OPENTUNE_ENABLE_CONTROL_API)
     // Invalidate handles from the previous project session.
     contentEpoch_.fetch_add(1, std::memory_order_relaxed);
-#endif
 }
 
 } // namespace OpenTune

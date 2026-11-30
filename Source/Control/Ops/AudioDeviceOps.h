@@ -8,7 +8,7 @@ class ControlMethodTable;
 /**
  * Registers audio.get and audio.set (capability audio.device).
  *
- * Both reach the Standalone application's editor-owned device manager through ControlUiBridge::audioDevice() and use
+ * Both reach the Standalone application's editor-owned device manager through StandaloneUiControl::audioDevice() and use
  * Utils/AudioDeviceSettings as the shared product owner used by the preferences page. This file handles protocol
  * parameters, manager availability, API result JSON and the write envelope.
  *

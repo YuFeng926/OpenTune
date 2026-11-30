@@ -28,7 +28,6 @@ struct ControlLimits
     int idleTimeoutMs = 600000;
     /** Implementation-defined, 1000 to 30000 ms: how long a request may wait for the main thread. */
     int dispatchTimeoutMs = 10000;
-    int jobWaitMaxMs = 30000;
     int jobRetentionMs = 1800000;
     int jobRetentionCount = 64;
 };

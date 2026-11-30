@@ -5,18 +5,46 @@
 
 namespace OpenTune {
 
-void UndoManager::addAction(std::unique_ptr<UndoAction> action)
+std::uint64_t UndoManager::addAction(std::unique_ptr<UndoAction> action)
+{
+    if (action == nullptr)
+        return 0;
+    std::vector<std::unique_ptr<UndoAction>> actions;
+    actions.push_back(std::move(action));
+    return addActions(std::move(actions));
+}
+
+std::uint64_t UndoManager::addAction(std::unique_ptr<UndoAction> action, UndoOrigin origin)
+{
+    if (action == nullptr)
+        return 0;
+    std::vector<std::unique_ptr<UndoAction>> actions;
+    actions.push_back(std::move(action));
+    return addActions(std::move(actions), origin);
+}
+
+std::uint64_t UndoManager::addActions(std::vector<std::unique_ptr<UndoAction>> actions)
+{
+    return addActions(std::move(actions), originTag_.value_or(UndoOrigin::Ui));
+}
+
+std::uint64_t UndoManager::addActions(std::vector<std::unique_ptr<UndoAction>> actions, UndoOrigin origin)
 {
     jassert(juce::MessageManager::existsAndIsCurrentThread());
-    if (isPerformingUndoRedo_ || action == nullptr)
-        return;
+    if (isPerformingUndoRedo_ || actions.empty())
+        return 0;
+
+    std::unique_ptr<UndoAction> entry = actions.size() == 1
+                                            ? std::move(actions.front())
+                                            : std::make_unique<CompositeUndoAction>(std::move(actions));
 
     const bool discardedRedo = cursor_ < static_cast<int>(actions_.size());
     const bool discardedOldest = static_cast<int>(actions_.size()) == maxSize_;
     // Erase anything after cursor (discard redo history)
     actions_.erase(actions_.begin() + cursor_, actions_.end());
 
-    actions_.push_back(std::move(action));
+    const std::uint64_t id = nextEntryId_++;
+    actions_.push_back({std::move(entry), id, origin});
 
     // Enforce capacity limit
     if (static_cast<int>(actions_.size()) > maxSize_) {
@@ -29,6 +57,64 @@ void UndoManager::addAction(std::unique_ptr<UndoAction> action)
     cursor_ = static_cast<int>(actions_.size());
     if ((discardedRedo || discardedOldest) && historyPrunedCallback_)
         historyPrunedCallback_();
+    return id;
+}
+
+// ---- CompositeUndoAction --------------------------------------------------------------------------
+
+CompositeUndoAction::CompositeUndoAction(std::vector<std::unique_ptr<UndoAction>> actions)
+    : description_(actions.front()->getDescription())
+    , actions_(std::move(actions))
+{
+}
+
+void CompositeUndoAction::undo()
+{
+    for (auto it = actions_.rbegin(); it != actions_.rend(); ++it)
+        (*it)->undo();
+}
+
+void CompositeUndoAction::redo()
+{
+    for (auto& action : actions_)
+        action->redo();
+}
+
+bool CompositeUndoAction::replayStructure(UndoReplayState& state, bool undo) const
+{
+    UndoReplayState candidate = state;
+    if (undo) {
+        for (auto it = actions_.rbegin(); it != actions_.rend(); ++it)
+            if (!(*it)->replayStructure(candidate, true))
+                return false;
+    } else {
+        for (const auto& action : actions_)
+            if (!action->replayStructure(candidate, false))
+                return false;
+    }
+    state = std::move(candidate);
+    return true;
+}
+
+bool CompositeUndoAction::retainsRetiredPlacement(uint64_t trackIdentity, uint64_t placementId) const
+{
+    return std::any_of(actions_.begin(), actions_.end(), [trackIdentity, placementId](const auto& action) {
+        return action->retainsRetiredPlacement(trackIdentity, placementId);
+    });
+}
+
+bool CompositeUndoAction::retainsRetiredContent(ContentKey key) const
+{
+    return std::any_of(actions_.begin(), actions_.end(), [key](const auto& action) {
+        return action->retainsRetiredContent(key);
+    });
+}
+
+bool CompositeUndoAction::dependsOnContent(ContentKey key) const
+{
+    return std::any_of(actions_.begin(), actions_.end(), [key](const auto& action) {
+        return action->dependsOnContent(key);
+    });
 }
 
 UndoAction* UndoManager::undo()
@@ -38,7 +124,7 @@ UndoAction* UndoManager::undo()
         return nullptr;
 
     isPerformingUndoRedo_ = true;
-    auto* action = actions_[--cursor_].get();
+    auto* action = actions_[--cursor_].action.get();
     action->undo();
     isPerformingUndoRedo_ = false;
     return action;
@@ -51,7 +137,7 @@ UndoAction* UndoManager::redo()
         return nullptr;
 
     isPerformingUndoRedo_ = true;
-    auto* action = actions_[cursor_++].get();
+    auto* action = actions_[cursor_++].action.get();
     action->redo();
     isPerformingUndoRedo_ = false;
     return action;
@@ -89,16 +175,16 @@ void UndoManager::clear()
 
 bool UndoManager::retainsRetiredPlacement(uint64_t trackIdentity, uint64_t placementId) const
 {
-    for (const auto& action : actions_)
-        if (action->retainsRetiredPlacement(trackIdentity, placementId))
+    for (const auto& entry : actions_)
+        if (entry.action->retainsRetiredPlacement(trackIdentity, placementId))
             return true;
     return false;
 }
 
 bool UndoManager::retainsRetiredContent(ContentKey key) const
 {
-    for (const auto& action : actions_)
-        if (action->retainsRetiredContent(key))
+    for (const auto& entry : actions_)
+        if (entry.action->retainsRetiredContent(key))
             return true;
     return false;
 }
@@ -106,9 +192,29 @@ bool UndoManager::retainsRetiredContent(ContentKey key) const
 int UndoManager::indexOf(const UndoAction* action) const
 {
     for (int index = 0; index < static_cast<int>(actions_.size()); ++index)
-        if (actions_[static_cast<std::size_t>(index)].get() == action)
+        if (actions_[static_cast<std::size_t>(index)].action.get() == action)
             return index;
     return -1;
+}
+
+std::uint64_t UndoManager::entryIdAt(int index) const
+{
+    if (index < 0 || index >= static_cast<int>(actions_.size()))
+        return 0;
+    return actions_[static_cast<std::size_t>(index)].id;
+}
+
+std::uint64_t UndoManager::entryIdOf(const UndoAction* action) const
+{
+    const int index = indexOf(action);
+    return index < 0 ? 0 : entryIdAt(index);
+}
+
+UndoOrigin UndoManager::entryOriginAt(int index) const
+{
+    if (index < 0 || index >= static_cast<int>(actions_.size()))
+        return UndoOrigin::Ui;
+    return actions_[static_cast<std::size_t>(index)].origin;
 }
 
 int UndoManager::settleStructure(const UndoReplayState& currentState)
@@ -118,7 +224,7 @@ int UndoManager::settleStructure(const UndoReplayState& currentState)
     UndoReplayState undoState = currentState;
     int undoCount = 0;
     for (int index = cursor_ - 1; index >= 0; --index) {
-        if (actions_[static_cast<std::size_t>(index)]->replayStructure(undoState, true)) {
+        if (actions_[static_cast<std::size_t>(index)].action->replayStructure(undoState, true)) {
             keep[static_cast<std::size_t>(index)] = true;
             ++undoCount;
         }
@@ -126,7 +232,7 @@ int UndoManager::settleStructure(const UndoReplayState& currentState)
 
     UndoReplayState redoState = currentState;
     for (int index = cursor_; index < static_cast<int>(actions_.size()); ++index) {
-        if (actions_[static_cast<std::size_t>(index)]->replayStructure(redoState, false))
+        if (actions_[static_cast<std::size_t>(index)].action->replayStructure(redoState, false))
             keep[static_cast<std::size_t>(index)] = true;
     }
 
@@ -134,7 +240,7 @@ int UndoManager::settleStructure(const UndoReplayState& currentState)
     if (removed == 0)
         return 0;
 
-    std::vector<std::unique_ptr<UndoAction>> compacted;
+    std::vector<Entry> compacted;
     compacted.reserve(actions_.size());
     for (std::size_t index = 0; index < actions_.size(); ++index) {
         if (keep[index])
@@ -152,7 +258,7 @@ int UndoManager::pruneActionsDependingOnContents(const std::vector<ContentKey>& 
         return 0;
     int removed = 0;
     for (int index = 0; index < static_cast<int>(actions_.size());) {
-        const auto& action = *actions_[static_cast<std::size_t>(index)];
+        const auto& action = *actions_[static_cast<std::size_t>(index)].action;
         const bool dependsOnReleasedContent = std::any_of(contents.begin(), contents.end(), [&action](ContentKey key) {
             return action.dependsOnContent(key);
         });
@@ -166,6 +272,20 @@ int UndoManager::pruneActionsDependingOnContents(const std::vector<ContentKey>& 
         ++removed;
     }
     return removed;
+}
+
+// ---- UndoOriginScope ------------------------------------------------------------------------------
+
+UndoOriginScope::UndoOriginScope(UndoManager& manager, UndoOrigin origin)
+    : manager_(manager)
+    , previous_(manager.originTag_)
+{
+    manager_.originTag_ = origin;
+}
+
+UndoOriginScope::~UndoOriginScope()
+{
+    manager_.originTag_ = previous_;
 }
 
 } // namespace OpenTune

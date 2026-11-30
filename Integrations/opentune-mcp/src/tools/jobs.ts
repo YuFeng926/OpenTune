@@ -2,8 +2,8 @@
 import { z, obj, opaque, track, sec, bool, filePath, tool } from './common.js';
 const jobId = opaque.regex(/^j:[0-9a-f]{8}:[1-9][0-9]*$/);
 export const jobTools = [
-  tool('job.get', 'jobs.v1', obj({ jobId, waitMs: z.number().int().min(0).max(30000).optional() }),
-    'Read one task snapshot, optionally waiting once up to 30000 ms (default 0). Check job.state: succeeded, failed or cancelled is terminal. MCP cancellation ends only this wait.', { read: true }),
+  tool('job.get', 'jobs.v1', obj({ jobId }),
+    'Read one task snapshot at once. Check job.state: succeeded, failed or cancelled is terminal; read again while the task runs. Each call reads the current state without waiting, so the caller decides when to read next.', { read: true }),
   tool('job.cancel', 'jobs.v1', obj({ jobId }), 'Request cancellation of a cancellable task. cancelRequested is acknowledgement; read job_get for its final state. Saves are non-cancellable.', { idempotent: true }),
   tool('import.start', 'import.v1', obj({ items: z.array(obj({ path: filePath })).min(1).max(64),
     layout: z.enum(['single', 'sequential', 'separateTracks']), trackId: track.max(2147483647).optional(), newTrack: bool,

@@ -31,7 +31,6 @@ public:
             result. Completion runs on the deadline worker, message thread or rejecting thread. */
         void submit(std::function<void()> fn, int timeoutMs, std::function<void(CallResult)> completion) const;
         bool isAlive() const;
-        int waitingCalls() const;
 
     private:
         friend class ControlMessageThread;

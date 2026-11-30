@@ -7,21 +7,18 @@
 
 #include "Content/EditableContentSnapshot.h"
 #include "Control/ControlJobs.h"
-#include "Control/ControlUiBridge.h"
-#include "Control/Edit/ControlOriginAction.h"
+#include "Standalone/StandaloneUiControl.h"
+#include "Utils/UndoActionNames.h"
+#include "Control/Edit/ControlUndoId.h"
 #include "Control/Edit/TimeGridOps.h"
 #include "PluginProcessor.h"
 #include "Utils/TimeGridEditAction.h"
 
-#include <chrono>
 #include <cmath>
 
 namespace OpenTune {
 
 namespace {
-
-/** How long a seed job waits for OpenTune's timing analysis of the content before it gives up. */
-constexpr int kSeedWaitLimitMs = 120000;
 
 /** The maximum number of moves accepted by moveHandles. */
 constexpr std::size_t kMaxMoves = 64;
@@ -134,9 +131,6 @@ Result<ControlContentRef> checkGridEdit(ControlOpContext& context, const Control
 Result<JsonValue> applyPlan(ControlOpContext& context, const ControlContentRef& ref, const TimeGridOps::Plan& plan,
                             bool dryRun)
 {
-    auto history = context.history();
-    if (history == nullptr)
-        return controlOpError("INTERNAL", "", "the undo history of the control API is not available");
     auto& processor = context.processor();
     const auto beforeWorld = controlCaptureWorldVersions(context);
     ControlWriteEnvelope envelope(context);
@@ -177,13 +171,13 @@ Result<JsonValue> applyPlan(ControlOpContext& context, const ControlContentRef& 
         result = envelope.predicted(context);
     } else if (plan.after != nullptr) {
         const auto description = TimeGridOps::moveDescription();
+        UndoOriginScope originScope(processor.getUndoManager(), UndoOrigin::Control);
         auto* action = TimeGridOps::commit(processor, ref.key, plan, description);
         if (action == nullptr)
             return controlOpError("INTERNAL", "", "OpenTune did not accept the time grid");
-        auto& manager = processor.getUndoManager();
-        const auto undoId = history->assignUndoId(
-            manager, *action, manager.cursor() - 1, controlContentEpoch(context), context.instanceShort());
-        const std::vector<std::string> names{controlUndoActionName(*action)};
+        const auto undoId =
+            controlUndoId(context.instanceShort(), processor.getUndoManager().entryIdOf(action));
+        const std::vector<std::string> names{undoActionName(*action)};
         envelope.setUndoable(undoId, description.toStdString(), names);
         if (auto* bridge = context.bridge())
             bridge->onTimeGridChanged();
@@ -365,14 +359,16 @@ ControlJobError jobErrorOf(const Error& error)
  * - every step checks that the content still exists (NOT_FOUND(unknown_handle)) and that its pitch analysis is
  *   still ready (the readiness gate); a grid that has handles by now is not seeded again (a no-op);
  * - it asks for OpenTune's timing analysis of the content (preheatReferenceFeatures(), which does
- *   nothing while that analysis runs or is ready) and waits for it; an analysis that failed or found no onset
- *   ends the job with ANALYSIS_FAILED(timing_analysis_failed), as the time tool then places no handle;
+ *   nothing while that analysis runs or is ready) and returns with the phase "analysing" until the
+ *   reference-feature completion event or a content change wakes the job; an analysis that failed or found no
+ *   onset then ends the job with ANALYSIS_FAILED(timing_analysis_failed), as the time tool places no handle;
  * - once the analysis is ready it checks the busy state and seeds with ensureTimeToolAnchorSeed(), which places
  *   the handles at once when the analysis is ready, then marks the project as changed and tells the editor.
  *
  * Cancellation is possible until the seeding step; nothing is written then. The job never registers the content
  * for the processor's own deferred seeding (what ensureTimeToolAnchorSeed() does when the analysis is not ready),
- * so no handle appears after the job ended.
+ * so no handle appears after the job ended. There is no deadline: the job ends when the analysis completes, when
+ * the content disappears, or when it seeds.
  */
 class SeedJob
 {
@@ -381,7 +377,6 @@ public:
         : environment_(std::move(environment))
         , key_(key)
         , contentId_(std::move(contentId))
-        , started_(std::chrono::steady_clock::now())
     {}
 
     void step(ControlJobStep& step)
@@ -446,14 +441,9 @@ public:
 private:
     void wait(ControlJobStep& step)
     {
-        const auto deadline = started_ + std::chrono::milliseconds(kSeedWaitLimitMs);
-        if (std::chrono::steady_clock::now() >= deadline) {
-            step.fail({"NOT_READY", "timing_analysis_timeout",
-                       "OpenTune's timing analysis of the content did not finish within the wait limit", false});
-            return;
-        }
+        // The analysis runs on the product's own worker. The reference-feature completion event and the
+        // content-change event wake the job, which then sees the result or a content that is gone.
         step.setProgress(std::nullopt, "analysing", std::nullopt, std::nullopt);
-        step.wakeAt(deadline);
     }
 
     void seed(ControlOpContext& context, ControlJobStep& step, const ControlContentRef& ref)
@@ -464,7 +454,6 @@ private:
         }
         auto& processor = context.processor();
         auto commands = processor.getContentCommands();
-        auto history = context.history();
         const auto gridBefore = ref.snapshot->timeGridRevision;
         ControlWriteEnvelope envelope(context);
         envelope.touchContent(contentId_);
@@ -484,8 +473,6 @@ private:
             return;
         }
         // The owner already cleared redo for this change.
-        if (history != nullptr)
-            history->onChangeWithoutEntry(processor.getUndoManager());
         if (auto* bridge = context.bridge())
             bridge->onTimeGridChanged();
         const auto handles = TimeGridOps::innerHandles(*after->timeGrid);
@@ -507,7 +494,6 @@ private:
     ControlOpEnvironment environment_;
     ContentKey key_;
     std::string contentId_;
-    std::chrono::steady_clock::time_point started_;
     bool firstStep_ = true;
 };
 

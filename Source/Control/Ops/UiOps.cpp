@@ -5,7 +5,7 @@
 #include "OpsSupport.h"
 #include "WriteEnvelope.h"
 
-#include "Control/ControlUiBridge.h"
+#include "Standalone/StandaloneUiControl.h"
 #include "PluginProcessor.h"
 #include "Utils/AppPreferences.h"
 #include "Utils/ScaleUiMapping.h"
@@ -19,7 +19,7 @@ namespace OpenTune {
 
 namespace {
 
-using DialogInfo = ControlUiBridge::DialogInfo;
+using DialogInfo = StandaloneUiControl::DialogInfo;
 
 /** Longest dialog title reported. */
 constexpr std::size_t kMaxTitleCodePoints = 256;
@@ -163,14 +163,14 @@ struct ClosedDialogs
 };
 
 /**
- * Closes the dialogs from the top as Escape does (ControlUiBridge::closeTopDialog()), and records in the envelope what
+ * Closes the dialogs from the top as Escape does (StandaloneUiControl::closeTopDialog()), and records in the envelope what
  * closing a track-colour dialog committed: the change of the track's colour, which has no undo entry in OpenTune
  * (ui_parity) and whose revert recipe is track.set where the instance reports tracks.v1, and the warning
  * DIALOG_CLOSE_COMMITTED. It stops early when the dialog on top is no longer the one the
  * checks saw, which only the reaction of a dialog it closed can bring about: the dialogs left open then are open in
  * the result's view, unchecked and untouched.
  */
-std::optional<Error> closeDialogs(ControlOpContext& context, ControlUiBridge& bridge,
+std::optional<Error> closeDialogs(ControlOpContext& context, StandaloneUiControl& bridge,
                                   const std::vector<DialogInfo>& closable, ControlWriteEnvelope& envelope,
                                   ClosedDialogs& out)
 {
@@ -270,9 +270,9 @@ Result<JsonValue> runGetState(ControlOpContext& context, const ControlNoParams&)
     if (ui.isNull() || !scale)
         return controlOpError("UNSUPPORTED", "capability_missing", "the editor does not report its view or its scale");
 
-    // ControlUiBridge::queryBusy(): the editor's flags that controlCheckBusy() refuses writes with. As there, the
+    // StandaloneUiControl::queryBusy(): the editor's flags that controlCheckBusy() refuses writes with. As there, the
     // processor's message-thread export state counts as an export, whoever reports it.
-    const auto busyState = bridge->queryBusy().value_or(ControlUiBridge::BusyState{});
+    const auto busyState = bridge->queryBusy().value_or(StandaloneUiControl::BusyState{});
     auto busy = JsonValue::object();
     busy.appendMember("pointerDown", JsonValue::boolean(busyState.pointerDown));
     busy.appendMember("modalOpen", JsonValue::boolean(busyState.modalOpen));
@@ -317,7 +317,7 @@ Result<JsonValue> runGetState(ControlOpContext& context, const ControlNoParams&)
 
 // ---- ui.dismiss ----------------------------------------------------------------------------------
 
-Result<JsonValue> dismissDialogs(ControlOpContext& context, ControlUiBridge& bridge, bool confirm)
+Result<JsonValue> dismissDialogs(ControlOpContext& context, StandaloneUiControl& bridge, bool confirm)
 {
     const auto windows = *bridge.openDialogs();
     const auto closable = closableFromTop(windows);
@@ -339,7 +339,7 @@ Result<JsonValue> dismissDialogs(ControlOpContext& context, ControlUiBridge& bri
  * closes the dialog on top, the overlay's own choice dialog finishes the overlay when it closes (its dismiss callback),
  * and with no dialog left the overlay takes the key itself; the editor's onboarding command records the preference.
  */
-Result<JsonValue> dismissOnboarding(ControlOpContext& context, ControlUiBridge& bridge)
+Result<JsonValue> dismissOnboarding(ControlOpContext& context, StandaloneUiControl& bridge)
 {
     auto& preferences = context.processor().getAppPreferences();
     const bool shownBefore = preferences.getState().shared.onboardingShown;

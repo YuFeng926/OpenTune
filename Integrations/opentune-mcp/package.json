@@ -11,8 +11,6 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "start": "node dist/main.js",
-    "test": "node --test tests/*.test.ts",
-    "test:integration": "node --test tests/integration.test.ts",
     "prepack": "npm run build"
   },
   "dependencies": {

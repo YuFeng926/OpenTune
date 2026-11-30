@@ -99,36 +99,4 @@ private:
     ControlFileIdStatus parentStatus_ = ControlFileIdStatus::Failed;
 };
 
-/** How a final rename ended. */
-enum class ControlRenameResult {
-    Done,
-    /** The rename is done and the target is in place, but the source path (a second hard link to the
-        target's data, POSIX only) could not be removed and is still there; the caller deletes it again. */
-    DoneSourceRemains,
-    /** A rename that never replaces found the target; the target is untouched. */
-    TargetExists,
-    Failed
-};
-
-/**
- * Moves a file to a path in the same directory with one rename. With replace,
- * a rename that replaces an existing target (Windows MoveFileExW with MOVEFILE_REPLACE_EXISTING, POSIX
- * rename). Without it, a rename that fails atomically when the target exists, never a test followed by a
- * rename (Windows MoveFileExW without MOVEFILE_REPLACE_EXISTING; POSIX link to the target, then unlink of
- * the source, which the specification allows on every POSIX system); on a file system that offers no such
- * rename it fails, and the source stays where it is.
- *
- * Any thread.
- */
-ControlRenameResult controlRenameFile(const std::string& utf8From, const std::string& utf8To, bool replace);
-
-/**
- * The result of a rename that never replaces, after its link to the target has been made, from the return
- * value and errno of the unlink of the source: Done when the source is gone (or was already gone),
- * DoneSourceRemains otherwise. The target is in place in both cases.
- *
- * Any thread.
- */
-ControlRenameResult controlRenameAfterLink(int unlinkReturn, int unlinkErrno) noexcept;
-
 } // namespace OpenTune

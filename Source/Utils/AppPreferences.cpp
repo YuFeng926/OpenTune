@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 namespace OpenTune {
 
@@ -974,9 +975,22 @@ void AppPreferences::pushRecentProject(const juce::String& projectPath)
 
 void AppPreferences::clearRecentProjects()
 {
+    RecentProjectsChanged notify;
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        state_.shared.recentProjects.clear();
+        saveLocked();
+        notify = onRecentProjectsChanged_;
+    }
+    // 回调在锁外触发：菜单同步会回来读列表。
+    if (notify)
+        notify();
+}
+
+void AppPreferences::setOnRecentProjectsChanged(RecentProjectsChanged callback)
+{
     const std::lock_guard<std::mutex> lock(mutex_);
-    state_.shared.recentProjects.clear();
-    saveLocked();
+    onRecentProjectsChanged_ = std::move(callback);
 }
 
 void AppPreferences::setTrackColorMode(TrackColorMode mode)

@@ -6,8 +6,7 @@
 #include "TrackSupport.h"
 #include "WriteEnvelope.h"
 
-#include "Control/ControlUiBridge.h"
-#include "Control/Edit/ControlOriginAction.h"
+#include "Standalone/StandaloneUiControl.h"
 #include "PluginProcessor.h"
 #include "Utils/TrackConstants.h"
 
@@ -565,8 +564,7 @@ Result<JsonValue> runDelete(ControlOpContext& context, const DeleteParams& param
     auto& processor = context.processor();
     auto* arrangement = processor.getStandaloneArrangement();
     auto* bridge = context.bridge();
-    const auto history = context.history();
-    if (arrangement == nullptr || bridge == nullptr || history == nullptr)
+    if (arrangement == nullptr || bridge == nullptr)
         return controlOpError("INTERNAL", "", "the arrangement is not available");
 
     ControlWriteEnvelope envelope(context);
@@ -591,7 +589,6 @@ Result<JsonValue> runDelete(ControlOpContext& context, const DeleteParams& param
         if (stillShown.count(ref.placement.contentKey.objectId) == 0
             && std::find(leftProject.begin(), leftProject.end(), ref.placement.contentKey) == leftProject.end())
             leftProject.push_back(ref.placement.contentKey);
-    history->synchronize(processor.getUndoManager(), controlContentEpoch(context));
 
     // Removed: the clips, then the contents that left with them.
     for (const auto& ref : removed)

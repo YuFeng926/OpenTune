@@ -9,9 +9,6 @@ namespace OpenTune {
 
 namespace {
 
-/** The longest wait accepted by job.get. */
-constexpr std::int64_t kJobWaitMaxMs = 30000;
-
 /** A jobId has the form j:<8 lowercase hex>:<seq without leading zero>. */
 bool isJobId(const std::string& text)
 {
@@ -54,42 +51,34 @@ Error shuttingDown()
 struct JobGetParams
 {
     std::string jobId;
-    int waitMs = 0;
 };
 
 bool parseJobGet(const JsonValue& params, JobGetParams& out, std::string& why)
 {
+    // Any other member, waitMs included, is invalid: the snapshot is returned at once, and the client
+    // decides when to read it again.
     ControlParamReader reader(params);
-    std::optional<std::int64_t> waitMs;
-    if (!reader.onlyMembers({"jobId", "waitMs"}) || !readJobId(reader, out.jobId)
-        || !reader.optionalInteger("waitMs", 0, kJobWaitMaxMs, waitMs)) {
+    if (!reader.onlyMembers({"jobId"}) || !readJobId(reader, out.jobId)) {
         why = reader.why();
         return false;
     }
-    out.waitMs = static_cast<int>(waitMs.value_or(0));
     return true;
 }
 
-void runJobGet(ControlJobs& jobs, const JobGetParams& params, ControlMethod::Reply reply)
+Result<JsonValue> runJobGet(ControlOpContext& context, const JobGetParams& params)
 {
-    // ControlJobs::waitAsync(): answers at once, or later on the message thread when the job becomes terminal,
-    // waitMs passes or the registry stops. The connection thread does not wait.
-    jobs.waitAsync(params.jobId, params.waitMs, [reply = std::move(reply)](ControlJobs::Lookup lookup, JsonValue job) {
-        switch (lookup) {
-            case ControlJobs::Lookup::Found: {
-                auto result = JsonValue::object();
-                result.appendMember("job", std::move(job));
-                reply(std::move(result));
-                return;
-            }
-            case ControlJobs::Lookup::NotFound:
-                reply(jobNotFound());
-                return;
-            case ControlJobs::Lookup::Stopped:
-                reply(shuttingDown());
-                return;
-        }
-    });
+    auto* jobs = context.jobs();
+    if (jobs == nullptr)
+        return controlOpError("INTERNAL", "", "the jobs registry is not available");
+    JsonValue job;
+    const auto lookup = jobs->get(params.jobId, job);
+    if (lookup == ControlJobs::Lookup::Stopped)
+        return shuttingDown();
+    if (lookup == ControlJobs::Lookup::NotFound)
+        return jobNotFound();
+    auto result = JsonValue::object();
+    result.appendMember("job", std::move(job));
+    return result;
 }
 
 // ---- job.cancel -----------------------------------------------------------------------------------
@@ -109,42 +98,40 @@ bool parseJobCancel(const JsonValue& params, JobCancelParams& out, std::string& 
     return true;
 }
 
-void runJobCancel(ControlJobs& jobs, const JobCancelParams& params, ControlMethod::Reply reply)
+Result<JsonValue> runJobCancel(ControlOpContext& context, const JobCancelParams& params)
 {
-    jobs.cancelAsync(params.jobId, [reply = std::move(reply)](ControlJobs::Cancel cancel, JsonValue job) {
-        bool requested = false;
-        switch (cancel) {
-            case ControlJobs::Cancel::NotFound:
-                reply(jobNotFound());
-                return;
-            case ControlJobs::Cancel::Stopped:
-                reply(shuttingDown());
-                return;
-            case ControlJobs::Cancel::NotCancellable:
-                reply(controlOpError("UNSUPPORTED", "job_not_cancellable",
-                                     "the job cannot be cancelled now; it continues unchanged"));
-                return;
-            case ControlJobs::Cancel::Terminal:
-                requested = false;
-                break;
-            case ControlJobs::Cancel::Requested:
-            case ControlJobs::Cancel::AlreadyRequested:
-                requested = true;
-                break;
-        }
-        auto result = JsonValue::object();
-        result.appendMember("cancelRequested", JsonValue::boolean(requested));
-        result.appendMember("job", std::move(job));
-        reply(std::move(result));
-    });
+    auto* jobs = context.jobs();
+    if (jobs == nullptr)
+        return controlOpError("INTERNAL", "", "the jobs registry is not available");
+    JsonValue job;
+    bool requested = false;
+    switch (jobs->cancel(params.jobId, job)) {
+        case ControlJobs::Cancel::NotFound:
+            return jobNotFound();
+        case ControlJobs::Cancel::Stopped:
+            return shuttingDown();
+        case ControlJobs::Cancel::NotCancellable:
+            return controlOpError("UNSUPPORTED", "job_not_cancellable",
+                                  "the job cannot be cancelled now; it continues unchanged");
+        case ControlJobs::Cancel::Terminal:
+            break;
+        case ControlJobs::Cancel::Requested:
+        case ControlJobs::Cancel::AlreadyRequested:
+            requested = true;
+            break;
+    }
+    auto result = JsonValue::object();
+    result.appendMember("cancelRequested", JsonValue::boolean(requested));
+    result.appendMember("job", std::move(job));
+    return result;
 }
 
 } // namespace
 
 void registerJobOps(ControlMethodTable& table)
 {
-    table.add(controlJobMethod<JobGetParams>("job.get", parseJobGet, runJobGet));
-    table.add(controlJobMethod<JobCancelParams>("job.cancel", parseJobCancel, runJobCancel));
+    table.add(controlReadMethod<JobGetParams>("job.get", parseJobGet, runJobGet));
+    table.add(controlWriteMethod<JobCancelParams>("job.cancel", parseJobCancel, runJobCancel));
 }
 
 } // namespace OpenTune

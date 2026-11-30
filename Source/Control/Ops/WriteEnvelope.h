@@ -34,7 +34,7 @@ std::optional<Error> controlCheckBusy(ControlOpContext& context, ControlBusyScop
 
 // ---- Pieces of a write result ----------------------------------------------------------------------
 
-/** The project's unsaved-changes flag as the editor shows it (ControlUiBridge::projectInfo()); false
+/** The project's unsaved-changes flag as the editor shows it (StandaloneUiControl::projectInfo()); false
     without an editor, which has no project session. */
 bool controlProjectDirty(ControlOpContext& context);
 
