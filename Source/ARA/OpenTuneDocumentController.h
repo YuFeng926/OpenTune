@@ -298,7 +298,6 @@ private:
     // SDK's role list, then drop the consumed CRS snapshots. Inside an editing
     // transaction the call returns early; didEndEditing publishes once.
     void publishDocumentChanges();
-    void broadcastDocumentChanges();
     bool publishPlaybackReadSourceForModification(
         AudioModification& modification,
         NativePcmSource nativeSource,
@@ -338,6 +337,14 @@ private:
                              ContentKey key,
                              bool completed,
                              uint64_t renderGeneration);
+    // Same fence for the application-level failure dialog: the liveness check and
+    // the dialog share one dispatch point.
+    static void postApplicationRenderFailure(const std::weak_ptr<DocumentReception>& reception,
+                                             ContentKey key,
+                                             uint64_t contentRevision,
+                                             uint64_t targetRevision,
+                                             const juce::String& reason,
+                                             std::shared_ptr<RenderCache> renderCache);
     static void processDocumentRenderJob(std::shared_ptr<ContentRenderService> contentRenderService,
                                          RenderJob& job,
                                          std::weak_ptr<DocumentReception> reception,

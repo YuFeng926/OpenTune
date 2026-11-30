@@ -310,6 +310,9 @@ void OpenTunePlaybackRenderer::prepareToPlay(double sampleRate,
                               true);
 
     pendingRenderPlanSampleRate_.store(sampleRate, std::memory_order_release);
+#if JUCE_DEBUG
+    renderThreadId_ = {};
+#endif
     if (juce::MessageManager::existsAndIsCurrentThread())
         collectPlaybackSnapshots();
     else
@@ -318,6 +321,9 @@ void OpenTunePlaybackRenderer::prepareToPlay(double sampleRate,
 
 void OpenTunePlaybackRenderer::releaseResources()
 {
+#if JUCE_DEBUG
+    renderThreadId_ = {};
+#endif
     playbackScratch_.setSize(0, 0);
 }
 
@@ -325,6 +331,15 @@ bool OpenTunePlaybackRenderer::processBlock(juce::AudioBuffer<float>& buffer,
                                              juce::AudioProcessor::Realtime realtime,
                                              const juce::AudioPlayHead::PositionInfo& positionInfo) noexcept
 {
+#if JUCE_DEBUG
+    // readerSlot_ is a plain int: one audio thread owns it for the whole render
+    // session. A second thread claiming blocks would silently swap layouts, so
+    // debug pins the identity; release compiles this out.
+    const auto blockThread = juce::Thread::getCurrentThreadId();
+    jassert(renderThreadId_ == nullptr || renderThreadId_ == blockThread);
+    renderThreadId_ = blockThread;
+#endif
+
     const int numSamples = buffer.getNumSamples();
     buffer.clear();
 

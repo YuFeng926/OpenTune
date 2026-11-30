@@ -104,7 +104,7 @@ private:
                   "ARA render plan handoff must be lock-free");
 
     // Fixed three-slot handoff between the message-thread publisher and the
-    // render-thread reader.
+    // single-threaded render reader.
     //
     // Slot ownership: writer slot, middle slot and reader slot are three
     // distinct indices at all times. middle_ carries one index plus a dirty bit.
@@ -117,6 +117,20 @@ private:
     //   · A burst of publishes inside one block never recycles the plan the
     //     reader holds, and the reader touches only its own slot after the
     //     single exchange.
+    //
+    // Protocol invariants (structural — changing them changes the protocol):
+    //   1. Single exclusive reader. readerSlot_ is a plain int; a second thread
+    //      entering the read side breaks the handoff. A second reader (offline
+    //      export running beside the realtime thread) builds its own plan and
+    //      never shares these slots.
+    //   2. Exactly three slots. The low two bits carry the index; more slots
+    //      need a new protocol, not more bits.
+    //   3. The reader always takes the newest version. Unclaimed publishes keep
+    //      only the final version; the intermediate plans are destroyed inside
+    //      the writer slot.
+    //   4. The reader pays no atomic count: one load per block and one exchange
+    //      only when a new version is ready. No reader registry, no retry, no
+    //      spin.
     class PlanPublication
     {
     public:
@@ -152,6 +166,10 @@ private:
     std::atomic<const NotePitchAudition*> notePitchAudition_{nullptr};
 
     PlanPublication planPublication_;
+    // Debug-only pin for the single audio thread that owns readerSlot_.
+#if JUCE_DEBUG
+    juce::Thread::ThreadID renderThreadId_{};
+#endif
 
     // Message thread: reads DC projections and source views into an immutable plan.
     std::shared_ptr<RenderPlan> buildRenderPlan(

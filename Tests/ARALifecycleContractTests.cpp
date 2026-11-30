@@ -142,6 +142,11 @@ struct PluginProcessorARALifecycleTestAccess
         return OpenTuneAudioProcessor::releaseOwnedNotePitchMixer(
             route.notePitchMixer, route.notePitchAudition, owner);
     }
+
+    static AuditionRoute* auditionRoute(OpenTuneAudioProcessor& processor)
+    {
+        return processor.auditionRoute_.load(std::memory_order_acquire);
+    }
 };
 }
 
@@ -457,13 +462,16 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
         juce::ignoreUnused(stable);
     }
 
-    // Gate 2: a burst of 16 publishes between two blocks hands the next block
-    // the final published version — a stale burst plan then a fresh document
-    // plan renders, the reverse stays silent.
+    // Gate 2: an old block holds one version; 16 publishes plus the document plan
+    // arrive while it is held; the next block renders the final layout.
+    expectAudible(*secondRenderer, "burst_gate_held_block_was_not_renderable", false);
     OpenTune::OpenTunePlaybackRendererTestAccess::publishPlanBurst(
         *secondRenderer, 16, switchedSampleRate);
     secondRenderer->refreshRenderPlanFromDocument();
     expectAudible(*secondRenderer, "burst_recycled_the_final_published_plan", false);
+    expect(OpenTune::OpenTunePlaybackRendererTestAccess::latestPlanMatches(
+               *secondRenderer, switchedSampleRate, postAddTopology),
+           "burst_gate_final_layout_mismatch");
 
     secondRenderer->refreshRenderPlanFromDocument();
     OpenTune::OpenTunePlaybackRendererTestAccess::publishPlanBurst(
@@ -489,12 +497,17 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
                "transaction_end_did_not_publish_a_plan");
     }
 
-    // W4: a listener that unsubscribes inside its callback gets no further
-    // terminal, and the remaining subscriber keeps receiving them.
+    // W4 + N6, one message-thread drain: a listener that unsubscribes inside its
+    // callback gets no further terminal while the other subscriber keeps
+    // receiving them, and a same-generation completion reaches the document once
+    // while a real failure arrives as its own terminal.
     {
-        const OpenTune::ContentKey key{OpenTune::DomainKind::ARAAudioModification, 9101, 0};
+        const OpenTune::ContentKey unsubscribeKey{OpenTune::DomainKind::ARAAudioModification, 9101, 0};
+        const OpenTune::ContentKey dedupKey{OpenTune::DomainKind::ARAAudioModification, 9103, 0};
         int selfCalls = 0;
         int otherCalls = 0;
+        int completedCalls = 0;
+        int failureCalls = 0;
         OpenTune::OpenTuneDocumentController::RenderTerminalSubscription selfSubscription = 0;
         selfSubscription = controller->subscribeRenderTerminalCallback(
             [&](OpenTune::ContentKey, bool) {
@@ -503,13 +516,73 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
             });
         const auto otherSubscription = controller->subscribeRenderTerminalCallback(
             [&](OpenTune::ContentKey, bool) { ++otherCalls; });
+        const auto dedupSubscription = controller->subscribeRenderTerminalCallback(
+            [&](OpenTune::ContentKey delivered, bool completed) {
+                if (delivered != dedupKey)
+                    return;
+                if (completed)
+                    ++completedCalls;
+                else
+                    ++failureCalls;
+            });
 
-        OpenTune::OpenTuneDocumentControllerTestAccess::postTerminal(*controller, key, false, 0);
-        OpenTune::OpenTuneDocumentControllerTestAccess::postTerminal(*controller, key, false, 0);
+        OpenTune::OpenTuneDocumentControllerTestAccess::postTerminal(
+            *controller, unsubscribeKey, false, 0);
+        OpenTune::OpenTuneDocumentControllerTestAccess::postTerminal(
+            *controller, unsubscribeKey, false, 0);
+        OpenTune::OpenTuneDocumentControllerTestAccess::postTerminal(*controller, dedupKey, true, 7);
+        OpenTune::OpenTuneDocumentControllerTestAccess::postTerminal(*controller, dedupKey, true, 7);
+        OpenTune::OpenTuneDocumentControllerTestAccess::postTerminal(*controller, dedupKey, false, 0);
         pumpMessageQueue();
-        expect(selfCalls == 1 && otherCalls == 2,
+
+        expect(selfCalls == 1 && otherCalls == 4,
                "terminal_dispatch_kept_a_self_unsubscribed_listener");
+        expect(completedCalls == 1 && failureCalls == 1,
+               "render_terminal_deduplication_broken");
         controller->unsubscribeRenderTerminalCallback(otherSubscription);
+        controller->unsubscribeRenderTerminalCallback(dedupSubscription);
+    }
+
+    // A legitimate view-only instance (editorView without editorRenderer) borrows
+    // the audition route: its note-pitch stop path and its keyboard source
+    // release both run through that route.
+    {
+        auto viewProcessor = std::make_unique<OpenTune::OpenTuneAudioProcessor>();
+        const auto allRoles = static_cast<ARA::ARAPlugInInstanceRoleFlags>(
+            ARA::kARAPlaybackRendererRole | ARA::kARAEditorRendererRole | ARA::kARAEditorViewRole);
+        const auto editorViewRole =
+            static_cast<ARA::ARAPlugInInstanceRoleFlags>(ARA::kARAEditorViewRole);
+        const auto* viewInstance = viewProcessor->bindToARA(documentControllerRef,
+                                                            allRoles, editorViewRole);
+        auto* viewRoute = controller->getAuditionRoute();
+        if (expect(viewInstance != nullptr && viewProcessor->isEditorView()
+                       && !viewProcessor->isEditorRenderer(),
+                   "view_only_instance_binding_failed"))
+            expect(OpenTune::PluginProcessorARALifecycleTestAccess::auditionRoute(*viewProcessor)
+                       == viewRoute,
+                   "view_only_instance_did_not_borrow_the_audition_route");
+        expect(viewRoute->keyboardAudition.load(std::memory_order_acquire) != nullptr,
+               "view_only_keyboard_source_not_published");
+        viewProcessor.reset();
+        expect(viewRoute->keyboardAudition.load(std::memory_order_acquire) == nullptr,
+               "view_only_teardown_kept_the_keyboard_source_published");
+    }
+
+    // S16: the editor renderer that owns the region is the document mixer; losing
+    // the region drops the selection.
+    {
+        auto* editorRenderer = ARA::PlugIn::fromRef<juce::ARAEditorRenderer>(
+            firstInstance->editorRendererRef);
+        firstInstance->editorRendererInterface->addPlaybackRegion(
+            firstInstance->editorRendererRef, playbackRegionRef);
+        expect(controller->selectNotePitchAuditionRendererForRegion(playbackRegion)
+                   && route->notePitchMixer.load(std::memory_order_acquire) == editorRenderer,
+               "owning_editor_renderer_was_not_selected_as_mixer");
+        firstInstance->editorRendererInterface->removePlaybackRegion(
+            firstInstance->editorRendererRef, playbackRegionRef);
+        expect(!controller->selectNotePitchAuditionRendererForRegion(playbackRegion)
+                   && route->notePitchMixer.load(std::memory_order_acquire) == nullptr,
+               "region_removal_kept_the_editor_renderer_mixer");
     }
 
     firstInstance->playbackRendererInterface->removePlaybackRegion(
@@ -1910,17 +1983,49 @@ bool runZeroRoleScenario()
         return false;
     }
     const auto terminalKey = OpenTune::ContentKey{OpenTune::DomainKind::ARAAudioModification, 9102, 0};
+    int closedDeliveryCalls = 0;
     documentControllerRef->subscribeRenderTerminalCallback(
-        [&queuedTerminalCalls](OpenTune::ContentKey, bool) { ++queuedTerminalCalls; });
+        [&closedDeliveryCalls](OpenTune::ContentKey, bool) { ++closedDeliveryCalls; });
     OpenTune::OpenTuneDocumentControllerTestAccess::postTerminal(
         *documentControllerRef, terminalKey, true, 1);
+    OpenTune::OpenTuneDocumentControllerTestAccess::postTerminal(
+        *documentControllerRef, terminalKey, false, 0);
+
+    // A second document keeps delivering its own terminals after the first dies.
+    HostArchiving secondArchiving;
+    secondArchiving.archiveId = factory->documentArchiveID;
+    ARA::Host::DocumentControllerHostInstance secondHost(&audioAccess, &secondArchiving);
+    ARA::ARADocumentProperties secondProperties {};
+    secondProperties.structSize = sizeof (secondProperties);
+    secondProperties.name = "ARALifecycleContractTests-zero-role-second";
+    const auto* secondInstance =
+        factory->createDocumentControllerWithDocument(&secondHost, &secondProperties);
+    ARA::Host::DocumentController secondDocumentController{secondInstance};
+    std::unique_ptr<OpenTune::OpenTuneAudioProcessor> secondProcessor =
+        std::make_unique<OpenTune::OpenTuneAudioProcessor>();
+    secondProcessor->bindToARA(secondInstance->documentControllerRef, allRoles,
+                               static_cast<ARA::ARAPlugInInstanceRoleFlags>(0));
+    auto* secondRef = secondProcessor->getDocumentController();
+    int survivingDeliveryCalls = 0;
+    secondRef->subscribeRenderTerminalCallback(
+        [&survivingDeliveryCalls](OpenTune::ContentKey, bool) { ++survivingDeliveryCalls; });
+    OpenTune::OpenTuneDocumentControllerTestAccess::postTerminal(
+        *secondRef, terminalKey, false, 0);
+
     documentController.destroyDocumentController();
     processor.reset();
     pumpMessageQueue();
-    const bool passed = bindingValid
-        && check(queuedTerminalCalls == 0,
-                 "destroyed_document_delivered_a_queued_terminal");
+    const bool closedDeliveryFenced = check(closedDeliveryCalls == 0,
+                                            "destroyed_document_delivered_a_queued_terminal");
+    const bool survivingDocumentDelivers =
+        check(survivingDeliveryCalls == 1,
+              "surviving_document_stopped_delivering_terminals");
+
+    secondDocumentController.destroyDocumentController();
+    secondProcessor.reset();
     factory->uninitializeARA();
+
+    const bool passed = bindingValid && closedDeliveryFenced && survivingDocumentDelivers;
 
     if (passed)
         std::fprintf (stdout, "{\"event\":\"ara_lifecycle_contract\",\"result\":\"success\",\"scenario\":\"zero-role\"}\n");

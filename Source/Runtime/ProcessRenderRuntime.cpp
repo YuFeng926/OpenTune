@@ -47,34 +47,40 @@ void postApplicationRenderFailure(ContentKey key,
     const auto failureReason = reason;
     const bool posted = ProcessRenderRuntime::postAsyncCallback(
         [key, contentRevision, targetRevision, failureReason,
-         renderCache = std::move(renderCache), gate]()
+         renderCache = std::move(renderCache), gate]() mutable
     {
-        const auto displayFailure = [&]() {
-            juce::ignoreUnused(targetRevision);
-            if (renderCache != nullptr
-                && !renderCache->markFailureNotificationForContentRevision(contentRevision))
-                return;
-
-            const auto displayedReason = failureReason.isNotEmpty()
-                ? failureReason
-                : juce::String("Render failure reason is unavailable from the reporting stage");
-            const auto contentId = juce::String(static_cast<juce::int64>(key.objectId));
-            ConfirmDialogContent::showDiagnostic(
-                nullptr,
-                LOC(kRenderFailure),
-                Loc::format(LOC(kRenderFailureDetail), contentId,
-                            getDomainKindName(key.domainKind), displayedReason),
-                AppLogger::makeDiagnosticText("Render", displayedReason));
-        };
-
         ProcessRenderRuntime::CompletionCallbackLease callbackLease(std::move(gate));
         if (callbackLease)
-            displayFailure();
+            ProcessRenderRuntime::displayApplicationRenderFailure(
+                key, contentRevision, targetRevision, failureReason, std::move(renderCache));
     });
     if (!posted)
         AppLogger::error("[ProcessRenderRuntime] render failure notification dispatcher rejected");
 }
 } // namespace
+
+void ProcessRenderRuntime::displayApplicationRenderFailure(ContentKey key,
+                                                           uint64_t contentRevision,
+                                                           uint64_t targetRevision,
+                                                           const juce::String& reason,
+                                                           std::shared_ptr<RenderCache> renderCache)
+{
+    juce::ignoreUnused(targetRevision);
+    if (renderCache != nullptr
+        && !renderCache->markFailureNotificationForContentRevision(contentRevision))
+        return;
+
+    const auto displayedReason = reason.isNotEmpty()
+        ? reason
+        : juce::String("Render failure reason is unavailable from the reporting stage");
+    const auto contentId = juce::String(static_cast<juce::int64>(key.objectId));
+    ConfirmDialogContent::showDiagnostic(
+        nullptr,
+        LOC(kRenderFailure),
+        Loc::format(LOC(kRenderFailureDetail), contentId,
+                    getDomainKindName(key.domainKind), displayedReason),
+        AppLogger::makeDiagnosticText("Render", displayedReason));
+}
 
 void ProcessRenderRuntime::notifyApplicationRenderFailure(ContentKey key,
                                                            uint64_t contentRevision,

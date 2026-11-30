@@ -1965,15 +1965,16 @@ void OpenTuneAudioProcessor::didBindToARA() noexcept
         if (isEditorView())
             dc->setKeyboardAuditionSource(noteAudition_);
 
-        // The audition route and the shared play-head state belong to the
-        // editor renderer role; the DC releases them when that role is
-        // destroyed, so only an instance that owns the role borrows them.
-        if (isEditorRenderer())
-        {
+        // Both document roles keep the DC alive for as long as the role exists,
+        // so both borrow the audition route: the note-pitch stop path runs on
+        // prepare/release/audio calls and reads the route instead of the DC. An
+        // instance holding no role borrows nothing. The shared play head stays
+        // with the editor renderer, the only role that publishes transport.
+        if (isEditorRenderer() || isEditorView())
             auditionRoute_.store(dc->getAuditionRoute(), std::memory_order_release);
+        if (isEditorRenderer())
             sharedPlayHeadStateForAudio_.store(&dc->getSharedPlayHeadStateForAudio(),
                                                std::memory_order_release);
-        }
         if (isEditorView())
         {
             const std::weak_ptr<RenderTerminalSink> weakSink = renderTerminalSink_;

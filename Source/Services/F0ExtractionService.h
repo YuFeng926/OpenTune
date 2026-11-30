@@ -55,8 +55,10 @@ struct AraF0LocalKey {
     OriginalF0InputStamp input;
     AraF0ConfigTag config;
 
-    // One identity for both dedup and lookup: the stamp already compares the
-    // absolute endpoints and the source sample rate.
+    // One identity for both dedup and lookup: the stamp compares the absolute
+    // endpoints and the source sample rate through its own 1e-9 tolerance, so a
+    // re-request whose endpoints differ below float audio resolution reuses the
+    // flight instead of starting a second one.
     bool operator==(const AraF0LocalKey& rhs) const noexcept
     {
         return input == rhs.input && config == rhs.config;
