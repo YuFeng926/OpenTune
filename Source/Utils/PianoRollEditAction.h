@@ -14,7 +14,8 @@ namespace OpenTune {
 // Range-scoped undo action: stores only the correction segments of each write
 // region W, the note second ranges N and the join boundaries of the before and
 // after states. On undo/redo, the content command merges the patch with the
-// current data outside those ranges; an empty N group is a pure-curve replay.
+// current data outside those ranges; an empty N group is a pure-curve replay,
+// an empty W group is a pure-note replay.
 class PianoRollEditAction : public UndoAction {
 public:
     PianoRollEditAction(std::shared_ptr<ContentEditCommands> commands,

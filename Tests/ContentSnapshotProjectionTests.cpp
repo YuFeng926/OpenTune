@@ -16,9 +16,11 @@
 #include "../Source/Utils/F0Timeline.h"
 #include "../Source/Utils/SourceWindow.h"
 #include "../Source/Utils/PlacementFade.h"
+#include "../Source/Content/ContentPatchGeometry.h"
 #include "../Source/ARA/OpenTunePlaybackRenderer.h"
 #include "ContentEditCommandsStub.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <memory>
@@ -1056,18 +1058,22 @@ public:
     std::vector<OpenTune::Note> notesSeen;
     std::vector<OpenTune::NoteRangeSeconds> noteRangesSeen;
     std::vector<OpenTune::ContentEditRangeFrames> writesSeen;
+    std::vector<OpenTune::PitchCorrectionSegment> segmentsSeen;
+    std::vector<int> joinAtSeen;
 
     OpenTune::ContentEditCommitResult commitNotesAndSegmentsUndoableInRanges(
         OpenTune::ContentKey, std::vector<OpenTune::Note> notes,
-        std::vector<OpenTune::PitchCorrectionSegment>,
+        std::vector<OpenTune::PitchCorrectionSegment> segments,
         const std::vector<OpenTune::ContentEditRangeFrames>& writes,
         std::vector<OpenTune::NoteRangeSeconds> noteRanges,
-        const juce::String&, std::vector<int>) override
+        const juce::String&, std::vector<int> joinAt) override
     {
         ++commitCount;
         notesSeen = std::move(notes);
         noteRangesSeen = std::move(noteRanges);
         writesSeen = writes;
+        segmentsSeen = std::move(segments);
+        joinAtSeen = std::move(joinAt);
         return {published, nullptr};
     }
 };
@@ -1105,6 +1111,81 @@ bool testFrameParameterBakeKeepsNoteDomain()
         && published->notes.size() == 2
         && published->notesRevision == presented.notesRevision
         && published->noteTopologyInitialized == presented.noteTopologyInitialized;
+}
+
+// 两个不相交帧选区各自扩到同一手绘段后先取并集：写区只提交一次，
+// 撤销补丁与重放后的曲线里都不存在 startFrame 相同的重复段。
+bool testBakeMultiRangeNoDuplicateSegments()
+{
+    auto curve = std::make_shared<OpenTune::PitchCurve>();
+    curve->setSampleRate(16000.0);
+    curve->setHopSize(256);
+    curve->setOriginalF0(std::vector<float>(30, 200.0f));
+    OpenTune::PitchCorrectionSegment manualA(
+        0, 10, std::vector<float>(10, 300.0f), OpenTune::PitchCorrectionSegment::Source::HandDraw);
+    OpenTune::PitchCorrectionSegment autoSeg(
+        10, 20, std::vector<float>(10, 250.0f), OpenTune::PitchCorrectionSegment::Source::NoteBased);
+    OpenTune::PitchCorrectionSegment manualB(
+        20, 30, std::vector<float>(10, 320.0f), OpenTune::PitchCorrectionSegment::Source::HandDraw);
+    curve->replaceCorrectionSegments({manualA, autoSeg, manualB});
+
+    // 覆盖帧 15 的音符让 [15,16) 的烘焙真的产生变化（手绘帧只被扩展、不被重算）。
+    OpenTune::Note note;
+    note.startTime = 15.0 * 256.0 / 16000.0;
+    note.endTime = 17.0 * 256.0 / 16000.0;
+    note.pitch = 200.0f;
+    note.originalPitch = 200.0f;
+
+    OpenTune::EditableContentSnapshot presented;
+    presented.pitchCurve = curve->getSnapshot();
+    presented.notes = {note};
+    RecordingBakeCommands commands;
+    commands.published = std::make_shared<const OpenTune::EditableContentSnapshot>(presented);
+    const auto result = OpenTune::ContentEditCommands::commitFrameParameterBake(
+        &commands, OpenTune::ContentKey{OpenTune::DomainKind::StandaloneClip, 91, 0},
+        presented.pitchCurve, presented.notes, {{2, 3}, {8, 9}, {15, 16}}, presented,
+        0.5f, 0.0f, 7.5f, "Bake");
+    // 前两个选区都扩到整条手绘段 [0,10)：并集后只剩 [0,10) 与 [15,16) 两个写区。
+    if (result.status != OpenTune::ContentFrameParameterBakeResult::Status::Committed
+        || commands.commitCount != 1
+        || commands.writesSeen.size() != 2
+        || commands.writesSeen[0].startFrame != 0
+        || commands.writesSeen[0].endFrameExclusive != 10
+        || commands.writesSeen[1].startFrame != 15
+        || commands.writesSeen[1].endFrameExclusive != 16)
+        return false;
+
+    // 撤销补丁按写区各切一次：同一段不会被两个写区重复收入。
+    std::vector<int> patchStarts;
+    for (const auto& write : commands.writesSeen) {
+        for (const auto& piece : OpenTune::clipSegmentsToFrameRange(
+                 presented.pitchCurve->getCorrectionSegments(), write.startFrame,
+                 write.endFrameExclusive))
+            patchStarts.push_back(piece.startFrame);
+    }
+    std::sort(patchStarts.begin(), patchStarts.end());
+    if (std::adjacent_find(patchStarts.begin(), patchStarts.end()) != patchStarts.end())
+        return false;
+
+    // 提交核心的合并原语重放：按写区并集逐个替换，再按登记边界重接。
+    auto merged = presented.pitchCurve->getCorrectionSegments();
+    for (const auto& write : commands.writesSeen) {
+        merged = OpenTune::replaceSegmentsInFrameRange(
+            merged,
+            OpenTune::clipSegmentsToFrameRange(commands.segmentsSeen, write.startFrame,
+                                               write.endFrameExclusive),
+            write.startFrame,
+            write.endFrameExclusive);
+    }
+    merged = OpenTune::joinCorrectionSegmentsAtBoundaries(std::move(merged), commands.joinAtSeen);
+
+    std::vector<int> starts;
+    starts.reserve(merged.size());
+    for (const auto& segment : merged)
+        starts.push_back(segment.startFrame);
+    std::sort(starts.begin(), starts.end());
+    return !merged.empty()
+        && std::adjacent_find(starts.begin(), starts.end()) == starts.end();
 }
 
 } // namespace
@@ -1318,6 +1399,12 @@ int main()
     if (!testFrameParameterBakeKeepsNoteDomain())
     {
         std::fputs("FAIL: frame parameter bake keeps the note domain\n", stderr);
+        return 1;
+    }
+
+    if (!testBakeMultiRangeNoDuplicateSegments())
+    {
+        std::fputs("FAIL: multi-range bake produces no duplicate segments\n", stderr);
         return 1;
     }
 

@@ -102,23 +102,48 @@ inline F0FrameRange noteFrameBody(const Note& note, const F0Timeline& timeline)
     return {timeline.exclusiveFrameAt(note.startTime), timeline.exclusiveFrameAt(note.endTime)};
 }
 
+// 受影响音符（旧记录 ∪ 新记录）在秒区窗口内的帧体并集，已按帧归并。
+// 秒区窗口只用于挑选受影响音符，写区一律来自音符帧体；帧空短音没有帧体，不扩任何帧。
+inline std::vector<F0FrameRange> affectedNoteFrameBodies(
+    const std::vector<Note>& beforeNotes,
+    const std::vector<Note>& afterNotes,
+    const F0Timeline& timeline,
+    double startSeconds,
+    double endSeconds)
+{
+    std::vector<F0FrameRange> bodies;
+    const auto collect = [&](const std::vector<Note>& notes) {
+        for (const auto& note : notes) {
+            if (note.endTime <= startSeconds || note.startTime >= endSeconds)
+                continue;
+            const auto body = noteFrameBody(note, timeline);
+            if (!body.isEmpty())
+                bodies.push_back(body);
+        }
+    };
+    collect(beforeNotes);
+    collect(afterNotes);
+    return mergeFrameRanges(std::move(bodies));
+}
+
 // 只接登记过的边界：对 joinAt 的每个边界，把左右相邻（左段 endFrame == b、
 // 右段 startFrame == b）、source 相同、parameterSnapshot 相同、baseF0Data 存在性
 // 一致的两段合并为一段：f0Data/baseF0Data 连续拼接，endFrame 取右段。未登记的
-// 边界不做任何合并；段之间单纯相邻不构成合并理由。
+// 边界不做任何合并；段之间单纯相邻不构成合并理由。入参按值接收并原地处理。
 inline std::vector<PitchCorrectionSegment> joinCorrectionSegmentsAtBoundaries(
-    const std::vector<PitchCorrectionSegment>& segments,
+    std::vector<PitchCorrectionSegment> segments,
     const std::vector<int>& joinAt)
 {
-    std::vector<PitchCorrectionSegment> joined = segments;
+    if (joinAt.empty())
+        return segments;
     for (const int boundary : joinAt) {
-        const auto rightIt = std::find_if(joined.begin(), joined.end(),
+        const auto rightIt = std::find_if(segments.begin(), segments.end(),
             [boundary](const PitchCorrectionSegment& seg) { return seg.startFrame == boundary; });
-        if (rightIt == joined.end())
+        if (rightIt == segments.end())
             continue;
-        const auto leftIt = std::find_if(joined.begin(), joined.end(),
+        const auto leftIt = std::find_if(segments.begin(), segments.end(),
             [boundary](const PitchCorrectionSegment& seg) { return seg.endFrame == boundary; });
-        if (leftIt == joined.end())
+        if (leftIt == segments.end())
             continue;
 
         const bool basePresent = !leftIt->baseF0Data.empty();
@@ -130,17 +155,17 @@ inline std::vector<PitchCorrectionSegment> joinCorrectionSegmentsAtBoundaries(
             || leftIt->parameterSnapshot.pitchDriftScale != rightIt->parameterSnapshot.pitchDriftScale)
             continue;
 
-        const auto leftIndex = static_cast<std::size_t>(leftIt - joined.begin());
-        const auto rightIndex = static_cast<std::size_t>(rightIt - joined.begin());
-        auto& left = joined[leftIndex];
-        const auto& right = joined[rightIndex];
+        const auto leftIndex = static_cast<std::size_t>(leftIt - segments.begin());
+        const auto rightIndex = static_cast<std::size_t>(rightIt - segments.begin());
+        auto& left = segments[leftIndex];
+        const auto& right = segments[rightIndex];
         left.f0Data.insert(left.f0Data.end(), right.f0Data.begin(), right.f0Data.end());
         if (basePresent)
             left.baseF0Data.insert(left.baseF0Data.end(), right.baseF0Data.begin(), right.baseF0Data.end());
         left.endFrame = right.endFrame;
-        joined.erase(joined.begin() + static_cast<std::ptrdiff_t>(rightIndex));
+        segments.erase(segments.begin() + static_cast<std::ptrdiff_t>(rightIndex));
     }
-    return joined;
+    return segments;
 }
 
 // 登记重接边界：写区 W 的端点被某个手工段严格跨过（seg.startFrame < b < seg.endFrame）

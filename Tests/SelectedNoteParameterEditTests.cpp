@@ -262,12 +262,27 @@ public:
     std::vector<Note> lastNotes;
     std::vector<PitchCorrectionSegment> lastSegments;
     ContentEditRangeFrames lastRange;
+    std::vector<ContentEditRangeFrames> lastWrites;
     std::vector<NoteRangeSeconds> lastNoteRanges;
     std::vector<int> lastJoinAt;
     int commits = 0;
 
     bool replaceContentNotesForFullMutation(ContentKey, std::vector<Note>) override { return false; }
     ContentCommitSnapshot commitNoteTopologyPatch(ContentKey, ContentNoteRangePatch) override { return {}; }
+    ContentEditCommitResult commitNotesAndSegmentsUndoableInRanges(
+        ContentKey key, std::vector<Note> notes, std::vector<PitchCorrectionSegment> segments,
+        const std::vector<ContentEditRangeFrames>& writes, std::vector<NoteRangeSeconds> noteRanges,
+        const juce::String&, std::vector<int> joinAt) override
+    {
+        lastKey = key;
+        lastNotes = std::move(notes);
+        lastSegments = std::move(segments);
+        lastWrites = writes;
+        lastNoteRanges = std::move(noteRanges);
+        lastJoinAt = std::move(joinAt);
+        ++commits;
+        return {};
+    }
     ContentCommitSnapshot commitNotesAndSegments(
         ContentKey key, std::vector<Note> notes, std::vector<PitchCorrectionSegment> segments,
         ContentEditRangeFrames write, std::vector<NoteRangeSeconds> noteRanges,
@@ -336,6 +351,55 @@ bool checkEditActionUsesBoundContentKey()
         && commands->lastNoteRanges.size() == 1;
 }
 
+// 帧空短音（0.201–0.205 落进同一帧）没有曲线写区：字段改动必须按 N 纯音符提交，
+// 不能只报 Applied 而不落库。
+bool testFrameEmptyShortNoteParameterEditCommits()
+{
+    EditableContentSnapshot snapshot;
+    snapshot.notesRevision = 21;
+    Note shortNote;
+    shortNote.startTime = 0.201;
+    shortNote.endTime = 0.205;
+    shortNote.pitch = 330.0f;
+    shortNote.originalPitch = 330.0f;
+    shortNote.retuneSpeed = 0.15f;
+    shortNote.vibratoDepth = 0.0f;
+    shortNote.vibratoRate = 7.5f;
+    snapshot.notes = {shortNote};
+    snapshot.pitchCurve = std::make_shared<const PitchCurveSnapshot>(
+        std::vector<float>(300, 330.0f), std::vector<float>(300, 1.0f),
+        std::vector<PitchCorrectionSegment>{}, 10, 1000.0);
+
+    const ContentKey key{DomainKind::StandaloneClip, 77, 1};
+    auto commands = std::make_shared<RecordingCommands>();
+    const auto patch = planSelectedNoteParameterEdit(
+        *commands, key, snapshot, {0}, snapshot.notesRevision,
+        AudioEditingScheme::ParameterId::RetuneSpeed, 0.8f, 0.15f, 0.0f, 7.5f);
+    if (!patch || !patch->changed || !patch->affectedRanges.empty()
+        || !patch->afterSegments.empty())
+        return false;
+    if (patch->noteRanges.size() != 1
+        || patch->noteRanges[0].startSeconds != 0.201
+        || patch->noteRanges[0].endSeconds != 0.205
+        || patch->afterNotes.size() != 1
+        || patch->afterNotes[0].retuneSpeed != 0.8f)
+        return false;
+
+    // 处理器对该 patch 的提交形状：W 来自 affectedRanges（空），N 非空 → 纯音符提交。
+    std::vector<ContentEditRangeFrames> writes;
+    for (const auto& range : patch->affectedRanges)
+        writes.push_back({range.startFrame, range.endFrameExclusive});
+    commands->commitNotesAndSegmentsUndoableInRanges(
+        patch->contentKey, patch->afterNotes, patch->afterSegments, writes,
+        patch->noteRanges, "Edit note", patch->joinAt);
+    return commands->commits == 1 && commands->lastWrites.empty()
+        && commands->lastNoteRanges.size() == 1
+        && commands->lastNoteRanges[0].startSeconds == 0.201
+        && commands->lastNoteRanges[0].endSeconds == 0.205
+        && commands->lastNotes.size() == 1
+        && commands->lastNotes[0].retuneSpeed == 0.8f;
+}
+
 } // namespace
 
 int main()
@@ -348,6 +412,7 @@ int main()
                                       9.0f, 0.15f, 0.0f, 7.5f)
         || !checkSharedNoteValuePlanner()
         || !checkStaleNotesRevisionRejected()
+        || !testFrameEmptyShortNoteParameterEditCommits()
         || !checkEditActionUsesBoundContentKey()) {
         std::cerr << "Selected-note parameter edit regression failed\n";
         return 1;

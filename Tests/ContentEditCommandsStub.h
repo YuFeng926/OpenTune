@@ -31,12 +31,11 @@ public:
     ContentEditCommitResult commitNotesAndSegmentsWithUndoInRanges(
         ContentKey, std::vector<Note>, std::vector<PitchCorrectionSegment>,
         const std::vector<ContentEditRangeFrames>&, std::vector<NoteRangeSeconds>,
-        const juce::String&, UndoRangeReference, std::vector<int>) override { return {}; }
+        const juce::String&, std::vector<int>) override { return {}; }
     std::unique_ptr<PianoRollEditAction> createPianoRollEditAction(
         ContentKey, const std::vector<Note>&, const std::vector<PitchCorrectionSegment>&,
         ContentCommitSnapshot, const std::vector<ContentEditRangeFrames>&,
-        std::vector<NoteRangeSeconds>, const PitchCurveSnapshot&, const juce::String&,
-        std::vector<int>) const override { return {}; }
+        std::vector<NoteRangeSeconds>, const juce::String&) const override { return {}; }
     ContentAutoSnapPlan planAutoSnap(
         const EditableContentSnapshot&, const std::optional<std::vector<std::size_t>>&,
         const ScaleSnapConfig&, const NoteGeneratorParams&) const override { return {}; }

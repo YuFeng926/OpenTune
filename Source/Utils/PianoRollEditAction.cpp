@@ -37,7 +37,7 @@ PianoRollEditAction::PianoRollEditAction(std::shared_ptr<ContentEditCommands> co
     , afterErasedRanges_(std::move(afterErasedRanges))
     , writes_(std::move(writes))
 {
-    jassert(!writes_.empty());
+    jassert(!writes_.empty() || !beforeNoteRanges_.empty() || !afterNoteRanges_.empty());
     for (const auto& write : writes_) {
         jassert(write.startFrame >= 0);
         jassert(write.endFrameExclusive >= write.startFrame);

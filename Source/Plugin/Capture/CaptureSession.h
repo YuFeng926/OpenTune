@@ -206,9 +206,6 @@ public:
     bool applyNotes(ContentKey segmentContentKey, std::vector<Note> notes);
     // Volume envelope 编辑不触发神经渲染。
     bool applyVolumeEnvelope(ContentKey segmentContentKey, AutomationLane envelope);
-    bool applyNotesAndPitchCurve(ContentKey segmentContentKey,
-                                 std::vector<Note> notes,
-                                 std::shared_ptr<PitchCurve> pitchCurve);
     bool applyPitchCurve(ContentKey segmentContentKey, std::shared_ptr<PitchCurve> pitchCurve);
     bool applyTimeGrid(ContentKey segmentContentKey, std::shared_ptr<const TimeGridSnapshot> grid);
     // 内容/TimeGrid 发布后重建已发布替换条目（冻结来源 + 固定几何，消息线程）。

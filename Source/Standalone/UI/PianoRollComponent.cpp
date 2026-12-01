@@ -495,7 +495,8 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
         return contentCommands_->planNoteValueEdit(notes, request);
     };
     toolCtx.planNoteCorrection = [this](const std::vector<Note>& notes,
-                                        const std::vector<F0FrameRange>& ranges) {
+                                        const std::vector<F0FrameRange>& ranges,
+                                        const std::vector<NoteRangeSeconds>& noteRanges) {
         const auto snapshot = readEditedSnapshot();
         if (snapshot == nullptr)
             return std::optional<ContentCorrectionRangesPlan>{};
@@ -503,7 +504,7 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
         params.retuneSpeed = currentRetuneSpeed_;
         params.vibratoDepth = currentVibratoDepth_;
         params.vibratoRate = currentVibratoRate_;
-        return ContentEditCommands::planNoteCorrectionInRanges(*snapshot, notes, ranges, params);
+        return ContentEditCommands::planNoteCorrectionInRanges(*snapshot, notes, ranges, noteRanges, params);
     };
     toolCtx.applyAutoSnap = [this](const std::vector<std::size_t>& targets,
                                    const ScaleSnapConfig& scaleSnap,
@@ -3492,21 +3493,20 @@ AudioEditingScheme::ParameterEditResult PianoRollComponent::editParameter(AudioE
             return result;
         }
 
-        if (!edit.affectedRanges.empty()) {
-            const auto committedSnapshot = edit.contentSnapshot;
-            if (committedSnapshot == nullptr) {
-                result.status = AudioEditingScheme::ParameterEditStatus::Failed;
-                return result;
-            }
-            cachedNotes_ = committedSnapshot->notes;
-            interactionState_.noteSelection.trimToNoteCount(static_cast<int>(cachedNotes_.size()));
-            if (committedSnapshot->pitchCurve != nullptr)
-                applyEditedContentCurve(committedSnapshot->pitchCurve);
-            pendingUndoDescription_ = {};
-            lastKnownNotesRevision_ = committedSnapshot->notesRevision;
-            lastKnownPitchRevision_ = committedSnapshot->pitchRevision;
-            requestContentRedraw();
+        const auto committedSnapshot = edit.contentSnapshot;
+        if (committedSnapshot == nullptr) {
+            result.status = AudioEditingScheme::ParameterEditStatus::Failed;
+            return result;
         }
+        // 纯音符提交（帧空短音无曲线写区）同样要刷新音符缓存与 revision。
+        cachedNotes_ = committedSnapshot->notes;
+        interactionState_.noteSelection.trimToNoteCount(static_cast<int>(cachedNotes_.size()));
+        if (committedSnapshot->pitchCurve != nullptr)
+            applyEditedContentCurve(committedSnapshot->pitchCurve);
+        pendingUndoDescription_ = {};
+        lastKnownNotesRevision_ = committedSnapshot->notesRevision;
+        lastKnownPitchRevision_ = committedSnapshot->pitchRevision;
+        requestContentRedraw();
         return result;
     }
 

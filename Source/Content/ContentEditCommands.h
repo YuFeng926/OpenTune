@@ -67,7 +67,8 @@ struct ContentNoteCorrectionPlan {
 };
 
 // 逐段曲线重算结果：每段独立重算后合并的曲线快照、只含写区 W 内的修正段、
-// 写区 W 列表、被替换音符的秒区 N 与需要重接的边界。
+// 写区 W 列表、音符秒区 N（业务真实变动秒区，旧值 ∪ 新值，由调用方显式传入）
+// 与需要重接的边界。
 // noteRanges 非空时提交替换音符；为空时是纯曲线提交（不动音符域）。
 struct ContentCorrectionRangesPlan {
     std::shared_ptr<const PitchCurveSnapshot> curve;
@@ -89,9 +90,6 @@ struct ContentEditCommitResult {
     // Non-owning: the content owner has already pushed this action into UndoManager.
     PianoRollEditAction* undoAction = nullptr;
 };
-
-// undo 范围裁剪所用曲线几何：DrawNote 用提交前曲线，通用调用用提交后曲线。
-enum class UndoRangeReference { BeforeCurve, CommittedCurve };
 
 // 帧选区参数烘焙的完整操作结果：规划、比较与提交都在产品命令内完成。
 struct ContentFrameParameterBakeResult {
@@ -141,6 +139,7 @@ public:
 
     // 内容提交的唯一入口族：写区 W（帧域）与音符秒区 N（秒域，可空）显式传入。
     // N 非空按 N 替换音符；N 为空是纯曲线提交，不动音符域。
+    // 两者同时为空才早退。
     // joinAt 是提交后需要手工重接的段边界（W 端点被手工段严格跨过时登记）。
     virtual ContentCommitSnapshot commitNotesAndSegments(
         ContentKey key,
@@ -186,8 +185,9 @@ public:
         const juce::String& description,
         std::vector<int> joinAt = {}) = 0;
 
-    // 唯一共享提交核心：提交、按 UndoRangeReference 选曲线建 action、入栈；
+    // 唯一共享提交核心：提交、按各自快照的曲线几何建 undo action、入栈；
     // 不通知完成（通知归 commitNotesAndSegmentsUndoableInRanges）。
+    // writes 与 noteRanges 同时为空才早退：只给 noteRanges 是纯音符提交。
     virtual ContentEditCommitResult commitNotesAndSegmentsWithUndoInRanges(
         ContentKey key,
         std::vector<Note> notes,
@@ -195,9 +195,9 @@ public:
         const std::vector<ContentEditRangeFrames>& writes,
         std::vector<NoteRangeSeconds> noteRanges,
         const juce::String& description,
-        UndoRangeReference reference,
         std::vector<int> joinAt = {}) = 0;
 
+    // before/after 的重接边界各按自身快照的修正段与写区求，不共用同一份。
     virtual std::unique_ptr<PianoRollEditAction> createPianoRollEditAction(
         ContentKey key,
         const std::vector<Note>& beforeNotes,
@@ -205,9 +205,7 @@ public:
         ContentCommitSnapshot after,
         const std::vector<ContentEditRangeFrames>& writes,
         std::vector<NoteRangeSeconds> noteRanges,
-        const PitchCurveSnapshot& rangeCurve,
-        const juce::String& description,
-        std::vector<int> joinAt = {}) const = 0;
+        const juce::String& description) const = 0;
 
     // 每个音符各自的精确帧界（排序并合并重叠/相邻），不做首尾包络。
     static std::vector<F0FrameRange> noteFrameRanges(
@@ -217,10 +215,13 @@ public:
 
     // 逐段重算曲线：每段独立在 scratch 曲线上重算，最后只投影各段 ±16 帧扩区
     // 与相交手工段覆盖的帧。段间空档保持原样。
+    // noteRanges 是本次业务真实变动的音符秒区（旧值 ∪ 新值），由调用方显式传入：
+    // planner 不再按写区扫描音符反推 N。纯曲线调用点传空。
     static std::optional<ContentCorrectionRangesPlan> planNoteCorrectionInRanges(
         const EditableContentSnapshot& before,
         const std::vector<Note>& notes,
         const std::vector<F0FrameRange>& ranges,
+        std::vector<NoteRangeSeconds> noteRanges,
         const NoteGeneratorParams& params);
 
     // 帧选区参数烘焙的完整操作：按选择顺序在同一个 scratch 上逐段重算，

@@ -29,7 +29,8 @@ struct SelectedNoteTopologyDelete
 
 struct SelectedNotePitchCurveDelete
 {
-    F0FrameRange affectedRange;
+    // 写区列表：每个被删音符各自的帧体（已归并），不取首尾包络。
+    std::vector<F0FrameRange> writes;
     std::vector<Note> beforeNotes;
     std::vector<Note> afterNotes;
     std::vector<PitchCorrectionSegment> beforeSegments;

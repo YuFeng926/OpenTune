@@ -55,25 +55,32 @@ std::optional<SelectedNoteParameterPatch> planSelectedNoteParameterEdit(
     if (!patch.changed)
         return patch;
 
+    patch.afterNotes = std::move(valuePlan.notes);
+    // N = 被改音符旧秒区 ∪ 新秒区：参数编辑不改拓扑，两侧秒区相同。
+    for (const auto position : valuePlan.changedPositions) {
+        const auto& before = snapshot.notes[position];
+        const auto& after = patch.afterNotes[position];
+        patch.noteRanges.push_back({std::min(before.startTime, after.startTime),
+                                    std::max(before.endTime, after.endTime)});
+    }
+
     // 每个被改音符各自的精确帧界：逐音符重算曲线，不做首尾包络。
     const auto ranges = ContentEditCommands::noteFrameRanges(
-        *curveSnapshot, valuePlan.notes, valuePlan.changedPositions);
+        *curveSnapshot, patch.afterNotes, valuePlan.changedPositions);
     if (ranges.empty())
-        return patch;
+        return patch; // 帧空短音没有曲线写区：按 N 纯音符提交
 
     NoteGeneratorParams params;
     params.retuneSpeed = retuneSpeedDefault;
     params.vibratoDepth = vibratoDepthDefault;
     params.vibratoRate = vibratoRateDefault;
     const auto correction = ContentEditCommands::planNoteCorrectionInRanges(
-        snapshot, valuePlan.notes, ranges, params);
+        snapshot, patch.afterNotes, ranges, patch.noteRanges, params);
     if (!correction)
         return patch;
 
-    patch.afterNotes = std::move(valuePlan.notes);
     patch.afterSegments = correction->segments;
     patch.affectedRanges = correction->writes;
-    patch.noteRanges = correction->noteRanges;
     patch.joinAt = correction->joinAt;
     return patch;
 }

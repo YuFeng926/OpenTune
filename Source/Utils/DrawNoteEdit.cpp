@@ -119,12 +119,16 @@ DrawNoteEditPlan planDrawNoteEdit(const EditableContentSnapshot& snapshot,
     }
     plan.beforePatch = std::move(noteDraftPlan.beforePatch);
     plan.afterPatch = std::move(noteDraftPlan.afterPatch);
+    // N = 被替换音符旧秒区 ∪ 新音符秒区：draft patch 的秒区（旧记录 ∪ 新记录）。
+    plan.noteRanges = {plan.beforePatch.affectedRange, plan.afterPatch.affectedRange};
 
     if (snapshot.pitchCurve != nullptr) {
         const auto& curveSnapshot = snapshot.pitchCurve;
         const F0Timeline timeline(curveSnapshot->getHopSize(), curveSnapshot->getSampleRate(),
                                   static_cast<int>(curveSnapshot->size()));
-        const F0FrameRange noteRange = timeline.rangeForTimes(input.startSeconds, input.endSeconds);
+        // 写区 = 新音符帧体（两端 exclusiveFrameAt）：帧空时没有曲线写区，
+        // 只走音符拓扑提交，不把画笔秒区扩成整帧。
+        const F0FrameRange noteRange = noteFrameBody(newNote, timeline);
         if (!noteRange.isEmpty()) {
             NoteGeneratorParams params;
             params.retuneSpeed = input.retuneSpeed;
@@ -132,12 +136,11 @@ DrawNoteEditPlan planDrawNoteEdit(const EditableContentSnapshot& snapshot,
             params.vibratoRate = input.vibratoRate;
             // 唯一修正规划：noteRange 扩张、完整手工段覆盖与烘焙共用共享 planner。
             const auto correction = ContentEditCommands::planNoteCorrectionInRanges(
-                snapshot, plan.afterNotes, {noteRange}, params);
+                snapshot, plan.afterNotes, {noteRange}, plan.noteRanges, params);
             if (correction) {
                 plan.pitchCurveEdited = true;
                 plan.affectedRange = correction->writes.front();
                 plan.segmentsToCommit = correction->segments;
-                plan.noteRanges = correction->noteRanges;
                 plan.joinAt = correction->joinAt;
             }
         }

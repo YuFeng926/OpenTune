@@ -654,20 +654,6 @@ bool CaptureSession::applyVolumeEnvelope(ContentKey segmentContentKey, Automatio
     return true;
 }
 
-bool CaptureSession::applyNotesAndPitchCurve(ContentKey segmentContentKey,
-                                             std::vector<Note> notes,
-                                             std::shared_ptr<PitchCurve> pitchCurve)
-{
-    std::lock_guard<std::mutex> lock(mutableMutex_);
-    auto* seg = findMutableSegmentByContentKey(mutableSegments_, segmentContentKey);
-    if (seg == nullptr || !seg->content || pitchCurve == nullptr)
-        return false;
-
-    seg->content->applyNotes(std::move(notes));
-    seg->content->applyPitchCurve(std::move(pitchCurve));
-    return true;
-}
-
 bool CaptureSession::applyPitchCurve(ContentKey segmentContentKey, std::shared_ptr<PitchCurve> pitchCurve)
 {
     std::lock_guard<std::mutex> lock(mutableMutex_);

@@ -641,8 +641,10 @@ bool testDisjointWritesPreserveContextFrames()
     auto notes = before->notes;
     notes[0].retuneSpeed = 0.9f;
     const auto bodies = OpenTune::ContentEditCommands::noteFrameRanges(*before->pitchCurve, notes, {0});
+    const std::vector<OpenTune::NoteRangeSeconds> noteRanges{
+        {notes[0].startTime, notes[0].endTime}};
     const auto correction = OpenTune::ContentEditCommands::planNoteCorrectionInRanges(
-        *before, notes, bodies, OpenTune::NoteGeneratorParams{});
+        *before, notes, bodies, noteRanges, OpenTune::NoteGeneratorParams{});
     if (!expect(correction.has_value() && correction->writes.size() == 1
                     && correction->writes.front().startFrame == 100
                     && correction->writes.front().endFrameExclusive == 120,
@@ -751,9 +753,10 @@ bool testRegenerateKeepsInteriorShortNote()
         *before, {{10, 50}}, OpenTune::NoteGeneratorParams{}, std::nullopt);
     if (!expect(plan.has_value(), "regenerate over [10,50) must produce notes"))
         return false;
+    // N 与短音秒区严格不相交（半开区间）：帧空短音不进 N，不会被替换。
     for (const auto& range : plan->noteRanges)
-        if (!expect(!(range.startSeconds == 0.201 && range.endSeconds == 0.204),
-                    "frame-empty short note must not enter the note second ranges"))
+        if (!expect(range.endSeconds <= 0.201 || range.startSeconds >= 0.204,
+                    "note second range must be strictly disjoint from the short note"))
             return false;
 
     const auto committed = processor.commitContentNotesAndSegments(
@@ -766,8 +769,27 @@ bool testRegenerateKeepsInteriorShortNote()
                                    [](const OpenTune::Note& note) {
                                        return note.startTime == 0.201 && note.endTime == 0.204;
                                    });
-    return expect(kept != committed->notes.end(),
-                  "frame-empty short note inside the write region must survive regenerate");
+    if (!expect(kept != committed->notes.end(),
+                "frame-empty short note inside the write region must survive regenerate"))
+        return false;
+    // 原位且逐字段不变（含存储参数与包络增益），数量与规划一致：不丢、不重复。
+    const auto& original = before->notes.front();
+    const bool sameFields = kept->pitch == original.pitch
+        && kept->originalPitch == original.originalPitch
+        && kept->pitchOffset == original.pitchOffset
+        && kept->retuneSpeed == original.retuneSpeed
+        && kept->vibratoDepth == original.vibratoDepth
+        && kept->vibratoRate == original.vibratoRate
+        && kept->pitchDriftScale == original.pitchDriftScale
+        && kept->outputGainDb == original.outputGainDb;
+    if (!expect(sameFields, "the short note must keep every stored field"))
+        return false;
+    const auto shortNoteCount = std::count_if(
+        committed->notes.begin(), committed->notes.end(), [](const OpenTune::Note& note) {
+            return note.startTime == 0.201 && note.endTime == 0.204;
+        });
+    return expect(committed->notes.size() == plan->notes.size() && shortNoteCount == 1,
+                  "regenerate must neither drop nor duplicate the short note");
 }
 
 bool testShortNoteDeleteKeepsNeighborFrames()

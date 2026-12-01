@@ -12,6 +12,7 @@
 #include "Utils/LocalizationManager.h"
 #include "Utils/PianoRollEditAction.h"
 #include "Utils/PitchShiftEditAction.h"
+#include "Utils/PitchUtils.h"
 #include "Utils/ScaleUiMapping.h"
 #include "Utils/UndoActionNames.h"
 
@@ -328,58 +329,66 @@ Result<JsonValue> runEditNotes(ControlOpContext& context, const EditNotesParams&
         const auto& op = params.ops[i];
         const auto previous = working;
         std::vector<F0FrameRange> affected;
-        if (op.kind == NoteOpKind::SnapToScale) {
-            const std::optional<std::vector<std::size_t>> targets{selections[i]};
-            const auto scaleSnap = makeScaleSnapConfig(op.clipKey ? snapshot.detectedKey : *op.key)
-                                       .value_or(ScaleSnapConfig{});
-            auto snap = commands->planAutoSnap(planning, targets, scaleSnap,
-                                               productNoteGenerationDefaults(context));
-            if (snap.status != ContentAutoSnapPlan::Status::Commit)
-                continue;
-            working = snap.notes;
-            planning.notes = working;
-            planning.pitchCurve = snap.correction.curve;
-            affected.insert(affected.end(), snap.correction.writes.begin(),
-                            snap.correction.writes.end());
-            noteRanges.insert(noteRanges.end(), snap.correction.noteRanges.begin(),
-                              snap.correction.noteRanges.end());
-            joinAt.insert(joinAt.end(), snap.correction.joinAt.begin(), snap.correction.joinAt.end());
-        } else {
-            ContentNoteValueEditRequest request;
-            for (const auto position : selections[i]) {
-                ContentNoteValueEdit edit;
-                edit.position = position;
-                switch (op.kind) {
-                    case NoteOpKind::SetTargetPitch:
-                        edit.kind = ContentNoteValueEdit::Kind::TargetPitch;
-                        edit.targetMidi = op.targetMidi;
-                        break;
-                    case NoteOpKind::ShiftCents:
-                        edit.kind = ContentNoteValueEdit::Kind::ShiftCents;
-                        edit.deltaCents = op.deltaCents;
-                        break;
-                    case NoteOpKind::SetParams:
-                        edit.kind = ContentNoteValueEdit::Kind::Parameters;
-                        edit.retuneSpeed = op.retuneSpeed;
-                        edit.vibratoDepth = op.vibratoDepth;
-                        edit.vibratoRate = op.vibratoRateHz;
-                        edit.pitchDriftScale = op.pitchDriftScale;
-                        break;
-                    case NoteOpKind::SnapToScale:
-                        break;
+        ContentNoteValueEditRequest request;
+        for (const auto position : selections[i]) {
+            ContentNoteValueEdit edit;
+            edit.position = position;
+            switch (op.kind) {
+                case NoteOpKind::SetTargetPitch:
+                    edit.kind = ContentNoteValueEdit::Kind::TargetPitch;
+                    edit.targetMidi = op.targetMidi;
+                    break;
+                case NoteOpKind::ShiftCents:
+                    edit.kind = ContentNoteValueEdit::Kind::ShiftCents;
+                    edit.deltaCents = op.deltaCents;
+                    break;
+                case NoteOpKind::SnapToScale: {
+                    // 吸附只改 pitchOffset（值编辑路径）：产品默认值只作为哨兵音符的
+                    // 计算回退，不写进任何音符的存储参数。
+                    const auto scaleSnap = makeScaleSnapConfig(
+                                               op.clipKey ? snapshot.detectedKey : *op.key)
+                                               .value_or(ScaleSnapConfig{});
+                    const float midi = PitchUtils::freqToMidi(working[position].pitch);
+                    edit.kind = ContentNoteValueEdit::Kind::SetPitchOffset;
+                    edit.pitchOffset = scaleSnap.quantizeMidiToActiveScale(midi) - midi;
+                    break;
                 }
-                request.edits.push_back(std::move(edit));
+                case NoteOpKind::SetParams:
+                    edit.kind = ContentNoteValueEdit::Kind::Parameters;
+                    edit.retuneSpeed = op.retuneSpeed;
+                    edit.vibratoDepth = op.vibratoDepth;
+                    edit.vibratoRate = op.vibratoRateHz;
+                    edit.pitchDriftScale = op.pitchDriftScale;
+                    break;
             }
-            auto valuePlan = commands->planNoteValueEdit(working, request);
-            working = std::move(valuePlan.notes);
-            auto changed = std::move(valuePlan.changedPositions);
-            if (changed.empty())
-                continue;
-            // 每个改动音符各自的精确帧界：逐段重算曲线，不做首尾包络。
-            const auto ranges = ContentEditCommands::noteFrameRanges(*planning.pitchCurve, working, changed);
+            request.edits.push_back(std::move(edit));
+        }
+        auto valuePlan = commands->planNoteValueEdit(working, request);
+        working = std::move(valuePlan.notes);
+        const auto changed = std::move(valuePlan.changedPositions);
+        if (changed.empty())
+            continue;
+
+        // N = 本 op 目标音符旧秒区 ∪ 新秒区（旧记录来自 previous 的同一位置）。
+        std::vector<NoteRangeSeconds> opNoteRanges;
+        opNoteRanges.reserve(changed.size());
+        for (const auto position : changed) {
+            const auto& beforeNote = previous[position];
+            const auto& afterNote = working[position];
+            opNoteRanges.push_back({std::min(beforeNote.startTime, afterNote.startTime),
+                                    std::max(beforeNote.endTime, afterNote.endTime)});
+        }
+
+        // 每个改动音符各自的精确帧界：逐段重算曲线，不做首尾包络。
+        const auto ranges = ContentEditCommands::noteFrameRanges(*planning.pitchCurve, working, changed);
+        if (ranges.empty()) {
+            // 帧空短音没有曲线写区：按 N 纯音符提交，不丢弃该次字段改动。
+            planning.notes = working;
+            noteRanges.insert(noteRanges.end(), opNoteRanges.begin(), opNoteRanges.end());
+        } else {
             const auto correction = ContentEditCommands::planNoteCorrectionInRanges(
-                planning, working, ranges,
-                                                      productNoteGenerationDefaults(context));
+                planning, working, ranges, std::move(opNoteRanges),
+                productNoteGenerationDefaults(context));
             if (!correction) {
                 working = previous;
                 continue;

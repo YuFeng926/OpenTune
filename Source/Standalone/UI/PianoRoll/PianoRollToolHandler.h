@@ -156,7 +156,9 @@ public:
         std::function<std::shared_ptr<const EditableContentSnapshot>()> getEditableContentSnapshot;
         std::function<ContentNoteValueEditPlan(const std::vector<Note>&,
                                                const ContentNoteValueEditRequest&)> planNoteValueEdit;
-        std::function<std::optional<ContentCorrectionRangesPlan>(const std::vector<Note>&, const std::vector<F0FrameRange>&)>
+        std::function<std::optional<ContentCorrectionRangesPlan>(const std::vector<Note>&,
+                                                                 const std::vector<F0FrameRange>&,
+                                                                 const std::vector<NoteRangeSeconds>&)>
             planNoteCorrection;
         std::function<bool(const std::vector<std::size_t>&, const ScaleSnapConfig&, const juce::String&)>
             applyAutoSnap;

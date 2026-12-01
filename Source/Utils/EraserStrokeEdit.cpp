@@ -1,4 +1,5 @@
 #include "EraserStrokeEdit.h"
+#include "Content/ContentPatchGeometry.h"
 #include "Content/EditableContentSnapshot.h"
 #include "PitchCurve.h"
 #include <algorithm>
@@ -54,12 +55,12 @@ EraserStrokeEditPlan planEraserStrokeEdit(
         for (const int noteIndex : noteIndices) {
             if (noteIndex < 0 || noteIndex >= static_cast<int>(snapshot.notes.size()))
                 continue;
-            const auto& note = snapshot.notes[static_cast<size_t>(noteIndex)];
-            const auto noteRange = timeline.nonEmptyRangeForTimes(note.startTime, note.endTime);
-            if (!noteRange.isEmpty()) {
-                commitStartFrame = std::min(commitStartFrame, noteRange.startFrame);
-                commitEndFrameExclusive = std::max(commitEndFrameExclusive,
-                                                   noteRange.endFrameExclusive);
+            // 写区 = 被擦除音符的帧体（两端 exclusiveFrameAt）：帧空短音没有帧体，
+            // 不扩任何帧，提交区仍只有笔刷本身。
+            const auto body = noteFrameBody(snapshot.notes[static_cast<size_t>(noteIndex)], timeline);
+            if (!body.isEmpty()) {
+                commitStartFrame = std::min(commitStartFrame, body.startFrame);
+                commitEndFrameExclusive = std::max(commitEndFrameExclusive, body.endFrameExclusive);
             }
         }
     }

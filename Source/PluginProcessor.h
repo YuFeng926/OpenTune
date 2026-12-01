@@ -1222,7 +1222,10 @@ private:
     // Owner-truth-only write helpers. These update the underlying content stores without triggering
     // immediate render. They are designed for write-back mutation paths (Correction/Final F0) and are
     // paired with onContentFullMutationCompleted() to trigger batch rendering.
+    // 两个助手对称：曲线落在 applyPitchCurve，音符落在 applyNotes；提交核心按
+    // 「写曲线 / 写音符」两个布尔组合出纯曲线、纯音符、混合三种提交，通知由核心统一发一次。
     bool writePitchCurveToOwner(ContentKey key, std::shared_ptr<PitchCurve> curve);
+    bool writeNotesToOwner(ContentKey key, std::vector<Note> notes);
     // For OriginalF0 analysis data only — does NOT trigger audio rendering, only updates analysis state.
     bool writeOriginalF0ToOwner(ContentKey key, std::shared_ptr<PitchCurve> curve);
 

@@ -921,7 +921,7 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
             auto result = commitNotesAndSegmentsWithUndoInRanges(
                 key, std::move(notes), std::move(segments), writes, std::move(noteRanges),
                 description.isNotEmpty() ? description : LOC_RAW("Edit"),
-                UndoRangeReference::CommittedCurve, std::move(joinAt));
+                std::move(joinAt));
             if (result.undoAction == nullptr)
                 return result;
             proc_.notifyContentEditCompleted(key);
@@ -935,26 +935,28 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
             const std::vector<ContentEditRangeFrames>& writes,
             std::vector<NoteRangeSeconds> noteRanges,
             const juce::String& description,
-            UndoRangeReference reference,
             std::vector<int> joinAt) override
         {
-            if (writes.empty())
+            // 写区与音符秒区同时为空才没有可提交的内容。
+            if (writes.empty() && noteRanges.empty())
                 return {};
 
             const auto before = proc_.getContentSnapshot(key);
-            if (before == nullptr || before->pitchCurve == nullptr)
+            if (before == nullptr)
+                return {};
+            if (!writes.empty() && before->pitchCurve == nullptr)
                 return {};
             auto committed = proc_.commitContentNotesAndSegmentsInRanges(
                 key, std::move(notes), std::move(segments), writes, noteRanges, joinAt);
-            if (committed == nullptr || committed->pitchCurve == nullptr)
+            if (committed == nullptr)
                 return {};
 
-            const auto& rangeCurve = reference == UndoRangeReference::BeforeCurve
-                ? *before->pitchCurve
-                : *committed->pitchCurve;
             auto action = createPianoRollEditAction(
-                key, before->notes, before->pitchCurve->getCorrectionSegments(),
-                committed, writes, noteRanges, rangeCurve, description, joinAt);
+                key, before->notes,
+                before->pitchCurve != nullptr
+                    ? before->pitchCurve->getCorrectionSegments()
+                    : std::vector<PitchCorrectionSegment>{},
+                committed, writes, noteRanges, description);
             if (action == nullptr)
                 return {};
             auto* actionPtr = action.get();
@@ -969,22 +971,28 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
             ContentCommitSnapshot after,
             const std::vector<ContentEditRangeFrames>& writes,
             std::vector<NoteRangeSeconds> noteRanges,
-            const PitchCurveSnapshot& rangeCurve,
-            const juce::String& description,
-            std::vector<int> joinAt) const override
+            const juce::String& description) const override
         {
-            if (after == nullptr || after->pitchCurve == nullptr || writes.empty())
+            if (after == nullptr || (!writes.empty() && after->pitchCurve == nullptr))
                 return {};
-            // 音符域由 N 决定，曲线域由 W 决定；rangeCurve 只作为撤销区间几何的
-            // 既有参考保留在签名中。
-            (void)rangeCurve;
+            const std::vector<PitchCorrectionSegment> afterSegments = after->pitchCurve != nullptr
+                ? after->pitchCurve->getCorrectionSegments()
+                : std::vector<PitchCorrectionSegment>{};
+            std::vector<F0FrameRange> frameWrites;
+            frameWrites.reserve(writes.size());
+            for (const auto& write : writes)
+                frameWrites.push_back({write.startFrame, write.endFrameExclusive});
+            // 音符域由 N 决定，曲线域由 W 决定；重接边界按各自快照的段几何求：
+            // before 用提交前段，after 用提交后段，撤销/重做各重接自己切断的笔画。
             return std::make_unique<PianoRollEditAction>(
                 proc_.getContentCommands(), key, description,
                 notesInRanges(beforeNotes, noteRanges),
                 notesInRanges(after->notes, noteRanges),
                 segmentsInRanges(beforeSegments, writes),
-                segmentsInRanges(after->pitchCurve->getCorrectionSegments(), writes),
-                writes, noteRanges, noteRanges, joinAt, joinAt);
+                segmentsInRanges(afterSegments, writes),
+                writes, noteRanges, noteRanges,
+                collectManualJoinBoundaries(beforeSegments, frameWrites),
+                collectManualJoinBoundaries(afterSegments, frameWrites));
         }
 
         ContentAutoSnapPlan planAutoSnap(
@@ -1076,7 +1084,14 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
                     return plan;
             }
 
-            const auto correction = planNoteCorrectionInRanges(snapshot, calculationNotes, targetRanges, params);
+            // N = 目标音符秒区：吸附只改字段不改拓扑，写存储前后是同一批音符。
+            std::vector<NoteRangeSeconds> noteRanges;
+            noteRanges.reserve(indices.size());
+            for (const auto index : indices)
+                noteRanges.push_back({plan.notes[index].startTime, plan.notes[index].endTime});
+
+            const auto correction = planNoteCorrectionInRanges(
+                snapshot, calculationNotes, targetRanges, std::move(noteRanges), params);
             if (!correction) {
                 plan.status = ContentAutoSnapPlan::Status::EmptyRange;
                 return plan;
@@ -5202,13 +5217,14 @@ SelectedNoteParameterEditResult OpenTuneAudioProcessor::editSelectedNoteParamete
     result.status = AudioEditingScheme::ParameterEditStatus::Applied;
     result.changed = patch->changed;
     result.affectedRanges = patch->affectedRanges;
-    if (!patch->changed || patch->affectedRanges.empty())
+    if (!patch->changed)
         return result;
 
     std::vector<ContentEditRangeFrames> writes;
     writes.reserve(patch->affectedRanges.size());
     for (const auto& range : patch->affectedRanges)
         writes.push_back(ContentEditRangeFrames{range.startFrame, range.endFrameExclusive});
+    // 帧空短音没有曲线写区时仍按 N 提交音符：纯音符提交保住字段改动，不再只报 Applied。
     const auto edit = contentCommands_->commitNotesAndSegmentsUndoableInRanges(
         patch->contentKey, patch->afterNotes, patch->afterSegments, writes,
         patch->noteRanges, undoDescription, patch->joinAt);
@@ -5297,15 +5313,16 @@ SelectedNoteDeleteResult OpenTuneAudioProcessor::deleteSelectedPianoRollNotes(
             std::move(edit->beforePatch), std::move(edit->afterPatch)));
     } else {
         auto& curveEdit = std::get<SelectedNotePitchCurveDelete>(plan.edit);
-        result.affectedRange = curveEdit.affectedRange;
+        result.affectedRange = {curveEdit.writes.front().startFrame,
+                                curveEdit.writes.back().endFrameExclusive};
         result.pitchCurveEdited = true;
-        const ContentEditRangeFrames write{
-            curveEdit.affectedRange.startFrame,
-            curveEdit.affectedRange.endFrameExclusive
-        };
+        std::vector<ContentEditRangeFrames> writes;
+        writes.reserve(curveEdit.writes.size());
+        for (const auto& write : curveEdit.writes)
+            writes.push_back({write.startFrame, write.endFrameExclusive});
         // 删除由被删音符秒区 N 标识：帧空短音也有秒区，删除不扩到邻居帧。
-        result.contentSnapshot = contentCommands_->commitNotesAndSegments(
-            key, curveEdit.afterNotes, curveEdit.afterSegments, write, curveEdit.noteRanges);
+        result.contentSnapshot = contentCommands_->commitNotesAndSegmentsInRanges(
+            key, curveEdit.afterNotes, curveEdit.afterSegments, writes, curveEdit.noteRanges);
         if (result.contentSnapshot == nullptr) {
             result.status = SelectedNoteDeleteStatus::Failed;
             return result;
@@ -5314,7 +5331,7 @@ SelectedNoteDeleteResult OpenTuneAudioProcessor::deleteSelectedPianoRollNotes(
             contentCommands_, key, std::move(undoDescription),
             std::move(curveEdit.beforeNotes), std::move(curveEdit.afterNotes),
             std::move(curveEdit.beforeSegments), std::move(curveEdit.afterSegments),
-            std::vector<ContentEditRangeFrames>{write},
+            std::move(writes),
             curveEdit.noteRanges, curveEdit.noteRanges, std::vector<int>{}, std::vector<int>{}));
     }
 
@@ -5431,8 +5448,9 @@ OpenTuneAudioProcessor::NoteDraftCommitResult OpenTuneAudioProcessor::commitNote
         return result;
     }
 
+    // N = 被改音符旧秒区 ∪ 新秒区：draft 计划按两份记录算出的变动秒区包络。
     const auto correction = ContentEditCommands::planNoteCorrectionInRanges(
-        *snapshot, workingNotes, ranges, params);
+        *snapshot, workingNotes, ranges, {draftPlan.afterPatch.affectedRange}, params);
     if (!correction)
         return result;
 
@@ -5493,9 +5511,8 @@ DrawNoteCommitResult OpenTuneAudioProcessor::drawNote(
             contentCommands_, key, std::move(undoDescription),
             std::move(plan.beforePatch), std::move(plan.afterPatch)));
     } else {
-        // DrawNote 基线用提交前曲线几何裁剪 before/after，故 UndoRangeReference::BeforeCurve。
-        // 音符拓扑变更：N 由规划器给出的被替换音符旧秒区 ∪ 新音符秒区。
-        const auto edit = contentCommands_->commitNotesAndSegmentsWithUndoInRanges(
+        // 音符拓扑变更：N 由规划器给出的变动秒区（旧记录 ∪ 新记录）决定。
+        const auto edit = contentCommands_->commitNotesAndSegmentsUndoableInRanges(
             key,
             plan.afterNotes,
             plan.segmentsToCommit,
@@ -5503,7 +5520,6 @@ DrawNoteCommitResult OpenTuneAudioProcessor::drawNote(
                                                  plan.affectedRange.endFrameExclusive}},
             plan.noteRanges,
             std::move(undoDescription),
-            UndoRangeReference::BeforeCurve,
             plan.joinAt);
         if (edit.snapshot == nullptr || edit.undoAction == nullptr) {
             result.contentSnapshot = snapshot;
@@ -5574,9 +5590,17 @@ OpenTuneAudioProcessor::NoteResizeCommitResult OpenTuneAudioProcessor::resizePia
         affectedRange.startFrame,
         affectedRange.endFrameExclusive
     };
-    // 音符拓扑变更：N = 该音符旧秒区 ∪ 新秒区（拖边会连带让位邻居，用 dirty 秒区包络）。
-    const std::vector<NoteRangeSeconds> noteRanges{
-        {plan.dirtyStartTime, plan.dirtyEndTime}};
+    // 音符拓扑变更：N = 受影响音符（拖边目标与让位邻居）的旧秒区 ∪ 新秒区；
+    // 写区 W 由调用侧按音符帧体给出，这里只按 W 切段。
+    std::vector<NoteRangeSeconds> noteRanges;
+    const auto collectAffectedNoteRanges = [&noteRanges, &plan](const std::vector<Note>& notes) {
+        for (const auto& note : notes) {
+            if (note.endTime > plan.dirtyStartTime && note.startTime < plan.dirtyEndTime)
+                noteRanges.push_back({note.startTime, note.endTime});
+        }
+    };
+    collectAffectedNoteRanges(snapshot->notes);
+    collectAffectedNoteRanges(plan.afterNotes);
     const auto edit = contentCommands_->commitNotesAndSegmentsUndoable(
         key,
         filterNotesToRange(plan.afterNotes, plan.dirtyStartTime, plan.dirtyEndTime),
@@ -5794,36 +5818,41 @@ ContentCommitSnapshot OpenTuneAudioProcessor::commitContentNotesAndSegmentsInter
     std::optional<std::vector<F0FrameRange>> erasedRanges)
 {
     auto snap = getContentSnapshot(key);
-    if (!snap || !snap->pitchCurve || writes.empty()) return {};
+    if (!snap) return {};
 
-    const auto& curve = *snap->pitchCurve;
-    const F0Timeline timeline{curve.getHopSize(), curve.getSampleRate(),
-                              static_cast<int>(curve.size())};
+    // 两个布尔组合三种提交：写曲线 / 写音符 / 混合；两者皆空才没有可提交的内容。
+    const bool writeCurve = !writes.empty();
+    const bool writeNotes = !noteRanges.empty();
+    if (!writeCurve && !writeNotes) return {};
+    if (writeCurve && !snap->pitchCurve) return {};
 
     // 曲线写回只落每个写区 W：W 内替换新段，W 外旧段原样保留（跨界段切出段外部分），
     // 再按登记边界把被写区切断的段重接。
-    auto mergedSegments = curve.getCorrectionSegments();
-    for (const auto& write : writes) {
-        mergedSegments = replaceSegmentsInFrameRange(
-            mergedSegments,
-            clipSegmentsToFrameRange(segments, write.startFrame, write.endFrameExclusive),
-            write.startFrame,
-            write.endFrameExclusive);
-    }
-    mergedSegments = joinCorrectionSegmentsAtBoundaries(mergedSegments, joinAt);
+    std::shared_ptr<PitchCurve> newCurve;
+    if (writeCurve) {
+        const auto& curve = *snap->pitchCurve;
+        auto mergedSegments = curve.getCorrectionSegments();
+        for (const auto& write : writes) {
+            mergedSegments = replaceSegmentsInFrameRange(
+                mergedSegments,
+                clipSegmentsToFrameRange(segments, write.startFrame, write.endFrameExclusive),
+                write.startFrame,
+                write.endFrameExclusive);
+        }
+        mergedSegments = joinCorrectionSegmentsAtBoundaries(std::move(mergedSegments), joinAt);
 
-    auto newCurve = PitchCurve::fromSnapshot(snap->pitchCurve);
-    if (!originalF0InRange.empty())
-        newCurve->setOriginalF0Range(static_cast<size_t>(writes.front().startFrame), originalF0InRange);
-    if (erasedRanges)
-        newCurve->replaceErasedRangesInRange(
-            writes.front().startFrame, writes.front().endFrameExclusive, *erasedRanges);
-    newCurve->replaceCorrectionSegments(mergedSegments);
+        newCurve = PitchCurve::fromSnapshot(snap->pitchCurve);
+        if (!originalF0InRange.empty())
+            newCurve->setOriginalF0Range(static_cast<size_t>(writes.front().startFrame), originalF0InRange);
+        if (erasedRanges)
+            newCurve->replaceErasedRangesInRange(
+                writes.front().startFrame, writes.front().endFrameExclusive, *erasedRanges);
+        newCurve->replaceCorrectionSegments(std::move(mergedSegments));
+    }
 
     // N 非空：按秒区替换音符（旧记录被 incoming 中落在 N 内的记录替换）；
     // N 为空：纯曲线提交，音符域原样保留。
     std::vector<Note> storedNotes;
-    const bool writeNotes = !noteRanges.empty();
     if (writeNotes) {
         const auto inNoteRanges = [&noteRanges](const Note& note) {
             return std::any_of(noteRanges.begin(), noteRanges.end(),
@@ -5844,60 +5873,27 @@ ContentCommitSnapshot OpenTuneAudioProcessor::commitContentNotesAndSegmentsInter
         storedNotes = sortStoredNotes(std::move(mergedNotes));
     }
 
-    bool ok = false;
-    if (!writeNotes) {
-        // 纯曲线提交：只发布曲线，不写音符、不推进 notesRevision、不改拓扑标记。
+    bool ok = true;
+    if (writeNotes)
+        ok = writeNotesToOwner(key, std::move(storedNotes));
+    if (ok && writeCurve)
         ok = writePitchCurveToOwner(key, std::move(newCurve));
-    } else {
-        switch (key.domainKind) {
-#if JucePlugin_Build_Standalone
-            case DomainKind::StandaloneClip: {
-                auto* clip = standaloneContentRepository_->findClip(key);
-                if (!clip) return {};
-                clip->applyNotes(std::move(storedNotes));
-                clip->applyPitchCurve(std::move(newCurve));
-                ok = true;
-                break;
-            }
-#endif
-#if JucePlugin_Enable_ARA
-            case DomainKind::ARAAudioModification: {
-                auto* dc = getDocumentController();
-                if (!dc) return {};
-                if (!dc->applyNotesAndPitchCurveToModification(
-                        key, std::move(storedNotes), std::move(newCurve)))
-                    return {};
-                ok = true;
-                break;
-            }
-#endif
-#if !JucePlugin_Build_Standalone
-            case DomainKind::RegularVST3Capture: {
-                auto* session = getCaptureSession();
-                if (session == nullptr
-                    || !session->applyNotesAndPitchCurve(key, std::move(storedNotes), std::move(newCurve))) {
-                    return {};
-                }
-                ok = true;
-                break;
-            }
-#endif
-            default:
-                break;
-        }
-    }
     if (!ok)
         return {};
-    // 两条提交路径（纯曲线 / 含音符）都发布同一次内容变更通知。
+    // 三条提交路径（纯曲线 / 纯音符 / 混合）都由核心发布同一次内容变更通知。
     notifyContentChanged(key);
 
-    // 渲染失效秒区：N 非空用 N，纯曲线提交由写区推导。
     // 渲染失效秒区 = 音符秒区 N ∪ 写区 W 的秒区：曲线帧变更与音符替换都要重渲染。
     std::vector<NoteRangeSeconds> invalidationRanges = noteRanges;
-    invalidationRanges.reserve(noteRanges.size() + writes.size());
-    for (const auto& write : writes)
-        invalidationRanges.push_back({timeline.timeAtFrame(write.startFrame),
-                                      timeline.timeAtFrame(write.endFrameExclusive)});
+    if (writeCurve) {
+        const auto& curve = *snap->pitchCurve;
+        const F0Timeline timeline{curve.getHopSize(), curve.getSampleRate(),
+                                  static_cast<int>(curve.size())};
+        invalidationRanges.reserve(noteRanges.size() + writes.size());
+        for (const auto& write : writes)
+            invalidationRanges.push_back({timeline.timeAtFrame(write.startFrame),
+                                          timeline.timeAtFrame(write.endFrameExclusive)});
+    }
     auto committedSnap = getContentSnapshot(key);
     jassert(committedSnap != nullptr);
     onContentLocalMutationCompletedSeconds(key, invalidationRanges, committedSnap);
@@ -6146,8 +6142,42 @@ bool OpenTuneAudioProcessor::writePitchCurveToOwner(ContentKey key,
         default:
             break;
     }
-    if (ok)
-        notifyContentChanged(key);
+    return ok;
+}
+
+bool OpenTuneAudioProcessor::writeNotesToOwner(ContentKey key, std::vector<Note> notes)
+{
+    bool ok = false;
+    switch (key.domainKind) {
+#if JucePlugin_Build_Standalone
+        case DomainKind::StandaloneClip: {
+            auto* clip = standaloneContentRepository_->findClip(key);
+            if (!clip) return false;
+            clip->applyNotes(std::move(notes));
+            ok = true;
+            break;
+        }
+#endif
+#if JucePlugin_Enable_ARA
+        case DomainKind::ARAAudioModification: {
+            auto* dc = getDocumentController();
+            if (!dc) return false;
+            ok = dc->applyNotesToModification(key, std::move(notes));
+            break;
+        }
+#endif
+#if !JucePlugin_Build_Standalone
+        case DomainKind::RegularVST3Capture: {
+            auto* session = getCaptureSession();
+            if (session == nullptr || !session->applyNotes(key, std::move(notes)))
+                return false;
+            ok = true;
+            break;
+        }
+#endif
+        default:
+            break;
+    }
     return ok;
 }
 

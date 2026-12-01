@@ -145,29 +145,34 @@ bool checkPitchCurveDelete()
     const auto plan = planSelectedNoteDelete(snapshot, { 0, 2 }, snapshot.notesRevision);
     const auto* edit = std::get_if<SelectedNotePitchCurveDelete>(&plan.edit);
     if (plan.status != SelectedNoteDeleteStatus::Ready || edit == nullptr
-        || edit->affectedRange.startFrame != 10
-        || edit->affectedRange.endFrameExclusive != 50
+        // 写区 = 每个被删音符各自的帧体，不取首尾包络。
+        || edit->writes.size() != 2
+        || edit->writes[0].startFrame != 10 || edit->writes[0].endFrameExclusive != 20
+        || edit->writes[1].startFrame != 40 || edit->writes[1].endFrameExclusive != 50
         // before/after 音符按 N（被删音符秒区）取，N 之外的音符不进入撤销补丁。
         || !sameNotes(edit->beforeNotes, { snapshot.notes[0], snapshot.notes[2] })
         || !edit->afterNotes.empty()
         || edit->noteRanges.size() != 2
         || edit->noteRanges[0].startSeconds != snapshot.notes[0].startTime
         || edit->noteRanges[1].startSeconds != snapshot.notes[2].startTime
-        || edit->beforeSegments.size() != 1
+        || edit->beforeSegments.size() != 2
         || edit->beforeSegments[0].startFrame != 10
-        || edit->beforeSegments[0].endFrame != 50
-        || edit->beforeSegments[0].f0Data.size() != 40
-        || edit->afterSegments.size() != 1
-        || edit->afterSegments[0].startFrame != 20
-        || edit->afterSegments[0].endFrame != 40
-        || edit->afterSegments[0].f0Data.size() != 20
-        || edit->afterSegments[0].f0Data.front() != 320.0f
-        || edit->afterSegments[0].f0Data.back() != 339.0f
-        // 共享切片原语：baseF0Data 与 f0Data 同偏移对齐裁切（切片 [20,40)），
-        // 递增 base 的首尾取样锁定切片偏移。
-        || edit->afterSegments[0].baseF0Data.size() != 20
-        || edit->afterSegments[0].baseF0Data.front() != 220.0f
-        || edit->afterSegments[0].baseF0Data.back() != 239.0f)
+        || edit->beforeSegments[0].endFrame != 20
+        || edit->beforeSegments[0].f0Data.size() != 10
+        || edit->beforeSegments[0].f0Data.front() != 310.0f
+        || edit->beforeSegments[0].f0Data.back() != 319.0f
+        || edit->beforeSegments[1].startFrame != 40
+        || edit->beforeSegments[1].endFrame != 50
+        || edit->beforeSegments[1].f0Data.size() != 10
+        || edit->beforeSegments[1].f0Data.front() != 340.0f
+        || edit->beforeSegments[1].f0Data.back() != 349.0f
+        // 共享切片原语：baseF0Data 与 f0Data 同偏移对齐裁切。
+        || edit->beforeSegments[0].baseF0Data.size() != 10
+        || edit->beforeSegments[0].baseF0Data.front() != 210.0f
+        || edit->beforeSegments[1].baseF0Data.size() != 10
+        || edit->beforeSegments[1].baseF0Data.front() != 240.0f
+        // 两个写区内的段都被清除，after 段按写区各切一次后为空。
+        || !edit->afterSegments.empty())
         return false;
 
     const F0Timeline timeline(10, 1000.0, 100);
@@ -179,8 +184,9 @@ bool checkPitchCurveDelete()
     const auto* adjacentEdit = std::get_if<SelectedNotePitchCurveDelete>(&adjacentPlan.edit);
     return adjacentPlan.status == SelectedNoteDeleteStatus::Ready
         && adjacentEdit != nullptr
-        && adjacentEdit->affectedRange.startFrame == 10
-        && adjacentEdit->affectedRange.endFrameExclusive == 22;
+        && adjacentEdit->writes.size() == 1
+        && adjacentEdit->writes[0].startFrame == 10
+        && adjacentEdit->writes[0].endFrameExclusive == 22;
 }
 
 bool checkNoTargetAndInvalidInput()
@@ -273,30 +279,44 @@ bool checkUndoActionsUseBoundKey()
     const auto curveSnapshot = makeSnapshot(true);
     const auto curvePlan = planSelectedNoteDelete(curveSnapshot, { 0, 2 }, curveSnapshot.notesRevision);
     const auto& curve = std::get<SelectedNotePitchCurveDelete>(curvePlan.edit);
-    const ContentEditRangeFrames range{
-        curve.affectedRange.startFrame, curve.affectedRange.endFrameExclusive
-    };
+    std::vector<ContentEditRangeFrames> ranges;
+    for (const auto& write : curve.writes)
+        ranges.push_back({write.startFrame, write.endFrameExclusive});
     PianoRollEditAction curveAction(
         commands, key, "Delete note", curve.beforeNotes, curve.afterNotes,
-        curve.beforeSegments, curve.afterSegments, { range },
+        curve.beforeSegments, curve.afterSegments, ranges,
         curve.noteRanges, curve.noteRanges, std::vector<int>{}, std::vector<int>{});
 
+    // 撤销按每个写区各重放一次：段与音符补丁原样送入，范围取自写区列表。
+    commands->segmentCommits.clear();
     curveAction.undo();
-    const auto& before = commands->segmentCommits.back();
-    if (before.key != key || before.range.startFrame != range.startFrame
-        || before.range.endFrameExclusive != range.endFrameExclusive
-        || !sameNotes(before.notes, curve.beforeNotes)
-        || !sameSegments(before.segments, curve.beforeSegments)
-        || !sameNoteRanges(commands->lastNoteRanges, curve.noteRanges))
+    if (commands->segmentCommits.size() != curve.writes.size())
         return false;
+    for (std::size_t i = 0; i < curve.writes.size(); ++i) {
+        const auto& commit = commands->segmentCommits[i];
+        if (commit.key != key
+            || commit.range.startFrame != curve.writes[i].startFrame
+            || commit.range.endFrameExclusive != curve.writes[i].endFrameExclusive
+            || !sameNotes(commit.notes, curve.beforeNotes)
+            || !sameSegments(commit.segments, curve.beforeSegments)
+            || !sameNoteRanges(commands->lastNoteRanges, curve.noteRanges))
+            return false;
+    }
+    commands->segmentCommits.clear();
     curveAction.redo();
-    const auto& after = commands->segmentCommits.back();
-    return after.key == key
-        && after.range.startFrame == range.startFrame
-        && after.range.endFrameExclusive == range.endFrameExclusive
-        && sameNotes(after.notes, curve.afterNotes)
-        && sameSegments(after.segments, curve.afterSegments)
-        && sameNoteRanges(commands->lastNoteRanges, curve.noteRanges);
+    if (commands->segmentCommits.size() != curve.writes.size())
+        return false;
+    for (std::size_t i = 0; i < curve.writes.size(); ++i) {
+        const auto& commit = commands->segmentCommits[i];
+        if (commit.key != key
+            || commit.range.startFrame != curve.writes[i].startFrame
+            || commit.range.endFrameExclusive != curve.writes[i].endFrameExclusive
+            || !sameNotes(commit.notes, curve.afterNotes)
+            || !sameSegments(commit.segments, curve.afterSegments)
+            || !sameNoteRanges(commands->lastNoteRanges, curve.noteRanges))
+            return false;
+    }
+    return true;
 }
 
 } // namespace

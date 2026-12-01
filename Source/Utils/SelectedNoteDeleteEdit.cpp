@@ -87,10 +87,6 @@ SelectedNoteDeletePlan planSelectedNoteDelete(
         const auto mergedRanges = mergeFrameRanges(std::move(correctionClearRanges));
 
         if (!mergedRanges.empty()) {
-            const F0FrameRange affectedRange{
-                mergedRanges.front().startFrame,
-                mergedRanges.back().endFrameExclusive
-            };
             auto scratchCurve = PitchCurve::fromSnapshot(curveSnapshot);
             auto clearedSnapshot = curveSnapshot;
             for (const auto& range : mergedRanges)
@@ -105,19 +101,22 @@ SelectedNoteDeletePlan planSelectedNoteDelete(
                                    });
             };
             SelectedNotePitchCurveDelete edit;
-            edit.affectedRange = affectedRange;
+            edit.writes = mergedRanges;
             for (const auto& note : snapshot.notes)
                 if (inNoteRanges(note))
                     edit.beforeNotes.push_back(note);
             for (const auto& note : afterNotes)
                 if (inNoteRanges(note))
                     edit.afterNotes.push_back(note);
-            edit.beforeSegments = clipSegmentsToFrameRange(
-                curveSnapshot->getCorrectionSegments(),
-                affectedRange.startFrame, affectedRange.endFrameExclusive);
-            edit.afterSegments = clipSegmentsToFrameRange(
-                clearedSnapshot->getCorrectionSegments(),
-                affectedRange.startFrame, affectedRange.endFrameExclusive);
+            // before/after 段按写区各切一次：多写区删除时同一点只被一个写区取到。
+            for (const auto& write : mergedRanges) {
+                for (auto piece : clipSegmentsToFrameRange(curveSnapshot->getCorrectionSegments(),
+                                                           write.startFrame, write.endFrameExclusive))
+                    edit.beforeSegments.push_back(std::move(piece));
+                for (auto piece : clipSegmentsToFrameRange(clearedSnapshot->getCorrectionSegments(),
+                                                           write.startFrame, write.endFrameExclusive))
+                    edit.afterSegments.push_back(std::move(piece));
+            }
             edit.noteRanges = std::move(noteRanges);
             plan.status = SelectedNoteDeleteStatus::Ready;
             plan.edit = std::move(edit);
