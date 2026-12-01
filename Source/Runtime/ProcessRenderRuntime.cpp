@@ -1767,11 +1767,13 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
                 originalF0Full.data(), originalF0Size, f0FrameRate,
                 static_cast<double>(f0StartFrame) + firstSampleFramePhase);
 
-        // snapMode：所有音符 retuneSpeed 均为 1.0 时，DSP 跳过 EMA 直接锁定
-        bool snapMode = true;
-        for (const auto& n : contentSnap->notes) {
-            if (n.retuneSpeed < 1.0f) { snapMode = false; break; }
-        }
+        // snapMode 逐帧轨道：默认锁定（DSP 跳过 EMA 直接锁目标），只有
+        // retuneSpeed < 1.0 的音符命中其时间区间的帧才切到 EMA。远处慢速
+        // 音符不再改变本块 100% 修音音符的音频。
+        const double f0SecondsPerFrame = static_cast<double>(pitchCurve->getHopSize())
+            / pitchCurve->getSampleRate();
+        const std::unique_ptr<bool[]> snapModeFrames = OpenTune::buildSnapModeTrack(
+            contentSnap->notes, f0SecondsPerFrame, f0StartFrame, safeNumF0Frames);
 
         auto repair = autoTuneShifter.shiftChunkWithOctaveRepair(
             monoAudio.data(),
@@ -1787,7 +1789,7 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
             shifterLookbehindSamples,
             detectorFrames.data(),
             detectorNumSamples,
-            snapMode);
+            snapModeFrames.get());
 
         // 轻量移调未满足 ±75 音分合同或输出长度不符时，记录失败
         // 并沿自然 fall-through 进入 vocoder 全量渲染，不发布空音频。

@@ -214,13 +214,13 @@ std::vector<float> AutoTunePitchShifter::shiftChunk(
     const float* lookbehind, int numLookbehindSamples,
     const AutoTunePeriodDetector::DetectedPeriod* detectorPeriods,
     int numDetectorSamples,
-    bool snapMode)
+    const bool* snapModeFrames)
 {
     return shiftChunkInternal(
         input, numSamples, originalF0, correctedF0, numF0Frames,
         f0FrameRate, firstSampleFramePhase, lookahead, numLookaheadSamples,
         lookbehind, numLookbehindSamples, detectorPeriods, numDetectorSamples,
-        snapMode, true);
+        snapModeFrames, true);
 }
 
 std::vector<float> AutoTunePitchShifter::shiftChunkInternal(
@@ -232,7 +232,7 @@ std::vector<float> AutoTunePitchShifter::shiftChunkInternal(
     const float* lookbehind, int numLookbehindSamples,
     const AutoTunePeriodDetector::DetectedPeriod* detectorPeriods,
     int numDetectorSamples,
-    bool snapMode,
+    const bool* snapModeFrames,
     bool enforceRateContract)
 {
     if (numSamples == 0)
@@ -360,8 +360,11 @@ std::vector<float> AutoTunePitchShifter::shiftChunkInternal(
         const bool updateResampleRate = detectorPeriods == nullptr
             ? true
             : detectorPeriods[i].trackingUpdated;
-        output[static_cast<size_t>(i)] =
-            processSample(cyclePeriod, targetRate, updateResampleRate, snapMode);
+        // snapModeFrames 按块内相对索引 frameAt(i) 读取；轨道为空表示不锁定
+        // （全部走 EMA）。
+        output[static_cast<size_t>(i)] = processSample(
+            cyclePeriod, targetRate, updateResampleRate,
+            snapModeFrames != nullptr && snapModeFrames[frameAt(i)]);
     }
 
     if (rateHoldExceeded_)
@@ -380,7 +383,7 @@ AutoTunePitchShifter::shiftChunkWithOctaveRepair(
     const float* lookbehind, int numLookbehindSamples,
     const AutoTunePeriodDetector::DetectedPeriod* detectorPeriods,
     int numDetectorSamples,
-    bool snapMode) const
+    const bool* snapModeFrames) const
 {
     OctaveRepairResult result;
     if (numSamples <= 0)
@@ -394,7 +397,7 @@ AutoTunePitchShifter::shiftChunkWithOctaveRepair(
             input, numSamples, originalF0, correctedF0, numF0Frames,
             f0FrameRate, firstSampleFramePhase, lookahead,
             numLookaheadSamples, lookbehind, numLookbehindSamples,
-            nullptr, 0, snapMode);
+            nullptr, 0, snapModeFrames);
         result.success = result.audio.size()
             == static_cast<size_t>(numSamples);
         result.octave = 0;
@@ -438,7 +441,7 @@ AutoTunePitchShifter::shiftChunkWithOctaveRepair(
             input, numSamples, originalF0, correctedF0, numF0Frames,
             f0FrameRate, firstSampleFramePhase, lookahead,
             numLookaheadSamples, lookbehind, numLookbehindSamples,
-            periods, numDetectorSamples, snapMode, false);
+            periods, numDetectorSamples, snapModeFrames, false);
     };
 
     const double threshold = static_cast<double>(kPitchShiftThresholdCents);

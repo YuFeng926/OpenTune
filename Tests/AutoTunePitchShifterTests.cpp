@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <limits>
+#include <memory>
 #include <vector>
 
 namespace {
@@ -141,6 +142,30 @@ std::vector<float> makeGlide(double fStartHz, double fEndHz, double sampleRate,
         out[static_cast<size_t>(i)] = static_cast<float>(amp * std::sin(phase));
     }
     return out;
+}
+
+// ---------------------------------------------------------------------------
+// Snap-mode tracks
+// ---------------------------------------------------------------------------
+
+using Note = OpenTune::Note;
+
+// Uniform track standing in for the retired bool snapMode argument: every
+// frame either locks the target (true) or applies the EMA (false).
+std::unique_ptr<bool[]> makeUniformSnapModeTrack(int numberOfFrames, bool snapMode)
+{
+    std::unique_ptr<bool[]> track(new bool[numberOfFrames]);
+    std::fill_n(track.get(), numberOfFrames, snapMode);
+    return track;
+}
+
+Note makeNote(double startTime, double endTime, float retuneSpeed)
+{
+    Note note;
+    note.startTime = startTime;
+    note.endTime = endTime;
+    note.retuneSpeed = retuneSpeed;
+    return note;
 }
 
 // ---------------------------------------------------------------------------
@@ -501,10 +526,11 @@ void testCycleTransitionsSuppressAddedHighFrequencies()
     for (const double cents : {-50.0, 50.0}) {
         const float targetF0 = static_cast<float>(sourceF0 * std::exp2(cents / 1200.0));
         Shifter shifter(sampleRate);
+        const auto snapModeFrames = makeUniformSnapModeTrack(1, true);
         const auto output = shifter.shiftChunk(
             stream.data() + history, count, &sourceF0, &targetF0, 1, 100.0, 0.0,
             stream.data() + history + count, Shifter::kLookaheadSamples,
-            stream.data(), history, periods.data(), count, true);
+            stream.data(), history, periods.data(), count, snapModeFrames.get());
         expectTrue(output.size() == static_cast<size_t>(count), "spectral shift: duration preserved");
         if (output.size() != static_cast<size_t>(count))
             continue;
@@ -540,10 +566,11 @@ void testResamplingPreservesHighHarmonicsAndRejectsAliases()
             const float targetF0 = static_cast<float>(sourceF0 * std::exp2(cents / 1200.0));
             const double rate = targetF0 / static_cast<double>(sourceF0);
             Shifter shifter(sampleRate);
+            const auto snapModeFrames = makeUniformSnapModeTrack(1, true);
             const auto output = shifter.shiftChunk(
                 stream.data() + history, count, &sourceF0, &targetF0, 1, 100.0, 0.0,
                 stream.data() + history + count, Shifter::kLookaheadSamples,
-                stream.data(), history, periods.data(), count, true);
+                stream.data(), history, periods.data(), count, snapModeFrames.get());
             expectTrue(output.size() == static_cast<size_t>(count), "band-limited shift: duration preserved");
             if (output.size() != static_cast<size_t>(count))
                 continue;
@@ -583,11 +610,12 @@ void testCycleTransitionRateReversals()
         for (int i = 0; i < count; ++i)
             periods[static_cast<size_t>(i)] = {period, true, i % 5 == 0};
         Shifter shifter(sampleRate);
+        const auto snapModeFrames = makeUniformSnapModeTrack(frameCount, true);
         const auto output = shifter.shiftChunk(
             stream.data() + history, count, original.data(), target.data(), frameCount,
             static_cast<double>(sampleRate) / samplesPerFrame, 0.0,
             stream.data() + history + count, Shifter::kLookaheadSamples,
-            stream.data(), history, periods.data(), count, true);
+            stream.data(), history, periods.data(), count, snapModeFrames.get());
         expectTrue(output.size() == static_cast<size_t>(count), "rate reversal: duration preserved");
         if (output.size() != static_cast<size_t>(count))
             continue;
@@ -954,12 +982,14 @@ void testShortUvGapWithPositiveCorrectedF0()
                                    static_cast<float>(kCorrectedF0));
 
     Shifter shifter(static_cast<double>(kSampleRate));
+    const auto snapModeFrames = makeUniformSnapModeTrack(numF0Frames, false);
     const auto result = shifter.shiftChunkWithOctaveRepair(
         input.data(), kNumSamples, originalF0.data(), correctedF0.data(),
         numF0Frames, kF0FrameRate, 0.0,
         fullStream.data() + kPrefix + kNumSamples, kLookahead,
         prefix.data(), kPrefix,
-        detected.data(), static_cast<int>(detected.size()), false);
+        detected.data(), static_cast<int>(detected.size()),
+        snapModeFrames.get());
     expectTrue(hasInvalidGapSample,
                "short UV: detector reports an unconfirmed period inside the gap");
     expectTrue(originalF0.front() > 0.0f && correctedF0.front() > 0.0f,
@@ -2049,11 +2079,12 @@ Shifter::OctaveRepairResult runFixedToneOctaveRepair(float detectorPeriod)
 
     const float f0 = static_cast<float>(kFreq);
     Shifter shifter(static_cast<double>(kSampleRate));
+    const auto snapModeFrames = makeUniformSnapModeTrack(1, false);
     return shifter.shiftChunkWithOctaveRepair(
         input.data(), kNumSamples, &f0, &f0, 1, 100.0, 0.0,
         tail.data(), Shifter::kLookaheadSamples,
         history.data(), kHistorySamples,
-        detected.data(), kNumSamples, false);
+        detected.data(), kNumSamples, snapModeFrames.get());
 }
 
 // Detector locked an octave too low: period 400 is 2P for a 220 Hz tone.
@@ -2132,12 +2163,13 @@ void testOctaveRepairRejectsNoTrustedDetectorPeriod()
 
     const float f0 = static_cast<float>(kFreq);
     Shifter shifter(static_cast<double>(kSampleRate));
+    const auto snapModeFrames = makeUniformSnapModeTrack(1, false);
     const Shifter::OctaveRepairResult result =
         shifter.shiftChunkWithOctaveRepair(
             input.data(), kNumSamples, &f0, &f0, 1, 100.0, 0.0,
             tail.data(), Shifter::kLookaheadSamples,
             history.data(), kHistorySamples,
-            detected.data(), kNumSamples, false);
+            detected.data(), kNumSamples, snapModeFrames.get());
 
     expectTrue(!result.success && result.audio.empty(),
                "untrusted detector: no valid periods means no DSP output");
@@ -2162,12 +2194,13 @@ void testOctaveRepairAcceptsLowFrequencyWithoutMeasurementWindow()
 
     const float originalF0 = static_cast<float>(kFrequency);
     Shifter shifter(static_cast<double>(kSampleRate));
+    const auto snapModeFrames = makeUniformSnapModeTrack(1, false);
     const Shifter::OctaveRepairResult result =
         shifter.shiftChunkWithOctaveRepair(
             input.data(), kNumSamples, &originalF0, &kCorrectedFrequency,
             1, 100.0, 0.0, tail.data(), Shifter::kLookaheadSamples,
             history.data(), kHistorySamples,
-            detected.data(), kNumSamples, false);
+            detected.data(), kNumSamples, snapModeFrames.get());
 
     expectTrue(result.success,
                "low frequency: trusted 100 Hz period succeeds without a 512-sample measurement window");
@@ -2207,13 +2240,14 @@ void testOctaveRepairKeepsUnvoicedAndUneditedRegionsNeutral()
     const std::vector<OpenTune::AutoTunePeriodDetector::DetectedPeriod> invalid(
         static_cast<size_t>(kNumSamples));
     Shifter shifter(static_cast<double>(kSampleRate));
+    const auto snapModeFrames = makeUniformSnapModeTrack(kNumFrames, false);
     const Shifter::OctaveRepairResult result =
         shifter.shiftChunkWithOctaveRepair(
             input.data(), kNumSamples, originalF0.data(), correctedF0.data(),
             kNumFrames, kFrameRate, 0.0,
             tail.data(), Shifter::kLookaheadSamples,
             history.data(), kHistorySamples,
-            invalid.data(), kNumSamples, false);
+            invalid.data(), kNumSamples, snapModeFrames.get());
 
     expectTrue(result.success,
                "neutral regions: invalid detector periods are accepted for unvoiced and unedited F0");
@@ -2284,13 +2318,14 @@ void testOctaveRepairPreservesRealTransposition()
         kNumSamples, static_cast<float>(oldPeriod));
 
     Shifter shifter(static_cast<double>(kSampleRate));
+    const auto snapModeFrames = makeUniformSnapModeTrack(numF0Frames, false);
     const Shifter::OctaveRepairResult result =
         shifter.shiftChunkWithOctaveRepair(
             input.data(), kNumSamples, originalF0.data(), correctedF0.data(),
             numF0Frames, static_cast<double>(kFrameRate), 0.0,
             tail.data(), Shifter::kLookaheadSamples,
             history.data(), kHistorySamples,
-            detected.data(), kNumSamples, false);
+            detected.data(), kNumSamples, snapModeFrames.get());
 
     expectTrue(result.success, "real transposition: repair succeeds");
     expectTrue(result.octave == -1,
@@ -2346,12 +2381,13 @@ void testOctaveRepairRejectsUnreachableTarget()
     const float correctedF0 = 440.0f;
 
     Shifter shifter(static_cast<double>(kSampleRate));
+    const auto snapModeFrames = makeUniformSnapModeTrack(1, false);
     const Shifter::OctaveRepairResult result =
         shifter.shiftChunkWithOctaveRepair(
             input.data(), kNumSamples, &originalF0, &correctedF0, 1, 100.0,
             0.0, tail.data(), Shifter::kLookaheadSamples,
             history.data(), kHistorySamples,
-            detected.data(), kNumSamples, false);
+            detected.data(), kNumSamples, snapModeFrames.get());
 
     expectTrue(!result.success,
                "unreachable target: octave repair cannot reach 440 Hz from "
@@ -2427,13 +2463,14 @@ void testTargetStepWithStalePeriodRejectsLightRender()
         kNumSamples, static_cast<float>(kSampleRate / kLowFreq));
 
     Shifter shifter(static_cast<double>(kSampleRate));
+    const auto snapModeFrames = makeUniformSnapModeTrack(numF0Frames, false);
     const Shifter::OctaveRepairResult result =
         shifter.shiftChunkWithOctaveRepair(
             input.data(), kNumSamples, originalF0.data(), correctedF0.data(),
             numF0Frames, static_cast<double>(kFrameRate), 0.0,
             tail.data(), Shifter::kLookaheadSamples,
             history.data(), kHistorySamples,
-            detected.data(), kNumSamples, false);
+            detected.data(), kNumSamples, snapModeFrames.get());
 
     expectTrue(!result.success || result.audio.empty(),
                "target step: stale-period request is not published");
@@ -2489,13 +2526,14 @@ void testLowFrequencyHoldRejectsUnverifiableTarget()
     }
 
     Shifter shifter(static_cast<double>(kSampleRate));
+    const auto snapModeFrames = makeUniformSnapModeTrack(numF0Frames, false);
     const Shifter::OctaveRepairResult result =
         shifter.shiftChunkWithOctaveRepair(
             input.data(), kNumSamples, originalF0.data(), correctedF0.data(),
             numF0Frames, static_cast<double>(kFrameRate), 0.0,
             tail.data(), Shifter::kLookaheadSamples,
             history.data(), kHistorySamples,
-            detected.data(), kNumSamples, false);
+            detected.data(), kNumSamples, snapModeFrames.get());
 
     expectTrue(!result.success || result.audio.empty(),
                "low frequency: unverifiable held target is not published");
@@ -2576,6 +2614,291 @@ void testShiftChunkSkipsStaleHeldPeriodForRateContract()
     expectTrue(allFinite(out), "stale held: all outputs finite");
 }
 
+// A slow Note unlocks only its own frames: the 100% retune Note next to it keeps
+// locked frames, and the frames between the two Notes stay locked as well.
+void testSnapModeTrackLocksFullRetuneNoteBesideSlowNote()
+{
+    constexpr double kSecondsPerFrame = 0.01;
+    constexpr int kChunkStartFrame = 0;
+    constexpr int kChunkFrameCount = 300; // 0.00 s .. 2.99 s
+    const std::vector<Note> notes = {
+        makeNote(0.21, 0.95, 1.0f),
+        makeNote(1.31, 1.99, 0.15f),
+    };
+    const auto track = OpenTune::buildSnapModeTrack(
+        notes, kSecondsPerFrame, kChunkStartFrame, kChunkFrameCount);
+
+    int fullRetuneFrames = 0;
+    int slowFrames = 0;
+    int freeFrames = 0;
+    for (int frame = 0; frame < kChunkFrameCount; ++frame) {
+        const double time = static_cast<double>(kChunkStartFrame + frame)
+            * kSecondsPerFrame;
+        if (time >= 0.21 && time < 0.95) {
+            ++fullRetuneFrames;
+            expectTrue(track[frame],
+                       "snap track: 100% retune note frames stay locked");
+        } else if (time >= 1.31 && time < 1.99) {
+            ++slowFrames;
+            expectTrue(!track[frame],
+                       "snap track: slow note frames switch to EMA");
+        } else {
+            ++freeFrames;
+            expectTrue(track[frame],
+                       "snap track: frames without a note stay locked");
+        }
+    }
+    expectTrue(fullRetuneFrames > 0 && slowFrames > 0 && freeFrames > 0,
+               "snap track: setup covers locked, unlocked and free frames");
+
+    // Same Notes on a chunk that starts at absolute frame 100: entries follow
+    // the absolute frame offset, so only the slow Note (1.31 s .. 1.99 s) is
+    // left inside the block.
+    constexpr int kOffsetChunkStartFrame = 100;
+    const auto offsetTrack = OpenTune::buildSnapModeTrack(
+        notes, kSecondsPerFrame, kOffsetChunkStartFrame, kChunkFrameCount);
+    int offsetSlowFrames = 0;
+    for (int frame = 0; frame < kChunkFrameCount; ++frame) {
+        const double time = static_cast<double>(kOffsetChunkStartFrame + frame)
+            * kSecondsPerFrame;
+        const bool inSlowNote = time >= 1.31 && time < 1.99;
+        offsetSlowFrames += inSlowNote ? 1 : 0;
+        expectTrue(offsetTrack[frame] == !inSlowNote,
+                   "snap track: offset chunk entries follow absolute frame time");
+    }
+    expectTrue(offsetSlowFrames > 0 && offsetSlowFrames < kChunkFrameCount,
+               "snap track: offset setup keeps the slow Note inside the block");
+}
+
+// Two Note tables that differ only in the retuneSpeed of a Note far outside the
+// chunk must publish sample-for-sample identical audio for that chunk, and the
+// frames of the chunk's 100% retune Note must stay locked.
+void testSnapModeTrackKeepsRemoteChunkBitExact()
+{
+    constexpr int kSampleRate = 44100;
+    constexpr int kNumSamples = 8192;
+    constexpr int kHistorySamples = 256;
+    constexpr int kNumF0Frames = 20;
+    constexpr double kF0FrameRate = 100.0;
+    constexpr double kSecondsPerFrame = 1.0 / kF0FrameRate;
+    constexpr float kOriginalF0 = 220.0f;
+    constexpr float kCorrectedF0 = 226.0f; // +46.9 cents, inside the contract
+
+    expectTrue(OpenTune::isPitchShiftRateWithinLightContract(
+                   static_cast<double>(kCorrectedF0) / kOriginalF0),
+               "remote chunk: setup target stays inside the ±75 cent contract");
+
+    const std::vector<float> input = makeSineSegment(
+        kOriginalF0, kSampleRate, 0, kNumSamples, 0.5);
+    const std::vector<float> history = makeSineSegment(
+        kOriginalF0, kSampleRate, -kHistorySamples, kHistorySamples, 0.5);
+    const std::vector<float> tail = makeSineSegment(
+        kOriginalF0, kSampleRate, kNumSamples, Shifter::kLookaheadSamples, 0.5);
+    const std::vector<float> originalF0(
+        static_cast<size_t>(kNumF0Frames), kOriginalF0);
+    const std::vector<float> correctedF0(
+        static_cast<size_t>(kNumF0Frames), kCorrectedF0);
+
+    // The chunk Note covers every frame of this block (0.00 s .. 0.19 s); the
+    // second Note lives at 10 s and can never hit it.
+    const auto renderWithRemoteRetuneSpeed = [&](float remoteRetuneSpeed) {
+        const std::vector<Note> notes = {
+            makeNote(0.0, 0.195, 1.0f),
+            makeNote(10.0, 11.0, remoteRetuneSpeed),
+        };
+        const auto track = OpenTune::buildSnapModeTrack(
+            notes, kSecondsPerFrame, 0, kNumF0Frames);
+        for (int frame = 0; frame < kNumF0Frames; ++frame)
+            expectTrue(track[frame],
+                       "remote chunk: 100% note frames stay locked");
+        Shifter shifter(static_cast<double>(kSampleRate));
+        const std::vector<float> audio = shifter.shiftChunk(
+            input.data(), kNumSamples, originalF0.data(), correctedF0.data(),
+            kNumF0Frames, kF0FrameRate, 0.0,
+            tail.data(), Shifter::kLookaheadSamples,
+            history.data(), kHistorySamples,
+            nullptr, 0, track.get());
+        return audio;
+    };
+
+    const std::vector<float> lockedOut = renderWithRemoteRetuneSpeed(1.0f);
+    const std::vector<float> remoteSlowOut = renderWithRemoteRetuneSpeed(0.15f);
+
+    expectTrue(static_cast<int>(lockedOut.size()) == kNumSamples,
+               "remote chunk: 100% retune render publishes the full chunk");
+    expectTrue(static_cast<int>(remoteSlowOut.size()) == kNumSamples,
+               "remote chunk: far-away slow note render publishes the full chunk");
+    if (static_cast<int>(lockedOut.size()) != kNumSamples
+        || static_cast<int>(remoteSlowOut.size()) != kNumSamples)
+        return;
+
+    int differingSamples = 0;
+    for (int i = 0; i < kNumSamples; ++i)
+        differingSamples += lockedOut[static_cast<size_t>(i)]
+            != remoteSlowOut[static_cast<size_t>(i)] ? 1 : 0;
+    expectTrue(differingSamples == 0,
+               "remote chunk: a far-away slow note must not change this chunk");
+
+    // Discrimination proof: an all-EMA track renders differently, so the
+    // equality above really observes the per-frame decision.
+    const auto emaTrack = makeUniformSnapModeTrack(kNumF0Frames, false);
+    Shifter emaShifter(static_cast<double>(kSampleRate));
+    const std::vector<float> emaOut = emaShifter.shiftChunk(
+        input.data(), kNumSamples, originalF0.data(), correctedF0.data(),
+        kNumF0Frames, kF0FrameRate, 0.0,
+        tail.data(), Shifter::kLookaheadSamples,
+        history.data(), kHistorySamples,
+        nullptr, 0, emaTrack.get());
+    expectTrue(static_cast<int>(emaOut.size()) == kNumSamples,
+               "remote chunk: EMA render publishes the full chunk");
+    if (static_cast<int>(emaOut.size()) != kNumSamples)
+        return;
+    int emaDifferingSamples = 0;
+    for (int i = 0; i < kNumSamples; ++i)
+        emaDifferingSamples += emaOut[static_cast<size_t>(i)]
+            != lockedOut[static_cast<size_t>(i)] ? 1 : 0;
+    expectTrue(emaDifferingSamples > 0,
+               "remote chunk: locked and EMA tracks render differently");
+}
+
+// The renderer reads one snap-mode entry per sample. A track that locks the
+// first half and applies the EMA in the second half must reproduce the fully
+// locked render up to the switch frame and depart from it afterwards, so a
+// renderer that keeps reading snapModeFrames[0] cannot pass. The target steps
+// at the switch frame, otherwise a converged EMA would look like a lock.
+void testSnapModeTrackDrivesPerFrameSwitch()
+{
+    constexpr int kSampleRate = 44100;
+    constexpr int kNumSamples = 8192;
+    constexpr int kHistorySamples = 256;
+    constexpr int kNumF0Frames = 20;
+    constexpr double kF0FrameRate = 100.0;
+    constexpr int kSamplesPerFrame = 441; // kSampleRate / kF0FrameRate
+    constexpr int kSwitchFrame = 10;
+    constexpr int kSwitchSample = kSwitchFrame * kSamplesPerFrame;
+    constexpr float kOriginalF0 = 220.0f;
+    constexpr float kFirstHalfF0 = 226.0f;  // +46.9 cents
+    constexpr float kSecondHalfF0 = 214.0f; // -48.1 cents
+
+    const std::vector<float> input = makeSineSegment(
+        kOriginalF0, kSampleRate, 0, kNumSamples, 0.5);
+    const std::vector<float> history = makeSineSegment(
+        kOriginalF0, kSampleRate, -kHistorySamples, kHistorySamples, 0.5);
+    const std::vector<float> tail = makeSineSegment(
+        kOriginalF0, kSampleRate, kNumSamples, Shifter::kLookaheadSamples, 0.5);
+    std::vector<float> originalF0(
+        static_cast<size_t>(kNumF0Frames), kOriginalF0);
+    std::vector<float> correctedF0(static_cast<size_t>(kNumF0Frames));
+    for (int frame = 0; frame < kNumF0Frames; ++frame)
+        correctedF0[static_cast<size_t>(frame)] =
+            frame < kSwitchFrame ? kFirstHalfF0 : kSecondHalfF0;
+
+    std::unique_ptr<bool[]> switchTrack(new bool[kNumF0Frames]);
+    for (int frame = 0; frame < kNumF0Frames; ++frame)
+        switchTrack[frame] = frame < kSwitchFrame;
+    const auto lockedTrack = makeUniformSnapModeTrack(kNumF0Frames, true);
+    const auto emaTrack = makeUniformSnapModeTrack(kNumF0Frames, false);
+
+    const auto render = [&](const bool* snapModeFrames) {
+        Shifter shifter(static_cast<double>(kSampleRate));
+        return shifter.shiftChunk(
+            input.data(), kNumSamples, originalF0.data(), correctedF0.data(),
+            kNumF0Frames, kF0FrameRate, 0.0,
+            tail.data(), Shifter::kLookaheadSamples,
+            history.data(), kHistorySamples,
+            nullptr, 0, snapModeFrames);
+    };
+    const std::vector<float> lockedOut = render(lockedTrack.get());
+    const std::vector<float> emaOut = render(emaTrack.get());
+    const std::vector<float> switchOut = render(switchTrack.get());
+
+    const bool fullChunks = static_cast<int>(lockedOut.size()) == kNumSamples
+        && static_cast<int>(emaOut.size()) == kNumSamples
+        && static_cast<int>(switchOut.size()) == kNumSamples;
+    expectTrue(fullChunks, "switch track: every render publishes the full chunk");
+    if (!fullChunks)
+        return;
+
+    int lockedMismatchFirstHalf = 0;
+    int emaMismatchFirstHalf = 0;
+    for (int i = 0; i < kSwitchSample; ++i) {
+        lockedMismatchFirstHalf += switchOut[static_cast<size_t>(i)]
+            != lockedOut[static_cast<size_t>(i)] ? 1 : 0;
+        emaMismatchFirstHalf += switchOut[static_cast<size_t>(i)]
+            != emaOut[static_cast<size_t>(i)] ? 1 : 0;
+    }
+    int lockedMismatchSecondHalf = 0;
+    for (int i = kSwitchSample; i < kNumSamples; ++i)
+        lockedMismatchSecondHalf += switchOut[static_cast<size_t>(i)]
+            != lockedOut[static_cast<size_t>(i)] ? 1 : 0;
+
+    expectTrue(lockedMismatchFirstHalf == 0,
+               "switch track: first half matches the fully locked render");
+    expectTrue(emaMismatchFirstHalf > 0,
+               "switch track: first half is not an EMA render");
+    expectTrue(lockedMismatchSecondHalf > 0,
+               "switch track: second half departs from the locked render "
+               "(the track is read per frame, not once at frame 0)");
+}
+
+// Frame hits are the absolute-seconds half-open predicate itself: a frame locks
+// unless frame * secondsPerFrame lies in [startTime, endTime). Note bounds that
+// do not align with the frame grid (0.955 / 1.2 and 0.07 / 0.42) must not shift
+// through any seconds -> frame rounding.
+void testSnapModeTrackFramePredicateMatchesTargetF0()
+{
+    constexpr double kSecondsPerFrame = 0.01;
+    constexpr int kChunkFrameCount = 200; // 0.00 s .. 1.99 s
+    const std::vector<Note> notes = {
+        makeNote(0.07, 0.42, 0.15f),
+        makeNote(0.955, 1.2, 0.15f),
+    };
+    const auto track = OpenTune::buildSnapModeTrack(
+        notes, kSecondsPerFrame, 0, kChunkFrameCount);
+
+    int hitFrames = 0;
+    for (int frame = 0; frame < kChunkFrameCount; ++frame) {
+        const double time = static_cast<double>(frame) * kSecondsPerFrame;
+        const bool hit = (time >= 0.07 && time < 0.42)
+            || (time >= 0.955 && time < 1.2);
+        hitFrames += hit ? 1 : 0;
+        expectTrue(track[frame] == !hit,
+                   "frame predicate: track equals the half-open seconds predicate");
+    }
+    expectTrue(hitFrames > 0 && hitFrames < kChunkFrameCount,
+               "frame predicate: setup covers both hit and free frames");
+
+    // Half-open boundaries at 0.07 / 0.42 / 0.955 / 1.2: the start frame is hit,
+    // the end frame is not, and 95 * 0.01 = 0.95000000000000007 stays below
+    // 0.955 while 96 * 0.01 = 0.96 lies inside.
+    expectTrue(track[6] && !track[7],
+               "frame predicate: start boundary frame is hit");
+    expectTrue(!track[41] && track[42],
+               "frame predicate: end boundary frame is excluded");
+    expectTrue(track[95] && !track[96],
+               "frame predicate: 0.955 starts at frame 96, not frame 95");
+    expectTrue(!track[119] && track[120],
+               "frame predicate: 1.2 ends before frame 120");
+
+    // Absolute frame offset 100: the block covers 1.00 s .. 2.99 s, so only the
+    // 0.955 .. 1.2 Note still hits it. A builder that ignored chunkStartFrame
+    // would unlock the first twenty entries instead.
+    constexpr int kOffsetChunkStartFrame = 100;
+    const auto offsetTrack = OpenTune::buildSnapModeTrack(
+        notes, kSecondsPerFrame, kOffsetChunkStartFrame, kChunkFrameCount);
+    int offsetHitFrames = 0;
+    for (int frame = 0; frame < kChunkFrameCount; ++frame) {
+        const double time = static_cast<double>(kOffsetChunkStartFrame + frame)
+            * kSecondsPerFrame;
+        const bool hit = time >= 0.955 && time < 1.2;
+        offsetHitFrames += hit ? 1 : 0;
+        expectTrue(offsetTrack[frame] == !hit,
+                   "frame predicate: offset chunk follows the absolute seconds predicate");
+    }
+    expectTrue(offsetHitFrames > 0 && offsetHitFrames < kChunkFrameCount,
+               "frame predicate: offset setup keeps one Note inside the block");
+}
+
 } // namespace
 
 int main()
@@ -2625,6 +2948,10 @@ int main()
     testLowFrequencyHoldRejectsUnverifiableTarget();
     testLightPitchRoutingBounds();
     testShiftChunkSkipsStaleHeldPeriodForRateContract();
+    testSnapModeTrackLocksFullRetuneNoteBesideSlowNote();
+    testSnapModeTrackKeepsRemoteChunkBitExact();
+    testSnapModeTrackDrivesPerFrameSwitch();
+    testSnapModeTrackFramePredicateMatchesTargetF0();
 
     if (g_failures == 0) {
         std::printf("All AutoTunePitchShifter tests passed.\n");

@@ -1,7 +1,10 @@
 #pragma once
 
+#include <algorithm>
+#include <memory>
 #include <vector>
 
+#include "../Utils/Note.h"
 #include "AutoTunePeriodDetector.h"
 
 namespace OpenTune {
@@ -51,7 +54,7 @@ public:
         int numLookbehindSamples = 0,
         const AutoTunePeriodDetector::DetectedPeriod* detectorPeriods = nullptr,
         int numDetectorSamples = 0,
-        bool snapMode = false);
+        const bool* snapModeFrames = nullptr);
 
     struct OctaveRepairResult {
         std::vector<float> audio;
@@ -81,7 +84,7 @@ public:
         const float* lookbehind, int numLookbehindSamples,
         const AutoTunePeriodDetector::DetectedPeriod* detectorPeriods,
         int numDetectorSamples,
-        bool snapMode) const;
+        const bool* snapModeFrames) const;
 
 private:
     std::vector<float> shiftChunkInternal(
@@ -93,7 +96,7 @@ private:
         const float* lookbehind, int numLookbehindSamples,
         const AutoTunePeriodDetector::DetectedPeriod* detectorPeriods,
         int numDetectorSamples,
-        bool snapMode,
+        const bool* snapModeFrames,
         bool enforceRateContract);
 
     double sampleRate_;
@@ -124,5 +127,58 @@ private:
                         bool updateResampleRate = true,
                         bool snapMode = false);
 };
+
+/// Per-frame snap-mode track for one render chunk: entry true means the
+/// resampler locks the target directly (no EMA), entry false applies the EMA.
+///
+/// Contract:
+/// - Every frame defaults to locked (true). Frames that no Note covers stay
+///   locked; a gap between Notes is locked, not a reason to smooth.
+/// - A frame is unlocked only by a Note whose retuneSpeed < 1.0 covers it. The
+///   decision is binary per hit Note: retuneSpeed == 1.0 keeps the frame
+///   locked, any retuneSpeed < 1.0 unlocks it, and the amount is not scaled.
+/// - Overlapping Notes: any covering Note with retuneSpeed < 1.0 unlocks the
+///   frame, so a slow Note wins over a fully retuned Note on the same frame
+///   (the slowest covering Note decides).
+/// - A frame is hit when frame * secondsPerFrame falls inside the Note's
+///   half-open interval [startTime, endTime). Frame numbers are never derived
+///   from seconds, so no seconds -> frame rounding can move a boundary.
+/// - Candidates are collected once per chunk: only retuneSpeed < 1.0 Notes
+///   overlapping the chunk's frame window are tested against frames, so the
+///   content timeline is never walked frame by frame.
+inline std::unique_ptr<bool[]> buildSnapModeTrack(
+    const std::vector<Note>& notes, double secondsPerFrame,
+    int chunkStartFrame, int chunkFrameCount)
+{
+    // Both window bounds use the same multiplication as the hit predicate, so
+    // a Note skipped here could not have won any frame comparison below.
+    const double firstFrameTime = static_cast<double>(chunkStartFrame)
+        * secondsPerFrame;
+    const double lastFrameTime = static_cast<double>(
+        chunkStartFrame + chunkFrameCount - 1) * secondsPerFrame;
+
+    std::vector<const Note*> candidates;
+    for (const auto& note : notes) {
+        if (!(note.retuneSpeed < 1.0f))
+            continue;
+        if (note.endTime <= firstFrameTime || note.startTime > lastFrameTime)
+            continue;
+        candidates.push_back(&note);
+    }
+
+    std::unique_ptr<bool[]> track(new bool[chunkFrameCount]);
+    std::fill_n(track.get(), chunkFrameCount, true);
+    for (int i = 0; i < chunkFrameCount; ++i) {
+        const double time = static_cast<double>(chunkStartFrame + i)
+            * secondsPerFrame;
+        for (const Note* note : candidates) {
+            if (time >= note->startTime && time < note->endTime) {
+                track[i] = false;
+                break;
+            }
+        }
+    }
+    return track;
+}
 
 } // namespace OpenTune
