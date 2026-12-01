@@ -20,13 +20,26 @@
     },
     {
       "name": "ipados-xcode",
-      "displayName": "iPadOS Xcode (Standalone app, arm64)",
+      "displayName": "iOS Xcode (Standalone app, arm64)",
       "generator": "Xcode",
       "binaryDir": "${sourceDir}/build-ipados-xcode",
       "cacheVariables": {
         "CMAKE_SYSTEM_NAME": "iOS",
         "CMAKE_OSX_ARCHITECTURES": "arm64",
         "CMAKE_OSX_DEPLOYMENT_TARGET": "16.0"
+      }
+    },
+    {
+      "name": "ios-simulator-xcode",
+      "displayName": "iOS Simulator Xcode (Standalone app, arm64)",
+      "generator": "Xcode",
+      "binaryDir": "${sourceDir}/build-ios-simulator-xcode",
+      "cacheVariables": {
+        "CMAKE_SYSTEM_NAME": "iOS",
+        "CMAKE_OSX_SYSROOT": "iphonesimulator",
+        "CMAKE_OSX_ARCHITECTURES": "arm64",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "16.0",
+        "OPENTUNE_IOS_SIMULATOR": "ON"
       }
     },
     {

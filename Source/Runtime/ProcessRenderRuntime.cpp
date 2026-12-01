@@ -20,6 +20,10 @@
 
 #include <juce_events/juce_events.h>
 
+#if JUCE_IOS
+#include <TargetConditionals.h>
+#endif
+
 #include <algorithm>
 #include <cmath>
 #include <memory>
@@ -1001,6 +1005,16 @@ std::unique_ptr<VocoderDomain> ProcessRenderRuntime::createVocoderDomain(juce::S
         return nullptr;
     }
 
+#if JUCE_IOS && TARGET_OS_SIMULATOR
+    // 模拟器只为提交前的界面和音符识别服务。不加载 hifigan，修音回放保持无声。
+    vocoderOmitted_.store(true, std::memory_order_release);
+    AppLogger::info("VocoderDomain: iOS simulator omits hifigan; pitch-corrected audio stays silent");
+    errorMessage.clear();
+    return nullptr;
+#else
+    vocoderOmitted_.store(false, std::memory_order_release);
+#endif
+
     auto domain = std::make_unique<VocoderDomain>(env);
     const auto modelPath = juce::File(modelsDir)
         .getChildFile("hifigan.onnx")
@@ -1052,6 +1066,12 @@ ProcessRenderRuntime::ControlResult ProcessRenderRuntime::reconfigureVocoder(
 
     // 严格先销毁旧 Session，再创建新 Session；新旧显存不并存。
     auto newDomain = createVocoderDomain(errorMessage);
+    if (vocoderOmitted_.load(std::memory_order_acquire))
+    {
+        std::lock_guard<std::mutex> lock(vocoderMutex_);
+        vocoderReconfiguring_ = false;
+        return ControlResult::Unchanged;
+    }
 
     {
         std::lock_guard<std::mutex> lock(vocoderMutex_);
@@ -1495,9 +1515,12 @@ bool ProcessRenderRuntime::acquireVocoderConfig(VocoderConfig& out)
             return true;
         }
 
-        if (vocoderReconfiguring_)
+        if (vocoderReconfiguring_ || vocoderOmitted_.load(std::memory_order_acquire))
             return false;
     }
+
+    if (vocoderOmitted_.load(std::memory_order_acquire))
+        return false;
 
     ControlCommand command;
     command.type = ControlCommand::Type::EnsureVocoder;
@@ -1753,7 +1776,7 @@ bool ProcessRenderRuntime::resumeDeferredRetries(
             }
         }
     }
-    if (!domainAvailable)
+    if (!domainAvailable && !vocoderOmitted_.load(std::memory_order_acquire))
     {
         ControlCommand command;
         command.type = ControlCommand::Type::EnsureVocoder;
@@ -2030,7 +2053,8 @@ void ProcessRenderRuntime::deferOrRequeue(
         else
             retainDeferredPayloadsLocked(retry);
         deferredRetries_.push_back(std::move(retry));
-        shouldEnsureVocoder = vocoderDomain_ == nullptr && !vocoderReconfiguring_;
+        shouldEnsureVocoder = vocoderDomain_ == nullptr && !vocoderReconfiguring_
+            && !vocoderOmitted_.load(std::memory_order_acquire);
         shouldPostRetry = !vocoderReconfiguring_ && !shouldEnsureVocoder
             && sourceStatus == ContentRenderService::DeferredSourceStatus::Ready;
     }

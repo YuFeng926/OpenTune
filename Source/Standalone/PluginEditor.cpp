@@ -20,6 +20,10 @@
 #include "StandaloneArrangementHelpers.h"
 #include "Utils/ProjectSession.h"
 #include "Utils/PlatformFileDialogs.h"
+#include "Utils/IosFormFactor.h"
+#if JUCE_IOS
+#include "Utils/IosDocumentPicker.h"
+#endif
 #include "Utils/DemoProject.h"
 #include "Utils/DemoTourGate.h"
 #include "Utils/TouchInput.h"
@@ -63,6 +67,8 @@ namespace OpenTune {
 struct OpenTuneAudioProcessorEditor::PendingExport {
     std::unique_ptr<StandaloneMediaOperations::ExportOperation> operation;
     juce::String targetName;
+    // iOS：导出写完后，再交给系统面板把文件移到用户选择的位置。
+    bool pickLocation = false;
 };
 
 namespace {
@@ -881,6 +887,9 @@ OpenTuneAudioProcessorEditor::OpenTuneAudioProcessorEditor(OpenTuneAudioProcesso
     };
     demoTourCallout_.onSkip = [this] { endDemoTour(); };
     contentRoot_.addChildComponent(demoTourCallout_);
+#if JUCE_IOS
+    contentRoot_.addChildComponent(webDrawer_);
+#endif
 
     // Ensure initial focus
     if (isWorkspaceView_)
@@ -1901,6 +1910,11 @@ void OpenTuneAudioProcessorEditor::resized()
     demoTourCallout_.setBounds(contentRoot_.getLocalBounds());
     if (demoTourCallout_.isVisible())
         demoTourCallout_.toFront(false);
+#if JUCE_IOS
+    webDrawer_.setBounds(contentRoot_.getLocalBounds());
+    if (webDrawer_.isVisible())
+        webDrawer_.toFront(false);
+#endif
 
     if (onboardingOverlay_ != nullptr)
     {
@@ -3125,7 +3139,7 @@ void OpenTuneAudioProcessorEditor::exportAudioRequested(MenuBarComponent::Export
             if (safeThis == nullptr)
                 return;
 
-            auto startExport = [safeThis, exportType, file]
+            auto startExport = [safeThis, exportType, file](bool pickLocation)
             {
                 if (safeThis == nullptr)
                     return;
@@ -3176,6 +3190,7 @@ void OpenTuneAudioProcessorEditor::exportAudioRequested(MenuBarComponent::Export
 
             auto pending = std::make_unique<PendingExport>();
             pending->targetName = targetName;
+            pending->pickLocation = pickLocation;
             pending->operation = std::make_unique<StandaloneMediaOperations::ExportOperation>(
                 safeThis->processorRef_, target, file,
                 file.existsAsFile()
@@ -3201,15 +3216,45 @@ void OpenTuneAudioProcessorEditor::exportAudioRequested(MenuBarComponent::Export
             safeThis->advancePendingExport();
             };
 
+            auto beginExport = [startExport](bool pickLocation)
+            {
+                startExport(pickLocation);
+            };
+
+            auto chooseDestinationThenExport = [safeThis, file, beginExport]
+            {
+                if (safeThis == nullptr)
+                    return;
+#if JUCE_IOS
+                if (currentIosFormFactor() == IosFormFactor::Phone)
+                {
+                    beginExport(true);
+                    return;
+                }
+                ConfirmDialogContent::launch(
+                    new ConfirmDialogContent(
+                        LOC_RAW("Save Exported Audio"),
+                        LOC_RAW("Save to the OpenTune Exports folder, or choose another location in Files?"),
+                        { { LOC_RAW("OpenTune Exports"), [beginExport] { beginExport(false); }, true },
+                          { LOC_RAW("Choose Location..."), [beginExport] { beginExport(true); }, false },
+                          { LOC(kCancel), nullptr, false } }),
+                    &safeThis->contentRoot_);
+#else
+                juce::ignoreUnused(safeThis);
+                beginExport(false);
+#endif
+            };
+
             if (file.existsAsFile()) {
                 ConfirmDialogContent::launch(
                     new ConfirmDialogContent(
                         LOC(kOverwriteExistingFile),
                         LOC(kOverwriteExistingFileMessage),
-                        {{LOC_RAW("Overwrite"), startExport, true}, {LOC(kCancel), nullptr, false}}),
+                        {{LOC_RAW("Overwrite"), [chooseDestinationThenExport] { chooseDestinationThenExport(); }, true},
+                         {LOC(kCancel), nullptr, false}}),
                     &safeThis->contentRoot_);
             } else {
-                startExport();
+                chooseDestinationThenExport();
             }
         });
 }
@@ -3299,12 +3344,37 @@ void OpenTuneAudioProcessorEditor::finishPendingExport(bool succeeded, const juc
         ? pendingExport_->operation->destination()
         : juce::File();
     const auto targetName = pendingExport_ != nullptr ? pendingExport_->targetName : juce::String();
+    const bool pickLocation = pendingExport_ != nullptr && pendingExport_->pickLocation;
     pendingExport_.reset();
 
     if (succeeded) {
+#if JUCE_IOS
+        const auto documents = PlatformFileDialogs::getAppDocumentsDirectory();
+        const auto inAppPath = "OpenTune/" + file.getRelativePathFrom(documents);
+        if (pickLocation) {
+            IosDocumentPicker::presentExportPicker(file,
+                [safeThis = juce::Component::SafePointer<OpenTuneAudioProcessorEditor>(this), targetName, inAppPath]
+                (const juce::File& destination) {
+                    if (safeThis == nullptr)
+                        return;
+                    ConfirmDialogContent::showMessage(
+                        &safeThis->contentRoot_,
+                        LOC_RAW("Export Complete"),
+                        destination != juce::File()
+                            ? targetName + LOC_RAW(" has been exported to: ") + destination.getFileName()
+                            : LOC_RAW("No location was chosen. The file was kept in: ") + inAppPath);
+                });
+            return;
+        }
+        ConfirmDialogContent::showMessage(
+            &contentRoot_, LOC_RAW("Export Complete"),
+            targetName + LOC_RAW(" has been exported to: ") + inAppPath);
+#else
+        juce::ignoreUnused(pickLocation);
         ConfirmDialogContent::showMessage(
             &contentRoot_, LOC_RAW("Export Complete"),
             targetName + LOC_RAW(" has been exported to: ") + file.getFullPathName());
+#endif
     } else {
         const auto message = file == juce::File()
             ? error
@@ -3358,6 +3428,60 @@ void OpenTuneAudioProcessorEditor::openProjectRequested()
 }
 
 void OpenTuneAudioProcessorEditor::launchOpenProjectChooser(bool discardUnsaved)
+{
+#if JUCE_IOS
+    // Phone 直接进系统文件面板；Pad 先列出本机已保存的工程。
+    if (currentIosFormFactor() == IosFormFactor::Phone)
+    {
+        launchOpenProjectFilePicker(discardUnsaved);
+        return;
+    }
+    // 本机保存的工程都在 Documents 下。iPad 在应用内列出；系统文件选择器只作为浏览入口。
+    juce::Component::SafePointer<OpenTuneAudioProcessorEditor> safeThis(this);
+    auto projects = PlatformFileDialogs::getAppDocumentsDirectory()
+        .findChildFiles(juce::File::findFiles, true, "*.otproj");
+    std::sort(projects.begin(), projects.end(), [](const juce::File& a, const juce::File& b) {
+        return a.getLastModificationTime() > b.getLastModificationTime();
+    });
+
+    juce::PopupMenu menu;
+    constexpr int kBrowseItemId = 1;
+    constexpr int kFirstProjectItemId = 100;
+    const auto documents = PlatformFileDialogs::getAppDocumentsDirectory();
+    for (int i = 0; i < projects.size() && i < 50; ++i) {
+        const auto& project = projects.getReference(i);
+        const auto folder = project.getParentDirectory().getRelativePathFrom(documents);
+        menu.addItem(kFirstProjectItemId + i,
+                     project.getFileNameWithoutExtension()
+                         + (folder == "." ? juce::String() : "  (" + folder + ")"));
+    }
+    if (projects.isEmpty())
+        menu.addItem(-1, LOC_RAW("No saved projects"), false);
+    menu.addSeparator();
+    menu.addItem(kBrowseItemId, LOC_RAW("Browse Files..."));
+
+    menu.showMenuAsync(juce::PopupMenu::Options()
+                           .withTargetComponent(&transportBar_.getFileButton())
+                           .withParentComponent(&contentRoot_)
+                           .withStandardItemHeight(40)
+                           .withMinimumWidth(320),
+        [safeThis, projects, discardUnsaved](int result) {
+            if (safeThis == nullptr || result == 0)
+                return;
+            if (result == kBrowseItemId) {
+                safeThis->launchOpenProjectFilePicker(discardUnsaved);
+                return;
+            }
+            const int index = result - kFirstProjectItemId;
+            if (juce::isPositiveAndBelow(index, projects.size()))
+                safeThis->openProjectFile(projects.getReference(index), discardUnsaved);
+        });
+#else
+    launchOpenProjectFilePicker(discardUnsaved);
+#endif
+}
+
+void OpenTuneAudioProcessorEditor::launchOpenProjectFilePicker(bool discardUnsaved)
 {
     juce::Component::SafePointer<OpenTuneAudioProcessorEditor> safeThis(this);
 
@@ -3509,7 +3633,13 @@ void OpenTuneAudioProcessorEditor::helpRequested()
 
     if (helpFile.exists())
     {
+#if JUCE_IOS
+        webDrawer_.setPanelWidthRatio(currentIosFormFactor() == IosFormFactor::Phone ? 1.0f : 0.6f);
+        webDrawer_.open(juce::URL(helpFile).toString(false),
+                        LOC(kUserGuide).upToLastOccurrenceOf("...", false, false));
+#else
         helpFile.startAsProcess();
+#endif
     }
     else
     {
@@ -4097,12 +4227,21 @@ void OpenTuneAudioProcessorEditor::visibleTrackCountChanged(int newCount)
 
 void OpenTuneAudioProcessorEditor::trackColorChangeRequested(int trackId)
 {
+#if JUCE_IOS
+    static constexpr int kButtonRowHeight = 48;
+#else
+    static constexpr int kButtonRowHeight = 0;
+#endif
     // The editor submits the selector's colour when the call-out modal finishes.
+    // On iOS, Cancel clears this so a tap on Cancel does not commit the colour.
+    auto applyOnClose = std::make_shared<bool>(true);
+
     struct ColourPickerContent : public juce::Component,
                                  private juce::ComponentListener
     {
-        ColourPickerContent(OpenTuneAudioProcessorEditor& editor, juce::Colour current)
-            : subscription_(*this)
+        ColourPickerContent(OpenTuneAudioProcessorEditor& editor, juce::Colour current,
+                            std::shared_ptr<bool> applyOnClose)
+            : subscription_(*this), applyOnClose_(std::move(applyOnClose))
         {
             subscription_.watch(editor);
 
@@ -4113,6 +4252,19 @@ void OpenTuneAudioProcessorEditor::trackColorChangeRequested(int trackId)
             selector_->setCurrentColour(current);
             selector_->setSize(380, 300);
             addAndMakeVisible(selector_.get());
+
+#if JUCE_IOS
+            okButton_.setButtonText(LOC(kOK));
+            cancelButton_.setButtonText(LOC(kCancel));
+            okButton_.onClick = [this] { closePicker(); };
+            cancelButton_.onClick = [this] {
+                if (applyOnClose_ != nullptr)
+                    *applyOnClose_ = false;
+                closePicker();
+            };
+            addAndMakeVisible(okButton_);
+            addAndMakeVisible(cancelButton_);
+#endif
         }
 
         ~ColourPickerContent() override
@@ -4124,27 +4276,44 @@ void OpenTuneAudioProcessorEditor::trackColorChangeRequested(int trackId)
 
         void resized() override
         {
+            auto area = getLocalBounds();
+#if JUCE_IOS
+            auto buttons = area.removeFromBottom(48).reduced(8, 6);
+            okButton_.setBounds(buttons.removeFromRight(110));
+            buttons.removeFromRight(8);
+            cancelButton_.setBounds(buttons.removeFromRight(110));
+#endif
             if (selector_)
-                selector_->setBounds(getLocalBounds());
+                selector_->setBounds(area);
         }
 
     private:
+        void closePicker()
+        {
+            if (auto* callOutBox = findParentComponentOfClass<juce::CallOutBox>())
+                callOutBox->dismiss();
+        }
+
         void componentBeingDeleted(juce::Component& comp) override
         {
             if (!subscription_.resetIfWatching(comp))
                 return;
 
-            if (auto* callOutBox = findParentComponentOfClass<juce::CallOutBox>())
-                callOutBox->dismiss();
+            closePicker();
         }
 
         std::unique_ptr<juce::ColourSelector> selector_;
         ComponentListenerSubscription subscription_;
+        std::shared_ptr<bool> applyOnClose_;
+#if JUCE_IOS
+        juce::TextButton okButton_;
+        juce::TextButton cancelButton_;
+#endif
     };
 
     juce::Colour current = getStandaloneTrackColour(processorRef_, trackId);
-    auto* content = new ColourPickerContent(*this, current);
-    content->setSize(380, 300);
+    auto* content = new ColourPickerContent(*this, current, applyOnClose);
+    content->setSize(380, 300 + kButtonRowHeight);
     auto* selector = content->colourSelector();
 
     auto& picker = juce::CallOutBox::launchAsynchronously(
@@ -4156,17 +4325,24 @@ void OpenTuneAudioProcessorEditor::trackColorChangeRequested(int trackId)
     juce::Component::SafePointer<juce::ColourSelector> safeSelector(selector);
     juce::ModalComponentManager::getInstance()->attachCallback(
         &picker,
-        juce::ModalCallbackFunction::create([safeEditor, safePicker, safeSelector, trackId](int) {
+        juce::ModalCallbackFunction::create([safeEditor, safePicker, safeSelector, trackId, applyOnClose](int) {
             if (safeEditor != nullptr && safePicker != nullptr && safeSelector != nullptr)
                 safeEditor->closeTrackColourPicker(safePicker.getComponent(), trackId,
-                                                   safeSelector->getCurrentColour(), true);
+                                                   safeSelector->getCurrentColour(), true,
+                                                   applyOnClose == nullptr || *applyOnClose);
         }));
 }
 
 void OpenTuneAudioProcessorEditor::closeTrackColourPicker(juce::CallOutBox* picker, int trackId,
-                                                           juce::Colour selected, bool modalFinished)
+                                                           juce::Colour selected, bool modalFinished,
+                                                           bool applySelection)
 {
     const auto existing = std::find(committedTrackColourPickers_.begin(), committedTrackColourPickers_.end(), picker);
+    if (!applySelection) {
+        if (modalFinished && existing != committedTrackColourPickers_.end())
+            committedTrackColourPickers_.erase(existing);
+        return;
+    }
     if (modalFinished && existing != committedTrackColourPickers_.end()) {
         committedTrackColourPickers_.erase(existing);
         return;

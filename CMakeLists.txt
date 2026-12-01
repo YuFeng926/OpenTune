@@ -24,7 +24,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     if(CMAKE_OSX_ARCHITECTURES STREQUAL "")
         set(CMAKE_OSX_ARCHITECTURES "arm64" CACHE STRING "iPadOS architectures" FORCE)
     endif()
-    option(OPENTUNE_IOS_SIMULATOR "Link the ONNX Runtime iOS simulator slice" OFF)
+    option(OPENTUNE_IOS_SIMULATOR "Link the ONNX Runtime iOS simulator slice and omit the vocoder model" OFF)
 elseif(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
     set(OPENTUNE_IOS FALSE)
     set(OPENTUNE_MACOS TRUE)
@@ -277,9 +277,9 @@ if(WIN32)
     endif()
 
 elseif(OPENTUNE_IOS)
-    # ---- iPadOS: upstream ONNX Runtime 1.20.0 static xcframework (CoreML EP) ----
-    # scripts/github_actions/fetch-ios-onnxruntime.sh unpacks the official
-    # onnxruntime-c pod archive as include/ + onnxruntime.xcframework/.
+    # ---- iOS: upstream ONNX Runtime 1.20.0 static xcframework (CoreML EP) ----
+    # scripts/github_actions/fetch-ios-onnxruntime.sh unpacks the iOS xcframework
+    # from the official 1.20.0 NuGet package as include/ + onnxruntime.xcframework/.
     set(OPENTUNE_ONNXRUNTIME_VERSION "1.20.0")
     set(OPENTUNE_DEFAULT_ONNXRUNTIME_ROOT
         "${OPENTUNE_THIRDPARTY_DIR}/onnxruntime-ios-${OPENTUNE_ONNXRUNTIME_VERSION}")
@@ -325,7 +325,7 @@ elseif(APPLE)
     endif()
 
 else()
-    message(FATAL_ERROR "Unsupported platform. Only Windows, macOS and iPadOS are supported.")
+    message(FATAL_ERROR "Unsupported platform. Only Windows, macOS and iOS are supported.")
 endif()
 set(ONNXRUNTIME_INCLUDE_DIR "${ONNXRUNTIME_ROOT}/include")
 set(ONNXRUNTIME_LIB_DIR "${ONNXRUNTIME_ROOT}/lib")
@@ -452,20 +452,34 @@ set(OPENTUNE_PLUGIN_COMMON_ARGS
 )
 
 if(OPENTUNE_IOS)
-    # iPad only, landscape only: the editor needs at least 900x500 points.
-    # Files the user saves land in the app's Documents folder, which the
-    # Files app shows as "On My iPad > OpenTune".
+    # One Standalone target and one app. iPhone and iPad pick a shell at runtime
+    # (Source/Utils/IosFormFactor.h). The default family is iPad; set
+    # OPENTUNE_IOS_DEVICE_FAMILY to "1,2" before an iPhone upload.
+    # Files the user saves land in the app's Documents folder.
+    set(OPENTUNE_IOS_DEVICE_FAMILY "2" CACHE STRING
+        "UIDeviceFamily of the single iOS app: 2 = iPad, 1,2 = iPhone and iPad")
+    # App Store builds (scripts/makeXcodeProject.sh) set their own registered
+    # bundle ID and an increasing build number; the defaults match the desktop app.
+    set(OPENTUNE_IOS_BUNDLE_ID "com.daya.opentune" CACHE STRING "iOS bundle identifier")
+    set(OPENTUNE_IOS_BUILD_NUMBER "${PROJECT_VERSION}" CACHE STRING
+        "iOS CFBundleVersion; must increase with every App Store upload")
     juce_add_plugin(OpenTuneStandalone
         ${OPENTUNE_PLUGIN_COMMON_ARGS}
+        BUNDLE_ID "${OPENTUNE_IOS_BUNDLE_ID}"
+        BUILD_VERSION "${OPENTUNE_IOS_BUILD_NUMBER}"
         FORMATS Standalone
         IS_ARA_EFFECT FALSE
-        TARGETED_DEVICE_FAMILY "2"
+        TARGETED_DEVICE_FAMILY "${OPENTUNE_IOS_DEVICE_FAMILY}"
         IPAD_SCREEN_ORIENTATIONS UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        IPHONE_SCREEN_ORIENTATIONS UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         REQUIRES_FULL_SCREEN TRUE
         STATUS_BAR_HIDDEN TRUE
         FILE_SHARING_ENABLED TRUE
-        MICROPHONE_PERMISSION_ENABLED TRUE
-        MICROPHONE_PERMISSION_TEXT "OpenTune needs microphone access for real-time audio monitoring."
+        # Shown by iOS before main(). Labels are localized .strings, not drawn
+        # by the app, so they do not add to process startup.
+        LAUNCH_STORYBOARD_FILE "${CMAKE_CURRENT_SOURCE_DIR}/Resources/ios/LaunchScreen.storyboard"
+        # iPad edits imported files and plays them back. It does not record or
+        # monitor live input, so the binary must not declare NSMicrophoneUsageDescription.
         PLIST_TO_MERGE
         "<plist version=\"1.0\">
         <dict>
@@ -473,11 +487,57 @@ if(OPENTUNE_IOS)
             <true/>
             <key>UIApplicationSupportsIndirectInputEvents</key>
             <true/>
+            <key>UTExportedTypeDeclarations</key>
+            <array>
+                <dict>
+                    <key>UTTypeIdentifier</key>
+                    <string>com.daya.opentune.project</string>
+                    <key>UTTypeDescription</key>
+                    <string>OpenTune Project</string>
+                    <key>UTTypeConformsTo</key>
+                    <array>
+                        <string>public.xml</string>
+                        <string>public.data</string>
+                    </array>
+                    <key>UTTypeTagSpecification</key>
+                    <dict>
+                        <key>public.filename-extension</key>
+                        <array>
+                            <string>otproj</string>
+                        </array>
+                    </dict>
+                </dict>
+            </array>
             <key>NSHumanReadableCopyright</key>
             <string>Copyright © 2024-2026 DAYA. All rights reserved.</string>
+            <key>ITSAppUsesNonExemptEncryption</key>
+            <false/>
+            <key>CFBundleDevelopmentRegion</key>
+            <string>en</string>
+            <key>CFBundleLocalizations</key>
+            <array>
+                <string>en</string>
+                <string>zh-Hans</string>
+                <string>zh-Hant</string>
+                <string>ja</string>
+                <string>ru</string>
+                <string>es</string>
+            </array>
         </dict>
         </plist>"
     )
+
+    # LaunchLogo lives in its own catalog so it does not replace the app icon
+    # catalog JUCE generates. The per-language LaunchScreen.strings share one
+    # file name, so they are copied into <lang>.lproj by CopyIntoIosBundle
+    # rather than listed as Xcode resources (which would flatten and collide).
+    set(OPENTUNE_IOS_LAUNCH_LANGUAGES en zh-Hans zh-Hant ja ru es)
+    set(_opentune_launch_assets "${CMAKE_CURRENT_SOURCE_DIR}/Resources/ios/Launch.xcassets")
+    target_sources(OpenTuneStandalone_Standalone PRIVATE "${_opentune_launch_assets}")
+    set_property(TARGET OpenTuneStandalone_Standalone APPEND PROPERTY RESOURCE
+        "${_opentune_launch_assets}")
+    set_target_properties(OpenTuneStandalone_Standalone PROPERTIES
+        XCODE_ATTRIBUTE_DEVELOPMENT_LANGUAGE en)
 else()
 juce_add_plugin(OpenTune
     ${OPENTUNE_PLUGIN_COMMON_ARGS}
@@ -787,6 +847,8 @@ set(OPENTUNE_COMMON_SOURCES
         Source/Standalone/UI/TopBarComponent.cpp
         Source/Standalone/UI/TopBarComponent.h
         Source/Standalone/UI/TouchTooltipPresenter.h
+        Source/Standalone/UI/TouchSubmenuOpener.h
+        Source/Standalone/UI/DemoTourCallout.h
         Source/Standalone/UI/TimelineOverviewComponent.cpp
         Source/Standalone/UI/TimelineOverviewComponent.h
 
@@ -1001,7 +1063,10 @@ if(OPENTUNE_IOS)
     target_sources(OpenTuneStandalone PRIVATE
         Source/Utils/TouchInput_ios.mm
         Source/Utils/IosDocumentPicker.h
-        Source/Utils/IosDocumentPicker.mm)
+        Source/Utils/IosDocumentPicker.mm
+        Source/Utils/IosFormFactor.h
+        Source/Utils/IosFormFactor.mm
+        Source/Standalone/UI/WebDrawer.h)
 endif()
 if(NOT OPENTUNE_IOS)
     target_sources(OpenTune PRIVATE ${OPENTUNE_NON_STANDALONE_SOURCES})
@@ -1028,6 +1093,8 @@ set(OPENTUNE_STANDALONE_APP_SOURCES
     Source/Editor/Preferences/StandalonePreferencePages.h
     Source/Utils/PlatformFileDialogs.cpp
     Source/Utils/PlatformFileDialogs.h
+    Source/Utils/IosFormFactor.h
+    Source/Utils/IosFormFactor.cpp
     Source/Utils/DemoProject.h
     Source/Utils/DemoProject.cpp
     Source/Utils/DemoTourGate.h
@@ -1251,7 +1318,8 @@ endif()
 foreach(_opentune_target IN LISTS OPENTUNE_SHARED_CODE_TARGETS)
     target_compile_definitions(${_opentune_target}
         PUBLIC
-            JUCE_WEB_BROWSER=0
+            # iOS opens help pages in an in-app WKWebView drawer (Source/Standalone/UI/WebDrawer.h).
+            JUCE_WEB_BROWSER=$<IF:$<BOOL:${OPENTUNE_IOS}>,1,0>
             JUCE_USE_CURL=0
             JUCE_VST3_CAN_REPLACE_VST2=0
             JUCE_REPORT_APP_USAGE=0
@@ -1426,30 +1494,47 @@ if(WIN32)
     )
 
 elseif(OPENTUNE_IOS)
-    # iOS bundles are flat: ModelPathResolver finds <executable dir>/models.
-    add_custom_command(TARGET OpenTuneStandalone_Standalone POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E make_directory
-            "$<TARGET_BUNDLE_DIR:OpenTuneStandalone_Standalone>/models"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${HIFIGAN_MODEL_COMMUNITY}"
-            "$<TARGET_BUNDLE_DIR:OpenTuneStandalone_Standalone>/models/hifigan.onnx"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${FCPE_MODEL}"
-            "$<TARGET_BUNDLE_DIR:OpenTuneStandalone_Standalone>/models/fcpe.onnx"
-        COMMENT "Copying AI models into the iPadOS app bundle..."
-    )
+    # iOS bundles are flat: ModelPathResolver finds <executable dir>/models, the
+    # first-run demo lives in Demo/ (Source/Utils/DemoProject.cpp; only the project
+    # file is generated under Documents/Projects) and the User Guide in docs/.
+    # CopyIntoIosBundle.cmake also targets the right bundle during Xcode Archive.
+    set(OPENTUNE_IOS_BUNDLE_MANIFEST "${CMAKE_CURRENT_BINARY_DIR}/ios-bundle-resources.txt")
+    set(_opentune_ios_resources
+        "${FCPE_MODEL}\tmodels/fcpe.onnx")
+    # 模拟器不加载修音声码器（回放无声），音符识别仍需要 fcpe.onnx。
+    if(NOT OPENTUNE_IOS_SIMULATOR)
+        list(APPEND _opentune_ios_resources
+            "${HIFIGAN_MODEL_COMMUNITY}\tmodels/hifigan.onnx")
+    endif()
+    list(APPEND _opentune_ios_resources
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/Demo.otproj\tDemo/Demo.otproj"
+        "${OPENTUNE_DEMO_AUDIO}\tDemo/Demo.wav")
+    foreach(_opentune_guide UserGuide UserGuide_en UserGuide_ja UserGuide_ru UserGuide_es)
+        list(APPEND _opentune_ios_resources
+            "${CMAKE_CURRENT_SOURCE_DIR}/userguide/${_opentune_guide}.html\tdocs/${_opentune_guide}.html")
+    endforeach()
+    foreach(_opentune_lang IN LISTS OPENTUNE_IOS_LAUNCH_LANGUAGES)
+        list(APPEND _opentune_ios_resources
+            "${CMAKE_CURRENT_SOURCE_DIR}/Resources/ios/${_opentune_lang}.lproj/LaunchScreen.strings\t${_opentune_lang}.lproj/LaunchScreen.strings")
+    endforeach()
+    list(JOIN _opentune_ios_resources "\n" _opentune_ios_manifest)
+    file(WRITE "${OPENTUNE_IOS_BUNDLE_MANIFEST}" "${_opentune_ios_manifest}\n")
 
     add_custom_command(TARGET OpenTuneStandalone_Standalone POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E make_directory
-            "$<TARGET_BUNDLE_DIR:OpenTuneStandalone_Standalone>/Demo"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${CMAKE_CURRENT_SOURCE_DIR}/assets/Demo.otproj"
-            "$<TARGET_BUNDLE_DIR:OpenTuneStandalone_Standalone>/Demo/Demo.otproj"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${OPENTUNE_DEMO_AUDIO}"
-            "$<TARGET_BUNDLE_DIR:OpenTuneStandalone_Standalone>/Demo/Demo.wav"
-        COMMENT "Copying the demo project into the iPadOS app bundle..."
+        COMMAND ${CMAKE_COMMAND}
+            "-DBUNDLE_DIR=$<TARGET_BUNDLE_DIR:OpenTuneStandalone_Standalone>"
+            "-DMANIFEST=${OPENTUNE_IOS_BUNDLE_MANIFEST}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CopyIntoIosBundle.cmake"
+        COMMENT "Copying models, demo and User Guide into the iOS app bundle..."
+        VERBATIM
     )
+
+    # Product > Archive must install only the app, otherwise Xcode produces a
+    # "Generic Xcode Archive" (scripts/makeXcodeProject.sh sets SKIP_INSTALL=YES
+    # for every other target).
+    set_target_properties(OpenTuneStandalone_Standalone PROPERTIES
+        XCODE_ATTRIBUTE_SKIP_INSTALL NO
+        XCODE_ATTRIBUTE_INSTALL_PATH "$(LOCAL_APPS_DIR)")
 
 elseif(APPLE)
     add_custom_command(TARGET OpenTuneStandalone_Standalone POST_BUILD
@@ -1526,8 +1611,8 @@ if(OPENTUNE_MACOS)
             "$<TARGET_BUNDLE_DIR:OpenTuneStandalone_Standalone>/Contents/Resources/docs/UserGuide_es.html"
         COMMENT "Copying UserGuide translations to app bundle Resources..."
     )
-else()
-    # Windows and the flat iPadOS bundle: docs go alongside the executable
+elseif(NOT OPENTUNE_IOS)  # iOS copies docs with its other bundle resources
+    # Windows: docs go alongside the executable. iOS copies them with the bundle manifest.
     add_custom_command(TARGET OpenTuneStandalone_Standalone POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E make_directory
             "$<TARGET_FILE_DIR:OpenTuneStandalone_Standalone>/docs"
@@ -1726,7 +1811,7 @@ message(STATUS "Plugin Code:      De77")
 message(STATUS "ONNX Runtime:     ${ONNXRUNTIME_ROOT}")
 message(STATUS "JUCE Path:        ${OPENTUNE_JUCE_DIR}")
 if(OPENTUNE_IOS)
-    message(STATUS "Plugin Formats:   Standalone (iPadOS)")
+    message(STATUS "Plugin Formats:   Standalone (iOS)")
 else()
     message(STATUS "Plugin Formats:   Standalone + VST3")
 endif()
