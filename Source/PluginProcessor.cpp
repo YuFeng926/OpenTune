@@ -5448,9 +5448,9 @@ OpenTuneAudioProcessor::NoteDraftCommitResult OpenTuneAudioProcessor::commitNote
         return result;
     }
 
-    // N = 被改音符旧秒区 ∪ 新秒区：draft 计划按两份记录算出的变动秒区包络。
+    // N = 真正变动记录（旧 ∪ 新）的各条秒区：未改动的间隙不进入 N。
     const auto correction = ContentEditCommands::planNoteCorrectionInRanges(
-        *snapshot, workingNotes, ranges, {draftPlan.afterPatch.affectedRange}, params);
+        *snapshot, workingNotes, ranges, draftPlan.changedNoteRanges, params);
     if (!correction)
         return result;
 

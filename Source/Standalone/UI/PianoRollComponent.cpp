@@ -1,6 +1,7 @@
 #include "PianoRollComponent.h"
 #include "PianoRollNoteEntry.h"
 #include "../../Content/EditableContentSnapshot.h"
+#include "../../Content/ContentPatchGeometry.h"
 #include "../../Utils/AppPreferences.h"
 #include "../../Utils/PendingSeekPolicy.h"
 #include "../../Utils/MagnifyZoom.h"
@@ -3426,7 +3427,8 @@ AudioEditingScheme::ParameterEditResult PianoRollComponent::editParameter(AudioE
             interactionState_.noteSelection.trimToNoteCount(static_cast<int>(notes.size()));
             for (const int noteIndex : interactionState_.noteSelection.selectedIndices) {
                 const auto& note = notes[static_cast<std::size_t>(noteIndex)];
-                const auto noteFrames = f0tl.rangeForTimes(note.startTime, note.endTime);
+                // 音符派生的写区一律用帧体（两端 exclusiveFrameAt）。
+                const auto noteFrames = noteFrameBody(note, f0tl);
                 if (!noteFrames.isEmpty())
                     ranges.push_back(noteFrames);
             }
@@ -6476,7 +6478,8 @@ PianoRollComponent::AutoTuneApplyResult PianoRollComponent::applyAutoTuneToSelec
         if (index < 0 || index >= static_cast<int>(snap->notes.size()))
             continue;
         const auto& note = snap->notes[static_cast<std::size_t>(index)];
-        const auto noteFrames = f0tl.rangeForTimes(note.startTime, note.endTime);
+        // 音符派生的写区一律用帧体（两端 exclusiveFrameAt）。
+        const auto noteFrames = noteFrameBody(note, f0tl);
         if (!noteFrames.isEmpty())
             ranges.push_back(noteFrames);
     }

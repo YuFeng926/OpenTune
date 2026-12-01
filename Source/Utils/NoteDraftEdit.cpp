@@ -22,6 +22,10 @@ NoteDraftEditPlan planNoteDraftEdit(const std::vector<Note>& baselineNotes,
 
     double dirtyStartTime = 1e30;
     double dirtyEndTime = -1e30;
+    std::vector<NoteRangeSeconds> changedRanges;
+    const auto noteChangedRange = [&changedRanges](const Note& before) {
+        changedRanges.push_back({before.startTime, before.endTime});
+    };
     std::size_t beforeIndex = 0;
     std::size_t workingIndex = 0;
     while (beforeIndex < baselineNotes.size() || workingIndex < workingNotes.size()) {
@@ -34,6 +38,9 @@ NoteDraftEditPlan planNoteDraftEdit(const std::vector<Note>& baselineNotes,
                 dirtyEndTime = std::max({ dirtyEndTime,
                                           baselineNotes[beforeIndex].endTime,
                                           workingNotes[workingIndex].endTime });
+                noteChangedRange(baselineNotes[beforeIndex]);
+                changedRanges.push_back({workingNotes[workingIndex].startTime,
+                                         workingNotes[workingIndex].endTime});
             }
             ++beforeIndex;
             ++workingIndex;
@@ -42,16 +49,36 @@ NoteDraftEditPlan planNoteDraftEdit(const std::vector<Note>& baselineNotes,
                        < workingNotes[workingIndex].startTime)) {
             dirtyStartTime = std::min(dirtyStartTime, baselineNotes[beforeIndex].startTime);
             dirtyEndTime = std::max(dirtyEndTime, baselineNotes[beforeIndex].endTime);
+            noteChangedRange(baselineNotes[beforeIndex]);
             ++beforeIndex;
         } else {
             dirtyStartTime = std::min(dirtyStartTime, workingNotes[workingIndex].startTime);
             dirtyEndTime = std::max(dirtyEndTime, workingNotes[workingIndex].endTime);
+            changedRanges.push_back({workingNotes[workingIndex].startTime,
+                                     workingNotes[workingIndex].endTime});
             ++workingIndex;
         }
     }
 
     if (dirtyEndTime <= dirtyStartTime)
         return plan;
+
+    // N = 变动记录各条秒区按相交/相接合并，未改动的间隙不进入 N。
+    std::sort(changedRanges.begin(), changedRanges.end(),
+              [](const NoteRangeSeconds& a, const NoteRangeSeconds& b) {
+                  return a.startSeconds < b.startSeconds;
+              });
+    for (const auto& range : changedRanges) {
+        if (range.endSeconds <= range.startSeconds)
+            continue;
+        if (!plan.changedNoteRanges.empty()
+            && range.startSeconds <= plan.changedNoteRanges.back().endSeconds) {
+            plan.changedNoteRanges.back().endSeconds =
+                std::max(plan.changedNoteRanges.back().endSeconds, range.endSeconds);
+        } else {
+            plan.changedNoteRanges.push_back(range);
+        }
+    }
 
     plan.status = NoteDraftEditStatus::Ready;
     plan.beforePatch.affectedRange = { dirtyStartTime, dirtyEndTime };

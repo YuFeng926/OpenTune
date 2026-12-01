@@ -1,5 +1,6 @@
 #include "Utils/ManualCorrectionEdit.h"
 #include "PluginProcessor.h"
+#include "Utils/NoteDraftEdit.h"
 #include "Utils/UndoManager.h"
 #include <algorithm>
 #include <cmath>
@@ -501,10 +502,63 @@ bool testManualCorrectionRedoRestoresThreeSegments()
     return true;
 }
 
+// 拖拽草稿的 N 取真正变动记录（旧 ∪ 新）的各条秒区：不相邻改动之间的未改间隙不进 N。
+bool testNoteDraftChangedRangesExcludeGaps()
+{
+    Note first;
+    first.startTime = 0.10;
+    first.endTime = 0.20;
+    Note middle;
+    middle.startTime = 0.50;
+    middle.endTime = 0.60;
+    Note last;
+    last.startTime = 0.90;
+    last.endTime = 1.00;
+    const std::vector<Note> baseline{first, middle, last};
+
+    std::vector<Note> working = baseline;
+    working[0].endTime = 0.25;
+    working[2].startTime = 0.85;
+    const auto plan = planNoteDraftEdit(baseline, working);
+    if (plan.status != NoteDraftEditStatus::Ready)
+        return false;
+    if (plan.changedNoteRanges.size() != 2)
+        return false;
+    if (!near(static_cast<float>(plan.changedNoteRanges[0].startSeconds), 0.10f)
+        || !near(static_cast<float>(plan.changedNoteRanges[0].endSeconds), 0.25f)
+        || !near(static_cast<float>(plan.changedNoteRanges[1].startSeconds), 0.85f)
+        || !near(static_cast<float>(plan.changedNoteRanges[1].endSeconds), 1.00f))
+        return false;
+    // 中间未改记录既不进 N，也不被并进相邻区间。
+    for (const auto& range : plan.changedNoteRanges)
+        if (range.startSeconds < 0.60 && range.endSeconds > 0.50)
+            return false;
+
+    // 删除记录时 N 覆盖它的旧秒区；新增记录时覆盖它的新秒区。
+    std::vector<Note> deleted = baseline;
+    deleted.erase(deleted.begin() + 1);
+    const auto deletePlan = planNoteDraftEdit(baseline, deleted);
+    if (deletePlan.status != NoteDraftEditStatus::Ready
+        || deletePlan.changedNoteRanges.size() != 1
+        || !near(static_cast<float>(deletePlan.changedNoteRanges[0].startSeconds), 0.50f)
+        || !near(static_cast<float>(deletePlan.changedNoteRanges[0].endSeconds), 0.60f))
+        return false;
+
+    std::vector<Note> added = baseline;
+    Note extra;
+    extra.startTime = 0.70;
+    extra.endTime = 0.75;
+    added.insert(added.begin() + 2, extra);
+    const auto addPlan = planNoteDraftEdit(baseline, added);
+    return addPlan.status == NoteDraftEditStatus::Ready
+        && addPlan.changedNoteRanges.size() == 1
+        && near(static_cast<float>(addPlan.changedNoteRanges[0].startSeconds), 0.70f)
+        && near(static_cast<float>(addPlan.changedNoteRanges[0].endSeconds), 0.75f);
+}
+
 // 帧空短音的字段编辑必须真正提交：快照变更、revision 推进、字段落库、可撤销。
 bool testFrameEmptyShortNoteParameterEditCommits()
-{
-    ProcessorFixture fixture;
+{    ProcessorFixture fixture;
     auto& processor = fixture.processor;
     const int frameCount = 100;
     Note shortNote;
@@ -621,6 +675,10 @@ int main()
     }
     if (!testFrameEmptyShortNoteParameterEditCommits()) {
         std::cerr << "Frame-empty short note parameter commit check failed\n";
+        return 1;
+    }
+    if (!testNoteDraftChangedRangesExcludeGaps()) {
+        std::cerr << "Note draft changed-range gap check failed\n";
         return 1;
     }
     return 0;
