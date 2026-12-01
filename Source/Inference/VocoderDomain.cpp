@@ -75,8 +75,4 @@ float VocoderDomain::getMelLogEps() const {
     return inferenceService_ ? inferenceService_->getMelLogEps() : 1.0e-5f;
 }
 
-bool VocoderDomain::needsHighFrequencyOriginal() const {
-    return inferenceService_ && inferenceService_->needsHighFrequencyOriginal();
-}
-
 } // namespace OpenTune

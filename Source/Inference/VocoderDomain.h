@@ -43,7 +43,6 @@ public:
     float getFMax() const;
     MelFilterbankSpec getMelFilterbankSpec() const;
     float getMelLogEps() const;
-    bool needsHighFrequencyOriginal() const;
 
 private:
     std::unique_ptr<VocoderInferenceService> inferenceService_;
