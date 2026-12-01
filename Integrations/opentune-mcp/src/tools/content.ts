@@ -21,6 +21,8 @@ export const contentTools = [
     params: obj({ ...tuningParams, noteSplitCents: z.number().min(0).max(200).optional() }).optional(), dryRun: bool,
   }).refine(v => v.mode === 'notesOnly' ? v.key === undefined && v.ranges === undefined : v.key !== undefined,
     'regenerate/snapNotes require key; notesOnly accepts neither key nor ranges.')
+    .refine(v => v.mode !== 'snapNotes' || v.params === undefined || !('noteSplitCents' in v.params),
+    'noteSplitCents only segments regenerate/notesOnly; snapNotes rejects it.')
     .refine(v => v.key !== 'clipKey' || v.expectedKeyRevision !== undefined, 'clipKey requires expectedKeyRevision.'),
   'Auto-tune existing analyzed content using a current expectedRevision. Ranges use content seconds. clipKey requires expectedKeyRevision. params gives retuneSpeed/vibratoDepth/vibratoRateHz, plus noteSplitCents for regenerate and notesOnly (snapNotes takes no noteSplitCents). dryRun previews the same owner operation.'),
   tool('content.editNotes', 'edit.v1', obj({ contentId: opaque, expectedRevision: revision,

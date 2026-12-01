@@ -31,6 +31,10 @@
 #include "UI/UIColors.h"
 #include "UI/RippleOverlayComponent.h"
 #include "UI/DemoTourCallout.h"
+#include "UI/TouchSubmenuOpener.h"
+#if JUCE_IOS
+#include "UI/WebDrawer.h"
+#endif
 #include "Editor/AutoRenderOverlayComponent.h"
 #include "../Editor/RenderBadgeComponent.h"
 #include "Utils/PitchShiftSettings.h"
@@ -253,6 +257,7 @@ private:
     void finishProjectSave();
     void finishProjectOpen();
     void launchOpenProjectChooser(bool discardUnsaved = false);
+    void launchOpenProjectFilePicker(bool discardUnsaved = false);
     void saveProjectAsThenOpenProject();
     void playFromStartToggleRequested();  // 播放/暂停并回到起始位置
     void startImport(StandaloneMediaOperations::ImportRequest request);
@@ -339,6 +344,10 @@ private:
     // 自动打开已经发出。LoadingProject 在这条打开结束前不能当成失败。
     bool demoTourOpenStarted_ = false;
     DemoTourCallout demoTourCallout_;
+    TouchSubmenuOpener touchSubmenuOpener_;
+#if JUCE_IOS
+    WebDrawer webDrawer_;
+#endif
     void startDemoTourIfFirstRun();
     void showDemoTourStep(DemoTourStep step);
     void updateDemoTour();
@@ -395,7 +404,8 @@ private:
     static constexpr int OVERVIEW_STRIP_HEIGHT = 60;
 
     void afterUndoRedo();
-    void closeTrackColourPicker(juce::CallOutBox* picker, int trackId, juce::Colour selected, bool modalFinished);
+    void closeTrackColourPicker(juce::CallOutBox* picker, int trackId, juce::Colour selected,
+                                bool modalFinished, bool applySelection = true);
     std::vector<juce::CallOutBox*> committedTrackColourPickers_;
 
     friend class ControlEditorBridge;

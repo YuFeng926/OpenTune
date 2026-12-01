@@ -980,6 +980,218 @@ bool testSnapWithoutEffectiveChangeReturnsNoChange()
                   "a snap without pitch or parameter change must return NoChange");
 }
 
+// 草稿事务：一次提交一个撤销项，未触碰的邻居保持原值，撤销/重做按内容键各自独立。
+bool testNoteDraftScopedTransactions()
+{
+    using Status = OpenTune::OpenTuneAudioProcessor::NoteDraftCommitStatus;
+    ProcessorFixture fixture;
+    auto& processor = fixture.processor;
+    auto& repository = *processor.getStandaloneContentRepository();
+    auto& history = processor.getUndoManager();
+    const auto key = repository.createClip();
+    const auto insertKey = repository.createClip();
+    const auto otherKey = repository.createClip();
+    const auto noteAt = [](double start, double end, float pitch) {
+        OpenTune::Note note;
+        note.startTime = start;
+        note.endTime = end;
+        note.pitch = pitch;
+        note.originalPitch = pitch;
+        return note;
+    };
+    const std::vector<OpenTune::Note> original{
+        noteAt(0.125, 0.375, 220.0f),
+        noteAt(0.625, 0.875, 330.0f),
+        noteAt(1.125, 1.375, 440.0f)
+    };
+    repository.findClip(key)->applyNotes(original);
+    repository.findClip(otherKey)->applyNotes({noteAt(2.125, 2.375, 550.0f)});
+    const auto initial = processor.getContentSnapshot(key);
+
+    // Scoped modification: one transaction, one undo entry, untouched neighbors.
+    auto changed = original;
+    changed[1].pitch = 660.0f;
+    changed[1].endTime = 0.9375;
+    auto result = processor.commitNoteDraft(key, initial->notesRevision, changed, "Change draft");
+    if (!expect(result.status == Status::Applied && history.size() == 1
+                    && result.contentSnapshot->notes[1].pitch == 660.0f
+                    && result.contentSnapshot->notes[1].endTime == 0.9375
+                    && result.contentSnapshot->notes.front().startTime == original.front().startTime
+                    && result.contentSnapshot->notes.back().endTime == original.back().endTime,
+                "draft modification must commit one scoped transaction"))
+        return false;
+
+    // A stale revision returns the current content and commits nothing.
+    const auto changedSnapshot = result.contentSnapshot;
+    auto staleWorking = original;
+    staleWorking[0].pitch = 880.0f;
+    result = processor.commitNoteDraft(key, initial->notesRevision, staleWorking, "Stale draft");
+    if (!expect(result.status == Status::StaleRevision && history.size() == 1
+                    && result.contentSnapshot->notesRevision == changedSnapshot->notesRevision
+                    && result.contentSnapshot->notes[0].pitch == original[0].pitch
+                    && result.contentSnapshot->notes[1].pitch == 660.0f,
+                "stale draft must return current content and preserve committed notes"))
+        return false;
+
+    // Draft insertion and deletion run on their own content as one transaction each,
+    // with reversible history.
+    const std::vector<OpenTune::Note> insertOriginal{
+        noteAt(0.125, 0.375, 220.0f),
+        noteAt(0.625, 0.875, 330.0f)
+    };
+    repository.findClip(insertKey)->applyNotes(insertOriginal);
+    const auto insertInitial = processor.getContentSnapshot(insertKey);
+    const int historyBeforeInsert = history.size();
+    auto inserted = insertInitial->notes;
+    inserted.push_back(noteAt(1.125, 1.375, 440.0f));
+    result = processor.commitNoteDraft(insertKey, insertInitial->notesRevision, inserted, "Insert draft note");
+    if (!expect(result.status == Status::Applied
+                    && result.contentSnapshot->notes.size() == 3
+                    && history.size() == historyBeforeInsert + 1
+                    && history.cursor() == historyBeforeInsert + 1,
+                "draft insertion must commit as one transaction"))
+        return false;
+
+    history.undo();
+    if (!expect(processor.getContentSnapshot(insertKey)->notes.size() == 2
+                    && history.cursor() == historyBeforeInsert,
+                "draft insertion undo must remove the inserted note"))
+        return false;
+    history.redo();
+    const auto afterInsert = processor.getContentSnapshot(insertKey);
+    if (!expect(afterInsert->notes.size() == 3
+                    && afterInsert->notes.back().pitch == 440.0f
+                    && history.cursor() == historyBeforeInsert + 1,
+                "draft insertion redo must restore the inserted note"))
+        return false;
+
+    auto deleted = afterInsert->notes;
+    deleted.erase(deleted.begin() + 1);
+    result = processor.commitNoteDraft(insertKey, afterInsert->notesRevision, deleted, "Delete draft note");
+    if (!expect(result.status == Status::Applied
+                    && result.contentSnapshot->notes.size() == 2
+                    && result.contentSnapshot->notes[1].pitch == 440.0f
+                    && history.size() == historyBeforeInsert + 2
+                    && history.cursor() == historyBeforeInsert + 2,
+                "draft deletion must commit the remaining notes as one transaction"))
+        return false;
+    history.undo();
+    const auto afterDeleteUndo = processor.getContentSnapshot(insertKey);
+    if (!expect(afterDeleteUndo->notes.size() == 3
+                    && afterDeleteUndo->notes[1].pitch == 330.0f
+                    && history.cursor() == historyBeforeInsert + 1,
+                "draft deletion undo must restore the removed note"))
+        return false;
+    history.redo();
+    const auto afterDelete = processor.getContentSnapshot(insertKey);
+    if (!expect(afterDelete->notes.size() == 2 && afterDelete->notes[1].pitch == 440.0f,
+                "draft deletion redo must retain the remaining notes"))
+        return false;
+
+    // A second content key owns an independent transaction; undo stays per key.
+    const auto otherBefore = processor.getContentSnapshot(otherKey);
+    auto otherWorking = otherBefore->notes;
+    otherWorking[0].pitch = 770.0f;
+    result = processor.commitNoteDraft(otherKey, otherBefore->notesRevision, otherWorking, "Other content");
+    if (!expect(result.status == Status::Applied && history.size() == historyBeforeInsert + 3,
+                "second content must have an independent transaction"))
+        return false;
+    history.undo();
+    history.undo();
+    if (!expect(processor.getContentSnapshot(otherKey)->notes[0].pitch == 550.0f
+                    && processor.getContentSnapshot(insertKey)->notes.size() == 3
+                    && processor.getContentSnapshot(insertKey)->notes[1].pitch == 330.0f
+                    && processor.getContentSnapshot(key)->notes[1].pitch == 660.0f
+                    && history.cursor() == historyBeforeInsert + 1,
+                "undo must retain each transaction's original content key"))
+        return false;
+    const auto undone = processor.getContentSnapshot(insertKey);
+    result = processor.commitNoteDraft(insertKey, undone->notesRevision, undone->notes, "Unchanged after undo");
+    if (!expect(result.status == Status::NoChange
+                    && history.cursor() == historyBeforeInsert + 1
+                    && history.size() == historyBeforeInsert + 3,
+                "NoChange after undo must preserve the redo branch"))
+        return false;
+    history.redo();
+    history.redo();
+    return expect(processor.getContentSnapshot(key)->notes[1].pitch == 660.0f
+                      && processor.getContentSnapshot(otherKey)->notes[0].pitch == 770.0f
+                      && processor.getContentSnapshot(insertKey)->notes.size() == 2
+                      && processor.getContentSnapshot(insertKey)->notes[1].pitch == 440.0f,
+                  "redo must restore each original content independently");
+}
+
+// 音符派生曲线草稿：提交前记录变动帧体，撤销与重做按同一条路径重放音符与曲线。
+bool testNoteBasedCorrectionDraftTransaction()
+{
+    ProcessorFixture fixture;
+    auto& processor = fixture.processor;
+    auto& repository = *processor.getStandaloneContentRepository();
+    auto& history = processor.getUndoManager();
+    const auto key = repository.createClip();
+    auto* clip = repository.findClip(key);
+    auto curve = std::make_shared<OpenTune::PitchCurve>();
+    curve->setHopSize(256);
+    curve->setSampleRate(44100.0);
+    curve->setOriginalF0(std::vector<float>(128, 220.0f));
+    clip->applyPitchCurve(std::move(curve));
+    clip->applyNotes({[](double start, double end, float pitch) {
+        OpenTune::Note note;
+        note.startTime = start;
+        note.endTime = end;
+        note.pitch = pitch;
+        note.originalPitch = pitch;
+        return note;
+    }(0.125, 0.375, 220.0f)});
+    const auto baseline = processor.getContentSnapshot(key);
+    auto working = baseline->notes;
+    working[0].pitchOffset = 3.0f;
+
+    // A newer note edit supersedes the stale correction draft: the newer edit
+    // and its history entry survive untouched.
+    auto external = baseline->notes;
+    external[0].pitch = 330.0f;
+    const auto newer = processor.commitNoteDraft(key, baseline->notesRevision, external, "External edit");
+    const auto* expectedUndo = history.peekUndo();
+    const OpenTune::NoteGeneratorParams params;
+    const std::vector<OpenTune::F0FrameRange> ranges{{0, 128}};
+    const auto stale = processor.commitNoteBasedCorrectionDraft(
+        key, baseline->notesRevision, working, ranges, params, "Old pitch draft");
+    if (!expect(stale.status == OpenTune::OpenTuneAudioProcessor::NoteDraftCommitStatus::StaleRevision
+                    && stale.contentSnapshot->notes[0].pitch == 330.0f
+                    && stale.contentSnapshot->pitchRevision == newer.contentSnapshot->pitchRevision
+                    && history.peekUndo() == expectedUndo && history.size() == 1,
+                "a full correction draft must preserve the newer edit and its history"))
+        return false;
+
+    history.undo();
+    const auto undone = processor.getContentSnapshot(key);
+    const auto* expectedRedo = history.peekRedo();
+    const auto unchanged = processor.commitNoteBasedCorrectionDraft(
+        key, undone->notesRevision, undone->notes, ranges, params, "Unchanged pitch draft");
+    if (!expect(unchanged.status == OpenTune::OpenTuneAudioProcessor::NoteDraftCommitStatus::NoChange
+                    && history.cursor() == 0 && history.peekRedo() == expectedRedo,
+                "an unchanged correction draft must preserve redo"))
+        return false;
+
+    const auto applied = processor.commitNoteBasedCorrectionDraft(
+        key, undone->notesRevision, working, ranges, params, "Pitch draft");
+    if (!expect(applied.status == OpenTune::OpenTuneAudioProcessor::NoteDraftCommitStatus::Applied && history.size() == 1
+                    && applied.contentSnapshot->notes[0].pitchOffset == 3.0f
+                    && !applied.contentSnapshot->pitchCurve->getCorrectionSegments().empty(),
+                "a current correction draft must commit notes and segments in one action"))
+        return false;
+    history.undo();
+    const auto restored = processor.getContentSnapshot(key);
+    if (!expect(restored->notes[0].pitchOffset == 0.0f
+                    && restored->pitchCurve->getCorrectionSegments().empty(),
+                "correction undo must restore notes and segments together"))
+        return false;
+    history.redo();
+    return expect(processor.getContentSnapshot(key)->notes[0].pitchOffset == 3.0f,
+                  "correction redo must restore the committed draft");
+}
+
 } // namespace
 
 int main()
@@ -1002,7 +1214,9 @@ int main()
         && testShortNoteDeleteKeepsNeighborFrames()
         && testSnapAppliesExplicitParametersToStoredFields()
         && testSnapKeepsSentinelFields()
-        && testSnapWithoutEffectiveChangeReturnsNoChange();
+        && testSnapWithoutEffectiveChangeReturnsNoChange()
+        && testNoteDraftScopedTransactions()
+        && testNoteBasedCorrectionDraftTransaction();
     if (!passed)
         std::cerr << "StandaloneArrangementMoveTests failed\n";
     return passed ? 0 : 1;

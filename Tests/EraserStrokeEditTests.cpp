@@ -62,10 +62,17 @@ bool checkStrokePlanSemantics()
         || plan.afterOriginalF0 != expectedAfterF0)
         return false;
 
+    if (plan.noteRanges.size() != 1
+        || plan.noteRanges[0].startSeconds != 0.4
+        || plan.noteRanges[0].endSeconds != 0.9)
+        return false;
+
     if (plan.beforeSegments.size() != 1
         || plan.beforeSegments[0].startFrame != 2
-        || plan.beforeSegments[0].endFrame != 12
-        || plan.afterSegments.size() != 2
+        || plan.beforeSegments[0].endFrame != 12)
+        return false;
+
+    if (plan.afterSegments.size() != 2
         || plan.afterSegments[0].startFrame != 2
         || plan.afterSegments[0].endFrame != 6
         || plan.afterSegments[1].startFrame != 8

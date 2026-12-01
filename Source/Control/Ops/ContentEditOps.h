@@ -8,7 +8,9 @@ namespace OpenTune {
 /**
  * The note edits and the pitch shift of capability edit.v1, on the message thread:
  * - content.editNotes: ops setTargetPitch, shiftCents, snapToScale and
- *   setParams on notes selected by index (at expectedRevision), by a content-clock range or all of them. Each op
+ *   setParams on notes selected by index (at expectedRevision), by a content-clock range or all of them. snapToScale
+ *   takes optional retuneSpeed/vibratoDepth/vibratoRateHz: explicit values take effect, absent members use the
+ *   protocol defaults, the same knobs the UI submits. Each op
  *   that changes a note is committed as one gesture of the piano roll: the notes it changed, the correction
  *   segments rebuilt over their frame range by ContentEditCommands::planNoteCorrectionInRanges(), committed as one native
  *   piano-roll undo action with the UI's description (LOC_RAW keys "Move note", "Pitch snap", "Edit note",

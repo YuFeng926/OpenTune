@@ -20,6 +20,10 @@
 
 #include <juce_events/juce_events.h>
 
+#if JUCE_IOS
+#include <TargetConditionals.h>
+#endif
+
 #include <algorithm>
 #include <cmath>
 #include <optional>
@@ -1046,6 +1050,16 @@ std::unique_ptr<VocoderDomain> ProcessRenderRuntime::createVocoderDomain(juce::S
         return nullptr;
     }
 
+#if JUCE_IOS && TARGET_OS_SIMULATOR
+    // 模拟器只为提交前的界面和音符识别服务。不加载 hifigan，修音回放保持无声。
+    vocoderOmitted_.store(true, std::memory_order_release);
+    AppLogger::info("VocoderDomain: iOS simulator omits hifigan; pitch-corrected audio stays silent");
+    errorMessage.clear();
+    return nullptr;
+#else
+    vocoderOmitted_.store(false, std::memory_order_release);
+#endif
+
     auto domain = std::make_unique<VocoderDomain>(env);
     const auto modelPath = juce::File(modelsDir)
         .getChildFile("hifigan.onnx")
@@ -1072,6 +1086,9 @@ bool ProcessRenderRuntime::vocoderDomainReadyLocked() const noexcept
 uint64_t ProcessRenderRuntime::waitVocoderReadyEpoch(const ContentRenderService* crs,
                                                      uint64_t laneEpoch)
 {
+    // 模拟器不加载 hifigan：不投递 Ensure、不等待域，修音回放保持无声。
+    if (vocoderOmitted_.load(std::memory_order_acquire))
+        return 0;
     uint64_t ensureEpoch = 0;
     {
         std::lock_guard<std::mutex> lock(vocoderMutex_);
@@ -1095,6 +1112,7 @@ uint64_t ProcessRenderRuntime::waitVocoderReadyEpoch(const ContentRenderService*
     domainCv_.wait(lock, [this, crs, laneEpoch] {
         return vocoderState_ == VocoderState::Ready
             || vocoderState_ == VocoderState::Failed
+            || vocoderOmitted_.load(std::memory_order_acquire)
             || shuttingDown_.load(std::memory_order_acquire)
             || crs->leaseEpoch() != laneEpoch;
     });
@@ -1213,6 +1231,19 @@ ProcessRenderRuntime::ControlResult ProcessRenderRuntime::reconfigureVocoder(
 
     // 创建在锁外：worker 在 Loading 上等待。旧域已销毁，新旧显存不并存。
     auto newDomain = createVocoderDomain(errorMessage);
+
+    // 模拟器省略 hifigan：回到未加载，不记失败、不广播后端变更。
+    if (vocoderOmitted_.load(std::memory_order_acquire))
+    {
+        {
+            std::lock_guard<std::mutex> lock(vocoderMutex_);
+            vocoderState_ = VocoderState::NotLoaded;
+            vocoderUnavailableReason_ = {};
+            ++vocoderEpoch_;
+        }
+        domainCv_.notify_all();
+        return ControlResult::Unchanged;
+    }
 
     bool domainAvailable = false;
     {

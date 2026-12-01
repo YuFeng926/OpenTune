@@ -337,6 +337,8 @@ private:
     std::unique_ptr<VocoderDomain> vocoderDomain_;
     // 当前占用 vocoderRunMutex_ 执行 Run 的 lane；退出前置据此只中止自己的 Run。
     std::atomic<const ContentRenderService*> activeRunLane_{nullptr};
+    // iOS 模拟器不加载 hifigan：修音回放保持无声，域创建不记为失败。
+    std::atomic<bool> vocoderOmitted_{false};
     // 域被 terminate 后为真（vocoderMutex_ 保护）：下一次准入在域锁内清除标记并
     // 调用 unsetTerminate，清除责任归真正使用 RunOptions 的线程。
     std::atomic<bool> vocoderRunTerminated_{false};

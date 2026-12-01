@@ -200,9 +200,6 @@ public:
                                std::shared_ptr<PitchCurve> pitchCurve,
                                OriginalF0State state,
                                std::string failureReason = {});
-    bool applyAutoTuneGeneratedNotes(ContentKey segmentContentKey,
-                                     std::vector<Note> notes,
-                                     std::shared_ptr<PitchCurve> pitchCurve);
     bool applyNotes(ContentKey segmentContentKey, std::vector<Note> notes);
     // Volume envelope 编辑不触发神经渲染。
     bool applyVolumeEnvelope(ContentKey segmentContentKey, AutomationLane envelope);

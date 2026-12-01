@@ -32,10 +32,11 @@ EraserStrokeEditPlan planEraserStrokeEdit(
 
     plan.affectedRange = { startFrame, endFrameExclusive };
     plan.beforeNotes = snapshot.notes;
-    std::vector<char> eraseNote(snapshot.notes.size(), 0);
+    std::vector<uint8_t> eraseNote(snapshot.notes.size(), 0);
     for (const int noteIndex : noteIndices) {
-        if (noteIndex >= 0 && noteIndex < static_cast<int>(snapshot.notes.size()))
-            eraseNote[static_cast<size_t>(noteIndex)] = 1;
+        if (noteIndex < 0 || noteIndex >= static_cast<int>(snapshot.notes.size()))
+            continue;
+        eraseNote[static_cast<size_t>(noteIndex)] = 1;
     }
 
     plan.afterNotes.reserve(snapshot.notes.size());
