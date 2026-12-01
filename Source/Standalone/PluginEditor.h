@@ -249,7 +249,6 @@ private:
     void overviewNavigateRequested(double visibleStartSeconds,
                                    double pixelsPerSecond) override;
     void applyThemeToEditor(ThemeId themeId);
-    RenderStatusSnapshot getRenderStatusSnapshot() const;
     void syncParameterPanelFromSelection(bool forceClipParameterProjection = false);
     void updateTitleWithProjectPath();
     void syncRecentProjectsToMenu();

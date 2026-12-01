@@ -1254,7 +1254,7 @@ void ArrangementViewComponent::prepareCoverageCompositeTiles()
             buildCompositeForeground(g, b, k);
         });
 
-    // Sync last signatures to avoid redundant work on next heartbeat
+    // Record published tile signatures for the next update
     lastBgSignature_ = bgSig;
     lastFgSignature_ = fgSig;
 }

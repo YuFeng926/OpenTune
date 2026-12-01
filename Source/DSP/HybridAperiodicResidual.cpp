@@ -297,21 +297,18 @@ std::vector<BoundaryPosition> rankBoundaryCandidates(
     const int64_t areaStart = std::max(uvStart, transition - kBoundarySearchRadius);
     const int64_t areaEnd = std::min(uvEnd - 1, transition + kBoundarySearchRadius);
     std::vector<BoundaryCandidate> candidates;
-    if (areaStart <= areaEnd)
+    for (int64_t center = ceilToGrid(areaStart, kBoundaryCandidateHop);
+         center <= areaEnd; center += kBoundaryCandidateHop)
     {
-        for (int64_t center = ceilToGrid(areaStart, kBoundaryCandidateHop);
-             center <= areaEnd; center += kBoundaryCandidateHop)
-        {
-            const int64_t windowStart = center - kTransientFftSize / 2;
-            const int64_t windowEnd = windowStart + kTransientFftSize;
-            if (overlapsTransient(transients, windowStart, windowEnd))
-                continue;
+        const int64_t windowStart = center - kTransientFftSize / 2;
+        const int64_t windowEnd = windowStart + kTransientFftSize;
+        if (overlapsTransient(transients, windowStart, windowEnd))
+            continue;
 
-            candidates.push_back({center,
-                lowFrequencyRms(filteredSource, center, globalOffset)
-                    + lowFrequencyRms(filteredSynthesis, center, globalOffset),
-                spectralCentroid(sourceAudio, center, globalOffset)});
-        }
+        candidates.push_back({center,
+            lowFrequencyRms(filteredSource, center, globalOffset)
+                + lowFrequencyRms(filteredSynthesis, center, globalOffset),
+            spectralCentroid(sourceAudio, center, globalOffset)});
     }
 
     std::sort(candidates.begin(), candidates.end(),

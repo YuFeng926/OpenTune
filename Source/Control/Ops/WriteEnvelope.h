@@ -130,8 +130,6 @@ public:
     /** The envelope of a call that handed its work to the job jobRef ({jobId, kind, state}). */
     JsonValue handedToJob(ControlOpContext& context, JsonValue jobRef);
 
-    bool dirtyBefore() const noexcept { return dirtyBefore_; }
-
 private:
     enum class State {
         Committed,

@@ -98,7 +98,6 @@ public:
     // Returns the id of the pushed entry; 0 when the action is refused (undo/redo running, or action is null).
     // 不传 origin 时取执行期标记（UndoOriginScope），没有标记则为 Ui；显式传参优先。
     std::uint64_t addAction(std::unique_ptr<UndoAction> action);
-    std::uint64_t addAction(std::unique_ptr<UndoAction> action, UndoOrigin origin);
     // 把 0..N 个动作作为一个撤销条目入栈，返回条目 id。
     // 空输入返回 0 且不改历史；N==1 时直接存该动作，N>1 时用一个 CompositeUndoAction 包裹。
     std::uint64_t addActions(std::vector<std::unique_ptr<UndoAction>> actions);

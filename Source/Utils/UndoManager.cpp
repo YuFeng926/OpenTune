@@ -14,15 +14,6 @@ std::uint64_t UndoManager::addAction(std::unique_ptr<UndoAction> action)
     return addActions(std::move(actions));
 }
 
-std::uint64_t UndoManager::addAction(std::unique_ptr<UndoAction> action, UndoOrigin origin)
-{
-    if (action == nullptr)
-        return 0;
-    std::vector<std::unique_ptr<UndoAction>> actions;
-    actions.push_back(std::move(action));
-    return addActions(std::move(actions), origin);
-}
-
 std::uint64_t UndoManager::addActions(std::vector<std::unique_ptr<UndoAction>> actions)
 {
     return addActions(std::move(actions), originTag_.value_or(UndoOrigin::Ui));

@@ -207,6 +207,10 @@ void InteractionState::resetTransient() noexcept
     selection.isSelectingF0 = false;
     selection.f0SelectionAnchorFrame = -1;
     selection.f0SelectionCurrentFrame = -1;
+    selection.selectionStartTime = 0.0;
+    selection.selectionEndTime = 0.0;
+    selection.selectionStartMidi = 0.0f;
+    selection.selectionEndMidi = 0.0f;
     noteDraft.clear();
     noteDrag.clear();
     noteResize.clear();
@@ -217,6 +221,10 @@ void InteractionState::resetTransient() noexcept
     drawing.dirtyStartTime = -1.0;
     drawing.dirtyEndTime = -1.0;
     drawing.isDrawingNote = false;
+    drawing.drawingNoteStartTime = 0.0;
+    drawing.drawingNoteEndTime = 0.0;
+    drawing.drawingNotePitch = 0.0f;
+    drawing.currentMousePos = {};
     drawing.isPlacingAnchors = false;
     drawing.pendingAnchors.clear();
     eraser.clear();
@@ -224,6 +232,7 @@ void InteractionState::resetTransient() noexcept
     scissorsPreviewTime = -1.0;
     isVolumeDragging = false;
     volumePreviewEnvelope.clear();
+    volumePreviewDeltaDb = 0.0f;
     isModDriftDragging = false;
     modDriftPreviewValue = 0.0f;
     modDriftTool = ToolId::PitchModulation;
@@ -233,7 +242,6 @@ void InteractionState::resetTransient() noexcept
     drawNoteToolMouseDownPos = {};
     handDrawPendingDrag = false;
     emptySpaceIntent.clear();
-    selectedLineAnchorSegmentIds.clear();
 }
 
 } // namespace OpenTune

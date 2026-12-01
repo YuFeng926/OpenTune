@@ -250,9 +250,6 @@ public:
         std::function<F0Timeline()> getF0Timeline;
 
         std::function<int(int, int)> findLineAnchorSegmentNear;
-        std::function<void(int)> selectLineAnchorSegment;
-        std::function<void(int)> toggleLineAnchorSegmentSelection;
-        std::function<void()> clearLineAnchorSegmentSelection;
 
         std::function<void(juce::String)> setUndoDescription;
 

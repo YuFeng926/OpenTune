@@ -749,9 +749,6 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
         return selectNotesOverlappingFrames(startFrame, endFrameExclusive);
     };
     toolCtx.findLineAnchorSegmentNear = [this](int x, int y) { return findLineAnchorSegmentNear(x, y); };
-    toolCtx.selectLineAnchorSegment = [this](int idx) { selectLineAnchorSegment(idx); };
-    toolCtx.toggleLineAnchorSegmentSelection = [this](int idx) { toggleLineAnchorSegmentSelection(idx); };
-    toolCtx.clearLineAnchorSegmentSelection = [this]() { clearLineAnchorSegmentSelection(); };
     toolCtx.setUndoDescription = [this](juce::String desc) { pendingUndoDescription_ = std::move(desc); };
 
     // ============================================================
@@ -3636,29 +3633,6 @@ int PianoRollComponent::findLineAnchorSegmentNear(int x, int y) const
     return bestIdx;
 }
 
-void PianoRollComponent::selectLineAnchorSegment(int idx)
-{
-    interactionState_.selectedLineAnchorSegmentIds.clear();
-    if (idx >= 0) {
-        interactionState_.selectedLineAnchorSegmentIds.push_back(idx);
-    }
-}
-
-void PianoRollComponent::toggleLineAnchorSegmentSelection(int idx)
-{
-    auto it = std::find(interactionState_.selectedLineAnchorSegmentIds.begin(), interactionState_.selectedLineAnchorSegmentIds.end(), idx);
-    if (it != interactionState_.selectedLineAnchorSegmentIds.end()) {
-        interactionState_.selectedLineAnchorSegmentIds.erase(it);
-    } else {
-        interactionState_.selectedLineAnchorSegmentIds.push_back(idx);
-    }
-}
-
-void PianoRollComponent::clearLineAnchorSegmentSelection()
-{
-    interactionState_.selectedLineAnchorSegmentIds.clear();
-}
-
 void PianoRollComponent::setZoomControlsArea(juce::Rectangle<int> area)
 {
     zoomControlsArea_ = area;
@@ -3977,10 +3951,6 @@ void PianoRollComponent::applyEditedContent(ContentKey contentKey,
         // 切换编辑目标时清空全部选择状态，避免旧 clip 选择残留
         interactionState_.noteSelection.clear();
         interactionState_.frameSelection.clear();
-        interactionState_.selection.selectionStartTime = 0.0;
-        interactionState_.selection.selectionEndTime = 0.0;
-        interactionState_.selection.selectionStartMidi = 0.0f;
-        interactionState_.selection.selectionEndMidi = 0.0f;
     }
 
     // notes 和 pitchCurve 通过 commitNotesAndPitchCurve 同步写入 store

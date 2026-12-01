@@ -213,17 +213,6 @@ ContentTimelineProjection makePianoRollProjection(const StandaloneArrangement::P
 
 
 
-juce::String renderStatusToString(RenderStatus status)
-{
-    switch (status) {
-        case RenderStatus::Idle: return "idle";
-        case RenderStatus::Rendering: return "rendering";
-        case RenderStatus::Ready: return "ready";
-    }
-
-    return "unknown";
-}
-
 // 轨道随机颜色策略：四组权重 Vivid 40% / Muted 30% / 色盲安全 20% / 受约束任意色相 10%
 // 深色 DAW 完整不透明色，每组内随机取色，与当前色相同时取同组下一色（无重抽循环）
 static juce::Colour pickTrackRandomColor(juce::Colour current)
@@ -2122,12 +2111,13 @@ void OpenTuneAudioProcessorEditor::updateRenderBadgeFromDiscreteState()
     }
 
 #if JUCE_DEBUG
-    const RenderStatusSnapshot statusSnapshot = getRenderStatusSnapshot();
     if (++diagnosticHeartbeatCounter_ >= 300) {
         diagnosticHeartbeatCounter_ = 0;
-        const auto diagnosticInfo = processorRef_.getDiagnosticInfo(getStandaloneActiveTrack(processorRef_), statusSnapshot.placementId);
-        AppLogger::log("StandaloneEditor: render status=" + renderStatusToString(statusSnapshot.status)
-            + " contentKey=" + juce::String(static_cast<juce::int64>(diagnosticInfo.contentKey.objectId))
+        const int activeTrack = getStandaloneActiveTrack(processorRef_);
+        const int placementIndex = getStandaloneSelectedPlacementIndex(processorRef_, activeTrack);
+        const uint64_t placementId = (placementIndex >= 0) ? processorRef_.getPlacementId(activeTrack, placementIndex) : 0;
+        const auto diagnosticInfo = processorRef_.getDiagnosticInfo(activeTrack, placementId);
+        AppLogger::log("StandaloneEditor: contentKey=" + juce::String(static_cast<juce::int64>(diagnosticInfo.contentKey.objectId))
             + " placementId=" + juce::String(static_cast<juce::int64>(diagnosticInfo.placementId))
             + " desiredRev=" + juce::String(static_cast<juce::int64>(diagnosticInfo.desiredRevision))
             + " publishedRev=" + juce::String(static_cast<juce::int64>(diagnosticInfo.publishedRevision))
@@ -2236,30 +2226,6 @@ void OpenTuneAudioProcessorEditor::syncTrackColorsToPanel()
 {
     for (int i = 0; i < MAX_TRACKS; ++i)
         trackPanel_.setTrackColour(i, getStandaloneTrackColour(processorRef_, i));
-}
-
-RenderStatusSnapshot OpenTuneAudioProcessorEditor::getRenderStatusSnapshot() const
-{
-    const int trackId = getStandaloneActiveTrack(processorRef_);
-    const int placementIndex = getStandaloneSelectedPlacementIndex(processorRef_, trackId);
-    const uint64_t placementId = (placementIndex >= 0) ? processorRef_.getPlacementId(trackId, placementIndex) : 0;
-    const ContentKey contentKey = getStandaloneContentKey(processorRef_, trackId, placementIndex);
-
-    RenderStatusSnapshot snapshot;
-    snapshot.contentKey = contentKey;
-    snapshot.placementId = placementId;
-    if (!contentKey.isValid()) {
-        return snapshot;
-    }
-
-    auto renderCache = processorRef_.getContentRenderService()->getRenderCache(contentKey);
-    if (renderCache == nullptr) {
-        snapshot.contentKey = ContentKey{};
-        snapshot.placementId = 0;
-        return snapshot;
-    }
-
-    return makeRenderStatusSnapshot(contentKey, placementId, renderCache->getStateSnapshot());
 }
 
 void OpenTuneAudioProcessorEditor::syncPianoRollFromPlacementSelection(int trackId, int placementIndex)

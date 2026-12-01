@@ -281,11 +281,9 @@ public:
     juce::Point<int> drawNoteToolMouseDownPos;
     bool handDrawPendingDrag = false;
     EmptySpaceMouseIntent emptySpaceIntent;
-    
-    std::vector<int> selectedLineAnchorSegmentIds;
 
-    // 清除全部瞬态（drag/resize/drawing/anchors/预览/工具状态），
-    // 保留 noteSelection 与已完成的 selection 区域。
+    // 清除全部瞬态（drag/resize/drawing/框选矩形/anchors/预览/工具状态），
+    // 保留已提交的 noteSelection 与 frameSelection。
     void resetTransient() noexcept;
 };
 

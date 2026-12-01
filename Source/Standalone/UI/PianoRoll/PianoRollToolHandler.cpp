@@ -31,10 +31,6 @@ void selectNotesForEditedFrameRange(PianoRollToolHandler::Context& ctx,
         return;
     }
 
-    if (ctx.clearLineAnchorSegmentSelection) {
-        ctx.clearLineAnchorSegmentSelection();
-    }
-
     ctx.selectNotesOverlappingFrames(startFrame, endFrameExclusive);
 }
 
@@ -375,7 +371,6 @@ void PianoRollToolHandler::mouseDown(const juce::MouseEvent& e)
             const auto dirtyBefore = ctx_.getLineAnchorPreviewBounds();
             ctx_.getState().drawing.isPlacingAnchors = false;
             ctx_.getState().drawing.pendingAnchors.clear();
-            ctx_.clearLineAnchorSegmentSelection();
             if (ctx_.invalidateInteractionPreview) ctx_.invalidateInteractionPreview(dirtyBefore.getUnion(ctx_.getLineAnchorPreviewBounds()));
             return;
         }
@@ -1873,6 +1868,17 @@ void PianoRollToolHandler::beginEmptySpaceIntent(const juce::MouseEvent& e)
 void PianoRollToolHandler::resetTransientInteraction() noexcept
 {
     ctx_.getState().resetTransient();
+    timelineSeekActive_ = false;
+    timelineSeekTime_ = -1.0;
+    pendingEqPrimaryIndex_ = -1;
+    keyboardRangeAnchor_ = -1;
+    keyboardRangeActive_ = -1;
+    lastDrawFrame_ = -1;
+    lastDrawF0_ = 0.0f;
+    volumeDragBaselineEnvelope_.clear();
+    volumeDragSelectedIndices_.clear();
+    volumeDragExpectedNotesRevision_ = 0;
+    dragStartPos_ = {};
 }
 
 void PianoRollToolHandler::cancelActiveMouseGesture()
@@ -1885,7 +1891,6 @@ void PianoRollToolHandler::cancelActiveMouseGesture()
 
     resetTransientInteraction();
     ctx_.clearNoteDraft();
-    pendingEqPrimaryIndex_ = -1;
     finishMouseParameterTargetChange();
 }
 
@@ -2280,8 +2285,6 @@ void PianoRollToolHandler::handleEraserUp()
         eraser.expectedNotesRevision,
         LOC_RAW("Eraser"));
     if (result.status == EraserStrokeEditStatus::Applied) {
-        if (ctx_.clearLineAnchorSegmentSelection)
-            ctx_.clearLineAnchorSegmentSelection();
         if (ctx_.invalidateLiveNotes)
             ctx_.invalidateLiveNotes(result.beforeNotes, ctx_.getCommittedNotes());
         ctx_.notifyPitchCurveEdited(result.affectedRange.startFrame,
@@ -3633,17 +3636,10 @@ void PianoRollToolHandler::handleLineAnchorMouseDown(const juce::MouseEvent& e)
         if (AudioEditingScheme::allowsLineAnchorSegmentSelection(scheme)) {
             int segmentIdx = ctx_.findLineAnchorSegmentNear(e.x, e.y - ctx_.contentOriginY);
             if (segmentIdx >= 0) {
-                if (e.mods.isCtrlDown() || e.mods.isCommandDown()) {
-                    ctx_.toggleLineAnchorSegmentSelection(segmentIdx);
-                } else {
-                    ctx_.selectLineAnchorSegment(segmentIdx);
-                }
                 if (ctx_.invalidateInteractionPreview) ctx_.invalidateInteractionPreview(ctx_.getLineAnchorPreviewBounds());
                 return;
             }
         }
-
-        ctx_.clearLineAnchorSegmentSelection();
 
         ctx_.getState().drawing.isPlacingAnchors = true;
         ctx_.getState().drawing.pendingAnchors.clear();

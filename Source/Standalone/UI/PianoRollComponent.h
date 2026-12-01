@@ -289,23 +289,12 @@ public:
         return params;
     }
     int findLineAnchorSegmentNear(int x, int y) const;
-    void selectLineAnchorSegment(int idx);
-    void toggleLineAnchorSegmentSelection(int idx);
-    void clearLineAnchorSegmentSelection();
 
     double getContentDurationSeconds() const;
-    std::pair<double, double> getSelectionTimeRange() const
-    {
-        return { std::min(interactionState_.selection.selectionStartTime, interactionState_.selection.selectionEndTime),
-                 std::max(interactionState_.selection.selectionStartTime, interactionState_.selection.selectionEndTime) };
-    }
 
     /** 设置单内容投影；返回投影是否有变化。 */
     bool setContentProjection(const ContentTimelineProjection& projection);
     void setTimelineContentPlacements(std::vector<TimelineContentPlacement> placements);
-
-    /** 设置 reference overlay 数据（ghost notes + anchors）。
-     *  传入 std::nullopt 清除 overlay。 */
 
     void setPlayheadColour(juce::Colour colour) {
         playheadColour_ = colour;

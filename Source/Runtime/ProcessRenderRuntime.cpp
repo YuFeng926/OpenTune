@@ -97,16 +97,6 @@ void ProcessRenderRuntime::notifyApplicationRenderFailure(ContentKey key,
                                  std::move(renderCache), std::move(gate));
 }
 
-void ProcessRenderRuntime::notifyApplicationRenderFailure(ContentKey key,
-                                                           uint64_t contentRevision,
-                                                           uint64_t targetRevision,
-                                                           const juce::String& reason,
-                                                           std::shared_ptr<RenderCache> renderCache)
-{
-    postApplicationRenderFailure(key, contentRevision, targetRevision, reason,
-                                 std::move(renderCache), nullptr);
-}
-
 namespace {
 
 // Tracks whether the current thread is executing a process-runtime delivery.
@@ -138,7 +128,6 @@ struct FrozenRenderBoundaries
 {
     int64_t trueStartSample{0};
     int64_t trueEndSample{0};
-    int64_t synthEndSample{0};
     int64_t publishSampleCount{0};
     int64_t synthSampleCount{0};
     int frameCount{0};
@@ -173,7 +162,6 @@ bool freezeRenderBoundaries(int64_t audioNumSamples,
     out.frameCount = juce::jmax(1, static_cast<int>((out.publishSampleCount + hopSize - 1) / hopSize));
     out.synthSampleCount = isLastChunk ? static_cast<int64_t>(out.frameCount) * hopSize
                                        : out.publishSampleCount;
-    out.synthEndSample = out.trueStartSample + out.synthSampleCount;
     out.hopSize = hopSize;
     return true;
 }
@@ -1888,7 +1876,6 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
 
         const bool linearSpec = vocoderCfg.conditioningType == VocoderConditioningType::LogLinearSpec;
         std::vector<float> conditioning;
-        int actualFrames = 0;
         std::optional<HybridRenderPayload> hybridPayload;
         if (vocoderCfg.needsHighFrequencyOriginal)
         {
@@ -1994,7 +1981,6 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
                 return;
             }
             conditioning = std::move(cleanConditioning).value();
-            actualFrames = static_cast<int>(conditioning.size() / conditioningConfig.nMels);
 
             hybridPayload->voicedSamples.resize(hybridPayload->sourceAudio.size(), 0);
             for (size_t i = 0; i < hybridPayload->voicedSamples.size(); ++i)
@@ -2016,6 +2002,7 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
         }
         else
         {
+            int actualFrames = 0;
             auto conditioningResult = linearSpec
                 ? computeLogLinearSpectrogram(monoAudio.data(),
                                               static_cast<int>(monoAudio.size()),
