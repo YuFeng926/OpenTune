@@ -9,6 +9,7 @@
 // 读者一致性，以及「提前运行的 playback renderer」以 CAS 覆盖旧时间的现状。
 
 #include "Utils/PlayHeadState.h"
+#include "Utils/PendingSeekPolicy.h"
 
 #include <atomic>
 #include <cmath>
@@ -359,6 +360,80 @@ void testEarlyPlaybackRendererObservation()
            "early observation leaves the play state as observed");
 }
 
+// 12) 播放头同帧确认：判据与绘制共用一次读齐的宿主观测（canonical / epoch /
+//     isPlaying），确认帧绘制该观测的 canonical，而不是判据之前预读的呈现投影。
+void testPendingSeekConfirmationFrame()
+{
+    using Observation = OpenTune::PendingSeekPolicy::HostObservation;
+    using Policy = OpenTune::PendingSeekPolicy;
+
+    OpenTune::PlayHeadState state;
+    state.timeInSeconds.store(3.0, std::memory_order_relaxed);
+    state.isPlaying.store(true, std::memory_order_relaxed);
+
+    // 手势发起：待确认目标 8.0 s，记录手势时刻的代际。
+    const uint64_t gestureEpoch = state.presentationEpoch.load(std::memory_order_relaxed);
+    Policy::Input in;
+    in.pendingTimeSeconds = 8.0;
+    in.pendingEpoch = gestureEpoch;
+    in.hostTimeAtGestureSeconds = 3.0;
+    in.issuedAtSeconds = 10.0;
+    in.nowSeconds = 10.02;
+    in.hostBound = true;
+    in.hostWasPlayingAtGesture = true;
+
+    // 宿主跳到 8.0 s 并发布一个仍略微落后于本次观测的投影锚。
+    state.timeInSeconds.store(8.0, std::memory_order_release);
+    state.presentationEpoch.fetch_add(1, std::memory_order_release);
+    state.presentationProjection.publish(7.9, 100.0, 8.0,
+                                         state.presentationEpoch.load(std::memory_order_relaxed));
+    const double revealedPresented = state.getPresentedPositionAt(100.02);
+    expect(revealedPresented > 7.9 && revealedPresented < 8.0, "12 confirm",
+           "the presented projection trails the host observation");
+
+    const Observation observed{state.getCanonicalPositionSeconds(),
+                               state.presentationEpoch.load(std::memory_order_acquire),
+                               state.isPlaying.load(std::memory_order_acquire)};
+    in.host = observed;
+    const auto confirmed = Policy::evaluate(in);
+    expect(confirmed.clearPending && !confirmed.holdPending, "12 confirm",
+           "a host observation at the gesture target confirms the seek");
+    expectNear(confirmed.paintSeconds, observed.canonicalTimeSeconds, "12 confirm",
+               "the confirmation frame paints the observation's canonical seconds");
+    expect(std::abs(confirmed.paintSeconds - revealedPresented) > 1e-9, "12 confirm",
+           "the confirmation frame does not paint the pre-read presented projection");
+
+    // 宿主早起 0.04 s（±0.05 s 契约内）同样按确认接受，绘制值仍是观测值。
+    in.pendingTimeSeconds = 4.0;
+    in.host.canonicalTimeSeconds = 3.96;
+    const auto early = Policy::evaluate(in);
+    expect(early.clearPending, "12 early", "a host arriving early inside the tolerance confirms");
+    expectNear(early.paintSeconds, 3.96, "12 early",
+               "the early confirmation paints the observation, not the target");
+
+    // 宿主忽略请求：既有策略在截止后保持待确认并脱离宿主重基准。
+    in.pendingTimeSeconds = 8.0;
+    in.host.canonicalTimeSeconds = 3.0;
+    in.nowSeconds = 10.0 + Policy::holdDeadlineSeconds + 1.0;
+    const auto ignored = Policy::evaluate(in);
+    expect(ignored.holdPending && ignored.detachFromHost && !ignored.clearPending,
+           "12 ignored", "an ignored host seek keeps holding the edit cursor");
+    expectNear(ignored.paintSeconds, 8.0, "12 ignored",
+               "a held pending seek paints the gesture target");
+
+    // 手势替换：新目标整条替换旧目标，旧目标上的观测不再确认新请求。
+    in.pendingTimeSeconds = 12.0;
+    in.pendingEpoch = in.host.presentationEpoch;
+    in.host.presentationEpoch = in.pendingEpoch + 1;
+    in.host.canonicalTimeSeconds = 8.0;
+    in.nowSeconds = 10.5;
+    const auto replaced = Policy::evaluate(in);
+    expect(replaced.holdPending && !replaced.clearPending, "12 replaced",
+           "an observation at the replaced target does not confirm the new gesture");
+    expectNear(replaced.paintSeconds, 12.0, "12 replaced",
+               "the replacement gesture paints its own target");
+}
+
 }  // namespace
 
 int main()
@@ -374,6 +449,7 @@ int main()
     testTwoAraEditorRenderers();
     testReaderNeverObservesWriterWindow();
     testEarlyPlaybackRendererObservation();
+    testPendingSeekConfirmationFrame();
 
     std::printf("PlayHeadStateTests: %d checks, %d failure(s)\n", checks, failures);
     return failures == 0 ? 0 : 1;

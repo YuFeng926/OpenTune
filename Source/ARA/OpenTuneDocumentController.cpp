@@ -95,7 +95,7 @@ void transportFlushTimerFired(CFRunLoopTimerRef, void* info)
     flush();
 }
 
-void deferTransportFlush(CFRunLoopTimerRef& pendingFlush, std::function<void()> fn)
+bool deferTransportFlush(CFRunLoopTimerRef& pendingFlush, std::function<void()> fn)
 {
     // Mouse tracking runs in kCFRunLoopCommonModes. Logic drops playback-controller
     // calls made from that mode, so the flush waits for the default mode.
@@ -113,14 +113,46 @@ void deferTransportFlush(CFRunLoopTimerRef& pendingFlush, std::function<void()> 
         &context);
     if (pendingFlush == nullptr)
     {
-        std::unique_ptr<std::function<void()>> owned(holder);
-        (*owned)();
-        return;
+        // No timer, no flush: emitting from the mouse-tracking run-loop mode is
+        // exactly what Logic drops, so the caller reports the rejection instead.
+        delete holder;
+        return false;
     }
 
     CFRunLoopAddTimer(CFRunLoopGetMain(), pendingFlush, kCFRunLoopDefaultMode);
+    return true;
 }
 #endif
+
+// Log form of a plan: "stop,seek,start"; an empty plan is "none".
+std::string describeHostTransportPlan(const std::vector<HostTransportCall>& calls)
+{
+    std::string description;
+    for (const auto& call : calls)
+    {
+        if (!description.empty())
+            description += ',';
+        switch (call.kind)
+        {
+            case HostTransportCall::Kind::Stop: description += "stop"; break;
+            case HostTransportCall::Kind::Seek: description += "seek"; break;
+            case HostTransportCall::Kind::Start: description += "start"; break;
+        }
+    }
+    return description.empty() ? "none" : description;
+}
+
+const char* hostTransportRejectionName(HostTransportRejection rejection) noexcept
+{
+    switch (rejection)
+    {
+        case HostTransportRejection::None: return "none";
+        case HostTransportRejection::MissingStop: return "missing_stop";
+        case HostTransportRejection::MissingSeek: return "missing_seek";
+        case HostTransportRejection::MissingStart: return "missing_start";
+    }
+    return "unknown";
+}
 
 template <typename Member>
 bool playbackMemberCallable(const ARA::ARAPlaybackControllerInterface* iface,
@@ -220,6 +252,10 @@ void OpenTuneDocumentController::willDestroyDocument(juce::ARADocument*)
     // Revoke the document reception once: render callbacks the runtime still
     // holds resolve it on the message thread and drop late deliveries.
     documentReception_->alive.store(false, std::memory_order_release);
+    // Same instant, same fence for the fan-out: subscribers stop receiving
+    // signals even when the roles outlive the document.
+    if (renderTerminalRelay_ != nullptr)
+        renderTerminalRelay_->clear();
     revokeDocumentF0();
     transportRelay_->alive.store(false, std::memory_order_release);
 #if JUCE_MAC
@@ -339,7 +375,7 @@ void OpenTuneDocumentController::unsubscribeRenderTerminalCallback(RenderTermina
 OpenTuneDocumentController::RenderTerminalRelay::Subscription
 OpenTuneDocumentController::RenderTerminalRelay::subscribe(RenderTerminalCallback next)
 {
-    const std::lock_guard<std::mutex> lock(mutex);
+    JUCE_ASSERT_MESSAGE_THREAD
     const auto subscription = nextSubscription++;
     callbacks.emplace(subscription, std::move(next));
     return subscription;
@@ -347,73 +383,49 @@ OpenTuneDocumentController::RenderTerminalRelay::subscribe(RenderTerminalCallbac
 
 void OpenTuneDocumentController::RenderTerminalRelay::unsubscribe(Subscription subscription)
 {
-    const std::lock_guard<std::mutex> lock(mutex);
+    JUCE_ASSERT_MESSAGE_THREAD
     callbacks.erase(subscription);
 }
 
 void OpenTuneDocumentController::RenderTerminalRelay::clear()
 {
-    const std::lock_guard<std::mutex> lock(mutex);
+    JUCE_ASSERT_MESSAGE_THREAD
     callbacks.clear();
 }
 
-void OpenTuneDocumentController::RenderTerminalRelay::invoke(ContentKey key, bool completed)
+void OpenTuneDocumentController::RenderTerminalRelay::invoke(
+    ContentKey key, RenderSignal signal, uint64_t renderGeneration)
 {
-    std::vector<Subscription> pending;
+    JUCE_ASSERT_MESSAGE_THREAD
+    if (callbacks.empty())
+        return;
+    // A multi-chunk render queues one settled signal per chunk; every queued
+    // signal observes a fully settled cache by the time it runs. Claim the
+    // success once per key+render generation so only one Completed reaches the
+    // editor for the same render generation.
+    if (signal == RenderSignal::Completed)
     {
-        const std::lock_guard<std::mutex> lock(mutex);
-        pending.reserve(callbacks.size());
-        for (const auto& subscription : callbacks)
-            pending.push_back(subscription.first);
-    }
-    for (const auto subscription : pending)
-    {
-        RenderTerminalCallback callback;
-        {
-            const std::lock_guard<std::mutex> lock(mutex);
-            const auto it = callbacks.find(subscription);
-            if (it == callbacks.end())
-                continue;
-            callback = it->second;
-        }
-        if (callback)
-            callback(key, completed);
-    }
-}
-
-void OpenTuneDocumentController::RenderTerminalRelay::invokeCompleted(
-    ContentKey key, uint64_t renderGeneration)
-{
-    std::vector<Subscription> pending;
-    {
-        const std::lock_guard<std::mutex> lock(mutex);
-        if (callbacks.empty())
-            return;
-        // A multi-chunk render queues one settled callback per chunk; every
-        // queued callback observes a fully settled cache by the time it runs.
-        // Claim the success once per key+render generation so only one terminal
-        // notification reaches the editor for the same render generation.
         const auto it = lastCompletedRenderGeneration.find(key);
-        if (it != lastCompletedRenderGeneration.end()
-            && it->second == renderGeneration)
+        if (it != lastCompletedRenderGeneration.end() && it->second == renderGeneration)
             return;
         lastCompletedRenderGeneration[key] = renderGeneration;
-        pending.reserve(callbacks.size());
-        for (const auto& subscription : callbacks)
-            pending.push_back(subscription.first);
     }
+
+    std::vector<Subscription> pending;
+    pending.reserve(callbacks.size());
+    for (const auto& subscription : callbacks)
+        pending.push_back(subscription.first);
+
+    // Snapshot the ids, then copy each callback right before its call: a
+    // callback that unsubscribes itself (or another id) is honored for the rest
+    // of this round, and a callback that clears the relay leaves nothing to call.
     for (const auto subscription : pending)
     {
-        RenderTerminalCallback callback;
-        {
-            const std::lock_guard<std::mutex> lock(mutex);
-            const auto it = callbacks.find(subscription);
-            if (it == callbacks.end())
-                continue;
-            callback = it->second;
-        }
-        if (callback)
-            callback(key, true);
+        const auto it = callbacks.find(subscription);
+        if (it == callbacks.end())
+            continue;
+        if (auto callback = it->second)
+            callback(key, signal);
     }
 }
 
@@ -1810,7 +1822,9 @@ void OpenTuneDocumentController::installDocumentRenderExecution()
         OpenTuneDocumentController::postApplicationRenderFailure(
             reception, job.contentKey, job.contentRevision, job.targetRevision,
             reason, job.renderCache);
-        postTerminal(reception, renderTerminalRelay, job.contentKey, false, 0);
+        // Queue rejection and worker-side failure both enter here; the signal
+        // takes the one cross-thread delivery.
+        dispatchRenderSignal(reception, renderTerminalRelay, job.contentKey, RenderSignal::Failed);
     };
     lease.backendChangedCallback = [this, reception]() {
         if (auto alive = reception.lock(); alive == nullptr
@@ -1822,25 +1836,32 @@ void OpenTuneDocumentController::installDocumentRenderExecution()
     contentRenderService_->attachExecutionLease(std::move(lease));
 }
 
-void OpenTuneDocumentController::postTerminal(
+void OpenTuneDocumentController::dispatchRenderSignal(
     const std::weak_ptr<DocumentReception>& reception,
     const std::weak_ptr<RenderTerminalRelay>& renderTerminalRelay,
     ContentKey key,
-    bool completed,
+    RenderSignal signal,
     uint64_t renderGeneration)
 {
-    ProcessRenderRuntime::postAsyncCallback([reception, renderTerminalRelay, key, completed, renderGeneration] {
-        if (auto alive = reception.lock(); alive == nullptr
-            || !alive->alive.load(std::memory_order_acquire))
-            return;
-        if (auto terminalRelay = renderTerminalRelay.lock())
-        {
-            if (completed)
-                terminalRelay->invokeCompleted(key, renderGeneration);
-            else
-                terminalRelay->invoke(key, false);
-        }
-    });
+    // ARA only guarantees that a host stays on one model thread; that thread is
+    // not necessarily JUCE's message thread (didEndEditing reaches the entry
+    // publish synchronously). Every off-thread entry takes exactly one
+    // cross-thread delivery; anything already on the message thread fans out
+    // inline with no extra hop.
+    if (!juce::MessageManager::getInstance()->isThisTheMessageThread())
+    {
+        ProcessRenderRuntime::postAsyncCallback(
+            [reception, renderTerminalRelay, key, signal, renderGeneration] {
+                dispatchRenderSignal(reception, renderTerminalRelay, key, signal, renderGeneration);
+            });
+        return;
+    }
+
+    if (auto alive = reception.lock(); alive == nullptr
+        || !alive->alive.load(std::memory_order_acquire))
+        return;
+    if (auto terminalRelay = renderTerminalRelay.lock())
+        terminalRelay->invoke(key, signal, renderGeneration);
 }
 
 void OpenTuneDocumentController::postApplicationRenderFailure(
@@ -1874,7 +1895,7 @@ void OpenTuneDocumentController::processDocumentRenderJob(
         AppLogger::error("ARA-DIAG: render job dropped without cache");
         postApplicationRenderFailure(reception, job.contentKey, job.contentRevision,
                                      job.targetRevision, "ARA render job has no RenderCache", {});
-        postTerminal(reception, renderTerminalRelay, job.contentKey, false, 0);
+        dispatchRenderSignal(reception, renderTerminalRelay, job.contentKey, RenderSignal::Failed);
         return;
     }
 
@@ -1885,7 +1906,7 @@ void OpenTuneDocumentController::processDocumentRenderJob(
             postApplicationRenderFailure(reception, job.contentKey, job.contentRevision,
                                          job.targetRevision,
                                          "Render job has no content snapshot", job.renderCache);
-        postTerminal(reception, renderTerminalRelay, job.contentKey, false, 0);
+        dispatchRenderSignal(reception, renderTerminalRelay, job.contentKey, RenderSignal::Failed);
         return;
     }
 
@@ -1903,12 +1924,17 @@ void OpenTuneDocumentController::processDocumentRenderJob(
         std::shared_ptr<const juce::AudioBuffer<float>>, double) {
         if (renderCache == nullptr)
             return;
+        // Take the settled state before fanning out: a subscriber may advance the
+        // cache generation synchronously from its callback (the next edit), and
+        // the Completed claim must name the generation this settlement finished.
         const auto state = renderCache->getStateSnapshot();
+        dispatchRenderSignal(reception, renderTerminalRelay, contentKey, RenderSignal::WorkChanged);
         if (state.canonicalSettled)
-            postTerminal(reception, renderTerminalRelay, contentKey, true, state.renderGeneration);
+            dispatchRenderSignal(reception, renderTerminalRelay, contentKey,
+                                 RenderSignal::Completed, state.renderGeneration);
     };
     completion.chunkFailed = [reception, renderTerminalRelay](ContentKey key, const juce::String&) {
-        postTerminal(reception, renderTerminalRelay, key, false, 0);
+        dispatchRenderSignal(reception, renderTerminalRelay, key, RenderSignal::Failed);
     };
     ProcessRenderRuntime::getInstance().processChunkRenderJob(
         std::move(contentRenderService), job,
@@ -1989,7 +2015,10 @@ void OpenTuneDocumentController::requestModificationRenderSampleRanges(
     if (!snapshot->hasUsableOriginalF0())
         return;
 
-    contentRenderService_->submitRenderRequest(key, readSource, std::move(snapshot), clampedRanges);
+    // Only a reconcile that really moved the work state is a badge event;
+    // queue rejections are already surfaced by the Failed signal.
+    if (contentRenderService_->submitRenderRequest(key, readSource, std::move(snapshot), clampedRanges))
+        dispatchRenderSignal(documentReception_, renderTerminalRelay_, key, RenderSignal::WorkChanged);
 }
 
 void OpenTuneDocumentController::requestFullModificationRender(
@@ -2079,11 +2108,12 @@ bool OpenTuneDocumentController::logicHostIsPlaying() const noexcept
         sharedPlayHeadState_.isPlaying.load(std::memory_order_acquire));
 }
 
-void OpenTuneDocumentController::enqueueHostTransport(const std::function<void(HostTransportCoalescer&)>& mutate)
+bool OpenTuneDocumentController::enqueueHostTransport(
+    const std::function<void(HostTransportCoalescer&)>& mutate)
 {
     auto relay = transportRelay_;
     if (relay == nullptr || !relay->alive.load(std::memory_order_acquire) || !mutate)
-        return;
+        return false;
 
     bool schedule = false;
     {
@@ -2096,93 +2126,146 @@ void OpenTuneDocumentController::enqueueHostTransport(const std::function<void(H
         }
     }
 
-    if (schedule)
-        scheduleHostTransportFlush();
+    // A flush is already pending: the coalesced request rides along with it.
+    return schedule ? scheduleHostTransportFlush() : true;
 }
 
-void OpenTuneDocumentController::scheduleHostTransportFlush()
+bool OpenTuneDocumentController::scheduleHostTransportFlush()
 {
     jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
-    auto flush = [weak = std::weak_ptr<HostTransportRelayState>(transportRelay_)]()
-    {
-        const auto relay = weak.lock();
-        if (!relay)
-            return;
-       #if JUCE_MAC
-        if (auto timer = std::exchange(relay->pendingFlush, nullptr))
-            CFRelease(timer);
-       #endif
-        if (!relay->alive.load(std::memory_order_acquire))
-            return;
-
-        HostTransportBatch batch;
-        {
-            std::lock_guard<std::mutex> lock(relay->mutex);
-            batch = relay->coalescer.take();
-            relay->flushScheduled = false;
-        }
-
-        if (!relay->alive.load(std::memory_order_acquire))
-            return;
-
-        relay->owner.performHostTransportBatch(batch);
-    };
    #if JUCE_MAC
-    deferTransportFlush(transportRelay_->pendingFlush, std::move(flush));
+    // Logic 在 mouse tracking 模式（kCFRunLoopCommonModes）里丢弃播放控制调用，
+    // flush 必须等到默认模式：CFRunLoopTimer 投递，仍走同一个 flushHostTransport()。
+    const bool deferred = deferTransportFlush(transportRelay_->pendingFlush,
+        [weak = std::weak_ptr<HostTransportRelayState>(transportRelay_)]
+        {
+            const auto relay = weak.lock();
+            if (!relay)
+                return;
+            if (auto timer = std::exchange(relay->pendingFlush, nullptr))
+                CFRelease(timer);
+            if (relay->alive.load(std::memory_order_acquire))
+                relay->owner.flushHostTransport();
+        });
+    if (!deferred)
+    {
+        // Timer creation failed: drop the pending slot instead of emitting from
+        // the run-loop mode Logic ignores.
+        if (auto timer = std::exchange(transportRelay_->pendingFlush, nullptr))
+        {
+            CFRunLoopTimerInvalidate(timer);
+            CFRelease(timer);
+        }
+        std::lock_guard<std::mutex> lock(transportRelay_->mutex);
+        transportRelay_->flushScheduled = false;
+    }
+    return deferred;
    #else
-    ProcessRenderRuntime::postAsyncCallback(std::move(flush));
+    // 非 mac 宿主同步发出：本次调用内合并，flushScheduled 随之退化为当次标志
+    // （字段保留给 mac 的延迟路径）。
+    return flushHostTransport();
    #endif
 }
 
-void OpenTuneDocumentController::performHostTransportBatch(const HostTransportBatch& batch)
+bool OpenTuneDocumentController::flushHostTransport()
 {
-    if (batch.empty())
-        return;
+    jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
+    const auto relay = transportRelay_;
+    if (relay == nullptr || !relay->alive.load(std::memory_order_acquire))
+        return false;
+
+    HostTransportBatch batch;
+    {
+        std::lock_guard<std::mutex> lock(relay->mutex);
+        batch = relay->coalescer.take();
+        relay->flushScheduled = false;
+    }
+
+    return performHostTransportBatch(batch);
+}
+
+bool OpenTuneDocumentController::performHostTransportBatch(const HostTransportBatch& batch)
+{
+    const auto calls = planHostTransportCalls(batch);
+
+    // Every non-empty batch reports exactly one result line, successful preview
+    // flushes included; every rejection names its reason.
+    const auto logResult = [&batch, &calls](bool emitted, const char* reason)
+    {
+        auto line = "ARA-TRANSPORT: host=" + juce::String(batch.seekSeconds, 6)
+            + " plan=" + juce::String(describeHostTransportPlan(calls))
+            + " restart=" + juce::String(batch.restartIfPlaying ? "true" : "false")
+            + " emitted=" + juce::String(emitted ? "true" : "false");
+        if (reason != nullptr)
+            line += juce::String(" reason=") + reason;
+        AppLogger::log(line);
+    };
+
+    if (calls.empty())
+    {
+        logResult(false, "empty_plan");
+        return false;
+    }
 
     auto* dc = getDocumentController();
     if (dc == nullptr)
-        return;
+    {
+        logResult(false, "no_controller");
+        return false;
+    }
 
     auto* playbackController = dc->getHostPlaybackController();
     if (playbackController == nullptr)
-        return;
+    {
+        logResult(false, "no_controller");
+        return false;
+    }
 
     const ARA::ARAPlaybackControllerInterface* iface = playbackController->getInterface();
     if (iface == nullptr)
-        return;
-
-    if (batch.seekIsCommit)
     {
-        AppLogger::log("ARA-TRANSPORT: flush seek="
-            + juce::String(batch.hasSeek ? "true" : "false")
-            + " commit=" + juce::String(batch.seekIsCommit ? "true" : "false")
-            + " restart=" + juce::String(batch.restartIfPlaying ? "true" : "false"));
+        logResult(false, "no_interface");
+        return false;
     }
 
-    for (const auto& call : planHostTransportCalls(batch))
+    const HostTransportCapabilities capabilities {
+        playbackMemberCallable(iface,
+            ARA_IMPLEMENTS_FIELD(iface, ARAPlaybackControllerInterface, requestStopPlayback),
+            &ARA::ARAPlaybackControllerInterface::requestStopPlayback),
+        playbackMemberCallable(iface,
+            ARA_IMPLEMENTS_FIELD(iface, ARAPlaybackControllerInterface, requestSetPlaybackPosition),
+            &ARA::ARAPlaybackControllerInterface::requestSetPlaybackPosition),
+        playbackMemberCallable(iface,
+            ARA_IMPLEMENTS_FIELD(iface, ARAPlaybackControllerInterface, requestStartPlayback),
+            &ARA::ARAPlaybackControllerInterface::requestStartPlayback)
+    };
+
+    // 整批一次性校验所需接口；缺任一项则零调用（不允许发出半序列）。
+    if (const auto rejection = hostTransportPlanRejection(calls, capabilities);
+        rejection != HostTransportRejection::None)
+    {
+        logResult(false, hostTransportRejectionName(rejection));
+        return false;
+    }
+
+    for (const auto& call : calls)
     {
         switch (call.kind)
         {
             case HostTransportCall::Kind::Stop:
-                if (playbackMemberCallable(iface,
-                        ARA_IMPLEMENTS_FIELD(iface, ARAPlaybackControllerInterface, requestStopPlayback),
-                        &ARA::ARAPlaybackControllerInterface::requestStopPlayback))
-                    playbackController->requestStopPlayback();
+                playbackController->requestStopPlayback();
                 break;
             case HostTransportCall::Kind::Seek:
-                if (playbackMemberCallable(iface,
-                        ARA_IMPLEMENTS_FIELD(iface, ARAPlaybackControllerInterface, requestSetPlaybackPosition),
-                        &ARA::ARAPlaybackControllerInterface::requestSetPlaybackPosition))
-                    playbackController->requestSetPlaybackPosition(call.seconds);
+                playbackController->requestSetPlaybackPosition(call.seconds);
                 break;
             case HostTransportCall::Kind::Start:
-                if (playbackMemberCallable(iface,
-                        ARA_IMPLEMENTS_FIELD(iface, ARAPlaybackControllerInterface, requestStartPlayback),
-                        &ARA::ARAPlaybackControllerInterface::requestStartPlayback))
-                    playbackController->requestStartPlayback();
+                playbackController->requestStartPlayback();
                 break;
         }
     }
+
+    logResult(true, nullptr);
+    return true;
 }
 
 bool OpenTuneDocumentController::requestSetPlaybackPosition(double timeInSeconds)
@@ -2190,11 +2273,10 @@ bool OpenTuneDocumentController::requestSetPlaybackPosition(double timeInSeconds
     if (!hostSeekAvailable())
         return false;
 
-    enqueueHostTransport([timeInSeconds](HostTransportCoalescer& coalescer)
+    return enqueueHostTransport([timeInSeconds](HostTransportCoalescer& coalescer)
     {
         coalescer.previewSeek(timeInSeconds);
     });
-    return true;
 }
 
 bool OpenTuneDocumentController::requestCommitPlaybackPosition(double timeInSeconds)
@@ -2204,11 +2286,10 @@ bool OpenTuneDocumentController::requestCommitPlaybackPosition(double timeInSeco
 
     const bool restart = logicHostIsPlaying();
 
-    enqueueHostTransport([timeInSeconds, restart](HostTransportCoalescer& coalescer)
+    return enqueueHostTransport([timeInSeconds, restart](HostTransportCoalescer& coalescer)
     {
         coalescer.commitSeek(timeInSeconds, restart);
     });
-    return true;
 }
 
 // -----------------------------------------------------------------------

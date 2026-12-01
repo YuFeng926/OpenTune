@@ -698,8 +698,11 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
     toolCtx.grabKeyboardFocus = [this]() { grabKeyboardFocus(); };
     toolCtx.getAudioEditingScheme = [this]() { return audioEditingScheme_; };
     toolCtx.notifyPlayheadChange = [this](double time, bool commit) {
+        // 手势基准全部在发出宿主调用之前采样：监听器可能同步改变播放态/位置。
         const uint64_t seekEpoch = playHeadState_.presentationEpoch.load(std::memory_order_acquire);
         const double hostTime = playHeadState_.getCanonicalPositionSeconds();
+        const bool hostWasPlaying =
+            playHeadState_.isPlaying.load(std::memory_order_acquire);
         bool hostAccepted = false;
         listeners_.call([&hostAccepted, time, commit](Listener& l) {
             const bool ok = commit ? l.playheadPositionChangeRequested(time)
@@ -713,7 +716,7 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
         pendingSeekIssuedAtSeconds_ = juce::Time::getMillisecondCounterHiRes() * 0.001;
         pendingSeekHostBound_ = hostAccepted;
         pendingSeekHostTimeAtGesture_ = hostTime;
-        pendingSeekHostWasPlaying_ = playHeadState_.isPlaying.load(std::memory_order_acquire);
+        pendingSeekHostWasPlaying_ = hostWasPlaying;
         commitPlayheadPresentation(time, getLocalBounds());
         if (!hostAccepted)
             userScrollHold_ = true;
@@ -4450,7 +4453,12 @@ void PianoRollComponent::onScrollVBlankCallback(double timestampSec)
     lastVBlankMs_ = juce::Time::getMillisecondCounterHiRes();
     juce::ignoreUnused(timestampSec);
 
-    const bool playingNow = playHeadState_.isPlaying.load(std::memory_order_relaxed);
+    // 一次读齐的宿主观测：pending seek 判据与当帧绘制值共用这份绝对秒。
+    const PendingSeekPolicy::HostObservation hostObservation{
+        playHeadState_.getCanonicalPositionSeconds(),
+        playHeadState_.presentationEpoch.load(std::memory_order_acquire),
+        playHeadState_.isPlaying.load(std::memory_order_acquire)};
+    const bool playingNow = hostObservation.isPlaying;
     bool playStateChanged = (playingNow != lastObservedPlayHeadPlaying_);
 
     // ── Playhead hit bookkeeping ──
@@ -4571,16 +4579,14 @@ void PianoRollComponent::onScrollVBlankCallback(double timestampSec)
     double playheadTime = playHeadState_.getPresentedPositionSeconds();
     if (pendingSeekTime_ >= 0.0) {
         PendingSeekPolicy::Input pendingSeekInput;
+        pendingSeekInput.host = hostObservation;
         pendingSeekInput.pendingTimeSeconds = pendingSeekTime_;
-        pendingSeekInput.canonicalTimeSeconds = playHeadState_.getCanonicalPositionSeconds();
         pendingSeekInput.hostTimeAtGestureSeconds = pendingSeekHostTimeAtGesture_;
         pendingSeekInput.issuedAtSeconds = pendingSeekIssuedAtSeconds_;
         pendingSeekInput.nowSeconds = juce::Time::getMillisecondCounterHiRes() * 0.001;
         pendingSeekInput.pendingEpoch = pendingSeekEpoch_;
-        pendingSeekInput.currentEpoch = playHeadState_.presentationEpoch.load(std::memory_order_acquire);
         pendingSeekInput.hostBound = pendingSeekHostBound_;
         pendingSeekInput.hostWasPlayingAtGesture = pendingSeekHostWasPlaying_;
-        pendingSeekInput.hostIsPlayingNow = playHeadState_.isPlaying.load(std::memory_order_acquire);
         const PendingSeekPolicy::Decision decision = PendingSeekPolicy::evaluate(pendingSeekInput);
         if (decision.clearPending) {
             pendingSeekTime_ = -1.0;
@@ -4591,11 +4597,12 @@ void PianoRollComponent::onScrollVBlankCallback(double timestampSec)
         } else {
             if (decision.detachFromHost) {
                 pendingSeekHostBound_ = false;
-                pendingSeekHostTimeAtGesture_ = playHeadState_.getCanonicalPositionSeconds();
+                pendingSeekHostTimeAtGesture_ = hostObservation.canonicalTimeSeconds;
             }
-            if (decision.holdPending)
-                playheadTime = pendingSeekTime_;
         }
+        // 判据与绘制同源：确认帧绘制本次观测的 canonical，保持帧绘制手势目标；
+        // 两者都是绝对秒，不从呈现投影回填。
+        playheadTime = decision.paintSeconds;
     }
 
     // 自动跟随：仅 playing && !userScrollHold_

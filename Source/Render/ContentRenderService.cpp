@@ -87,7 +87,7 @@ bool ContentRenderService::resolveRenderSource(ContentKey key, PlaybackReadSourc
     return out.canonicalBuffer != nullptr && !(out.canonicalSampleRate <= 0.0);
 }
 
-void ContentRenderService::submitRenderRequest(
+bool ContentRenderService::submitRenderRequest(
     ContentKey key,
     const PlaybackReadSource& source,
     std::shared_ptr<const EditableContentSnapshot> snapshot,
@@ -101,7 +101,7 @@ void ContentRenderService::submitRenderRequest(
     job.contentSnapshot = std::move(snapshot);
     job.contentRevision = job.contentSnapshot->contentRevision;
 
-    enqueueRender(std::move(job), ranges);
+    return enqueueRender(std::move(job), ranges);
 }
 
 void ContentRenderService::removePlaybackSource(ContentKey key)
@@ -187,7 +187,7 @@ void ContentRenderService::notifyBackendChanged()
     renderWorker_.notifyBackendChanged();
 }
 
-void ContentRenderService::enqueueRender(
+bool ContentRenderService::enqueueRender(
     RenderJob job,
     const std::vector<PlaybackSampleGeometry::SampleSpan>& requestRanges)
 {
@@ -196,7 +196,7 @@ void ContentRenderService::enqueueRender(
         || job.contentSnapshot == nullptr
         || job.audioBuffer == nullptr
         || requestRanges.empty())
-        return;
+        return false;
 
     job.contentRevision = job.contentSnapshot->contentRevision;
 
@@ -229,7 +229,7 @@ void ContentRenderService::enqueueRender(
         contentSampleCount,
         RenderChunkPlanner::kRenderHopSize);
     if (chunkRanges.empty())
-        return;
+        return false;
 
     std::vector<RenderCache::PlannedChunk> fullPlan;
     fullPlan.reserve(chunkRanges.size());
@@ -241,15 +241,18 @@ void ContentRenderService::enqueueRender(
     // existing TimeStretchCache entries.
     // reconcile 与 queue sync 在 RenderWorker 同一临界区内完成：worker 不可能
     // 在两者之间 claim 旧 queued job 并拿到 reconcile 后的新 targetRevision。
+    bool stateChanged = false;
     renderWorker_.reconcileAndSyncStage1Queue(job, [&]() {
         const auto reconcileResult = job.renderCache->reconcileFullPlanAndRequest(
             fullPlan,
             requestRanges,
             job.contentSnapshot->contentRevision);
 
+        stateChanged = reconcileResult.stateChanged;
         if (reconcileResult.stateChanged)
             timeStretchCache_.invalidate(job.contentKey);
     });
+    return stateChanged;
 }
 
 void ContentRenderService::pauseRenderWorker()
