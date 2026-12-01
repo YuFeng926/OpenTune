@@ -434,6 +434,25 @@ void testPendingSeekConfirmationFrame()
                "the replacement gesture paints its own target");
 }
 
+// 13) 播放头显示不回退：块内后退保持上一帧显示，真实后退立即跟随。
+void testResolvePlayheadDisplaySeconds()
+{
+    constexpr double kBlock = 1.0 / 32.0;
+
+    expectNear(OpenTune::resolvePlayheadDisplaySeconds(4.125, 4.0, kBlock), 4.125,
+               "13 display-hold", "forward candidate is adopted");
+    expectNear(OpenTune::resolvePlayheadDisplaySeconds(3.96875, 4.0, kBlock), 4.0,
+               "13 display-hold", "backward candidate exactly one block behind holds");
+    expectNear(OpenTune::resolvePlayheadDisplaySeconds(3.9375, 4.0, kBlock), 3.9375,
+               "13 display-hold", "backward candidate beyond one block follows");
+    expectNear(OpenTune::resolvePlayheadDisplaySeconds(4.0, 4.0, kBlock), 4.0,
+               "13 display-hold", "candidate equal to the displayed value is adopted");
+    expectNear(OpenTune::resolvePlayheadDisplaySeconds(3.9, 4.0, 0.0), 3.9,
+               "13 display-hold", "zero block duration follows every backward candidate");
+    expectNear(OpenTune::resolvePlayheadDisplaySeconds(2.0, -1.0, kBlock), 2.0,
+               "13 display-hold", "first frame with no previous display adopts the candidate");
+}
+
 }  // namespace
 
 int main()
@@ -450,6 +469,7 @@ int main()
     testReaderNeverObservesWriterWindow();
     testEarlyPlaybackRendererObservation();
     testPendingSeekConfirmationFrame();
+    testResolvePlayheadDisplaySeconds();
 
     std::printf("PlayHeadStateTests: %d checks, %d failure(s)\n", checks, failures);
     return failures == 0 ? 0 : 1;
