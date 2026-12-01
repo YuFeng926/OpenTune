@@ -303,15 +303,17 @@ bool parseAutoTune(const JsonValue& params, AutoTuneParams& out, std::string& wh
     }
     const bool hasKey = reader.member("key") != nullptr;
     const bool hasRanges = reader.member("ranges") != nullptr;
-    const bool hasParams = reader.member("params") != nullptr;
     switch (out.mode) {
         case TuneMode::Regenerate:
             if (!hasKey)
                 return reject(reader, why, "mode regenerate needs key");
             break;
         case TuneMode::SnapNotes:
-            if (!hasKey || hasParams)
-                return reject(reader, why, "mode snapNotes needs key and takes no params");
+            if (!hasKey)
+                return reject(reader, why, "mode snapNotes needs key");
+            // noteSplitCents 是 regenerate 的分段阈值，SNAP 不生成音符，不用它。
+            if (out.noteSplitCents)
+                return reject(reader, why, "mode snapNotes takes no params.noteSplitCents");
             break;
         case TuneMode::NotesOnly:
             if (hasRanges || hasKey)
@@ -341,13 +343,16 @@ NoteGeneratorParams generatorParams(ControlOpContext& context, const AutoTunePar
     return generator;
 }
 
-JsonValue paramsUsedJson(const NoteGeneratorParams& generator)
+/** The params the mode actually used. SNAP does not generate notes, so its paramsUsed lists only the three
+    correction parameters it reads, never the note-split threshold of the generator. */
+JsonValue paramsUsedJson(const NoteGeneratorParams& generator, TuneMode mode)
 {
     auto json = JsonValue::object();
     json.appendMember("retuneSpeed", controlJsonNumber(generator.retuneSpeed, 4));
     json.appendMember("vibratoDepth", controlJsonNumber(generator.vibratoDepth, 4));
     json.appendMember("vibratoRateHz", controlJsonNumber(generator.vibratoRate, 4));
-    json.appendMember("noteSplitCents", controlJsonNumber(generator.policy.transitionThresholdCents, 4));
+    if (mode != TuneMode::SnapNotes)
+        json.appendMember("noteSplitCents", controlJsonNumber(generator.policy.transitionThresholdCents, 4));
     return json;
 }
 
@@ -439,7 +444,8 @@ std::pair<std::size_t, std::size_t> listNotes(ControlWriteEnvelope& envelope, co
 }
 
 /** The members of the result besides the envelope. omitted is
-    {removed, created}; generator is null for snapNotes, which takes no generator params. */
+    {removed, created}; generator is the params of every mode (null for none) and paramsUsed lists the fields
+    that mode used. */
 void appendAutoTuneMembers(JsonValue& result, TuneMode mode, const std::optional<DetectedKey>& keyUsed,
                            const std::optional<NoteGeneratorParams>& generator, std::size_t before, std::size_t after,
                            std::pair<std::size_t, std::size_t> omitted, std::size_t omittedChanges = 0)
@@ -451,7 +457,7 @@ void appendAutoTuneMembers(JsonValue& result, TuneMode mode, const std::optional
     result.appendMember("omittedCount", std::move(omittedCount));
     result.appendMember("mode", JsonValue::string(modeName(mode)));
     result.appendMember("keyUsed", keyUsed ? keyInputJson(*keyUsed) : JsonValue());
-    result.appendMember("paramsUsed", generator ? paramsUsedJson(*generator) : JsonValue());
+    result.appendMember("paramsUsed", generator ? paramsUsedJson(*generator, mode) : JsonValue());
     auto noteCount = JsonValue::object();
     noteCount.appendMember("before", JsonValue::integer(static_cast<std::int64_t>(before)));
     noteCount.appendMember("after", JsonValue::integer(static_cast<std::int64_t>(after)));
@@ -648,14 +654,16 @@ Result<JsonValue> runNotesOnly(ControlOpContext& context, const AutoTuneParams& 
 /**
  * Mode snapNotes: SNAP, the AUTO button in the openDyne scheme (PianoRollComponent::applyAutoSnapToAllNotes()),
  * through the shared content planner, with the explicit key. Without ranges it snaps every note, as the button does
- * without a note selection; ranges select the union of notes that overlap them. The complete edit is committed once
- * through the same owner as the button.
+ * without a note selection; ranges select the union of notes that overlap them. params gives the correction
+ * parameters of this snap (product defaults for the absent ones), the same ones the button takes from its knobs.
+ * The complete edit is committed once through the same owner as the button.
  */
 Result<JsonValue> runSnapNotes(ControlOpContext& context, const AutoTuneParams& params, const ControlContentRef& ref,
                                const ControlContentVersions& versions, const DetectedKey& key)
 {
     auto& processor = context.processor();
     auto commands = processor.getContentCommands();
+    const auto generator = generatorParams(context, params);
     // makeScaleSnapConfig(); chromatic (no scale snap) quantizes to semitones, as the button's ScaleSnapConfig{}.
     const auto scaleSnap = makeScaleSnapConfig(key).value_or(ScaleSnapConfig{});
     const auto& curve = *ref.snapshot->pitchCurve;
@@ -680,8 +688,7 @@ Result<JsonValue> runSnapNotes(ControlOpContext& context, const AutoTuneParams& 
     ControlWriteEnvelope envelope(context);
     envelope.touchContent(ref.contentId);
     const juce::String description = snapDescription();
-    const auto plan = commands->planAutoSnap(
-        *ref.snapshot, targets, scaleSnap, generatorParams(context, params));
+    const auto plan = commands->planAutoSnap(*ref.snapshot, targets, scaleSnap, generator);
     const bool changed = plan.status == ContentAutoSnapPlan::Status::Commit;
     std::vector<Note> afterNotes = plan.notes;
     std::string revisionAfter = versions.revision();
@@ -720,7 +727,7 @@ Result<JsonValue> runSnapNotes(ControlOpContext& context, const AutoTuneParams& 
         controlAddReRenderQueued(envelope, beforeWorld, controlCaptureWorldVersions(context));
         result = envelope.committed(context);
     }
-    appendAutoTuneMembers(result, TuneMode::SnapNotes, key, std::nullopt, beforeNotes.size(), afterNotes.size(), {0, 0},
+    appendAutoTuneMembers(result, TuneMode::SnapNotes, key, generator, beforeNotes.size(), afterNotes.size(), {0, 0},
                           omittedChanges);
     return result;
 }

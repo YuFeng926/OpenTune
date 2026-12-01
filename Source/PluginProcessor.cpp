@@ -1018,32 +1018,56 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
             if (indices.empty())
                 return plan;
 
-            bool pitchChanged = false;
-            for (const auto index : indices) {
-                auto& note = plan.notes[index];
-                const float baseMidi = PitchUtils::freqToMidi(note.pitch);
-                const float offset = scaleSnap.quantizeMidiToActiveScale(baseMidi) - baseMidi;
-                if (std::abs(offset - note.pitchOffset) < 0.001f)
-                    continue;
-                note.pitchOffset = offset;
-                note.dirty = true;
-                pitchChanged = true;
-            }
-
-            // 写集 = 每个目标音符各自的区间：目标之间的音符与手工段不参与写入。
-            std::vector<F0FrameRange> targetRanges;
-            targetRanges.reserve(indices.size());
-            for (const auto index : indices) {
-                const auto& note = plan.notes[index];
-                const auto frames = timeline.rangeForTimes(note.startTime, note.endTime);
-                if (!frames.isEmpty())
-                    targetRanges.push_back(frames);
-            }
+            // 写集 = 每个目标音符各自的帧体（两端 exclusiveFrameAt）：目标之间的音符与手工段不参与写入。
+            const auto targetRanges = noteFrameRanges(curve, plan.notes, indices);
             if (targetRanges.empty()) {
                 plan.status = ContentAutoSnapPlan::Status::EmptyRange;
                 return plan;
             }
-            if (!pitchChanged) {
+
+            // 计算用音符副本：三个修音参数都写成本次请求值，params 真实进入 F0 计算；
+            // 存储字段另按哨兵规则写：< 0 保持原值（跟随生效参数），>= 0 写入本次请求值。
+            auto calculationNotes = plan.notes;
+            bool pitchChanged = false;
+            bool paramsChanged = false;
+            for (const auto index : indices) {
+                auto& stored = plan.notes[index];
+                auto& calculation = calculationNotes[index];
+                const float baseMidi = PitchUtils::freqToMidi(stored.pitch);
+                const float offset = scaleSnap.quantizeMidiToActiveScale(baseMidi) - baseMidi;
+                bool noteChanged = false;
+                if (std::abs(offset - stored.pitchOffset) >= 0.001f) {
+                    stored.pitchOffset = offset;
+                    noteChanged = true;
+                    pitchChanged = true;
+                }
+
+                paramsChanged = parameterChanged(curve, timeline, stored, stored.retuneSpeed,
+                                                 params.retuneSpeed,
+                                                 &PitchCorrectionSegment::ParameterSnapshot::retuneSpeed)
+                    || paramsChanged;
+                paramsChanged = parameterChanged(curve, timeline, stored, stored.vibratoDepth,
+                                                 params.vibratoDepth,
+                                                 &PitchCorrectionSegment::ParameterSnapshot::vibratoDepth)
+                    || paramsChanged;
+                paramsChanged = parameterChanged(curve, timeline, stored, stored.vibratoRate,
+                                                 params.vibratoRate,
+                                                 &PitchCorrectionSegment::ParameterSnapshot::vibratoRate)
+                    || paramsChanged;
+
+                bool storedChanged = storeRequestedParameter(stored.retuneSpeed, params.retuneSpeed);
+                storedChanged = storeRequestedParameter(stored.vibratoDepth, params.vibratoDepth) || storedChanged;
+                storedChanged = storeRequestedParameter(stored.vibratoRate, params.vibratoRate) || storedChanged;
+                stored.dirty = stored.dirty || noteChanged || storedChanged;
+
+                calculation.pitchOffset = stored.pitchOffset;
+                calculation.retuneSpeed = params.retuneSpeed;
+                calculation.vibratoDepth = params.vibratoDepth;
+                calculation.vibratoRate = params.vibratoRate;
+            }
+
+            // 音高与参数都没有实际变化、且目标区间已被修正铺满，才没有可提交的内容。
+            if (!pitchChanged && !paramsChanged) {
                 const bool alreadySnapped = std::all_of(
                     targetRanges.begin(), targetRanges.end(), [&curve](const F0FrameRange& range) {
                         return fullyCorrected(curve, range.startFrame, range.endFrameExclusive);
@@ -1052,7 +1076,7 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
                     return plan;
             }
 
-            const auto correction = planNoteCorrectionInRanges(snapshot, plan.notes, targetRanges, params);
+            const auto correction = planNoteCorrectionInRanges(snapshot, calculationNotes, targetRanges, params);
             if (!correction) {
                 plan.status = ContentAutoSnapPlan::Status::EmptyRange;
                 return plan;
@@ -1113,6 +1137,43 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
                               std::make_move_iterator(clipped.end()));
             }
             return result;
+        }
+
+        // 存储字段规则：< 0 是哨兵（跟随生效参数），保持原值；>= 0 写入本次请求值。
+        // 返回写入是否改变了存储值。
+        static bool storeRequestedParameter(float& stored, float requested)
+        {
+            if (stored < 0.0f)
+                return false;
+            const bool changed = stored != requested;
+            stored = requested;
+            return changed;
+        }
+
+        // 逐目标音符、逐字段判定本次请求是否带来实际变化：存储值 >= 0 时与存储值比较；
+        // 哨兵（< 0）时以覆盖该音符帧体的现有修正段 parameterSnapshot 为当前生效值，
+        // 任一段与请求值不等（或帧体上没有任何修正段）即变化。
+        static bool parameterChanged(
+            const PitchCurveSnapshot& curve,
+            const F0Timeline& timeline,
+            const Note& note,
+            float stored,
+            float requested,
+            float PitchCorrectionSegment::ParameterSnapshot::*field)
+        {
+            if (stored >= 0.0f)
+                return stored != requested;
+            const auto body = noteFrameBody(note, timeline);
+            if (body.isEmpty())
+                return true;
+            const auto covering = clipSegmentsToFrameRange(
+                curve.getCorrectionSegments(), body.startFrame, body.endFrameExclusive);
+            if (covering.empty())
+                return true;
+            return std::any_of(covering.begin(), covering.end(),
+                               [requested, field](const PitchCorrectionSegment& segment) {
+                                   return segment.parameterSnapshot.*field != requested;
+                               });
         }
 
         static bool fullyCorrected(const PitchCurveSnapshot& curve, int start, int end)
@@ -5831,13 +5892,12 @@ ContentCommitSnapshot OpenTuneAudioProcessor::commitContentNotesAndSegmentsInter
     notifyContentChanged(key);
 
     // 渲染失效秒区：N 非空用 N，纯曲线提交由写区推导。
+    // 渲染失效秒区 = 音符秒区 N ∪ 写区 W 的秒区：曲线帧变更与音符替换都要重渲染。
     std::vector<NoteRangeSeconds> invalidationRanges = noteRanges;
-    if (invalidationRanges.empty()) {
-        invalidationRanges.reserve(writes.size());
-        for (const auto& write : writes)
-            invalidationRanges.push_back({timeline.timeAtFrame(write.startFrame),
-                                          timeline.timeAtFrame(write.endFrameExclusive)});
-    }
+    invalidationRanges.reserve(noteRanges.size() + writes.size());
+    for (const auto& write : writes)
+        invalidationRanges.push_back({timeline.timeAtFrame(write.startFrame),
+                                      timeline.timeAtFrame(write.endFrameExclusive)});
     auto committedSnap = getContentSnapshot(key);
     jassert(committedSnap != nullptr);
     onContentLocalMutationCompletedSeconds(key, invalidationRanges, committedSnap);

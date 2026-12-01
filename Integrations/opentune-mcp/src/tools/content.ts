@@ -21,13 +21,12 @@ export const contentTools = [
     params: obj({ ...tuningParams, noteSplitCents: z.number().min(0).max(200).optional() }).optional(), dryRun: bool,
   }).refine(v => v.mode === 'notesOnly' ? v.key === undefined && v.ranges === undefined : v.key !== undefined,
     'regenerate/snapNotes require key; notesOnly accepts neither key nor ranges.')
-    .refine(v => v.mode !== 'snapNotes' || v.params === undefined, 'snapNotes accepts no params.')
     .refine(v => v.key !== 'clipKey' || v.expectedKeyRevision !== undefined, 'clipKey requires expectedKeyRevision.'),
-  'Auto-tune existing analyzed content using a current expectedRevision. Ranges use content seconds. clipKey requires expectedKeyRevision. dryRun previews the same owner operation.'),
+  'Auto-tune existing analyzed content using a current expectedRevision. Ranges use content seconds. clipKey requires expectedKeyRevision. params gives retuneSpeed/vibratoDepth/vibratoRateHz, plus noteSplitCents for regenerate and notesOnly (snapNotes takes no noteSplitCents). dryRun previews the same owner operation.'),
   tool('content.editNotes', 'edit.v1', obj({ contentId: opaque, expectedRevision: revision,
     expectedKeyRevision: revision.optional(), ops: z.array(noteOp).min(1).max(32), dryRun: bool,
   }).refine(v => v.expectedKeyRevision !== undefined || !v.ops.some(op => op.op === 'snapToScale' && op.key === 'clipKey'), 'clipKey requires expectedKeyRevision.'),
-  'Edit target pitch, cents, scale snap or tuning parameters of existing notes. Read notes/revision first; indices refer to that revision. Ranges use content seconds. dryRun previews; commit uses the same revision.'),
+  'Edit target pitch, cents, scale snap or tuning parameters of existing notes. Read notes/revision first; indices refer to that revision. Ranges use content seconds. snapToScale snaps the selected notes to its key alone; give it correction parameters with a setParams op on the same selection in the same ops list. dryRun previews; commit uses the same revision.'),
   tool('content.setPitchShift', 'edit.v1', obj({ contentId: opaque,
     pitchShift: obj({ semitones: z.number().int().min(-24).max(24), cents: z.number().int().min(-99).max(99) }),
   }), 'Set whole-content pitch shift. This API takes no expectedRevision; returns actual changes and undo state.'),

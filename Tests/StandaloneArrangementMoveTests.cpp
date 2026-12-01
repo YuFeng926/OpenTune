@@ -812,6 +812,152 @@ bool testShortNoteDeleteKeepsNeighborFrames()
     return expect(afterFrames == beforeFrames, "neighbor frames must stay value identical");
 }
 
+// ── SNAP 参数路由测试 ──────────────────────────────────────────────────────
+
+OpenTune::NoteGeneratorParams snapParams(float retuneSpeed, float vibratoDepth, float vibratoRate)
+{
+    OpenTune::NoteGeneratorParams params;
+    params.retuneSpeed = retuneSpeed;
+    params.vibratoDepth = vibratoDepth;
+    params.vibratoRate = vibratoRate;
+    return params;
+}
+
+// 覆盖音符整个帧体的修正段（没有则返回 nullptr）。
+const OpenTune::PitchCorrectionSegment* coveringSegment(const OpenTune::PitchCurveSnapshot& curve,
+                                                        int startFrame, int endFrameExclusive)
+{
+    for (const auto& segment : curve.getCorrectionSegments())
+        if (segment.startFrame <= startFrame && segment.endFrame >= endFrameExclusive)
+            return &segment;
+    return nullptr;
+}
+
+bool commitSnapPlan(OpenTune::OpenTuneAudioProcessor& processor, OpenTune::ContentKey key,
+                    const OpenTune::ContentAutoSnapPlan& plan)
+{
+    std::vector<OpenTune::ContentEditRangeFrames> writes;
+    writes.reserve(plan.correction.writes.size());
+    for (const auto& range : plan.correction.writes)
+        writes.push_back({range.startFrame, range.endFrameExclusive});
+    return processor.commitContentNotesAndSegmentsInRanges(
+               key, plan.notes, plan.correction.segments, writes,
+               plan.correction.noteRanges, plan.correction.joinAt) != nullptr;
+}
+
+// 音高未变、区间已铺满：显式请求的参数仍要进入 F0 计算并写回存储字段。
+bool testSnapAppliesExplicitParametersToStoredFields()
+{
+    ProcessorFixture fixture;
+    auto& processor = fixture.processor;
+    const OpenTune::F0Timeline timeline(10, 1000.0, 200);
+    auto note = makeCurveNote(timeline, 20, 100, 220.0f);
+    note.retuneSpeed = 0.8f;
+    note.vibratoDepth = 20.0f;
+    note.vibratoRate = 5.0f;
+    OpenTune::PitchCorrectionSegment segment(
+        0, 200, std::vector<float>(200, 220.0f), OpenTune::PitchCorrectionSegment::Source::NoteBased);
+    const auto key = createCurveClip(processor, 10, 1000.0, 200, std::vector<float>(200, 220.0f),
+                                     {note}, {segment}, true);
+    if (!expect(key.isValid(), "snap parameter fixture could not be created"))
+        return false;
+
+    const auto before = processor.getContentSnapshot(key);
+    if (!expect(before != nullptr && before->pitchCurve != nullptr,
+                "snap parameter fixture has no curve snapshot"))
+        return false;
+
+    const auto plan = processor.getContentCommands()->planAutoSnap(
+        *before, std::nullopt, OpenTune::ScaleSnapConfig{}, snapParams(1.0f, 20.0f, 5.0f));
+    if (!expect(plan.status == OpenTune::ContentAutoSnapPlan::Status::Commit,
+                "a changed retuneSpeed must commit even when the pitch is already snapped"))
+        return false;
+    // 写区来自音符帧体（两端 exclusiveFrameAt）。
+    if (!expect(plan.correction.writes.size() == 1 && plan.correction.writes[0].startFrame == 20
+                    && plan.correction.writes[0].endFrameExclusive == 100,
+                "snap must write exactly the target note's frame body"))
+        return false;
+    if (!expect(commitSnapPlan(processor, key, plan), "the snap parameter edit must commit"))
+        return false;
+
+    const auto after = processor.getContentSnapshot(key);
+    if (!expect(after != nullptr && after->notes.size() == 1 && after->notes[0].retuneSpeed == 1.0f,
+                "the snap must store the requested retuneSpeed on the note"))
+        return false;
+    const auto* covering = coveringSegment(*after->pitchCurve, 20, 100);
+    return expect(covering != nullptr && covering->parameterSnapshot.retuneSpeed == 1.0f,
+                  "the segment covering the note must snapshot the requested retuneSpeed");
+}
+
+// 存储字段是哨兵（< 0）时保持原值；>= 0 的字段写成本次请求值。段快照始终是请求值。
+bool testSnapKeepsSentinelFields()
+{
+    ProcessorFixture fixture;
+    auto& processor = fixture.processor;
+    const OpenTune::F0Timeline timeline(10, 1000.0, 200);
+    auto note = makeCurveNote(timeline, 20, 100, 220.0f);
+    note.retuneSpeed = -1.0f;
+    note.vibratoDepth = 20.0f;
+    note.vibratoRate = -1.0f;
+    const auto key = createCurveClip(processor, 10, 1000.0, 200, std::vector<float>(200, 220.0f),
+                                     {note}, {}, true);
+    if (!expect(key.isValid(), "snap sentinel fixture could not be created"))
+        return false;
+
+    const auto before = processor.getContentSnapshot(key);
+    if (!expect(before != nullptr && before->pitchCurve != nullptr,
+                "snap sentinel fixture has no curve snapshot"))
+        return false;
+
+    const auto plan = processor.getContentCommands()->planAutoSnap(
+        *before, std::nullopt, OpenTune::ScaleSnapConfig{}, snapParams(0.3f, 0.0f, 7.5f));
+    if (!expect(plan.status == OpenTune::ContentAutoSnapPlan::Status::Commit,
+                "a sentinel field without a covering segment must count as a change"))
+        return false;
+    if (!expect(commitSnapPlan(processor, key, plan), "the snap sentinel edit must commit"))
+        return false;
+
+    const auto after = processor.getContentSnapshot(key);
+    if (!expect(after != nullptr && after->notes.size() == 1
+                    && after->notes[0].retuneSpeed == -1.0f && after->notes[0].vibratoDepth == 0.0f
+                    && after->notes[0].vibratoRate == -1.0f,
+                "the snap must keep sentinel note fields and write only the explicit fields"))
+        return false;
+    const auto* covering = coveringSegment(*after->pitchCurve, 20, 100);
+    return expect(covering != nullptr && covering->parameterSnapshot.retuneSpeed == 0.3f
+                      && covering->parameterSnapshot.vibratoDepth == 0.0f
+                      && covering->parameterSnapshot.vibratoRate == 7.5f,
+                  "the segment covering the note must snapshot all three requested parameters");
+}
+
+// 存储与请求一致、音高已对准、曲线已铺满：没有任何可提交的内容。
+bool testSnapWithoutEffectiveChangeReturnsNoChange()
+{
+    ProcessorFixture fixture;
+    auto& processor = fixture.processor;
+    const OpenTune::F0Timeline timeline(10, 1000.0, 200);
+    auto note = makeCurveNote(timeline, 20, 100, 220.0f);
+    note.retuneSpeed = 0.3f;
+    note.vibratoDepth = 20.0f;
+    note.vibratoRate = 5.0f;
+    OpenTune::PitchCorrectionSegment segment(
+        0, 200, std::vector<float>(200, 220.0f), OpenTune::PitchCorrectionSegment::Source::NoteBased);
+    const auto key = createCurveClip(processor, 10, 1000.0, 200, std::vector<float>(200, 220.0f),
+                                     {note}, {segment}, true);
+    if (!expect(key.isValid(), "snap no-change fixture could not be created"))
+        return false;
+
+    const auto before = processor.getContentSnapshot(key);
+    if (!expect(before != nullptr && before->pitchCurve != nullptr,
+                "snap no-change fixture has no curve snapshot"))
+        return false;
+
+    const auto plan = processor.getContentCommands()->planAutoSnap(
+        *before, std::nullopt, OpenTune::ScaleSnapConfig{}, snapParams(0.3f, 20.0f, 5.0f));
+    return expect(plan.status == OpenTune::ContentAutoSnapPlan::Status::NoChange,
+                  "a snap without pitch or parameter change must return NoChange");
+}
+
 } // namespace
 
 int main()
@@ -831,7 +977,10 @@ int main()
         && testDisjointWritesPreserveContextFrames()
         && testProtectedNeighborUsesRealSecondBoundary()
         && testRegenerateKeepsInteriorShortNote()
-        && testShortNoteDeleteKeepsNeighborFrames();
+        && testShortNoteDeleteKeepsNeighborFrames()
+        && testSnapAppliesExplicitParametersToStoredFields()
+        && testSnapKeepsSentinelFields()
+        && testSnapWithoutEffectiveChangeReturnsNoChange();
     if (!passed)
         std::cerr << "StandaloneArrangementMoveTests failed\n";
     return passed ? 0 : 1;

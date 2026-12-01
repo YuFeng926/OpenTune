@@ -229,28 +229,26 @@ std::optional<ContentCorrectionRangesPlan> ContentEditCommands::planNoteCorrecti
     auto scratch = PitchCurve::fromSnapshot(before.pitchCurve);
     const float pitchRatio = static_cast<float>(before.pitchShiftSettings.getPitchRatio());
     ContentCorrectionRangesPlan plan;
+    std::vector<F0FrameRange> writes;
     for (const auto& range : mergeable) {
-        // scratch 计算走上下文扩区（applyCorrectionToRange 内部再扩 ±context），
-        // 写区 W 只覆盖请求段与相交手工段。
-        const auto context = expandRangeToCoverWholeManualSegments(
-            curve.getCorrectionSegments(),
-            PitchCurve::expandNoteBasedCorrectionRange(range.startFrame, range.endFrameExclusive, count));
+        // 计算区由 applyCorrectionToRange 内部扩 ±context 帧；写区 W 只覆盖请求段
+        // 与相交手工段，两者都在这里各自只做一层，不再叠加扩区。
         const auto write = expandRangeToCoverWholeManualSegments(curve.getCorrectionSegments(), range);
-        if (context.isEmpty() || write.isEmpty())
+        if (write.isEmpty())
             continue;
-        scratch->applyCorrectionToRange(notes, context.startFrame, context.endFrameExclusive, pitchRatio,
+        scratch->applyCorrectionToRange(notes, range.startFrame, range.endFrameExclusive, pitchRatio,
                                         params.retuneSpeed, params.vibratoDepth, params.vibratoRate);
-        plan.writes.push_back(write);
+        writes.push_back(write);
+    }
+    if (writes.empty())
+        return std::nullopt;
+    plan.writes = mergeFrameRanges(std::move(writes));
+    // 段与重接边界按合并后的写区各取一次，同一段不会被重复写入。
+    for (const auto& write : plan.writes)
         for (auto piece : clipSegmentsToFrameRange(scratch->copyCorrectionSegments(),
                                                    write.startFrame, write.endFrameExclusive))
             plan.segments.push_back(std::move(piece));
-        // 被 W 端点切断的手工段边界：写回后需要重接。
-        for (const int boundary : collectManualJoinBoundaries(
-                 curve.getCorrectionSegments(), std::vector<F0FrameRange>{write}))
-            plan.joinAt.push_back(boundary);
-    }
-    if (plan.writes.empty())
-        return std::nullopt;
+    plan.joinAt = collectManualJoinBoundaries(curve.getCorrectionSegments(), plan.writes);
 
     // N = 本段写区内被替换音符的旧秒区 ∪ 写区内新音符秒区。
     const auto& beforeNoteSource = before.notes;

@@ -15,6 +15,8 @@ namespace OpenTune {
  *   regenerate uses the shared range planner and commits the composed result through the owner as one native
  *   piano-roll undo action. snapNotes uses ContentEditCommands::planAutoSnap(), the same planner as the AUTO button
  *   in the openDyne scheme (PianoRollComponent::applyAutoSnapToAllNotes()), then commits once through the owner.
+ *   Both take the correction params retuneSpeed, vibratoDepth and vibratoRateHz; noteSplitCents is the note
+ *   segmentation threshold of the generator, so only regenerate and notesOnly take it.
  *   notesOnly runs ContentEditCommands::generateNotesOnly(), which replaces every note without an undo entry, as
  *   OpenTune does when it generates notes for a clip.
  *
