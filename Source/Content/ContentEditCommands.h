@@ -66,12 +66,15 @@ struct ContentNoteCorrectionPlan {
     std::shared_ptr<const PitchCurveSnapshot> correctedCurve;
 };
 
-// 逐段曲线重算结果：每段独立重算后合并的曲线快照、与 affectedRanges 相交的
-// 修正段，以及提交与撤销覆盖的帧范围。段间空档一帧不写。
+// 逐段曲线重算结果：每段独立重算后合并的曲线快照、只含写区 W 内的修正段、
+// 写区 W 列表、被替换音符的秒区 N 与需要重接的边界。
+// noteRanges 非空时提交替换音符；为空时是纯曲线提交（不动音符域）。
 struct ContentCorrectionRangesPlan {
     std::shared_ptr<const PitchCurveSnapshot> curve;
     std::vector<PitchCorrectionSegment> segments;
-    std::vector<F0FrameRange> affectedRanges;
+    std::vector<F0FrameRange> writes;
+    std::vector<NoteRangeSeconds> noteRanges;
+    std::vector<int> joinAt;
 };
 
 struct ContentAutoSnapPlan {
@@ -97,13 +100,16 @@ struct ContentFrameParameterBakeResult {
     ContentEditCommitResult commit;
 };
 
-// 逐段 AUTO 规划的完整结果：notes 是规划后的全量音符，segments 是
-// affectedRanges 内的曲线段，generatedRanges 是真正生成出音符的请求段。
+// 逐段 AUTO 规划的完整结果：notes 是规划后的全量音符，segments 是写区 W 内的
+// 曲线段，generatedRanges 是真正生成出音符的请求段，writes 是提交的写区，
+// noteRanges 是被替换音符的秒区 N，joinAt 是需要重接的边界。
 struct ContentAutoTuneRangesPlan {
     std::vector<Note> notes;
     std::vector<PitchCorrectionSegment> segments;
     std::vector<F0FrameRange> generatedRanges;
-    std::vector<F0FrameRange> affectedRanges;
+    std::vector<F0FrameRange> writes;
+    std::vector<NoteRangeSeconds> noteRanges;
+    std::vector<int> joinAt;
 };
 
 // AUTO regenerate 的完整结果：本次唯一一次规划的完整计划 + 提交结果。
@@ -133,39 +139,52 @@ public:
     virtual ContentCommitSnapshot commitNoteTopologyPatch(ContentKey key,
                                                           ContentNoteRangePatch patch) = 0;
 
+    // 内容提交的唯一入口族：写区 W（帧域）与音符秒区 N（秒域，可空）显式传入。
+    // N 非空按 N 替换音符；N 为空是纯曲线提交，不动音符域。
+    // joinAt 是提交后需要手工重接的段边界（W 端点被手工段严格跨过时登记）。
     virtual ContentCommitSnapshot commitNotesAndSegments(
         ContentKey key,
         std::vector<Note> notes,
         std::vector<PitchCorrectionSegment> segments,
-        ContentEditRangeFrames affectedRange) = 0;
+        ContentEditRangeFrames write,
+        std::vector<NoteRangeSeconds> noteRanges,
+        std::vector<int> joinAt = {}) = 0;
 
     virtual ContentCommitSnapshot commitNotesAndSegmentsInRanges(
         ContentKey key,
         std::vector<Note> notes,
         std::vector<PitchCorrectionSegment> segments,
-        const std::vector<ContentEditRangeFrames>& affectedRanges) = 0;
+        const std::vector<ContentEditRangeFrames>& writes,
+        std::vector<NoteRangeSeconds> noteRanges,
+        std::vector<int> joinAt = {}) = 0;
 
     virtual ContentCommitSnapshot commitNotesAndSegmentsWithOriginalF0(
         ContentKey key,
         std::vector<Note> notes,
         std::vector<PitchCorrectionSegment> segments,
-        ContentEditRangeFrames affectedRange,
+        ContentEditRangeFrames write,
+        std::vector<NoteRangeSeconds> noteRanges,
         std::vector<float> originalF0InRange,
-        std::optional<std::vector<F0FrameRange>> erasedRanges = std::nullopt) = 0;
+        std::optional<std::vector<F0FrameRange>> erasedRanges = std::nullopt,
+        std::vector<int> joinAt = {}) = 0;
 
     virtual ContentEditCommitResult commitNotesAndSegmentsUndoable(
         ContentKey key,
         std::vector<Note> notes,
         std::vector<PitchCorrectionSegment> segments,
-        ContentEditRangeFrames affectedRange,
+        ContentEditRangeFrames write,
+        std::vector<NoteRangeSeconds> noteRanges,
+        std::vector<int> joinAt,
         const juce::String& description) = 0;
 
     virtual ContentEditCommitResult commitNotesAndSegmentsUndoableInRanges(
         ContentKey key,
         std::vector<Note> notes,
         std::vector<PitchCorrectionSegment> segments,
-        const std::vector<ContentEditRangeFrames>& affectedRanges,
-        const juce::String& description) = 0;
+        const std::vector<ContentEditRangeFrames>& writes,
+        std::vector<NoteRangeSeconds> noteRanges,
+        const juce::String& description,
+        std::vector<int> joinAt = {}) = 0;
 
     // 唯一共享提交核心：提交、按 UndoRangeReference 选曲线建 action、入栈；
     // 不通知完成（通知归 commitNotesAndSegmentsUndoableInRanges）。
@@ -173,18 +192,22 @@ public:
         ContentKey key,
         std::vector<Note> notes,
         std::vector<PitchCorrectionSegment> segments,
-        const std::vector<ContentEditRangeFrames>& affectedRanges,
+        const std::vector<ContentEditRangeFrames>& writes,
+        std::vector<NoteRangeSeconds> noteRanges,
         const juce::String& description,
-        UndoRangeReference reference) = 0;
+        UndoRangeReference reference,
+        std::vector<int> joinAt = {}) = 0;
 
     virtual std::unique_ptr<PianoRollEditAction> createPianoRollEditAction(
         ContentKey key,
         const std::vector<Note>& beforeNotes,
         const std::vector<PitchCorrectionSegment>& beforeSegments,
         ContentCommitSnapshot after,
-        const std::vector<ContentEditRangeFrames>& affectedRanges,
+        const std::vector<ContentEditRangeFrames>& writes,
+        std::vector<NoteRangeSeconds> noteRanges,
         const PitchCurveSnapshot& rangeCurve,
-        const juce::String& description) const = 0;
+        const juce::String& description,
+        std::vector<int> joinAt = {}) const = 0;
 
     // 每个音符各自的精确帧界（排序并合并重叠/相邻），不做首尾包络。
     static std::vector<F0FrameRange> noteFrameRanges(

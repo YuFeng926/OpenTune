@@ -2001,14 +2001,20 @@ if(OPENTUNE_BUILD_TESTS)
 
     add_executable(OpenTuneManualCorrectionEditTests
         Tests/ManualCorrectionEditTests.cpp
-        Source/Utils/ManualCorrectionEdit.cpp
+        Tests/HeadlessEditorFactory.cpp
     )
     target_include_directories(OpenTuneManualCorrectionEditTests
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/Source
+            ${ONNXRUNTIME_INCLUDE_DIR})
     target_compile_definitions(OpenTuneManualCorrectionEditTests PRIVATE
-        JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1 JUCE_USE_CURL=0)
+        JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1 JUCE_USE_CURL=0
+        JucePlugin_Build_Standalone=1)
     target_link_libraries(OpenTuneManualCorrectionEditTests PRIVATE
+        OpenTuneStandalone
+        OpenTuneResources
         juce::juce_audio_basics
+        juce::juce_gui_basics
         juce::juce_core
     )
     if(MSVC)

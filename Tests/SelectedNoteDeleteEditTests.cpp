@@ -73,6 +73,19 @@ bool samePatch(const ContentNoteRangePatch& left, const ContentNoteRangePatch& r
         && sameNotes(left.afterNotesInRange, right.afterNotesInRange);
 }
 
+bool sameNoteRanges(const std::vector<NoteRangeSeconds>& left,
+                    const std::vector<NoteRangeSeconds>& right)
+{
+    if (left.size() != right.size())
+        return false;
+    for (std::size_t i = 0; i < left.size(); ++i) {
+        if (left[i].startSeconds != right[i].startSeconds
+            || left[i].endSeconds != right[i].endSeconds)
+            return false;
+    }
+    return true;
+}
+
 EditableContentSnapshot makeSnapshot(bool withCurve)
 {
     EditableContentSnapshot snapshot;
@@ -134,8 +147,12 @@ bool checkPitchCurveDelete()
     if (plan.status != SelectedNoteDeleteStatus::Ready || edit == nullptr
         || edit->affectedRange.startFrame != 10
         || edit->affectedRange.endFrameExclusive != 50
-        || !sameNotes(edit->beforeNotes, { snapshot.notes[0], snapshot.notes[1], snapshot.notes[2] })
-        || !sameNotes(edit->afterNotes, { snapshot.notes[1] })
+        // before/after 音符按 N（被删音符秒区）取，N 之外的音符不进入撤销补丁。
+        || !sameNotes(edit->beforeNotes, { snapshot.notes[0], snapshot.notes[2] })
+        || !edit->afterNotes.empty()
+        || edit->noteRanges.size() != 2
+        || edit->noteRanges[0].startSeconds != snapshot.notes[0].startTime
+        || edit->noteRanges[1].startSeconds != snapshot.notes[2].startTime
         || edit->beforeSegments.size() != 1
         || edit->beforeSegments[0].startFrame != 10
         || edit->beforeSegments[0].endFrame != 50
@@ -193,6 +210,7 @@ public:
     ContentKey lastKey;
     std::vector<ContentNoteRangePatch> notePatches;
     std::vector<SegmentCommit> segmentCommits;
+    std::vector<NoteRangeSeconds> lastNoteRanges;
 
     bool replaceContentNotesForFullMutation(ContentKey, std::vector<Note>) override { return false; }
     ContentCommitSnapshot commitNoteTopologyPatch(ContentKey key, ContentNoteRangePatch patch) override
@@ -203,25 +221,31 @@ public:
     }
     ContentCommitSnapshot commitNotesAndSegments(
         ContentKey key, std::vector<Note> notes,
-        std::vector<PitchCorrectionSegment> segments, ContentEditRangeFrames range) override
+        std::vector<PitchCorrectionSegment> segments, ContentEditRangeFrames range,
+        std::vector<NoteRangeSeconds> noteRanges, std::vector<int> joinAt) override
     {
         lastKey = key;
+        lastNoteRanges = noteRanges;
         segmentCommits.push_back({ key, std::move(notes), std::move(segments), range });
+        (void)joinAt;
         return {};
     }
     ContentCommitSnapshot commitNotesAndSegmentsInRanges(
         ContentKey key, std::vector<Note> notes,
         std::vector<PitchCorrectionSegment> segments,
-        const std::vector<ContentEditRangeFrames>& ranges) override
+        const std::vector<ContentEditRangeFrames>& ranges, std::vector<NoteRangeSeconds> noteRanges,
+        std::vector<int>) override
     {
         lastKey = key;
+        lastNoteRanges = noteRanges;
         for (const auto& range : ranges)
             segmentCommits.push_back({ key, notes, segments, range });
         return {};
     }
     ContentCommitSnapshot commitNotesAndSegmentsWithOriginalF0(
         ContentKey, std::vector<Note>, std::vector<PitchCorrectionSegment>, ContentEditRangeFrames,
-        std::vector<float>, std::optional<std::vector<F0FrameRange>>) override { return {}; }
+        std::vector<NoteRangeSeconds>, std::vector<float>, std::optional<std::vector<F0FrameRange>>,
+        std::vector<int>) override { return {}; }
     bool setTimeGrid(ContentKey, std::shared_ptr<const TimeGridSnapshot>) override { return false; }
     bool applyPitchShiftState(ContentKey, const PitchShiftEditState&) override { return false; }
 };
@@ -254,14 +278,16 @@ bool checkUndoActionsUseBoundKey()
     };
     PianoRollEditAction curveAction(
         commands, key, "Delete note", curve.beforeNotes, curve.afterNotes,
-        curve.beforeSegments, curve.afterSegments, { range });
+        curve.beforeSegments, curve.afterSegments, { range },
+        curve.noteRanges, curve.noteRanges, std::vector<int>{}, std::vector<int>{});
 
     curveAction.undo();
     const auto& before = commands->segmentCommits.back();
     if (before.key != key || before.range.startFrame != range.startFrame
         || before.range.endFrameExclusive != range.endFrameExclusive
         || !sameNotes(before.notes, curve.beforeNotes)
-        || !sameSegments(before.segments, curve.beforeSegments))
+        || !sameSegments(before.segments, curve.beforeSegments)
+        || !sameNoteRanges(commands->lastNoteRanges, curve.noteRanges))
         return false;
     curveAction.redo();
     const auto& after = commands->segmentCommits.back();
@@ -269,7 +295,8 @@ bool checkUndoActionsUseBoundKey()
         && after.range.startFrame == range.startFrame
         && after.range.endFrameExclusive == range.endFrameExclusive
         && sameNotes(after.notes, curve.afterNotes)
-        && sameSegments(after.segments, curve.afterSegments);
+        && sameSegments(after.segments, curve.afterSegments)
+        && sameNoteRanges(commands->lastNoteRanges, curve.noteRanges);
 }
 
 } // namespace

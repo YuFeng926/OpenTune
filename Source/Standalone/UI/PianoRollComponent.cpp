@@ -520,7 +520,7 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
         pendingUndoDescription_ = description;
         if (commitEditedContentNotesAndSegments(
                 *snapshot, plan.notes, plan.correction.segments,
-                plan.correction.affectedRanges))
+                plan.correction.writes, plan.correction.noteRanges, plan.correction.joinAt))
             return true;
         pendingUndoDescription_ = {};
         return false;
@@ -1602,18 +1602,21 @@ bool PianoRollComponent::removeEqFromSelection()
 ContentCommitSnapshot PianoRollComponent::commitEditedContentNotesAndSegments(const EditableContentSnapshot& snapshot,
                                                                const std::vector<Note>& notes,
                                                                const std::vector<PitchCorrectionSegment>& segments,
-                                                               const std::vector<F0FrameRange>& affectedRanges)
+                                                               const std::vector<F0FrameRange>& affectedRanges,
+                                                               const std::vector<NoteRangeSeconds>& noteRanges,
+                                                               const std::vector<int>& joinAt)
 {
     if (contentCommands_ == nullptr || !editedContentKey_.isValid() || snapshot.pitchCurve == nullptr)
         return {};
 
-    std::vector<ContentEditRangeFrames> ranges;
-    ranges.reserve(affectedRanges.size());
+    std::vector<ContentEditRangeFrames> writes;
+    writes.reserve(affectedRanges.size());
     for (const auto& range : affectedRanges)
-        ranges.push_back({range.startFrame, range.endFrameExclusive});
+        writes.push_back({range.startFrame, range.endFrameExclusive});
     auto edit = contentCommands_->commitNotesAndSegmentsUndoableInRanges(
-        editedContentKey_, notes, segments, ranges,
-        pendingUndoDescription_.isNotEmpty() ? pendingUndoDescription_ : LOC(kEdit));
+        editedContentKey_, notes, segments, writes, noteRanges,
+        pendingUndoDescription_.isNotEmpty() ? pendingUndoDescription_ : LOC(kEdit),
+        joinAt);
     if (edit.snapshot == nullptr)
         return {};
 
@@ -6527,7 +6530,7 @@ PianoRollComponent::AutoTuneApplyResult PianoRollComponent::applyAutoSnapToAllNo
     pendingUndoDescription_ = LOC_RAW("Pitch snap");
     if (!commitEditedContentNotesAndSegments(
             *contentSnapshot, plan.notes, plan.correction.segments,
-            plan.correction.affectedRanges)) {
+            plan.correction.writes, plan.correction.noteRanges, plan.correction.joinAt)) {
         pendingUndoDescription_ = {};
         return { AutoTuneApplyStatus::NoContent };
     }

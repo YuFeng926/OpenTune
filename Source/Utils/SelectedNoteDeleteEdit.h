@@ -34,6 +34,7 @@ struct SelectedNotePitchCurveDelete
     std::vector<Note> afterNotes;
     std::vector<PitchCorrectionSegment> beforeSegments;
     std::vector<PitchCorrectionSegment> afterSegments;
+    std::vector<NoteRangeSeconds> noteRanges;
 };
 
 struct SelectedNoteDeletePlan

@@ -26,6 +26,48 @@ std::vector<F0FrameRange> clipFrameRanges(const std::vector<F0FrameRange>& range
     return clipped;
 }
 
+// N 的规范化：按起点排序并合并重叠/相接的秒区，取并集。
+std::vector<NoteRangeSeconds> mergeNoteSecondRanges(std::vector<NoteRangeSeconds> ranges)
+{
+    std::sort(ranges.begin(), ranges.end(), [](const NoteRangeSeconds& a, const NoteRangeSeconds& b) {
+        return a.startSeconds < b.startSeconds;
+    });
+    std::vector<NoteRangeSeconds> merged;
+    merged.reserve(ranges.size());
+    for (const auto& range : ranges) {
+        if (range.endSeconds <= range.startSeconds)
+            continue;
+        if (!merged.empty() && range.startSeconds <= merged.back().endSeconds)
+            merged.back().endSeconds = std::max(merged.back().endSeconds, range.endSeconds);
+        else
+            merged.push_back(range);
+    }
+    return merged;
+}
+
+// 写区相交的音符：帧体半开区间非空（帧空短音永不命中）且与某个写区相交。
+bool noteBodyIntersectsWrites(const Note& note, const F0Timeline& timeline,
+                              const std::vector<F0FrameRange>& writes)
+{
+    const auto body = noteFrameBody(note, timeline);
+    if (body.isEmpty())
+        return false;
+    return std::any_of(writes.begin(), writes.end(), [&body](const F0FrameRange& write) {
+        return halfOpenRangesOverlap(body.startFrame, body.endFrameExclusive,
+                                     write.startFrame, write.endFrameExclusive);
+    });
+}
+
+// 把与写区相交的音符秒区并进 N。
+void appendNotesInWrites(const std::vector<Note>& notes, const F0Timeline& timeline,
+                         const std::vector<F0FrameRange>& writes,
+                         std::vector<NoteRangeSeconds>& noteRanges)
+{
+    for (const auto& note : notes)
+        if (noteBodyIntersectsWrites(note, timeline, writes))
+            noteRanges.push_back({note.startTime, note.endTime});
+}
+
 } // namespace
 
 bool ContentEditCommands::canGenerateNotesOnly(const EditableContentSnapshot& snapshot)
@@ -160,11 +202,11 @@ std::vector<F0FrameRange> ContentEditCommands::noteFrameRanges(
     for (const auto position : positions) {
         if (position >= notes.size())
             continue;
-        const auto range = timeline.rangeForTimes(notes[position].startTime, notes[position].endTime);
-        if (!range.isEmpty())
-            ranges.push_back(range);
+        const auto body = noteFrameBody(notes[position], timeline);
+        if (!body.isEmpty())
+            ranges.push_back(body);
     }
-    return mergeFrameRanges(clipFrameRanges(ranges, count));
+    return mergeFrameRanges(std::move(ranges));
 }
 
 std::optional<ContentCorrectionRangesPlan> ContentEditCommands::planNoteCorrectionInRanges(
@@ -182,30 +224,42 @@ std::optional<ContentCorrectionRangesPlan> ContentEditCommands::planNoteCorrecti
     const auto mergeable = mergeFrameRanges(clipFrameRanges(ranges, count));
     if (mergeable.empty())
         return std::nullopt;
+    const F0Timeline timeline{curve.getHopSize(), curve.getSampleRate(), count};
 
     auto scratch = PitchCurve::fromSnapshot(before.pitchCurve);
     const float pitchRatio = static_cast<float>(before.pitchShiftSettings.getPitchRatio());
     ContentCorrectionRangesPlan plan;
     for (const auto& range : mergeable) {
-        scratch->applyCorrectionToRange(notes, range.startFrame, range.endFrameExclusive, pitchRatio,
-                                        params.retuneSpeed, params.vibratoDepth, params.vibratoRate);
-        const auto affected = expandRangeToCoverWholeManualSegments(
+        // scratch 计算走上下文扩区（applyCorrectionToRange 内部再扩 ±context），
+        // 写区 W 只覆盖请求段与相交手工段。
+        const auto context = expandRangeToCoverWholeManualSegments(
             curve.getCorrectionSegments(),
             PitchCurve::expandNoteBasedCorrectionRange(range.startFrame, range.endFrameExclusive, count));
-        if (!affected.isEmpty())
-            plan.affectedRanges.push_back(affected);
+        const auto write = expandRangeToCoverWholeManualSegments(curve.getCorrectionSegments(), range);
+        if (context.isEmpty() || write.isEmpty())
+            continue;
+        scratch->applyCorrectionToRange(notes, context.startFrame, context.endFrameExclusive, pitchRatio,
+                                        params.retuneSpeed, params.vibratoDepth, params.vibratoRate);
+        plan.writes.push_back(write);
+        for (auto piece : clipSegmentsToFrameRange(scratch->copyCorrectionSegments(),
+                                                   write.startFrame, write.endFrameExclusive))
+            plan.segments.push_back(std::move(piece));
+        // 被 W 端点切断的手工段边界：写回后需要重接。
+        for (const int boundary : collectManualJoinBoundaries(
+                 curve.getCorrectionSegments(), std::vector<F0FrameRange>{write}))
+            plan.joinAt.push_back(boundary);
     }
-    if (plan.affectedRanges.empty())
+    if (plan.writes.empty())
         return std::nullopt;
 
+    // N = 本段写区内被替换音符的旧秒区 ∪ 写区内新音符秒区。
+    const auto& beforeNoteSource = before.notes;
+    appendNotesInWrites(beforeNoteSource, timeline, plan.writes, plan.noteRanges);
+    appendNotesInWrites(notes, timeline, plan.writes, plan.noteRanges);
+    plan.noteRanges = mergeNoteSecondRanges(std::move(plan.noteRanges));
+    std::sort(plan.joinAt.begin(), plan.joinAt.end());
+    plan.joinAt.erase(std::unique(plan.joinAt.begin(), plan.joinAt.end()), plan.joinAt.end());
     plan.curve = scratch->getSnapshot();
-    for (const auto& segment : scratch->copyCorrectionSegments())
-        if (std::any_of(plan.affectedRanges.begin(), plan.affectedRanges.end(),
-                        [&segment](const F0FrameRange& range) {
-                            return halfOpenRangesOverlap(segment.startFrame, segment.endFrame,
-                                                         range.startFrame, range.endFrameExclusive);
-                        }))
-            plan.segments.push_back(segment);
     return plan;
 }
 
@@ -246,18 +300,17 @@ ContentFrameParameterBakeResult ContentEditCommands::commitFrameParameterBake(
         return result;
 
     const auto& allSegments = snap->getCorrectionSegments();
-    int unionStart = ranges.front().startFrame;
-    int unionEnd = ranges.front().endFrameExclusive;
-    for (const auto& range : ranges) {
-        unionStart = std::min(unionStart, range.startFrame);
-        unionEnd = std::max(unionEnd, range.endFrameExclusive);
+    // 写区 = 选区并集扩展到完整覆盖相交手工段：手工段整体穿过提交/撤销机器，
+    // 不被范围边界切分成多段；选区之外一帧不写。
+    std::vector<F0FrameRange> writes;
+    for (const auto& range : mergeFrameRanges(clipFrameRanges(ranges, static_cast<int>(displayedCurve->size())))) {
+        const auto write = expandRangeToCoverWholeManualSegments(
+            displayedCurve->getCorrectionSegments(), range);
+        if (!write.isEmpty())
+            writes.push_back(write);
     }
-    // 范围先扩展到完整覆盖相交的手工段：手工段整体穿过提交/撤销机器，
-    // 不被范围边界切分成多段。上下文扩张用原曲线的帧域。
-    const auto affectedRange = expandRangeToCoverWholeManualSegments(
-        displayedCurve->getCorrectionSegments(),
-        PitchCurve::expandNoteBasedCorrectionRange(
-            unionStart, unionEnd, static_cast<int>(displayedCurve->size())));
+    if (writes.empty())
+        return result;
 
     // 无实际变化短路（如纯手工段选区重算后逐值相同）：不产生空撤销条目与 dirty。
     // notes 在本操作不变，段内容逐值相等即整次提交无变化。
@@ -284,11 +337,14 @@ ContentFrameParameterBakeResult ContentEditCommands::commitFrameParameterBake(
     if (commands == nullptr || !key.isValid() || presentedSnapshot.pitchCurve == nullptr)
         return result;
 
+    // 纯曲线提交：N 为空，不传音符；撤销动作按同一批曲线段重放，音符域原样保留。
+    std::vector<ContentEditRangeFrames> writeRanges;
+    writeRanges.reserve(writes.size());
+    for (const auto& write : writes)
+        writeRanges.push_back({write.startFrame, write.endFrameExclusive});
     result.commit = commands->commitNotesAndSegmentsUndoableInRanges(
-        key, displayedNotes, allSegments,
-        std::vector<ContentEditRangeFrames>{{affectedRange.startFrame,
-                                            affectedRange.endFrameExclusive}},
-        description);
+        key, {}, allSegments, writeRanges, {}, description,
+        collectManualJoinBoundaries(displayedCurve->getCorrectionSegments(), writes));
     if (result.commit.snapshot != nullptr)
         result.status = ContentFrameParameterBakeResult::Status::Committed;
     return result;
@@ -315,46 +371,75 @@ std::optional<ContentAutoTuneRangesPlan> ContentEditCommands::planAutoTuneRanges
     // 逐区生成：按请求顺序处理每个区间，相邻或重叠请求不合并，
     // 生成结果与逐次执行单区请求一致。
     for (const auto& requested : ranges) {
-        const F0FrameRange range{std::max(0, requested.startFrame),
+        const F0FrameRange write{std::max(0, requested.startFrame),
                                  std::min(count, requested.endFrameExclusive)};
-        if (range.isEmpty())
+        if (write.isEmpty())
             continue;
         auto generated = LegacyNoteGenerator::generate(
-            f0.data(), count, nullptr, range.startFrame, range.endFrameExclusive,
+            f0.data(), count, nullptr, write.startFrame, write.endFrameExclusive,
             curve.getHopSize(), curve.getSampleRate(), params);
         if (!LegacyNoteGenerator::validate(generated))
             continue;
-        if (scaleSnap)
-            scaleSnap->applyToNotes(generated);
-        auto normalized = normalizeStoredNotes(std::move(generated));
-        if (normalized.empty())
-            continue;
 
-        // 生成器末音 tailExtend 会越过段尾：裁到段尾后丢弃零长。
-        const double rangeStartSeconds = timeline.timeAtFrame(range.startFrame);
-        const double rangeEndSeconds = timeline.timeAtFrame(range.endFrameExclusive);
+        // 生成音端点裁到写区秒区：生成器末音 tailExtend 会越过段尾。
+        const double writeStartSeconds = timeline.timeAtFrame(write.startFrame);
+        const double writeEndSeconds = timeline.timeAtFrame(write.endFrameExclusive);
         std::vector<Note> bounded;
-        bounded.reserve(normalized.size());
-        for (auto& note : normalized) {
-            note.endTime = std::min(note.endTime, rangeEndSeconds);
+        bounded.reserve(generated.size());
+        for (auto& note : generated) {
+            note.endTime = std::min(note.endTime, writeEndSeconds);
             if (note.endTime > note.startTime)
                 bounded.push_back(std::move(note));
         }
         if (bounded.empty())
             continue;
+        if (scaleSnap)
+            scaleSnap->applyToNotes(bounded);
+        auto normalized = normalizeStoredNotes(std::move(bounded));
+        if (normalized.empty())
+            continue;
 
-        // 完全位于段外的旧音符原样保留，段内由生成结果替换，按 startTime 排序后归一化。
+        // 替换判定用帧体半开：帧体非空且与写区相交的旧音符被替换，否则整条保留。
+        // 帧空短音没有帧体，永不替换，也不扩大写区。
+        std::vector<Note> kept;
+        std::vector<Note> replaced;
+        kept.reserve(notes.size());
+        for (const auto& note : notes) {
+            if (noteBodyIntersectsWrites(note, timeline, std::vector<F0FrameRange>{write}))
+                replaced.push_back(note);
+            else
+                kept.push_back(note);
+        }
+
+        // 邻音钳制只作用于生成音：起点落在保留音内部则推到该音之后，
+        // 保留音起点落在生成音内部则把生成音末端收到该音之前。
+        for (auto& note : normalized) {
+            for (const auto& neighbor : kept)
+                if (neighbor.startTime < note.startTime && note.startTime < neighbor.endTime)
+                    note.startTime = std::max(note.startTime, neighbor.endTime);
+            for (const auto& neighbor : kept)
+                if (neighbor.startTime >= note.startTime && note.endTime > neighbor.startTime)
+                    note.endTime = std::min(note.endTime, neighbor.startTime);
+        }
+        normalized.erase(
+            std::remove_if(normalized.begin(), normalized.end(),
+                           [](const Note& note) { return note.endTime <= note.startTime; }),
+            normalized.end());
+        if (normalized.empty())
+            continue;
+
+        // 合并 = 保留音 + 钳制后生成音：只排序，不归一化、不改写区外记录、不去重。
         std::vector<Note> merged;
-        merged.reserve(notes.size() + bounded.size());
-        for (const auto& note : notes)
-            if (note.endTime <= rangeStartSeconds || note.startTime >= rangeEndSeconds)
-                merged.push_back(note);
-        merged.insert(merged.end(), bounded.begin(), bounded.end());
-        std::sort(merged.begin(), merged.end(),
-                  [](const Note& a, const Note& b) { return a.startTime < b.startTime; });
-        // 段外记录逐字段保留：这里只排序，不删除也不截短范围外的既有记录。
+        merged.reserve(kept.size() + normalized.size());
+        merged.insert(merged.end(), kept.begin(), kept.end());
+        merged.insert(merged.end(), normalized.begin(), normalized.end());
         notes = sortStoredNotes(std::move(merged));
-        plan.generatedRanges.push_back(range);
+
+        for (const auto& note : replaced)
+            plan.noteRanges.push_back({note.startTime, note.endTime});
+        for (const auto& note : normalized)
+            plan.noteRanges.push_back({note.startTime, note.endTime});
+        plan.generatedRanges.push_back(write);
     }
     if (plan.generatedRanges.empty())
         return std::nullopt;
@@ -364,7 +449,9 @@ std::optional<ContentAutoTuneRangesPlan> ContentEditCommands::planAutoTuneRanges
         return std::nullopt;
     plan.notes = std::move(notes);
     plan.segments = correction->segments;
-    plan.affectedRanges = correction->affectedRanges;
+    plan.writes = correction->writes;
+    plan.joinAt = correction->joinAt;
+    plan.noteRanges = mergeNoteSecondRanges(std::move(plan.noteRanges));
     return plan;
 }
 

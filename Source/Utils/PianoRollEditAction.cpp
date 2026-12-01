@@ -11,7 +11,11 @@ PianoRollEditAction::PianoRollEditAction(std::shared_ptr<ContentEditCommands> co
                                          std::vector<Note> afterNotesInRange,
                                          std::vector<PitchCorrectionSegment> beforeSegments,
                                          std::vector<PitchCorrectionSegment> afterSegments,
-                                         std::vector<ContentEditRangeFrames> affectedRanges,
+                                         std::vector<ContentEditRangeFrames> writes,
+                                         std::vector<NoteRangeSeconds> beforeNoteRanges,
+                                         std::vector<NoteRangeSeconds> afterNoteRanges,
+                                         std::vector<int> beforeJoinAt,
+                                         std::vector<int> afterJoinAt,
                                          std::vector<float> beforeOriginalF0InRange,
                                          std::vector<float> afterOriginalF0InRange,
                                          std::vector<F0FrameRange> beforeErasedRanges,
@@ -23,35 +27,45 @@ PianoRollEditAction::PianoRollEditAction(std::shared_ptr<ContentEditCommands> co
     , afterNotes_(std::move(afterNotesInRange))
     , beforeSegments_(std::move(beforeSegments))
     , afterSegments_(std::move(afterSegments))
+    , beforeNoteRanges_(std::move(beforeNoteRanges))
+    , afterNoteRanges_(std::move(afterNoteRanges))
+    , beforeJoinAt_(std::move(beforeJoinAt))
+    , afterJoinAt_(std::move(afterJoinAt))
     , beforeOriginalF0_(std::move(beforeOriginalF0InRange))
     , afterOriginalF0_(std::move(afterOriginalF0InRange))
     , beforeErasedRanges_(std::move(beforeErasedRanges))
     , afterErasedRanges_(std::move(afterErasedRanges))
-    , affectedRanges_(std::move(affectedRanges))
+    , writes_(std::move(writes))
 {
-    jassert(!affectedRanges_.empty());
-    for (const auto& range : affectedRanges_) {
-        jassert(range.startFrame >= 0);
-        jassert(range.endFrameExclusive >= range.startFrame);
+    jassert(!writes_.empty());
+    for (const auto& write : writes_) {
+        jassert(write.startFrame >= 0);
+        jassert(write.endFrameExclusive >= write.startFrame);
     }
     jassert((beforeOriginalF0_.empty() && afterOriginalF0_.empty() && !hasErasedRangePatch_)
-            || affectedRanges_.size() == 1);
+            || writes_.size() == 1);
 }
 
 void PianoRollEditAction::undo()
 {
     if (!beforeOriginalF0_.empty() || hasErasedRangePatch_)
-        commands_->commitNotesAndSegmentsWithOriginalF0(contentKey_, beforeNotes_, beforeSegments_, affectedRanges_.front(), beforeOriginalF0_, beforeErasedRanges_);
+        commands_->commitNotesAndSegmentsWithOriginalF0(
+            contentKey_, beforeNotes_, beforeSegments_, writes_.front(), beforeNoteRanges_,
+            beforeOriginalF0_, beforeErasedRanges_, beforeJoinAt_);
     else
-        commands_->commitNotesAndSegmentsInRanges(contentKey_, beforeNotes_, beforeSegments_, affectedRanges_);
+        commands_->commitNotesAndSegmentsInRanges(
+            contentKey_, beforeNotes_, beforeSegments_, writes_, beforeNoteRanges_, beforeJoinAt_);
 }
 
 void PianoRollEditAction::redo()
 {
     if (!afterOriginalF0_.empty() || hasErasedRangePatch_)
-        commands_->commitNotesAndSegmentsWithOriginalF0(contentKey_, afterNotes_, afterSegments_, affectedRanges_.front(), afterOriginalF0_, afterErasedRanges_);
+        commands_->commitNotesAndSegmentsWithOriginalF0(
+            contentKey_, afterNotes_, afterSegments_, writes_.front(), afterNoteRanges_,
+            afterOriginalF0_, afterErasedRanges_, afterJoinAt_);
     else
-        commands_->commitNotesAndSegmentsInRanges(contentKey_, afterNotes_, afterSegments_, affectedRanges_);
+        commands_->commitNotesAndSegmentsInRanges(
+            contentKey_, afterNotes_, afterSegments_, writes_, afterNoteRanges_, afterJoinAt_);
 }
 
 } // namespace OpenTune

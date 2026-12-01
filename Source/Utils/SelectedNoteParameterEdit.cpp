@@ -72,7 +72,9 @@ std::optional<SelectedNoteParameterPatch> planSelectedNoteParameterEdit(
 
     patch.afterNotes = std::move(valuePlan.notes);
     patch.afterSegments = correction->segments;
-    patch.affectedRanges = correction->affectedRanges;
+    patch.affectedRanges = correction->writes;
+    patch.noteRanges = correction->noteRanges;
+    patch.joinAt = correction->joinAt;
     return patch;
 }
 

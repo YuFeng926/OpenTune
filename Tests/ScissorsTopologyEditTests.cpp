@@ -247,10 +247,11 @@ public:
     ContentCommitSnapshot commitNoteTopologyPatch(ContentKey, ContentNoteRangePatch) override { return {}; }
     ContentCommitSnapshot commitNotesAndSegments(
         ContentKey, std::vector<Note>, std::vector<PitchCorrectionSegment>,
-        ContentEditRangeFrames) override { return {}; }
+        ContentEditRangeFrames, std::vector<NoteRangeSeconds>, std::vector<int>) override { return {}; }
     ContentCommitSnapshot commitNotesAndSegmentsWithOriginalF0(
         ContentKey, std::vector<Note>, std::vector<PitchCorrectionSegment>, ContentEditRangeFrames,
-        std::vector<float>, std::optional<std::vector<F0FrameRange>>) override { return {}; }
+        std::vector<NoteRangeSeconds>, std::vector<float>, std::optional<std::vector<F0FrameRange>>,
+        std::vector<int>) override { return {}; }
     bool setTimeGrid(ContentKey, std::shared_ptr<const TimeGridSnapshot>) override { return false; }
     bool applyPitchShiftState(ContentKey, const PitchShiftEditState&) override { return false; }
     void republishPlaybackSource(ContentKey key) override

@@ -11,27 +11,32 @@ public:
     bool replaceContentNotesForFullMutation(ContentKey, std::vector<Note>) override { return false; }
     ContentCommitSnapshot commitNoteTopologyPatch(ContentKey, ContentNoteRangePatch) override { return {}; }
     ContentCommitSnapshot commitNotesAndSegments(
-        ContentKey, std::vector<Note>, std::vector<PitchCorrectionSegment>, ContentEditRangeFrames) override { return {}; }
+        ContentKey, std::vector<Note>, std::vector<PitchCorrectionSegment>, ContentEditRangeFrames,
+        std::vector<NoteRangeSeconds>, std::vector<int>) override { return {}; }
     ContentCommitSnapshot commitNotesAndSegmentsInRanges(
         ContentKey, std::vector<Note>, std::vector<PitchCorrectionSegment>,
-        const std::vector<ContentEditRangeFrames>&) override { return {}; }
+        const std::vector<ContentEditRangeFrames>&, std::vector<NoteRangeSeconds>,
+        std::vector<int>) override { return {}; }
     ContentCommitSnapshot commitNotesAndSegmentsWithOriginalF0(
         ContentKey, std::vector<Note>, std::vector<PitchCorrectionSegment>, ContentEditRangeFrames,
-        std::vector<float>, std::optional<std::vector<F0FrameRange>>) override { return {}; }
+        std::vector<NoteRangeSeconds>, std::vector<float>, std::optional<std::vector<F0FrameRange>>,
+        std::vector<int>) override { return {}; }
     ContentEditCommitResult commitNotesAndSegmentsUndoable(
         ContentKey, std::vector<Note>, std::vector<PitchCorrectionSegment>, ContentEditRangeFrames,
-        const juce::String&) override { return {}; }
+        std::vector<NoteRangeSeconds>, std::vector<int>, const juce::String&) override { return {}; }
     ContentEditCommitResult commitNotesAndSegmentsUndoableInRanges(
         ContentKey, std::vector<Note>, std::vector<PitchCorrectionSegment>,
-        const std::vector<ContentEditRangeFrames>&, const juce::String&) override { return {}; }
+        const std::vector<ContentEditRangeFrames>&, std::vector<NoteRangeSeconds>,
+        const juce::String&, std::vector<int>) override { return {}; }
     ContentEditCommitResult commitNotesAndSegmentsWithUndoInRanges(
         ContentKey, std::vector<Note>, std::vector<PitchCorrectionSegment>,
-        const std::vector<ContentEditRangeFrames>&, const juce::String&,
-        UndoRangeReference) override { return {}; }
+        const std::vector<ContentEditRangeFrames>&, std::vector<NoteRangeSeconds>,
+        const juce::String&, UndoRangeReference, std::vector<int>) override { return {}; }
     std::unique_ptr<PianoRollEditAction> createPianoRollEditAction(
         ContentKey, const std::vector<Note>&, const std::vector<PitchCorrectionSegment>&,
         ContentCommitSnapshot, const std::vector<ContentEditRangeFrames>&,
-        const PitchCurveSnapshot&, const juce::String&) const override { return {}; }
+        std::vector<NoteRangeSeconds>, const PitchCurveSnapshot&, const juce::String&,
+        std::vector<int>) const override { return {}; }
     ContentAutoSnapPlan planAutoSnap(
         const EditableContentSnapshot&, const std::optional<std::vector<std::size_t>>&,
         const ScaleSnapConfig&, const NoteGeneratorParams&) const override { return {}; }

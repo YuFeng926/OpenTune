@@ -17,6 +17,7 @@
 #include "../Source/Utils/SourceWindow.h"
 #include "../Source/Utils/PlacementFade.h"
 #include "../Source/ARA/OpenTunePlaybackRenderer.h"
+#include "ContentEditCommandsStub.h"
 
 #include <cmath>
 #include <cstdio>
@@ -1045,6 +1046,67 @@ bool testStandaloneColdSnapshotConcurrentReaders()
     return readerA != nullptr && readerA.get() == readerB.get();
 }
 
+// 帧参数烘焙是纯曲线提交：提交入口不得收到音符，音符秒区 N 为空，
+// 音符域由提交核心原样保留。
+class RecordingBakeCommands final : public OpenTune::TestSupport::ContentEditCommandsStub
+{
+public:
+    OpenTune::ContentCommitSnapshot published;
+    int commitCount = 0;
+    std::vector<OpenTune::Note> notesSeen;
+    std::vector<OpenTune::NoteRangeSeconds> noteRangesSeen;
+    std::vector<OpenTune::ContentEditRangeFrames> writesSeen;
+
+    OpenTune::ContentEditCommitResult commitNotesAndSegmentsUndoableInRanges(
+        OpenTune::ContentKey, std::vector<OpenTune::Note> notes,
+        std::vector<OpenTune::PitchCorrectionSegment>,
+        const std::vector<OpenTune::ContentEditRangeFrames>& writes,
+        std::vector<OpenTune::NoteRangeSeconds> noteRanges,
+        const juce::String&, std::vector<int>) override
+    {
+        ++commitCount;
+        notesSeen = std::move(notes);
+        noteRangesSeen = std::move(noteRanges);
+        writesSeen = writes;
+        return {published, nullptr};
+    }
+};
+
+bool testFrameParameterBakeKeepsNoteDomain()
+{
+    auto curve = makeUsableOriginalF0Curve();
+    OpenTune::PitchCorrectionSegment segment(
+        0, 3, {300.0f, 301.0f, 302.0f}, OpenTune::PitchCorrectionSegment::Source::NoteBased);
+    curve->replaceCorrectionSegments({segment});
+
+    OpenTune::Note early;
+    early.startTime = 0.010;
+    early.endTime = 0.020;
+    OpenTune::Note late;
+    late.startTime = 0.030;
+    late.endTime = 0.040;
+    // 故意逆序存储：纯曲线提交不得重排音符表。
+    OpenTune::EditableContentSnapshot presented;
+    presented.pitchCurve = curve->getSnapshot();
+    presented.notes = {late, early};
+
+    auto published = std::make_shared<const OpenTune::EditableContentSnapshot>(presented);
+    RecordingBakeCommands commands;
+    commands.published = published;
+    const auto result = OpenTune::ContentEditCommands::commitFrameParameterBake(
+        &commands, OpenTune::ContentKey{OpenTune::DomainKind::StandaloneClip, 91, 0},
+        presented.pitchCurve, presented.notes, {{0, 3}}, presented, 0.5f, 0.0f, 7.5f, "Bake");
+
+    return result.status == OpenTune::ContentFrameParameterBakeResult::Status::Committed
+        && commands.commitCount == 1
+        && commands.notesSeen.empty()
+        && commands.noteRangesSeen.empty()
+        && commands.writesSeen.size() == 1
+        && published->notes.size() == 2
+        && published->notesRevision == presented.notesRevision
+        && published->noteTopologyInitialized == presented.noteTopologyInitialized;
+}
+
 } // namespace
 
 int main()
@@ -1250,6 +1312,12 @@ int main()
     if (!testStandaloneSnapshotMatchesDirectProjection())
     {
         std::fputs("FAIL: StandaloneClipContent cached snapshot matches direct makeContentSnapshot\n", stderr);
+        return 1;
+    }
+
+    if (!testFrameParameterBakeKeepsNoteDomain())
+    {
+        std::fputs("FAIL: frame parameter bake keeps the note domain\n", stderr);
         return 1;
     }
 

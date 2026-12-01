@@ -42,6 +42,11 @@ EraserStrokeEditPlan planEraserStrokeEdit(
         if (!eraseNote[index])
             plan.afterNotes.push_back(snapshot.notes[index]);
     }
+    // N = 被橡皮擦删除音符的秒区：删除由秒区标识，与擦除帧区无关。
+    for (size_t index = 0; index < snapshot.notes.size(); ++index)
+        if (eraseNote[index])
+            plan.noteRanges.push_back({snapshot.notes[index].startTime,
+                                       snapshot.notes[index].endTime});
 
     int commitStartFrame = startFrame;
     int commitEndFrameExclusive = endFrameExclusive;

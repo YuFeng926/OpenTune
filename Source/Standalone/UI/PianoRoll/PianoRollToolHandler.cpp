@@ -71,10 +71,10 @@ bool commitNoteBasedCorrection(PianoRollToolHandler::Context& ctx,
                                                         F0FrameRange)>& commit = {})
 {
     if (commit) {
-        // 单段提交（resize）：规划器逐段扩区后仍是单段。
+        // 单段提交（resize）：规划器逐段写出后仍是单段。
         const auto plan = ctx.planNoteCorrection ? ctx.planNoteCorrection(notes, ranges) : std::nullopt;
-        return plan && plan->affectedRanges.size() == 1
-            && commit(plan->segments, plan->affectedRanges.front());
+        return plan && plan->writes.size() == 1
+            && commit(plan->segments, plan->writes.front());
     }
 
     const auto expectedNotesRevision = ctx.getNoteDraft().expectedNotesRevision;

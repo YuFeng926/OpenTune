@@ -686,14 +686,15 @@ Result<JsonValue> runSnapNotes(ControlOpContext& context, const AutoTuneParams& 
     std::vector<Note> afterNotes = plan.notes;
     std::string revisionAfter = versions.revision();
     if (!params.dryRun && changed) {
-        std::vector<ContentEditRangeFrames> snapRanges;
-        snapRanges.reserve(plan.correction.affectedRanges.size());
-        for (const auto& range : plan.correction.affectedRanges)
-            snapRanges.push_back({range.startFrame, range.endFrameExclusive});
+        std::vector<ContentEditRangeFrames> snapWrites;
+        snapWrites.reserve(plan.correction.writes.size());
+        for (const auto& range : plan.correction.writes)
+            snapWrites.push_back({range.startFrame, range.endFrameExclusive});
         // The commit's entries are the API's, not the user's.
         UndoOriginScope originScope(processor.getUndoManager(), UndoOrigin::Control);
         auto edit = commands->commitNotesAndSegmentsUndoableInRanges(
-            ref.key, plan.notes, plan.correction.segments, snapRanges, description);
+            ref.key, plan.notes, plan.correction.segments, snapWrites,
+            plan.correction.noteRanges, description, plan.correction.joinAt);
         if (edit.snapshot == nullptr || edit.undoAction == nullptr)
             return controlOpError("INTERNAL", "", "OpenTune did not commit the snap");
         afterNotes = edit.snapshot->notes;

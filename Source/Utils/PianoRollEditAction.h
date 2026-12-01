@@ -11,9 +11,10 @@
 
 namespace OpenTune {
 
-// Range-scoped undo action: stores only the notes, correction segments and
-// optional OriginalF0 patch for the affected range. On undo/redo, the content
-// command merges the patch with the current data outside that range.
+// Range-scoped undo action: stores only the correction segments of each write
+// region W, the note second ranges N and the join boundaries of the before and
+// after states. On undo/redo, the content command merges the patch with the
+// current data outside those ranges; an empty N group is a pure-curve replay.
 class PianoRollEditAction : public UndoAction {
 public:
     PianoRollEditAction(std::shared_ptr<ContentEditCommands> commands,
@@ -23,7 +24,11 @@ public:
                         std::vector<Note> afterNotesInRange,
                         std::vector<PitchCorrectionSegment> beforeSegments,
                         std::vector<PitchCorrectionSegment> afterSegments,
-                        std::vector<ContentEditRangeFrames> affectedRanges,
+                        std::vector<ContentEditRangeFrames> writes,
+                        std::vector<NoteRangeSeconds> beforeNoteRanges,
+                        std::vector<NoteRangeSeconds> afterNoteRanges,
+                        std::vector<int> beforeJoinAt,
+                        std::vector<int> afterJoinAt,
                         std::vector<float> beforeOriginalF0InRange = {},
                         std::vector<float> afterOriginalF0InRange = {},
                         std::vector<F0FrameRange> beforeErasedRanges = {},
@@ -41,10 +46,12 @@ private:
     juce::String description_;
     std::vector<Note> beforeNotes_, afterNotes_;
     std::vector<PitchCorrectionSegment> beforeSegments_, afterSegments_;
+    std::vector<NoteRangeSeconds> beforeNoteRanges_, afterNoteRanges_;
+    std::vector<int> beforeJoinAt_, afterJoinAt_;
     std::vector<float> beforeOriginalF0_, afterOriginalF0_;
     std::vector<F0FrameRange> beforeErasedRanges_, afterErasedRanges_;
     bool hasErasedRangePatch_ = false;
-    std::vector<ContentEditRangeFrames> affectedRanges_;
+    std::vector<ContentEditRangeFrames> writes_;
 };
 
 } // namespace OpenTune

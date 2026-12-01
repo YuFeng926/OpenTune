@@ -555,6 +555,263 @@ bool testSplitMergeHistorySurvivesBothReplayDirections()
                   "redo must restore the merged placement and its final gain");
 }
 
+// ── 写区/秒区语义（W/N）测试 ────────────────────────────────────────────────
+
+OpenTune::Note makeCurveNote(const OpenTune::F0Timeline& timeline, int startFrame,
+                             int endFrameExclusive, float pitch)
+{
+    OpenTune::Note note;
+    note.startTime = timeline.timeAtFrame(startFrame);
+    note.endTime = timeline.timeAtFrame(endFrameExclusive);
+    note.pitch = pitch;
+    note.originalPitch = pitch;
+    return note;
+}
+
+OpenTune::ContentKey createCurveClip(OpenTune::OpenTuneAudioProcessor& processor,
+                                     int hopSize, double sampleRate, int frameCount,
+                                     const std::vector<float>& originalF0,
+                                     std::vector<OpenTune::Note> notes,
+                                     std::vector<OpenTune::PitchCorrectionSegment> segments,
+                                     bool noteTopologyInitialized)
+{
+    auto* repository = processor.getStandaloneContentRepository();
+    if (repository == nullptr)
+        return {};
+    const auto contentKey = repository->createClip();
+    auto* content = repository->findClip(contentKey);
+    if (content == nullptr)
+        return {};
+
+    OpenTune::ContentState state;
+    state.sampleRate = sampleRate;
+    auto audio = std::make_shared<juce::AudioBuffer<float>>(1, frameCount * hopSize);
+    audio->clear();
+    state.audioBuffer = std::move(audio);
+    auto curve = std::make_shared<OpenTune::PitchCurve>();
+    curve->setSampleRate(sampleRate);
+    curve->setHopSize(hopSize);
+    curve->setOriginalF0(originalF0);
+    curve->replaceCorrectionSegments(std::move(segments));
+    state.analysis.originalF0State = OpenTune::OriginalF0State::Ready;
+    state.analysis.pitchCurve = std::move(curve);
+    state.notes = std::move(notes);
+    state.noteTopologyInitialized = noteTopologyInitialized;
+    content->initializeContent(std::move(state));
+    return contentKey;
+}
+
+// 逐帧读取修正曲线值（无修正的帧记为 -1）。
+std::vector<float> correctionValues(const OpenTune::PitchCurveSnapshot& curve,
+                                    int startFrame, int endFrameExclusive)
+{
+    std::vector<float> values(static_cast<std::size_t>(endFrameExclusive - startFrame), -1.0f);
+    curve.forEachCorrectionF0Span(startFrame, endFrameExclusive,
+                                  [&values, startFrame](int frame, const float* data, int count) {
+                                      if (data == nullptr)
+                                          return;
+                                      for (int i = 0; i < count; ++i)
+                                          values[static_cast<std::size_t>(frame - startFrame + i)] = data[i];
+                                  });
+    return values;
+}
+
+bool testDisjointWritesPreserveContextFrames()
+{
+    ProcessorFixture fixture;
+    auto& processor = fixture.processor;
+    const OpenTune::F0Timeline timeline(10, 1000.0, 200);
+    auto noteA = makeCurveNote(timeline, 100, 120, 220.0f);
+    auto noteB = makeCurveNote(timeline, 120, 160, 250.0f);
+    OpenTune::PitchCorrectionSegment segmentA(
+        100, 120, std::vector<float>(20, 300.0f), OpenTune::PitchCorrectionSegment::Source::NoteBased);
+    OpenTune::PitchCorrectionSegment segmentB(
+        120, 160, std::vector<float>(40, 400.0f), OpenTune::PitchCorrectionSegment::Source::NoteBased);
+    const auto key = createCurveClip(processor, 10, 1000.0, 200, std::vector<float>(200, 220.0f),
+                                     {noteA, noteB}, {segmentA, segmentB}, true);
+    if (!expect(key.isValid(), "disjoint fixture could not be created"))
+        return false;
+
+    const auto before = processor.getContentSnapshot(key);
+    if (!expect(before != nullptr && before->pitchCurve != nullptr,
+                "disjoint fixture has no curve snapshot"))
+        return false;
+    const auto beforeB = correctionValues(*before->pitchCurve, 120, 160);
+
+    auto notes = before->notes;
+    notes[0].retuneSpeed = 0.9f;
+    const auto bodies = OpenTune::ContentEditCommands::noteFrameRanges(*before->pitchCurve, notes, {0});
+    const auto correction = OpenTune::ContentEditCommands::planNoteCorrectionInRanges(
+        *before, notes, bodies, OpenTune::NoteGeneratorParams{});
+    if (!expect(correction.has_value() && correction->writes.size() == 1
+                    && correction->writes.front().startFrame == 100
+                    && correction->writes.front().endFrameExclusive == 120,
+                "edit of note A must write only note A's frames"))
+        return false;
+    for (const auto& segment : correction->segments)
+        if (!expect(segment.startFrame >= 100 && segment.endFrame <= 120,
+                    "write region must not reach note B's frames"))
+            return false;
+
+    const auto committed = processor.commitContentNotesAndSegments(
+        key, notes, correction->segments,
+        {correction->writes.front().startFrame, correction->writes.front().endFrameExclusive},
+        correction->noteRanges, correction->joinAt);
+    if (!expect(committed != nullptr && committed->pitchCurve != nullptr,
+                "edit of note A must commit"))
+        return false;
+    if (!expect(committed->notes.size() == 2 && committed->notes[0].retuneSpeed == 0.9f,
+                "edit of note A must store the edited note"))
+        return false;
+    // 邻近写区（note B 的自动曲线帧）逐值不变。
+    const auto afterB = correctionValues(*committed->pitchCurve, 120, 160);
+    return expect(afterB == beforeB, "note B's frames must stay value identical");
+}
+
+bool testProtectedNeighborUsesRealSecondBoundary()
+{
+    ProcessorFixture fixture;
+    auto& processor = fixture.processor;
+    const OpenTune::F0Timeline timeline(10, 1000.0, 240);
+    // 邻居旧音符 [0.955, 1.2)：帧体起点 96 正好压在写区末端上。
+    auto neighbor = makeCurveNote(timeline, 96, 120, 220.0f);
+    neighbor.startTime = 0.955;
+    const auto key = createCurveClip(processor, 10, 1000.0, 240, std::vector<float>(240, 220.0f),
+                                     {neighbor}, {}, true);
+    if (!expect(key.isValid(), "neighbor fixture could not be created"))
+        return false;
+
+    const auto before = processor.getContentSnapshot(key);
+    if (!expect(before != nullptr && before->pitchCurve != nullptr,
+                "neighbor fixture has no curve snapshot"))
+        return false;
+
+    const auto plan = OpenTune::ContentEditCommands::planAutoTuneRanges(
+        *before, {{0, 96}}, OpenTune::NoteGeneratorParams{}, std::nullopt);
+    if (!expect(plan.has_value(), "regenerate over [0,96) must produce notes"))
+        return false;
+    if (!expect(plan->writes.size() == 1 && plan->writes.front().endFrameExclusive == 96,
+                "regenerate must not widen the write region"))
+        return false;
+    if (!expect(!plan->noteRanges.empty(), "regenerate must report its note second ranges"))
+        return false;
+
+    const auto committed = processor.commitContentNotesAndSegments(
+        key, plan->notes, plan->segments,
+        {plan->writes.front().startFrame, plan->writes.front().endFrameExclusive},
+        plan->noteRanges, plan->joinAt);
+    if (!expect(committed != nullptr && committed->pitchCurve != nullptr,
+                "regenerate must commit"))
+        return false;
+
+    // 邻居音符整条保留。
+    const auto kept = std::find_if(committed->notes.begin(), committed->notes.end(),
+                                   [](const OpenTune::Note& note) {
+                                       return note.startTime == 0.955 && note.endTime == 1.2;
+                                   });
+    if (!expect(kept != committed->notes.end(), "neighbor note must survive regenerate"))
+        return false;
+
+    // 生成音只在写区内：末端被裁到真实秒界 0.955。
+    double generatedEnd = 0.0;
+    std::size_t generatedCount = 0;
+    for (const auto& note : committed->notes) {
+        if (note.startTime == 0.955 && note.endTime == 1.2)
+            continue;
+        ++generatedCount;
+        generatedEnd = std::max(generatedEnd, note.endTime);
+        if (!expect(note.endTime <= 0.955, "generated note must end at or before 0.955 s"))
+            return false;
+    }
+    return expect(generatedCount > 0 && generatedEnd == 0.955,
+                  "generated note must be trimmed to the neighbor's second boundary");
+}
+
+bool testRegenerateKeepsInteriorShortNote()
+{
+    ProcessorFixture fixture;
+    auto& processor = fixture.processor;
+    const OpenTune::F0Timeline timeline(10, 1000.0, 100);
+    OpenTune::Note shortNote;
+    shortNote.startTime = 0.201;
+    shortNote.endTime = 0.204;
+    shortNote.pitch = 330.0f;
+    shortNote.originalPitch = 330.0f;
+    const auto key = createCurveClip(processor, 10, 1000.0, 100, std::vector<float>(100, 220.0f),
+                                     {shortNote}, {}, true);
+    if (!expect(key.isValid(), "short-note fixture could not be created"))
+        return false;
+
+    const auto before = processor.getContentSnapshot(key);
+    if (!expect(before != nullptr && before->pitchCurve != nullptr,
+                "short-note fixture has no curve snapshot"))
+        return false;
+
+    const auto plan = OpenTune::ContentEditCommands::planAutoTuneRanges(
+        *before, {{10, 50}}, OpenTune::NoteGeneratorParams{}, std::nullopt);
+    if (!expect(plan.has_value(), "regenerate over [10,50) must produce notes"))
+        return false;
+    for (const auto& range : plan->noteRanges)
+        if (!expect(!(range.startSeconds == 0.201 && range.endSeconds == 0.204),
+                    "frame-empty short note must not enter the note second ranges"))
+            return false;
+
+    const auto committed = processor.commitContentNotesAndSegments(
+        key, plan->notes, plan->segments,
+        {plan->writes.front().startFrame, plan->writes.front().endFrameExclusive},
+        plan->noteRanges, plan->joinAt);
+    if (!expect(committed != nullptr, "regenerate must commit"))
+        return false;
+    const auto kept = std::find_if(committed->notes.begin(), committed->notes.end(),
+                                   [](const OpenTune::Note& note) {
+                                       return note.startTime == 0.201 && note.endTime == 0.204;
+                                   });
+    return expect(kept != committed->notes.end(),
+                  "frame-empty short note inside the write region must survive regenerate");
+}
+
+bool testShortNoteDeleteKeepsNeighborFrames()
+{
+    ProcessorFixture fixture;
+    auto& processor = fixture.processor;
+    const OpenTune::F0Timeline timeline(10, 1000.0, 100);
+    OpenTune::Note shortNote;
+    shortNote.startTime = 0.201;
+    shortNote.endTime = 0.204;
+    shortNote.pitch = 330.0f;
+    shortNote.originalPitch = 330.0f;
+    auto neighbor = makeCurveNote(timeline, 20, 40, 220.0f);
+    std::vector<float> values(100);
+    for (std::size_t i = 0; i < values.size(); ++i)
+        values[i] = 300.0f + static_cast<float>(i);
+    OpenTune::PitchCorrectionSegment segment(
+        0, 100, std::move(values), OpenTune::PitchCorrectionSegment::Source::NoteBased);
+    const auto key = createCurveClip(processor, 10, 1000.0, 100, std::vector<float>(100, 220.0f),
+                                     {shortNote, neighbor}, {segment}, true);
+    if (!expect(key.isValid(), "short-note delete fixture could not be created"))
+        return false;
+
+    const auto before = processor.getContentSnapshot(key);
+    if (!expect(before != nullptr && before->pitchCurve != nullptr,
+                "short-note delete fixture has no curve snapshot"))
+        return false;
+    const auto beforeFrames = correctionValues(*before->pitchCurve, 20, 40);
+
+    const auto result = processor.deleteSelectedPianoRollNotes(
+        key, {0}, before->notesRevision, "Delete note");
+    if (!expect(result.status == OpenTune::SelectedNoteDeleteStatus::Applied
+                    && result.contentSnapshot != nullptr,
+                "deleting the frame-empty short note must apply"))
+        return false;
+    const auto& after = *result.contentSnapshot;
+    if (!expect(after.notes.size() == 1 && after.notes[0].startTime == 0.2
+                    && after.notes[0].endTime == 0.4,
+                "deleting the short note must keep its neighbor"))
+        return false;
+    const auto afterFrames = correctionValues(*after.pitchCurve, 20, 40);
+    return expect(afterFrames == beforeFrames, "neighbor frames must stay value identical");
+}
+
 } // namespace
 
 int main()
@@ -570,7 +827,11 @@ int main()
         && testDeletedMoveSourceClipsGainHistory()
         && testMoveHistorySurvivesSweepAcrossUndoRedoCursor()
         && testDeleteRevivalRetainsPriorGainHistory()
-        && testSplitMergeHistorySurvivesBothReplayDirections();
+        && testSplitMergeHistorySurvivesBothReplayDirections()
+        && testDisjointWritesPreserveContextFrames()
+        && testProtectedNeighborUsesRealSecondBoundary()
+        && testRegenerateKeepsInteriorShortNote()
+        && testShortNoteDeleteKeepsNeighborFrames();
     if (!passed)
         std::cerr << "StandaloneArrangementMoveTests failed\n";
     return passed ? 0 : 1;

@@ -322,6 +322,8 @@ Result<JsonValue> runEditNotes(ControlOpContext& context, const EditNotesParams&
     juce::String description;
     std::size_t plannedOps = 0;
     std::vector<F0FrameRange> correctionRanges;
+    std::vector<NoteRangeSeconds> noteRanges;
+    std::vector<int> joinAt;
     for (std::size_t i = 0; i < params.ops.size(); ++i) {
         const auto& op = params.ops[i];
         const auto previous = working;
@@ -337,8 +339,11 @@ Result<JsonValue> runEditNotes(ControlOpContext& context, const EditNotesParams&
             working = snap.notes;
             planning.notes = working;
             planning.pitchCurve = snap.correction.curve;
-            affected.insert(affected.end(), snap.correction.affectedRanges.begin(),
-                            snap.correction.affectedRanges.end());
+            affected.insert(affected.end(), snap.correction.writes.begin(),
+                            snap.correction.writes.end());
+            noteRanges.insert(noteRanges.end(), snap.correction.noteRanges.begin(),
+                              snap.correction.noteRanges.end());
+            joinAt.insert(joinAt.end(), snap.correction.joinAt.begin(), snap.correction.joinAt.end());
         } else {
             ContentNoteValueEditRequest request;
             for (const auto position : selections[i]) {
@@ -381,7 +386,10 @@ Result<JsonValue> runEditNotes(ControlOpContext& context, const EditNotesParams&
             }
             planning.notes = working;
             planning.pitchCurve = correction->curve;
-            affected = correction->affectedRanges;
+            affected = correction->writes;
+            noteRanges.insert(noteRanges.end(),
+                              correction->noteRanges.begin(), correction->noteRanges.end());
+            joinAt.insert(joinAt.end(), correction->joinAt.begin(), correction->joinAt.end());
         }
         if (plannedOps == 0)
             description = descriptionOf(op);
@@ -411,7 +419,7 @@ Result<JsonValue> runEditNotes(ControlOpContext& context, const EditNotesParams&
             // The commit's entries are the API's, not the user's.
             UndoOriginScope originScope(processor.getUndoManager(), UndoOrigin::Control);
             auto edit = commands->commitNotesAndSegmentsUndoableInRanges(
-                ref.key, after, segments, affectedRanges, description);
+                ref.key, after, segments, affectedRanges, noteRanges, description, joinAt);
             if (edit.snapshot == nullptr || edit.undoAction == nullptr)
                 return controlOpError("INTERNAL", "", "OpenTune did not commit the note edit");
 

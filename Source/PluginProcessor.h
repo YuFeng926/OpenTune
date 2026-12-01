@@ -828,22 +828,30 @@ public:
     // Applies notes and the pitch curve from an external editor. The content
     // audio buffer is left in place and the existing renderer is asked to run.
     bool applyReturnedExternalEdit(ContentKey key, const ExternalEditDocument& document);
+    // 写区 W（帧域）与音符秒区 N（秒域，可空）显式提交：N 非空按 N 替换音符，
+    // N 为空是纯曲线提交（不动音符域）；joinAt 是写回后需要手工重接的段边界。
     ContentCommitSnapshot commitContentNotesAndSegments(ContentKey key,
                                         std::vector<Note> notes,
                                         std::vector<PitchCorrectionSegment> segments,
-                                        ContentEditRangeFrames affectedRange);
+                                        ContentEditRangeFrames write,
+                                        std::vector<NoteRangeSeconds> noteRanges,
+                                        std::vector<int> joinAt = {});
     ContentCommitSnapshot commitContentNotesAndSegmentsInRanges(
         ContentKey key,
         std::vector<Note> notes,
         std::vector<PitchCorrectionSegment> segments,
-        const std::vector<ContentEditRangeFrames>& affectedRanges);
+        const std::vector<ContentEditRangeFrames>& writes,
+        std::vector<NoteRangeSeconds> noteRanges,
+        std::vector<int> joinAt = {});
     ContentCommitSnapshot commitContentNotesAndSegmentsWithOriginalF0(
         ContentKey key,
         std::vector<Note> notes,
         std::vector<PitchCorrectionSegment> segments,
-        ContentEditRangeFrames affectedRange,
+        ContentEditRangeFrames write,
+        std::vector<NoteRangeSeconds> noteRanges,
         std::vector<float> originalF0InRange,
-        std::optional<std::vector<F0FrameRange>> erasedRanges = std::nullopt);
+        std::optional<std::vector<F0FrameRange>> erasedRanges = std::nullopt,
+        std::vector<int> joinAt = {});
     // Message-thread transaction for selected-note Retune/Vibrato parameter edits.
     SelectedNoteParameterEditResult editSelectedNoteParameter(
         ContentKey key,
@@ -1015,7 +1023,9 @@ private:
         ContentKey key,
         std::vector<Note> notes,
         std::vector<PitchCorrectionSegment> segments,
-        std::vector<ContentEditRangeFrames> affectedRanges,
+        std::vector<ContentEditRangeFrames> writes,
+        std::vector<NoteRangeSeconds> noteRanges,
+        std::vector<int> joinAt,
         std::vector<float> originalF0InRange,
         std::optional<std::vector<F0FrameRange>> erasedRanges);
     // 调式检测唯一入口（F0 提交成功链调用）：origin==Manual 的内容永不自动覆盖

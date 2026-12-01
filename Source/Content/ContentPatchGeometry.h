@@ -14,6 +14,7 @@
 #include "../Utils/PitchCurve.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <utility>
 #include <vector>
 
@@ -90,6 +91,79 @@ inline F0FrameRange expandRangeToCoverWholeManualSegments(
         }
     }
     return range;
+}
+
+// 音符帧体半开区间：两端都用 exclusiveFrameAt。帧空短音（两端相等）没有帧体，
+// 返回空区间；它既不会与写区相交，也不会扩大任何写区。
+inline F0FrameRange noteFrameBody(const Note& note, const F0Timeline& timeline)
+{
+    if (timeline.isEmpty())
+        return {};
+    return {timeline.exclusiveFrameAt(note.startTime), timeline.exclusiveFrameAt(note.endTime)};
+}
+
+// 只接登记过的边界：对 joinAt 的每个边界，把左右相邻（左段 endFrame == b、
+// 右段 startFrame == b）、source 相同、parameterSnapshot 相同、baseF0Data 存在性
+// 一致的两段合并为一段：f0Data/baseF0Data 连续拼接，endFrame 取右段。未登记的
+// 边界不做任何合并；段之间单纯相邻不构成合并理由。
+inline std::vector<PitchCorrectionSegment> joinCorrectionSegmentsAtBoundaries(
+    const std::vector<PitchCorrectionSegment>& segments,
+    const std::vector<int>& joinAt)
+{
+    std::vector<PitchCorrectionSegment> joined = segments;
+    for (const int boundary : joinAt) {
+        const auto rightIt = std::find_if(joined.begin(), joined.end(),
+            [boundary](const PitchCorrectionSegment& seg) { return seg.startFrame == boundary; });
+        if (rightIt == joined.end())
+            continue;
+        const auto leftIt = std::find_if(joined.begin(), joined.end(),
+            [boundary](const PitchCorrectionSegment& seg) { return seg.endFrame == boundary; });
+        if (leftIt == joined.end())
+            continue;
+
+        const bool basePresent = !leftIt->baseF0Data.empty();
+        if (leftIt->source != rightIt->source
+            || basePresent != !rightIt->baseF0Data.empty()
+            || leftIt->parameterSnapshot.retuneSpeed != rightIt->parameterSnapshot.retuneSpeed
+            || leftIt->parameterSnapshot.vibratoDepth != rightIt->parameterSnapshot.vibratoDepth
+            || leftIt->parameterSnapshot.vibratoRate != rightIt->parameterSnapshot.vibratoRate
+            || leftIt->parameterSnapshot.pitchDriftScale != rightIt->parameterSnapshot.pitchDriftScale)
+            continue;
+
+        const auto leftIndex = static_cast<std::size_t>(leftIt - joined.begin());
+        const auto rightIndex = static_cast<std::size_t>(rightIt - joined.begin());
+        auto& left = joined[leftIndex];
+        const auto& right = joined[rightIndex];
+        left.f0Data.insert(left.f0Data.end(), right.f0Data.begin(), right.f0Data.end());
+        if (basePresent)
+            left.baseF0Data.insert(left.baseF0Data.end(), right.baseF0Data.begin(), right.baseF0Data.end());
+        left.endFrame = right.endFrame;
+        joined.erase(joined.begin() + static_cast<std::ptrdiff_t>(rightIndex));
+    }
+    return joined;
+}
+
+// 登记重接边界：写区 W 的端点被某个手工段严格跨过（seg.startFrame < b < seg.endFrame）
+// 时，写回会在该端点切断原本连续的笔画，必须登记该边界以便重接。返回升序去重。
+inline std::vector<int> collectManualJoinBoundaries(
+    const std::vector<PitchCorrectionSegment>& segments,
+    const std::vector<F0FrameRange>& writes)
+{
+    std::vector<int> boundaries;
+    for (const auto& write : writes) {
+        for (const int boundary : {write.startFrame, write.endFrameExclusive}) {
+            const bool crossed = std::any_of(segments.begin(), segments.end(),
+                [boundary](const PitchCorrectionSegment& segment) {
+                    return isManualCorrectionSource(segment.source)
+                        && segment.startFrame < boundary && boundary < segment.endFrame;
+                });
+            if (crossed)
+                boundaries.push_back(boundary);
+        }
+    }
+    std::sort(boundaries.begin(), boundaries.end());
+    boundaries.erase(std::unique(boundaries.begin(), boundaries.end()), boundaries.end());
+    return boundaries;
 }
 
 // Replaces the segments inside the affected frame range with newSegments:

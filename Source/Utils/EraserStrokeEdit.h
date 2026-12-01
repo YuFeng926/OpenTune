@@ -26,6 +26,7 @@ struct EraserStrokeEditPlan
     std::vector<Note> afterNotes;
     std::vector<PitchCorrectionSegment> beforeSegments;
     std::vector<PitchCorrectionSegment> afterSegments;
+    std::vector<NoteRangeSeconds> noteRanges;
     std::vector<float> beforeOriginalF0;
     std::vector<float> afterOriginalF0;
     std::vector<F0FrameRange> beforeErasedRanges;

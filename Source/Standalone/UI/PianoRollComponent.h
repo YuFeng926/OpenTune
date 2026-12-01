@@ -598,7 +598,9 @@ private:
     ContentCommitSnapshot commitEditedContentNotesAndSegments(const EditableContentSnapshot& snapshot,
                                              const std::vector<Note>& notes,
                                              const std::vector<PitchCorrectionSegment>& segments,
-                                             const std::vector<F0FrameRange>& affectedRanges);
+                                             const std::vector<F0FrameRange>& affectedRanges,
+                                             const std::vector<NoteRangeSeconds>& noteRanges,
+                                             const std::vector<int>& joinAt);
     // 提交成功后的唯一 UI 缓存同步段：notes 缓存、选区 trim、曲线、undo 描述、
     // revision、redraw 与参数目标通知，顺序固定。
     void applyCommittedContentEditSync(const ContentCommitSnapshot& committed);
