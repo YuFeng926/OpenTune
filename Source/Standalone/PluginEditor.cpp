@@ -2434,8 +2434,6 @@ void OpenTuneAudioProcessorEditor::retuneSpeedChanged(float speed)
     if (result.status == AudioEditingScheme::ParameterEditStatus::NoTarget) {
         pianoRoll_.setCreationDefault(AudioEditingScheme::ParameterId::RetuneSpeed, normalizedSpeed);
     }
-    if (result.changed)
-        projectSession_.markDirty();
     syncParameterPanelFromSelection(result.status == AudioEditingScheme::ParameterEditStatus::Failed);
 }
 
@@ -2445,8 +2443,6 @@ void OpenTuneAudioProcessorEditor::vibratoDepthChanged(float value)
     if (result.status == AudioEditingScheme::ParameterEditStatus::NoTarget) {
         pianoRoll_.setCreationDefault(AudioEditingScheme::ParameterId::VibratoDepth, value);
     }
-    if (result.changed)
-        projectSession_.markDirty();
     syncParameterPanelFromSelection(result.status == AudioEditingScheme::ParameterEditStatus::Failed);
 }
 
@@ -2456,8 +2452,6 @@ void OpenTuneAudioProcessorEditor::vibratoRateChanged(float value)
     if (result.status == AudioEditingScheme::ParameterEditStatus::NoTarget) {
         pianoRoll_.setCreationDefault(AudioEditingScheme::ParameterId::VibratoRate, value);
     }
-    if (result.changed)
-        projectSession_.markDirty();
     syncParameterPanelFromSelection(result.status == AudioEditingScheme::ParameterEditStatus::Failed);
 }
 
@@ -2465,8 +2459,6 @@ void OpenTuneAudioProcessorEditor::noteSplitChanged(float value)
 {
     // NoTarget 时 editParameter 内部已回落更新创建默认值
     auto result = pianoRoll_.editParameter(AudioEditingScheme::ParameterId::NoteSplit, value);
-    if (result.changed)
-        projectSession_.markDirty();
     syncParameterPanelFromSelection(result.status == AudioEditingScheme::ParameterEditStatus::Failed);
 }
 
@@ -3526,7 +3518,6 @@ void OpenTuneAudioProcessorEditor::afterUndoRedo()
     // A history step can retire contents and change the arrangement: report it as one structural change, as the
     // product commands do, so that every consumer (dirty, redraw, API jobs) sees the settled history.
     processorRef_.notifyPlacementChanged();
-    projectSession_.markDirty();
     syncActiveSelectionFromProcessor();
 }
 
@@ -4390,8 +4381,6 @@ void OpenTuneAudioProcessorEditor::autoTuneRequested()
         }
         return;
     }
-
-    projectSession_.markDirty();
 }
 
 void OpenTuneAudioProcessorEditor::pitchShiftRequested()

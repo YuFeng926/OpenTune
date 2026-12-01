@@ -1205,7 +1205,7 @@ OpenTuneDocumentController::makeProjection(const PlaybackRegion& placement) cons
     return projection;
 }
 
-void OpenTuneDocumentController::publishDocumentChanges()
+void OpenTuneDocumentController::publishDocumentChanges(bool refreshRenderPlans)
 {
     jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
     // Inside an editing transaction the changes stay unpublished: the
@@ -1214,9 +1214,12 @@ void OpenTuneDocumentController::publishDocumentChanges()
         return;
 
     presentationChanges_.sendChangeMessage();
-    if (auto* araDocumentController = getDocumentController())
-        for (auto* renderer : araDocumentController->getPlaybackRenderers<juce::ARAPlaybackRenderer>())
-            static_cast<OpenTunePlaybackRenderer*>(renderer)->refreshRenderPlanFromDocument();
+    if (refreshRenderPlans)
+    {
+        if (auto* araDocumentController = getDocumentController())
+            for (auto* renderer : araDocumentController->getPlaybackRenderers<juce::ARAPlaybackRenderer>())
+                static_cast<OpenTunePlaybackRenderer*>(renderer)->refreshRenderPlanFromDocument();
+    }
     collectPlaybackSnapshots();
 }
 
@@ -1265,7 +1268,10 @@ void OpenTuneDocumentController::audioEditingSchemeChanged(AudioEditingScheme::S
 
     if (notesPrimary && !getDocumentController()->isHostEditingDocument())
         initializePendingNoteTopologies();
-    presentationChanges_.sendChangeMessage();
+    // Scheme switch re-registers (and may initialize) each modification's note
+    // topology, so this is a model change: it publishes through the single
+    // entry and refreshes the frozen render plans.
+    publishDocumentChanges();
 }
 
 void OpenTuneDocumentController::initializePendingNoteTopologies()
@@ -1952,58 +1958,24 @@ std::shared_ptr<const EditableContentSnapshot> OpenTuneDocumentController::snaps
     return mod->snapshotContent();
 }
 
-void OpenTuneDocumentController::requestModificationRenderRanges(
+void OpenTuneDocumentController::submitModificationRenderRanges(
     ContentKey key,
-    const std::vector<NoteRangeSeconds>& affectedRanges,
+    const PlaybackReadSource& readSource,
+    std::vector<PlaybackSampleGeometry::SampleSpan> requestRanges,
     std::shared_ptr<const EditableContentSnapshot> snapshot)
 {
-    if (contentRenderService_ == nullptr)
-        return;
-
-    PlaybackReadSource readSource;
-    if (!contentRenderService_->resolveRenderSource(key, readSource))
-        return;
-
+    // 唯一的区间钳制点：canonical 样本域。
     const int64_t totalSamples = readSource.canonicalBuffer->getNumSamples();
-    std::vector<PlaybackSampleGeometry::SampleSpan> requestRanges;
-    requestRanges.reserve(affectedRanges.size());
-    for (const auto& range : affectedRanges)
+    for (auto& range : requestRanges)
     {
-        const int64_t startSample = juce::jlimit<int64_t>(
-            0, totalSamples,
-            TimeCoordinate::secondsToSamplesFloor(range.startSeconds, readSource.canonicalSampleRate));
-        const int64_t endSample = juce::jlimit<int64_t>(
-            0, totalSamples,
-            TimeCoordinate::secondsToSamplesCeil(range.endSeconds, readSource.canonicalSampleRate));
-        if (endSample > startSample)
-            requestRanges.push_back({startSample, endSample});
+        range.begin = juce::jlimit<int64_t>(0, totalSamples, range.begin);
+        range.end = juce::jlimit<int64_t>(0, totalSamples, range.end);
     }
-    requestModificationRenderSampleRanges(key, requestRanges, std::move(snapshot));
-}
-
-void OpenTuneDocumentController::requestModificationRenderSampleRanges(
-    ContentKey key,
-    const std::vector<PlaybackSampleGeometry::SampleSpan>& requestRanges,
-    std::shared_ptr<const EditableContentSnapshot> snapshot)
-{
-    if (contentRenderService_ == nullptr || requestRanges.empty())
-        return;
-
-    PlaybackReadSource readSource;
-    if (!contentRenderService_->resolveRenderSource(key, readSource))
-        return;
-
-    const int64_t totalSamples = readSource.canonicalBuffer->getNumSamples();
-    std::vector<PlaybackSampleGeometry::SampleSpan> clampedRanges;
-    clampedRanges.reserve(requestRanges.size());
-    for (const auto& range : requestRanges)
-    {
-        const int64_t startSample = juce::jlimit<int64_t>(0, totalSamples, range.begin);
-        const int64_t endSample = juce::jlimit<int64_t>(0, totalSamples, range.end);
-        if (endSample > startSample)
-            clampedRanges.push_back({startSample, endSample});
-    }
-    if (clampedRanges.empty())
+    requestRanges.erase(
+        std::remove_if(requestRanges.begin(), requestRanges.end(),
+                       [](const PlaybackSampleGeometry::SampleSpan& range) { return range.empty(); }),
+        requestRanges.end());
+    if (requestRanges.empty())
         return;
 
     if (!snapshot || !contentRenderService_->republishPlaybackSource(key, snapshot))
@@ -2017,8 +1989,34 @@ void OpenTuneDocumentController::requestModificationRenderSampleRanges(
 
     // Only a reconcile that really moved the work state is a badge event;
     // queue rejections are already surfaced by the Failed signal.
-    if (contentRenderService_->submitRenderRequest(key, readSource, std::move(snapshot), clampedRanges))
+    if (contentRenderService_->submitRenderRequest(key, readSource, std::move(snapshot), requestRanges))
         dispatchRenderSignal(documentReception_, renderTerminalRelay_, key, RenderSignal::WorkChanged);
+}
+
+void OpenTuneDocumentController::requestModificationRenderRanges(
+    ContentKey key,
+    const std::vector<NoteRangeSeconds>& affectedRanges,
+    std::shared_ptr<const EditableContentSnapshot> snapshot)
+{
+    if (contentRenderService_ == nullptr)
+        return;
+
+    PlaybackReadSource readSource;
+    if (!contentRenderService_->resolveRenderSource(key, readSource))
+        return;
+
+    std::vector<PlaybackSampleGeometry::SampleSpan> requestRanges;
+    requestRanges.reserve(affectedRanges.size());
+    for (const auto& range : affectedRanges)
+    {
+        const int64_t startSample =
+            TimeCoordinate::secondsToSamplesFloor(range.startSeconds, readSource.canonicalSampleRate);
+        const int64_t endSample =
+            TimeCoordinate::secondsToSamplesCeil(range.endSeconds, readSource.canonicalSampleRate);
+        if (endSample > startSample)
+            requestRanges.push_back({startSample, endSample});
+    }
+    submitModificationRenderRanges(key, readSource, std::move(requestRanges), std::move(snapshot));
 }
 
 void OpenTuneDocumentController::requestFullModificationRender(
@@ -2037,8 +2035,9 @@ void OpenTuneDocumentController::requestFullModificationRender(
     if (!contentRenderService_->resolveRenderSource(key, readSource))
         return;
 
-    requestModificationRenderSampleRanges(
+    submitModificationRenderRanges(
         key,
+        readSource,
         std::vector<PlaybackSampleGeometry::SampleSpan>{{0, readSource.canonicalBuffer->getNumSamples()}},
         std::move(snapshot));
 }
@@ -2442,9 +2441,10 @@ bool OpenTuneDocumentController::applyOriginalF0ToModification(const ContentKey&
     mod->applyOriginalF0(std::move(curve));
 
     // 原始 F0 只是分析结果：音高内容变更按 tuningIsAffected 事件同步，不触发整段渲染。
+    // 经统一发布入口发布，只跳过渲染计划刷新（冻结计划对分析结果仍有效）。
     initializePendingNoteTopology(*mod);
     mod->audioModification->notifyContentChanged(juce::ARAContentUpdateScopes::tuningIsAffected(), true);
-    presentationChanges_.sendChangeMessage();
+    publishDocumentChanges(false);
     return true;
 }
 

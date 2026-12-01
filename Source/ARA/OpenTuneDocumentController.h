@@ -187,9 +187,14 @@ protected:
     juce::ARAEditorView* doCreateEditorView() override;
 
 private:
-    void requestModificationRenderSampleRanges(
+    // Single submission entry for every render-range request: clamps the spans
+    // once against the resolved canonical buffer, republishes the source and
+    // then submits. The request* entries only resolve the source and translate
+    // their input into spans.
+    void submitModificationRenderRanges(
         ContentKey key,
-        const std::vector<PlaybackSampleGeometry::SampleSpan>& requestRanges,
+        const PlaybackReadSource& readSource,
+        std::vector<PlaybackSampleGeometry::SampleSpan> requestRanges,
         std::shared_ptr<const EditableContentSnapshot> snapshot);
 
     AppPreferences appPreferences_;
@@ -313,7 +318,9 @@ private:
     // presentation change, refresh every playback renderer's plan through the
     // SDK's role list, then drop the consumed CRS snapshots. Inside an editing
     // transaction the call returns early; didEndEditing publishes once.
-    void publishDocumentChanges();
+    // refreshRenderPlans is false only for analysis results that leave the
+    // frozen plan valid; the rest of the fan-out is unconditional.
+    void publishDocumentChanges(bool refreshRenderPlans = true);
     bool publishPlaybackReadSourceForModification(
         AudioModification& modification,
         NativePcmSource nativeSource,

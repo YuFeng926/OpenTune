@@ -1871,6 +1871,16 @@ void OpenTuneAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBloc
 #if !JucePlugin_Build_Standalone
     if (auto* captureSession = getCaptureSession())
         captureSession->prepareToPlay(sampleRate, samplesPerBlock, getMainBusNumInputChannels());
+
+    // 退休收集的唯一周期 owner：capture 实例（采集 tick）与 ARA 绑定实例（ARA 对象模型）
+    // 由同一个 30 Hz tick 驱动；已启动则不重复启动。
+#if JucePlugin_Enable_ARA
+    const bool araBound = isBoundToARA();
+#else
+    const bool araBound = false;
+#endif
+    if ((captureSession_ != nullptr || araBound) && !isTimerRunning())
+        startTimerHz(30);
 #endif
 }
 
@@ -2055,6 +2065,10 @@ void OpenTuneAudioProcessor::didBindToARA() noexcept
 #if !JucePlugin_Build_Standalone
     captureSession_.reset();
     markEditorDiscreteDirty(EditorDiscrete::Capture);
+    // ARA 接管渲染后，退休收集仍由 processor 的 30 Hz tick 驱动；
+    // 绑定晚于 prepareToPlay 时在这里接上（绑定早于 prepareToPlay 时那里会启动）。
+    if (isBoundToARA() && !isTimerRunning())
+        startTimerHz(30);
 #endif
     contentRenderService_.reset();
 

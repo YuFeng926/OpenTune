@@ -57,7 +57,7 @@ Windows 使用 `OpenTune.exe --control-api`。环境变量 `OPENTUNE_CONTROL_API
 
 - **Codex CLI**：合入 `~/.codex/config.toml`，结构见 [examples/codex.toml](examples/codex.toml)。示例将单次工具预算设为 60 秒；任务是否完成由 `job_get` 快照判定，轮询节奏由调用方决定。
 
-工具权限沿用客户端自身的授权机制。SDK 2.4.0 的 stdio 入口同时支持经典 `initialize` 与 MCP 2026-07-28，自动化测试覆盖两条握手流程。
+工具权限沿用客户端自身的授权机制。SDK 2.4.0 的 stdio 入口同时支持经典 `initialize` 与 MCP 2026-07-28。
 
 ## 操作流程
 

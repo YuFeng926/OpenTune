@@ -596,7 +596,6 @@ void OpenTuneAudioProcessorEditor::maybeStartOnboarding()
 // 触发源：JUCE Timer。
 //
 //   [连续呈现 / 已批准退休职责 —— 保持原节拍]
-//   - collectPlaybackSnapshots()（ARA 绑定）：snapshot 回收
 //   - applyUiZoomIfNeeded()：UI zoom
 //   - getHostTransportMetadataGeneration()：host transport metadata generation acquire
 //   - getTimelineDisplayModeGeneration()：显示模式偏好代际（原子读，非产品查询；变化才读模式）
@@ -633,10 +632,6 @@ void OpenTuneAudioProcessorEditor::timerCallback()
     };
     using EditorDiscrete = OpenTuneAudioProcessor::EditorDiscrete;
 
-#if JucePlugin_Enable_ARA
-    if (processorRef_.isBoundToARA())
-        processorRef_.collectPlaybackSnapshots();
-#endif
     applyUiZoomIfNeeded();
 
 #if !JucePlugin_Build_Standalone
