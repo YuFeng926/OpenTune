@@ -160,10 +160,17 @@ public:
 
     void willDestroyAudioSource(juce::ARAAudioSource* audioSource) override;
 
+    // Preview seek. Returns whether the plan was accepted for emission: on
+    // non-mac hosts the host calls have really been issued when this returns
+    // true, on macOS it was only accepted into the deferred default-mode flush.
+    // false means rejected (no playback controller, missing seek interface, or
+    // no default-mode timer).
     bool requestSetPlaybackPosition(double timeInSeconds);
     // Committed seek. On Logic, a seek issued while the host is playing is
     // flushed as stop, then position, then start. Other hosts get a position
-    // request only. Availability is returned immediately; the host call is deferred.
+    // request only. Returns whether the plan was accepted for emission:
+    // non-mac hosts have really issued it when this returns true, macOS has only
+    // accepted it into the deferred default-mode flush. false means rejected.
     bool requestCommitPlaybackPosition(double timeInSeconds);
 
 protected:
@@ -202,9 +209,13 @@ private:
 
     struct HostTransportRelayState;
     std::shared_ptr<HostTransportRelayState> transportRelay_;
-    void enqueueHostTransport(const std::function<void(HostTransportCoalescer&)>& mutate);
-    void scheduleHostTransportFlush();
-    void performHostTransportBatch(const HostTransportBatch& batch);
+    bool enqueueHostTransport(const std::function<void(HostTransportCoalescer&)>& mutate);
+    // Message thread. macOS defers to the default run-loop mode and reports
+    // whether the timer was accepted; every other host flushes inside this call
+    // and returns its result.
+    bool scheduleHostTransportFlush();
+    bool flushHostTransport();
+    bool performHostTransportBatch(const HostTransportBatch& batch);
     bool hostSeekAvailable();
 
     AraF0DocumentFlights f0Flights_;
@@ -248,8 +259,16 @@ public:
     // realtime editor renderer of the document mixes it instead.
     void setKeyboardAuditionSource(std::shared_ptr<NoteAudition> source);
 
-    // Message-thread render terminal notification used by the editor for post-edit audition.
-    using RenderTerminalCallback = std::function<void(ContentKey, bool)>;
+    // Message-thread render work-state notification. The editor consumes every
+    // signal as one RenderWork heartbeat mark; Completed/Failed additionally
+    // drive the post-edit audition.
+    enum class RenderSignal : uint8_t
+    {
+        WorkChanged, // render work state moved (submit, queue rejection, chunk settled)
+        Completed,   // canonical render settled; deduped once per key+render generation
+        Failed       // render failed
+    };
+    using RenderTerminalCallback = std::function<void(ContentKey, RenderSignal)>;
     using RenderTerminalSubscription = uint64_t;
     RenderTerminalSubscription subscribeRenderTerminalCallback(RenderTerminalCallback callback);
     void unsubscribeRenderTerminalCallback(RenderTerminalSubscription subscription);
@@ -327,13 +346,16 @@ private:
     std::shared_ptr<const EditableContentSnapshot> snapshotAudioModification(ContentKey key) const;
     void installDocumentRenderExecution();
     struct RenderTerminalRelay;
-    // Posts one render terminal value; the message-thread delivery resolves the
-    // document reception and the relay before touching either.
-    static void postTerminal(const std::weak_ptr<DocumentReception>& reception,
-                             const std::weak_ptr<RenderTerminalRelay>& renderTerminalRelay,
-                             ContentKey key,
-                             bool completed,
-                             uint64_t renderGeneration);
+    // Single render signal entry. On the message thread it fans out inline and
+    // resolves the document reception and the relay before touching either; any
+    // other thread (hosts only guarantee one ARA model thread) takes exactly one
+    // cross-thread delivery into itself. Generation only feeds the Completed
+    // dedupe and never reaches a subscription.
+    static void dispatchRenderSignal(const std::weak_ptr<DocumentReception>& reception,
+                                     const std::weak_ptr<RenderTerminalRelay>& renderTerminalRelay,
+                                     ContentKey key,
+                                     RenderSignal signal,
+                                     uint64_t renderGeneration = 0);
     // Same fence for the application-level failure dialog: the liveness check and
     // the dialog share one dispatch point.
     static void postApplicationRenderFailure(const std::weak_ptr<DocumentReception>& reception,
@@ -351,13 +373,13 @@ private:
     AuditionRoute auditionRoute_;
     std::vector<std::shared_ptr<NoteAudition>> keyboardAuditionSources_;
 
-    // Render terminal notifications are invoked on the message thread; the relay
-    // snapshots editor subscriptions independently of worker completion copies.
+    // Render work-state signals are published and dispatched on the message
+    // thread only; the relay snapshots its subscriptions independently of the
+    // render completion copies the runtime holds.
     struct RenderTerminalRelay
     {
         using Subscription = RenderTerminalSubscription;
 
-        std::mutex mutex;
         std::map<Subscription, RenderTerminalCallback> callbacks;
         Subscription nextSubscription{1};
         // Success notifications are claimed once per key+render generation: a
@@ -367,8 +389,9 @@ private:
         Subscription subscribe(RenderTerminalCallback next);
         void unsubscribe(Subscription subscription);
         void clear();
-        void invoke(ContentKey key, bool completed);
-        void invokeCompleted(ContentKey key, uint64_t renderGeneration);
+        // renderGeneration only feeds the Completed claim; it is not part of the
+        // subscription payload.
+        void invoke(ContentKey key, RenderSignal signal, uint64_t renderGeneration = 0);
     };
     std::shared_ptr<RenderTerminalRelay> renderTerminalRelay_;
 

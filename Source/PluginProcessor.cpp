@@ -2085,8 +2085,17 @@ void OpenTuneAudioProcessor::didBindToARA() noexcept
         if (isEditorView())
         {
             const std::weak_ptr<RenderTerminalSink> weakSink = renderTerminalSink_;
+            // Every render work-state signal is one RenderWork heartbeat mark and
+            // does not depend on a render terminal sink being installed. Only
+            // Completed/Failed keep the (key, completed) audition contract.
+            const auto dirtyMask = editorDiscreteDirty_;
             renderTerminalSubscription_ = dc->subscribeRenderTerminalCallback(
-                [weakSink](ContentKey key, bool completed) {
+                [weakSink, dirtyMask](ContentKey key, OpenTuneDocumentController::RenderSignal signal) {
+                    OpenTuneAudioProcessor::markEditorDiscreteDirtyOnMask(
+                        dirtyMask, EditorDiscrete::RenderWork);
+                    if (signal == OpenTuneDocumentController::RenderSignal::WorkChanged)
+                        return;
+                    const bool completed = signal == OpenTuneDocumentController::RenderSignal::Completed;
                     if (auto sink = weakSink.lock())
                     {
                         const auto callback = sink->callback;
@@ -3700,8 +3709,10 @@ void OpenTuneAudioProcessor::notifyContentChanged(ContentKey key)
     JUCE_ASSERT_MESSAGE_THREAD
 #endif
     collectPlaybackSnapshots();
-    // 内容 revision 变更：渲染徽标/诊断的下一次离散读取点。
-    markEditorDiscreteDirty(EditorDiscrete::RenderWork);
+    // 非 ARA 内容（本地/Standalone/Capture）的入场事件在这里置位；ARA 内容的
+    // 入场事件只认 DC reconcile 的 stateChanged，避免同一变化被置两次。
+    if (key.domainKind != DomainKind::ARAAudioModification)
+        markEditorDiscreteDirty(EditorDiscrete::RenderWork);
 #if JucePlugin_Build_Standalone
     if (contentChangedCallback_)
         contentChangedCallback_(key);

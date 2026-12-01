@@ -29,14 +29,18 @@ inline bool logicCommitRestartsPlayback(bool hostIsLogic, bool hostIsPlaying) no
 class HostTransportCoalescer
 {
 public:
+    // Every entry replaces target and intent as one unit: a previous commit's
+    // restart never rides along with a newer preview target.
     void previewSeek(double seconds) noexcept
     {
+        batch_ = {};
         batch_.hasSeek = true;
         batch_.seekSeconds = seconds;
     }
 
     void commitSeek(double seconds, bool restartIfPlaying) noexcept
     {
+        batch_ = {};
         batch_.hasSeek = true;
         batch_.seekSeconds = seconds;
         batch_.seekIsCommit = true;
@@ -90,6 +94,48 @@ inline std::vector<HostTransportCall> planHostTransportCalls(const HostTransport
         calls.push_back({ HostTransportCall::Kind::Seek, batch.seekSeconds });
     }
     return calls;
+}
+
+// Host playback-controller members a plan needs.
+struct HostTransportCapabilities
+{
+    bool stop = false;
+    bool seek = false;
+    bool start = false;
+};
+
+enum class HostTransportRejection
+{
+    None,
+    MissingStop,
+    MissingSeek,
+    MissingStart
+};
+
+// 整批预校验就是这里的纯决策：缺任一所需接口时由 DC 的单一发出点直接拒绝。
+inline HostTransportRejection hostTransportPlanRejection(
+    const std::vector<HostTransportCall>& calls,
+    const HostTransportCapabilities& capabilities) noexcept
+{
+    for (const auto& call : calls)
+    {
+        switch (call.kind)
+        {
+            case HostTransportCall::Kind::Stop:
+                if (!capabilities.stop)
+                    return HostTransportRejection::MissingStop;
+                break;
+            case HostTransportCall::Kind::Seek:
+                if (!capabilities.seek)
+                    return HostTransportRejection::MissingSeek;
+                break;
+            case HostTransportCall::Kind::Start:
+                if (!capabilities.start)
+                    return HostTransportRejection::MissingStart;
+                break;
+        }
+    }
+    return HostTransportRejection::None;
 }
 
 } // namespace OpenTune

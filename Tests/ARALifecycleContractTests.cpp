@@ -5,6 +5,8 @@
 #include "../Source/ARA/AraContentArchive.h"
 #include "../Source/ARA/OpenTuneDocumentController.h"
 #include "../Source/ARA/OpenTunePlaybackRenderer.h"
+#include "../Source/Render/ContentRenderService.h"
+#include "../Source/Render/RenderChunkPlanner.h"
 #include "../Source/Runtime/ProcessF0Runtime.h"
 #include "../Source/Runtime/ProcessRenderRuntime.h"
 #include <algorithm>
@@ -86,16 +88,42 @@ struct OpenTunePlaybackRendererTestAccess
 
 struct OpenTuneDocumentControllerTestAccess
 {
-    // Plays the runtime: hands the document one render terminal value exactly
-    // as a finished render job would.
-    static void postTerminal(OpenTune::OpenTuneDocumentController& controller,
-                             OpenTune::ContentKey key,
-                             bool completed,
-                             uint64_t renderGeneration)
+    using RenderSignal = OpenTune::OpenTuneDocumentController::RenderSignal;
+
+    // The single render-signal entry: synchronous on the message thread, one
+    // cross-thread delivery from any other thread.
+    static void dispatchRenderSignal(OpenTune::OpenTuneDocumentController& controller,
+                                     OpenTune::ContentKey key,
+                                     RenderSignal signal,
+                                     uint64_t renderGeneration = 0)
     {
-        OpenTune::OpenTuneDocumentController::postTerminal(
+        OpenTune::OpenTuneDocumentController::dispatchRenderSignal(
             controller.documentReception_, controller.renderTerminalRelay_,
-            key, completed, renderGeneration);
+            key, signal, renderGeneration);
+    }
+
+    // Worker-thread entry: one cross-thread delivery that a destroyed document
+    // must fence.
+    static void postRenderSignal(OpenTune::OpenTuneDocumentController& controller,
+                                 OpenTune::ContentKey key,
+                                 RenderSignal signal)
+    {
+        std::thread worker([&controller, key, signal] {
+            dispatchRenderSignal(controller, key, signal);
+        });
+        worker.join();
+    }
+
+    // Real completion path: hands the document one render job exactly as the
+    // installed lease would.
+    static void processDocumentRenderJob(
+        const std::shared_ptr<OpenTune::ContentRenderService>& contentRenderService,
+        OpenTune::RenderJob& job,
+        OpenTune::OpenTuneDocumentController& controller)
+    {
+        OpenTune::OpenTuneDocumentController::processDocumentRenderJob(
+            contentRenderService, job, controller.documentReception_,
+            controller.renderTerminalRelay_);
     }
 };
 
@@ -497,48 +525,56 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
                "transaction_end_did_not_publish_a_plan");
     }
 
-    // W4 + N6, one message-thread drain: a listener that unsubscribes inside its
-    // callback gets no further terminal while the other subscriber keeps
-    // receiving them, and a same-generation completion reaches the document once
-    // while a real failure arrives as its own terminal.
+    // W4 + N6, message-thread signals: a listener that unsubscribes inside its
+    // callback gets no further signal while the other subscriber keeps
+    // receiving them, a same-generation completion lands once, and a real
+    // failure arrives as its own signal.
     {
         const OpenTune::ContentKey unsubscribeKey{OpenTune::DomainKind::ARAAudioModification, 9101, 0};
         const OpenTune::ContentKey dedupKey{OpenTune::DomainKind::ARAAudioModification, 9103, 0};
+        using RenderSignal = OpenTune::OpenTuneDocumentController::RenderSignal;
         int selfCalls = 0;
         int otherCalls = 0;
         int completedCalls = 0;
         int failureCalls = 0;
+        int workCalls = 0;
         OpenTune::OpenTuneDocumentController::RenderTerminalSubscription selfSubscription = 0;
         selfSubscription = controller->subscribeRenderTerminalCallback(
-            [&](OpenTune::ContentKey, bool) {
+            [&](OpenTune::ContentKey, RenderSignal) {
                 ++selfCalls;
                 controller->unsubscribeRenderTerminalCallback(selfSubscription);
             });
         const auto otherSubscription = controller->subscribeRenderTerminalCallback(
-            [&](OpenTune::ContentKey, bool) { ++otherCalls; });
+            [&](OpenTune::ContentKey, RenderSignal) { ++otherCalls; });
         const auto dedupSubscription = controller->subscribeRenderTerminalCallback(
-            [&](OpenTune::ContentKey delivered, bool completed) {
+            [&](OpenTune::ContentKey delivered, RenderSignal signal) {
                 if (delivered != dedupKey)
                     return;
-                if (completed)
+                if (signal == RenderSignal::Completed)
                     ++completedCalls;
-                else
+                else if (signal == RenderSignal::Failed)
                     ++failureCalls;
+                else
+                    ++workCalls;
             });
 
-        OpenTune::OpenTuneDocumentControllerTestAccess::postTerminal(
-            *controller, unsubscribeKey, false, 0);
-        OpenTune::OpenTuneDocumentControllerTestAccess::postTerminal(
-            *controller, unsubscribeKey, false, 0);
-        OpenTune::OpenTuneDocumentControllerTestAccess::postTerminal(*controller, dedupKey, true, 7);
-        OpenTune::OpenTuneDocumentControllerTestAccess::postTerminal(*controller, dedupKey, true, 7);
-        OpenTune::OpenTuneDocumentControllerTestAccess::postTerminal(*controller, dedupKey, false, 0);
-        pumpMessageQueue();
+        OpenTune::OpenTuneDocumentControllerTestAccess::dispatchRenderSignal(
+            *controller, unsubscribeKey, RenderSignal::Failed);
+        OpenTune::OpenTuneDocumentControllerTestAccess::dispatchRenderSignal(
+            *controller, unsubscribeKey, RenderSignal::Failed);
+        OpenTune::OpenTuneDocumentControllerTestAccess::dispatchRenderSignal(
+            *controller, dedupKey, RenderSignal::WorkChanged);
+        OpenTune::OpenTuneDocumentControllerTestAccess::dispatchRenderSignal(
+            *controller, dedupKey, RenderSignal::Completed, 7);
+        OpenTune::OpenTuneDocumentControllerTestAccess::dispatchRenderSignal(
+            *controller, dedupKey, RenderSignal::Completed, 7);
+        OpenTune::OpenTuneDocumentControllerTestAccess::dispatchRenderSignal(
+            *controller, dedupKey, RenderSignal::Failed);
 
-        expect(selfCalls == 1 && otherCalls == 4,
-               "terminal_dispatch_kept_a_self_unsubscribed_listener");
-        expect(completedCalls == 1 && failureCalls == 1,
-               "render_terminal_deduplication_broken");
+        expect(selfCalls == 1 && otherCalls == 5,
+               "signal_dispatch_kept_a_self_unsubscribed_listener");
+        expect(completedCalls == 1 && failureCalls == 1 && workCalls == 1,
+               "render_signal_work_state_or_deduplication_broken");
         controller->unsubscribeRenderTerminalCallback(otherSubscription);
         controller->unsubscribeRenderTerminalCallback(dedupSubscription);
     }
@@ -563,6 +599,43 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
                    "view_only_instance_did_not_borrow_the_audition_route");
         expect(viewRoute->keyboardAudition.load(std::memory_order_acquire) != nullptr,
                "view_only_keyboard_source_not_published");
+
+        // 渲染工作态订阅：每个信号都置 RenderWork 脏位（不依赖预听 sink），
+        // 仅 Completed/Failed 按既有 (key, completed) 契约转发给预听。
+        using RenderSignal = OpenTune::OpenTuneDocumentController::RenderSignal;
+        const OpenTune::ContentKey viewKey{OpenTune::DomainKind::ARAAudioModification, 9301, 0};
+        const auto renderWorkBit = static_cast<std::uint32_t>(
+            OpenTune::OpenTuneAudioProcessor::EditorDiscrete::RenderWork);
+        viewProcessor->consumeEditorDiscreteDirty();
+        OpenTune::OpenTuneDocumentControllerTestAccess::dispatchRenderSignal(
+            *controller, viewKey, RenderSignal::WorkChanged);
+        expect((viewProcessor->consumeEditorDiscreteDirty() & renderWorkBit) != 0,
+               "render_work_signal_without_terminal_sink_did_not_mark_dirty");
+
+        int terminalCalls = 0;
+        bool terminalCompleted = true;
+        OpenTune::ContentKey terminalKey{};
+        viewProcessor->setRenderTerminalCallback(
+            [&](OpenTune::ContentKey key, bool completed) {
+                ++terminalCalls;
+                terminalCompleted = completed;
+                terminalKey = key;
+            });
+        OpenTune::OpenTuneDocumentControllerTestAccess::dispatchRenderSignal(
+            *controller, viewKey, RenderSignal::WorkChanged);
+        expect((viewProcessor->consumeEditorDiscreteDirty() & renderWorkBit) != 0,
+               "render_work_signal_did_not_mark_dirty_with_a_terminal_sink");
+        expect(terminalCalls == 0, "render_work_signal_was_forwarded_as_a_terminal");
+
+        OpenTune::OpenTuneDocumentControllerTestAccess::dispatchRenderSignal(
+            *controller, viewKey, RenderSignal::Completed, 3);
+        expect(terminalCalls == 1 && terminalCompleted && terminalKey == viewKey,
+               "render_completion_was_not_forwarded_to_the_terminal_sink");
+        OpenTune::OpenTuneDocumentControllerTestAccess::dispatchRenderSignal(
+            *controller, viewKey, RenderSignal::Failed);
+        expect(terminalCalls == 2 && !terminalCompleted,
+               "render_failure_was_not_forwarded_to_the_terminal_sink");
+
         viewProcessor.reset();
         expect(viewRoute->keyboardAudition.load(std::memory_order_acquire) == nullptr,
                "view_only_teardown_kept_the_keyboard_source_published");
@@ -612,6 +685,311 @@ bool runUndispatchedCompletionRegression()
     }
     return check(dispatched == 0 && discarded == 1,
                  "undispatched_completion_not_released_once");
+}
+
+// 渲染工作态信号的真实完成路径：processDocumentRenderJob 的 chunk 结算在消息
+// 线程直接发布——每次结算一次 WorkChanged，canonical settled 时同一次投递再发
+// Completed；失败只发 Failed。快照是可确定性发布 Raw 音频的边界身份快照，不依赖
+// 推理后端；提交门用真实 submitRenderRequest 验证“仅状态变化才上报”。
+bool runRenderWorkSignalRegression(OpenTune::OpenTuneDocumentController& controller)
+{
+    using RenderSignal = OpenTune::OpenTuneDocumentController::RenderSignal;
+    bool passed = true;
+    const auto expect = [&passed](bool condition, const char* name)
+    {
+        passed = check(condition, name) && passed;
+        return condition;
+    };
+
+    const int64_t hopSize = OpenTune::RenderChunkPlanner::kRenderHopSize;
+    const double sampleRate = OpenTune::RenderCache::kSampleRate;
+
+    // 边界身份快照：F0 与 Note 逐跳覆盖全内容 → 决策走 Raw，不需要推理后端。
+    const auto makeSnapshot = [](int64_t contentSamples, uint64_t contentRevision)
+    {
+        const auto hops = static_cast<size_t>(contentSamples
+            / OpenTune::RenderChunkPlanner::kRenderHopSize);
+        auto snapshot = std::make_shared<OpenTune::EditableContentSnapshot>();
+        snapshot->contentRevision = contentRevision;
+        snapshot->timeGrid = OpenTune::TimeGridSnapshot::makeIdentity(1.0);
+        snapshot->pitchCurve = std::make_shared<const OpenTune::PitchCurveSnapshot>(
+            std::vector<float>(hops, 220.0f), std::vector<float>(hops, 1.0f),
+            std::vector<OpenTune::PitchCorrectionSegment>{},
+            OpenTune::RenderChunkPlanner::kRenderHopSize,
+            OpenTune::RenderCache::kSampleRate);
+        for (size_t hop = 0; hop < hops; ++hop)
+        {
+            OpenTune::Note note;
+            note.startTime = static_cast<double>(hop * OpenTune::RenderChunkPlanner::kRenderHopSize)
+                / OpenTune::RenderCache::kSampleRate;
+            note.endTime = static_cast<double>((hop + 1) * OpenTune::RenderChunkPlanner::kRenderHopSize)
+                / OpenTune::RenderCache::kSampleRate;
+            note.pitch = 220.0f;
+            note.originalPitch = 220.0f;
+            snapshot->notes.push_back(note);
+        }
+        return snapshot;
+    };
+
+    const auto makeJob = [](const OpenTune::ContentKey& key,
+                            const std::shared_ptr<OpenTune::RenderCache>& cache,
+                            std::shared_ptr<const OpenTune::EditableContentSnapshot> snapshot,
+                            std::shared_ptr<const juce::AudioBuffer<float>> audio,
+                            const OpenTune::RenderCache::PendingJob& chunk)
+    {
+        OpenTune::RenderJob job;
+        job.kind = OpenTune::RenderJob::Kind::Stage1Render;
+        job.contentKey = key;
+        job.renderCache = cache;
+        job.contentSnapshot = std::move(snapshot);
+        job.contentRevision = job.contentSnapshot->contentRevision;
+        job.audioBuffer = std::move(audio);
+        job.audioSampleRate = OpenTune::RenderCache::kSampleRate;
+        job.startSample = chunk.startSample;
+        job.endSampleExclusive = chunk.endSampleExclusive;
+        job.queuedChunkStartSample = chunk.startSample;
+        job.targetRevision = chunk.targetRevision;
+        return job;
+    };
+
+    const OpenTune::ContentKey settledKey{OpenTune::DomainKind::ARAAudioModification, 9201, 0};
+    const OpenTune::ContentKey failedKey{OpenTune::DomainKind::ARAAudioModification, 9202, 0};
+    std::vector<std::pair<OpenTune::ContentKey, RenderSignal>> signals;
+    const auto subscription = controller.subscribeRenderTerminalCallback(
+        [&signals](OpenTune::ContentKey key, RenderSignal signal)
+        {
+            signals.emplace_back(key, signal);
+        });
+    const auto signalsFor = [&signals](const OpenTune::ContentKey& key)
+    {
+        std::vector<RenderSignal> out;
+        for (const auto& entry : signals)
+            if (entry.first == key)
+                out.push_back(entry.second);
+        return out;
+    };
+
+    auto service = std::make_shared<OpenTune::ContentRenderService>();
+
+    // 两跳批次 + 一次失败：两次独立结算各发一次 WorkChanged，canonical settled
+    // 追加 Completed（同代际只到一次），失败只发 Failed。三次投递在同一个泵里送达：
+    // JUCE 的 stopDispatchLoop 每个 MessageManager 只能用一次（此后 post 一律失败），
+    // 所以本进程把所有投递排好队再泵一次。
+    std::shared_ptr<OpenTune::RenderCache> settledCache;
+    {
+        const int64_t contentSamples = hopSize * 2;
+        settledCache = service->getOrCreateRenderCache(settledKey);
+        const auto snapshot = makeSnapshot(contentSamples, 1);
+        const auto reconcile = settledCache->reconcileFullPlanAndRequest(
+            {{0, hopSize}, {hopSize, contentSamples}},
+            {{0, contentSamples}}, snapshot->contentRevision);
+        const auto pending = settledCache->getPendingJobs();
+        if (expect(reconcile.stateChanged && pending.size() == 2,
+                   "render_signal_setup_failed"))
+        {
+            auto audio = std::make_shared<juce::AudioBuffer<float>>(
+                1, static_cast<int>(contentSamples));
+            audio->clear();
+            for (const auto& chunk : pending)
+            {
+                if (!expect(settledCache->claimPendingJob(chunk), "render_signal_claim_failed"))
+                    break;
+                auto job = makeJob(settledKey, settledCache, snapshot, audio, chunk);
+                OpenTune::OpenTuneDocumentControllerTestAccess::processDocumentRenderJob(
+                    service, job, controller);
+            }
+        }
+    }
+
+    // 失败：claim 声明的范围超出音频 → 只有 Failed，没有 WorkChanged。
+    {
+        auto cache = service->getOrCreateRenderCache(failedKey);
+        const auto snapshot = makeSnapshot(hopSize, 1);
+        cache->reconcileFullPlanAndRequest({{0, hopSize}}, {{0, hopSize}},
+                                           snapshot->contentRevision);
+        const auto pending = cache->getPendingJobs();
+        if (expect(pending.size() == 1, "render_failure_setup_failed"))
+        {
+            // 应用级失败对话框在本用例被预先认领：只观察 Failed 信号，不弹窗。
+            cache->markFailureNotificationForContentRevision(snapshot->contentRevision);
+            expect(cache->claimPendingJob(pending.front()), "render_failure_claim_failed");
+            auto shortAudio = std::make_shared<juce::AudioBuffer<float>>(1, 500);
+            shortAudio->clear();
+            auto job = makeJob(failedKey, cache, snapshot, shortAudio, pending.front());
+            OpenTune::OpenTuneDocumentControllerTestAccess::processDocumentRenderJob(
+                service, job, controller);
+        }
+    }
+
+    // 订阅者在自己的 WorkChanged 回调里推进缓存代际：结算回调必须在派发之前取
+    // 快照，否则 Completed 会被新一代的未结算状态吞掉（旧顺序下为 0 次 Completed）。
+    const OpenTune::ContentKey advanceKey{OpenTune::DomainKind::ARAAudioModification, 9204, 0};
+    std::shared_ptr<OpenTune::RenderCache> advanceCache;
+    bool advanceDone = false;
+    {
+        advanceCache = service->getOrCreateRenderCache(advanceKey);
+        const auto snapshot = makeSnapshot(hopSize, 1);
+        advanceCache->reconcileFullPlanAndRequest({{0, hopSize}}, {{0, hopSize}},
+                                                  snapshot->contentRevision);
+        const auto pending = advanceCache->getPendingJobs();
+        if (expect(pending.size() == 1, "render_advance_setup_failed"))
+        {
+            expect(advanceCache->claimPendingJob(pending.front()), "render_advance_claim_failed");
+            auto audio = std::make_shared<juce::AudioBuffer<float>>(1, static_cast<int>(hopSize));
+            audio->clear();
+            auto job = makeJob(advanceKey, advanceCache, snapshot, audio, pending.front());
+            OpenTune::OpenTuneDocumentControllerTestAccess::processDocumentRenderJob(
+                service, job, controller);
+        }
+    }
+    const auto advanceSubscription = controller.subscribeRenderTerminalCallback(
+        [&advanceCache, &advanceKey, &advanceDone, hopSize](OpenTune::ContentKey key,
+                                                            RenderSignal signal)
+        {
+            if (advanceDone || key != advanceKey || signal != RenderSignal::WorkChanged)
+                return;
+            advanceDone = true;
+            // 新一代工作：同计划 + 新内容 revision → Pending，canonicalSettled 归零。
+            advanceCache->reconcileFullPlanAndRequest({{0, hopSize}}, {{0, hopSize}}, 2);
+        });
+
+    pumpMessageQueue();
+
+    {
+        const auto settledSignals = signalsFor(settledKey);        const auto stats = settledCache->getChunkStats();
+        expect(stats.pending == 0 && stats.running == 0,
+               "render_settlement_did_not_settle_the_plan");
+        const auto workChanges = std::count(settledSignals.begin(), settledSignals.end(),
+                                            RenderSignal::WorkChanged);
+        const auto completions = std::count(settledSignals.begin(), settledSignals.end(),
+                                            RenderSignal::Completed);
+        expect(workChanges == 2 && completions == 1
+                   && settledSignals.size() == 3,
+               "render_settlement_signals_mismatch");
+    }
+
+    {
+        const auto failedSignals = signalsFor(failedKey);
+        expect(failedSignals.size() == 1 && failedSignals.front() == RenderSignal::Failed,
+               "render_failure_signal_missing");
+    }
+
+    {
+        const auto advanceSignals = signalsFor(advanceKey);
+        const auto workChanges = std::count(advanceSignals.begin(), advanceSignals.end(),
+                                            RenderSignal::WorkChanged);
+        const auto completions = std::count(advanceSignals.begin(), advanceSignals.end(),
+                                            RenderSignal::Completed);
+        expect(advanceDone && workChanges == 1 && completions == 1,
+               "render_completion_lost_its_settled_generation");
+    }
+    controller.unsubscribeRenderTerminalCallback(advanceSubscription);
+
+    // 提交门：只有 reconcile 真的改变工作态才上报（空计划/同计划不上报）。
+    {
+        auto submitService = std::make_shared<OpenTune::ContentRenderService>();
+        int owner = 0;
+        submitService->attachExecutionLease({&owner, submitService.get(),
+                                             [](OpenTune::RenderJob&) {}});
+        const OpenTune::ContentKey requestKey{OpenTune::DomainKind::ARAAudioModification, 9203, 0};
+        auto audio = std::make_shared<juce::AudioBuffer<float>>(1, static_cast<int>(hopSize));
+        audio->clear();
+        OpenTune::PlaybackReadSource source;
+        source.contentKey = requestKey;
+        source.canonicalBuffer = audio;
+        source.canonicalSampleRate = sampleRate;
+        const std::vector<OpenTune::PlaybackSampleGeometry::SampleSpan> ranges{{0, hopSize}};
+
+        const auto snapshot = makeSnapshot(hopSize, 1);
+        expect(submitService->submitRenderRequest(requestKey, source, snapshot, ranges),
+               "render_request_entry_missed_its_state_change");
+        expect(!submitService->submitRenderRequest(requestKey, source, snapshot, ranges),
+               "render_request_entry_reported_a_noop_as_a_change");
+        expect(submitService->submitRenderRequest(
+                   requestKey, source, makeSnapshot(hopSize, 2), ranges),
+               "render_request_entry_missed_a_content_revision_change");
+        submitService->detachExecutionLease(&owner);
+    }
+
+    controller.unsubscribeRenderTerminalCallback(subscription);
+    return passed;
+}
+
+// 徽标入场只认 DC 的 reconcile 状态变化：处理器编辑提交 → 渲染请求 → 入场信号
+// → 处理器 RenderWork 脏位。没有可用 F0 时 DC 在入口早退，处理器既不置位也
+// 收不到信号。
+bool runRenderEntryRegression(OpenTune::OpenTuneDocumentController& controller,
+                              ARA::ARADocumentControllerRef documentControllerRef,
+                              juce::ARAPlaybackRegion* region)
+{
+    const auto projections = controller.getPlaybackRegionProjectionsFor({region});
+    if (!check(projections.size() == 1, "render_entry_region_projection_missing"))
+        return false;
+
+    const auto key = projections.front().contentKey;
+    const auto makeF0 = [](float hz) {
+        auto curve = std::make_shared<OpenTune::PitchCurve>();
+        curve->replaceOriginalAnalysis(std::vector<float>(64, hz), {}, 160, 16000.0);
+        return curve;
+    };
+    // 前置：该内容有可用 F0 且音频源已发布（与真实编辑前的状态一致），入场才会真正提交。
+    controller.applyOriginalF0ToModification(key, makeF0(220.0f));
+    const auto snapshot = controller.readContentSnapshot(key);
+    if (!check(snapshot != nullptr && snapshot->hasUsableOriginalF0(),
+               "render_entry_key_missing_usable_f0"))
+        return false;
+    if (!check(controller.readAudioBuffer(key) != nullptr, "render_entry_source_not_published"))
+        return false;
+
+    auto viewProcessor = std::make_unique<OpenTune::OpenTuneAudioProcessor>();
+    const auto allRoles = static_cast<ARA::ARAPlugInInstanceRoleFlags>(
+        ARA::kARAPlaybackRendererRole | ARA::kARAEditorRendererRole | ARA::kARAEditorViewRole);
+    const auto editorViewRole =
+        static_cast<ARA::ARAPlugInInstanceRoleFlags>(ARA::kARAEditorViewRole);
+    if (!check(viewProcessor->bindToARA(documentControllerRef, allRoles, editorViewRole) != nullptr
+                   && viewProcessor->isEditorView(),
+               "render_entry_view_binding_failed"))
+        return false;
+
+    using RenderSignal = OpenTune::OpenTuneDocumentController::RenderSignal;
+    const auto renderWorkBit =
+        static_cast<std::uint32_t>(OpenTune::OpenTuneAudioProcessor::EditorDiscrete::RenderWork);
+    int workSignals = 0;
+    const auto subscription = controller.subscribeRenderTerminalCallback(
+        [&workSignals, key](OpenTune::ContentKey delivered, RenderSignal signal) {
+            if (delivered == key && signal == RenderSignal::WorkChanged)
+                ++workSignals;
+        });
+
+    OpenTune::PitchShiftEditState state;
+    state.settings = snapshot->pitchShiftSettings;
+    state.notes = snapshot->notes;
+    if (snapshot->pitchCurve != nullptr)
+        state.segments = snapshot->pitchCurve->getCorrectionSegments();
+
+    viewProcessor->consumeEditorDiscreteDirty();
+    workSignals = 0;
+    bool passed = check(viewProcessor->applyContentPitchShiftState(key, state),
+                        "render_entry_processor_commit_rejected");
+    passed = check(workSignals == 1, "render_entry_did_not_publish_one_work_signal") && passed;
+    passed = check((viewProcessor->consumeEditorDiscreteDirty() & renderWorkBit) != 0,
+                   "render_entry_signal_did_not_mark_the_badge_dirty") && passed;
+
+    // 无可用 F0：DC 在入口早退（reconcile 未发生），不产生任何入场事件。
+    controller.applyOriginalF0ToModification(key, nullptr);
+    viewProcessor->consumeEditorDiscreteDirty();
+    workSignals = 0;
+    controller.requestFullModificationRender(key, nullptr);
+    passed = check(workSignals == 0, "f0_gate_still_published_a_work_signal") && passed;
+    passed = check((viewProcessor->consumeEditorDiscreteDirty() & renderWorkBit) == 0,
+                   "f0_gate_marked_the_badge_dirty") && passed;
+
+    // 恢复 F0，后续按 archive 状态断言的阶段不受影响。
+    controller.applyOriginalF0ToModification(key, makeF0(220.0f));
+
+    controller.unsubscribeRenderTerminalCallback(subscription);
+    viewProcessor.reset();
+    return passed;
 }
 
 bool runNoteTopologyRegression(OpenTune::OpenTuneDocumentController& controller,
@@ -1764,6 +2142,11 @@ bool runDocumentScenario()
         documentController, archiving, *controller, regionSequence);
     const bool contentArchivePassed = runContentArchiveVersionRegression(
         documentController, archiving, *controller, regionSequence);
+    const bool renderWorkSignalPassed = runRenderWorkSignalRegression(*controller);
+    documentController.enableAudioSourceSamplesAccess(source, true);
+    const bool renderEntryPassed =
+        runRenderEntryRegression(*controller, instance->documentControllerRef, topologyProjections[0]);
+    documentController.enableAudioSourceSamplesAccess(source, false);
 
     documentController.beginEditing();
     for (auto extraRegion : topologyRegions)
@@ -1795,12 +2178,42 @@ bool runDocumentScenario()
     documentController.destroyAudioModification (rebuiltModification);
     documentController.destroyAudioSource (rebuiltSource);
     documentController.endEditing();
+
+    // 文档同步关闭后角色仍存活，但订阅表在关闭瞬间清空：没有任何迟到的信号。
+    bool documentClosePassed = true;
+    {
+        auto closeProcessor = std::make_unique<OpenTune::OpenTuneAudioProcessor>();
+        const auto allRoles = static_cast<ARA::ARAPlugInInstanceRoleFlags>(
+            ARA::kARAPlaybackRendererRole | ARA::kARAEditorRendererRole | ARA::kARAEditorViewRole);
+        const auto editorViewRole =
+            static_cast<ARA::ARAPlugInInstanceRoleFlags>(ARA::kARAEditorViewRole);
+        closeProcessor->bindToARA(instance->documentControllerRef, allRoles, editorViewRole);
+        using RenderSignal = OpenTune::OpenTuneDocumentController::RenderSignal;
+        const OpenTune::ContentKey closedKey{OpenTune::DomainKind::ARAAudioModification, 9311, 0};
+        int closedDeliveries = 0;
+        controller->subscribeRenderTerminalCallback(
+            [&closedDeliveries](OpenTune::ContentKey, RenderSignal) { ++closedDeliveries; });
+        documentClosePassed = check(closeProcessor->isEditorView(), "closed_document_role_missing");
+        controller->willDestroyDocument(nullptr);
+        OpenTune::OpenTuneDocumentControllerTestAccess::dispatchRenderSignal(
+            *controller, closedKey, RenderSignal::WorkChanged);
+        OpenTune::OpenTuneDocumentControllerTestAccess::dispatchRenderSignal(
+            *controller, closedKey, RenderSignal::Completed, 11);
+        OpenTune::OpenTuneDocumentControllerTestAccess::dispatchRenderSignal(
+            *controller, closedKey, RenderSignal::Failed);
+        documentClosePassed =
+            check(closedDeliveries == 0, "closed_document_still_delivered_a_render_signal")
+            && documentClosePassed;
+        closeProcessor.reset();
+    }
+
     documentController.destroyDocumentController();
     factory->uninitializeARA();
 
     juce::Timer::callPendingTimersSynchronously();
     const bool passed = rendererLifecyclePassed && noteTopologyPassed && restoreStampPassed
-        && contentArchivePassed;
+        && contentArchivePassed && renderWorkSignalPassed && renderEntryPassed
+        && documentClosePassed;
     if (passed)
         std::fprintf (stdout, "{\"event\":\"ara_lifecycle_contract\",\"result\":\"success\",\"completionGate\":\"pumped\",\"wrapperGeneration\":\"recreated\",\"noteTopology\":\"initialized_once\",\"restoreStamp\":\"adopted_or_reanalyzed\",\"contentArchive\":\"v3_to_v10\"}\n");
     return passed;
@@ -1971,8 +2384,8 @@ bool runZeroRoleScenario()
             && processor->getEditorView() == nullptr,
         "zero_role_binding_invalid");
 
-    // W3: terminals queued for a document that is then destroyed are dropped on
-    // the message thread.
+    // W3: signals queued for a document that is then destroyed are dropped on
+    // the message thread; the surviving document still delivers its own.
     auto* documentControllerRef = processor->getDocumentController();
     if (! check(documentControllerRef != nullptr, "zero_role_document_controller_missing"))
     {
@@ -1981,14 +2394,15 @@ bool runZeroRoleScenario()
         factory->uninitializeARA();
         return false;
     }
+    using RenderSignal = OpenTune::OpenTuneDocumentController::RenderSignal;
     const auto terminalKey = OpenTune::ContentKey{OpenTune::DomainKind::ARAAudioModification, 9102, 0};
     int closedDeliveryCalls = 0;
     documentControllerRef->subscribeRenderTerminalCallback(
-        [&closedDeliveryCalls](OpenTune::ContentKey, bool) { ++closedDeliveryCalls; });
-    OpenTune::OpenTuneDocumentControllerTestAccess::postTerminal(
-        *documentControllerRef, terminalKey, true, 1);
-    OpenTune::OpenTuneDocumentControllerTestAccess::postTerminal(
-        *documentControllerRef, terminalKey, false, 0);
+        [&closedDeliveryCalls](OpenTune::ContentKey, RenderSignal) { ++closedDeliveryCalls; });
+    OpenTune::OpenTuneDocumentControllerTestAccess::postRenderSignal(
+        *documentControllerRef, terminalKey, RenderSignal::Completed);
+    OpenTune::OpenTuneDocumentControllerTestAccess::postRenderSignal(
+        *documentControllerRef, terminalKey, RenderSignal::Failed);
 
     // A second document keeps delivering its own terminals after the first dies.
     HostArchiving secondArchiving;
@@ -2007,9 +2421,9 @@ bool runZeroRoleScenario()
     auto* secondRef = secondProcessor->getDocumentController();
     int survivingDeliveryCalls = 0;
     secondRef->subscribeRenderTerminalCallback(
-        [&survivingDeliveryCalls](OpenTune::ContentKey, bool) { ++survivingDeliveryCalls; });
-    OpenTune::OpenTuneDocumentControllerTestAccess::postTerminal(
-        *secondRef, terminalKey, false, 0);
+        [&survivingDeliveryCalls](OpenTune::ContentKey, RenderSignal) { ++survivingDeliveryCalls; });
+    OpenTune::OpenTuneDocumentControllerTestAccess::postRenderSignal(
+        *secondRef, terminalKey, RenderSignal::Failed);
 
     documentController.destroyDocumentController();
     processor.reset();

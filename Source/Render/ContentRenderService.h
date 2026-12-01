@@ -49,7 +49,8 @@ public:
     /** 唯一 render 源解析：本地与 ARA owner 共用同一 canonical 判定。 */
     bool resolveRenderSource(ContentKey key, PlaybackReadSource& out) const;
     /** 唯一 Stage1 请求组装：source 由 owner 保存到入队之后。 */
-    void submitRenderRequest(
+    // 返回 reconcile 是否真的改变了工作态（徽标入场事件只认这一处来源）。
+    bool submitRenderRequest(
         ContentKey key,
         const PlaybackReadSource& source,
         std::shared_ptr<const EditableContentSnapshot> snapshot,
@@ -93,8 +94,9 @@ public:
 
 private:
     // notes/silentGaps 从 job.contentSnapshot 读取，不复制、不额外传参。
-    // 唯一入队原语；请求组装只在 submitRenderRequest。
-    void enqueueRender(RenderJob job,
+    // 唯一入队原语；请求组装只在 submitRenderRequest。返回 reconcile 是否改变了
+    // 工作态（队列拒绝不算，拒绝已由失败信号置位）。
+    bool enqueueRender(RenderJob job,
                        const std::vector<PlaybackSampleGeometry::SampleSpan>& requestRanges);
 
     std::atomic<uint64_t> leaseEpoch_{0};
