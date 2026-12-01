@@ -861,6 +861,7 @@ private:
     juce::MouseCursor eqCursor_;
 
     double playheadTimeForPaint_ = 0.0;
+    double lastDisplayedPlayheadSeconds_ = -1.0;
     double pendingSeekTime_ = -1.0;  // -1.0 sentinel: no pending seek
     double pendingSeekIssuedAtSeconds_ = 0.0;
     double pendingSeekHostTimeAtGesture_ = 0.0;

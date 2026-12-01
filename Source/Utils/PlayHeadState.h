@@ -148,6 +148,20 @@ private:
     }
 };
 
+// 播放头显示不回退：候选位置落后上一帧显示值且差值不超过一个宿主音频块时，视为块内
+// 量化噪声，保持上一帧显示；差值大于一个块说明是真实回退（宿主定位、循环回卷、外部
+// seek），立即跟随。lastDisplayedSeconds < 0 表示尚未显示过，直接采用候选值。
+inline double resolvePlayheadDisplaySeconds(double candidateSeconds,
+                                            double lastDisplayedSeconds,
+                                            double blockDurationSeconds) noexcept
+{
+    if (lastDisplayedSeconds < 0.0 || candidateSeconds >= lastDisplayedSeconds)
+        return candidateSeconds;
+    return (lastDisplayedSeconds - candidateSeconds <= blockDurationSeconds)
+        ? lastDisplayedSeconds
+        : candidateSeconds;
+}
+
 // ============================================================================
 // PlayHeadState — processor-owned or DC-shared canonical transport truth
 // ============================================================================
@@ -190,6 +204,8 @@ struct PlayHeadState
     std::atomic<bool>    isPlaying { false };
     std::atomic<bool>    isLooping { false };
     std::atomic<double>  timeInSeconds { 0.0 };
+    // 宿主当前音频块时长（秒）。音频线程每块发布，UI 用它作为块内量化噪声的显示死区。
+    std::atomic<double>  blockDurationSeconds { 0.0 };
     std::atomic<uint64_t> presentationEpoch { 0 };
 
     PlayHeadPresentationProjection presentationProjection;

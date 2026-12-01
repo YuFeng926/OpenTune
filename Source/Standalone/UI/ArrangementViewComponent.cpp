@@ -1735,7 +1735,9 @@ void ArrangementViewComponent::commitPlayheadPresentation(double seconds)
 
 void ArrangementViewComponent::commitPresentedPlayhead()
 {
-    commitPlayheadPresentation(readPlayheadSeconds());
+    // 显式命令提交（seek/起停边沿）直接采用目标位置并刷新显示基准。
+    lastDisplayedPlayheadSeconds_ = readPlayheadSeconds();
+    commitPlayheadPresentation(lastDisplayedPlayheadSeconds_);
 }
 
 void ArrangementViewComponent::paint(juce::Graphics& g)
@@ -1841,12 +1843,12 @@ void ArrangementViewComponent::onHeartbeatTick()
         }
 
         lastObservedPlayHeadPlaying_ = playingNow;
-        commitPresentedPlayhead();
+        commitPlayheadPresentation(resolveDisplayedPlayheadSeconds(readPlayheadSeconds()));
         repaint();
     }
 
     if (!playingNow)
-        commitPresentedPlayhead();
+        commitPlayheadPresentation(resolveDisplayedPlayheadSeconds(readPlayheadSeconds()));
 
     // 非播放期 waveform 构建限频：低频小预算
     bool progressed = false;
@@ -1938,7 +1940,7 @@ void ArrangementViewComponent::onScrollVBlankCallback(double timestampSec)
     if (!isShowing() || !playHeadState_.isPlaying.load(std::memory_order_relaxed))
         return;
 
-    const double playheadTime = readPlayheadSeconds();
+    const double playheadTime = resolveDisplayedPlayheadSeconds(readPlayheadSeconds());
     const int64_t oldOriginPx = surfaceOriginPx_;
     const double oldPps = surfacePps_;
 
@@ -2033,6 +2035,14 @@ double ArrangementViewComponent::readPlayheadSeconds() const
 {
     // Presented position: projection when playing, canonical when paused.
     return playHeadState_.getPresentedPositionSeconds();
+}
+
+double ArrangementViewComponent::resolveDisplayedPlayheadSeconds(double candidateSeconds)
+{
+    lastDisplayedPlayheadSeconds_ = resolvePlayheadDisplaySeconds(
+        candidateSeconds, lastDisplayedPlayheadSeconds_,
+        playHeadState_.blockDurationSeconds.load(std::memory_order_relaxed));
+    return lastDisplayedPlayheadSeconds_;
 }
 
 void ArrangementViewComponent::mouseMove(const juce::MouseEvent& e)

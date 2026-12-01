@@ -213,6 +213,8 @@ private:
 
     void onScrollVBlankCallback(double timestampSec);
     double readPlayheadSeconds() const;
+    // 应用「显示不回退」规则并记录本帧显示值；块内回退保持，真实回退跟随。
+    double resolveDisplayedPlayheadSeconds(double candidateSeconds);
 
     // 播放头呈现提交：缓存、脏区账本与重绘的唯一写点。
     void commitPlayheadPresentation(double seconds);
@@ -464,6 +466,7 @@ private:
 
     // 播放头展示缓存（retained drawing），由 processor-owned PlayHeadState 驱动
     double playheadTimeForPaint_ = 0.0;
+    double lastDisplayedPlayheadSeconds_ = -1.0;
 
     // Import drop preview state (transient, cleared on drop/cancel)
     ImportDropPreview importDropPreview_;

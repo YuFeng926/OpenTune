@@ -4577,6 +4577,7 @@ void PianoRollComponent::onScrollVBlankCallback(double timestampSec)
     trackReaperTransport();
 
     double playheadTime = playHeadState_.getPresentedPositionSeconds();
+    bool playheadFromPending = false;
     if (pendingSeekTime_ >= 0.0) {
         PendingSeekPolicy::Input pendingSeekInput;
         pendingSeekInput.host = hostObservation;
@@ -4603,6 +4604,16 @@ void PianoRollComponent::onScrollVBlankCallback(double timestampSec)
         // 判据与绘制同源：确认帧绘制本次观测的 canonical，保持帧绘制手势目标；
         // 两者都是绝对秒，不从呈现投影回填。
         playheadTime = decision.paintSeconds;
+        playheadFromPending = true;
+    }
+
+    if (playheadFromPending) {
+        lastDisplayedPlayheadSeconds_ = playheadTime;
+    } else {
+        playheadTime = resolvePlayheadDisplaySeconds(
+            playheadTime, lastDisplayedPlayheadSeconds_,
+            playHeadState_.blockDurationSeconds.load(std::memory_order_relaxed));
+        lastDisplayedPlayheadSeconds_ = playheadTime;
     }
 
     // 自动跟随：仅 playing && !userScrollHold_

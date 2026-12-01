@@ -2237,16 +2237,20 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         if (auto* sharedState = sharedPlayHeadStateForAudio_.load(std::memory_order_acquire))
         {
             const auto updateResult = sharedState->update(hostPosOpt);
-            if (numSamples > 0 && updateResult.timeChanged)
+            if (numSamples > 0)
             {
-                if (const auto timeSec = hostPosOpt->getTimeInSeconds())
+                const double blockDurationSeconds = static_cast<double>(numSamples)
+                    / currentSampleRate_.load(std::memory_order_relaxed);
+                sharedState->blockDurationSeconds.store(blockDurationSeconds, std::memory_order_relaxed);
+                if (updateResult.timeChanged)
                 {
-                    const double blockDuration = static_cast<double>(numSamples)
-                        / currentSampleRate_.load(std::memory_order_relaxed);
-                    const double nowClock = juce::Time::getMillisecondCounterHiRes() * 0.001;
-                    if (sharedState->getCanonicalPositionSeconds() == *timeSec)
-                        sharedState->presentationProjection.tryPublish(
-                            *timeSec, nowClock, *timeSec + blockDuration, updateResult.epoch);
+                    if (const auto timeSec = hostPosOpt->getTimeInSeconds())
+                    {
+                        const double nowClock = juce::Time::getMillisecondCounterHiRes() * 0.001;
+                        if (sharedState->getCanonicalPositionSeconds() == *timeSec)
+                            sharedState->presentationProjection.tryPublish(
+                                *timeSec, nowClock, *timeSec + blockDurationSeconds, updateResult.epoch);
+                    }
                 }
             }
         }
@@ -2264,6 +2268,7 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         const double blockDur = (numSamples > 0)
             ? static_cast<double>(numSamples) / currentSampleRate_.load(std::memory_order_relaxed)
             : 0.0;
+        playHeadState_.blockDurationSeconds.store(blockDur, std::memory_order_relaxed);
         const uint64_t epoch = playHeadState_.presentationEpoch.load(std::memory_order_relaxed);
 
         if (hostPosOpt.hasValue())
@@ -2393,6 +2398,9 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         if (controlSnapshotStable && controlSnapshotHeld(blockControlSequence, blockEpoch)) {
             const double posSec = TimeCoordinate::samplesToSeconds(transportCursor_, deviceSampleRate);
             playHeadState_.timeInSeconds.store(posSec, std::memory_order_relaxed);
+            playHeadState_.blockDurationSeconds.store(
+                static_cast<double>(numSamples) / currentSampleRate_.load(std::memory_order_relaxed),
+                std::memory_order_relaxed);
             playHeadState_.isPlaying.store(shouldPresentAsPlaying(), std::memory_order_release);
         }
         return;
@@ -2593,6 +2601,9 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     if (controlSnapshotStable && controlSnapshotHeld(blockControlSequence, blockEpoch)) {
         const double posSec = TimeCoordinate::samplesToSeconds(transportCursor_, deviceSampleRate);
         playHeadState_.timeInSeconds.store(posSec, std::memory_order_relaxed);
+        playHeadState_.blockDurationSeconds.store(
+            static_cast<double>(numSamples) / currentSampleRate_.load(std::memory_order_relaxed),
+            std::memory_order_relaxed);
         playHeadState_.isPlaying.store(shouldPresentAsPlaying(), std::memory_order_release);
     }
 #endif // host-plugin / Standalone audio path
