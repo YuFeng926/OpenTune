@@ -19,6 +19,5 @@ struct FileProbeResult {
 void registerImportFormats(juce::AudioFormatManager& formatManager);
 juce::String getImportWildcardFilter();
 FileProbeResult probeFile(const juce::File& file);
-std::unique_ptr<juce::AudioFormatReader> createReaderFor(const juce::File& file);
 
 } // namespace OpenTune::AudioFormatRegistry

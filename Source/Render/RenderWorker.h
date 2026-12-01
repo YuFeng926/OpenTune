@@ -85,8 +85,8 @@ public:
     // 后新 targetRevision」的跨 revision 组合。reconcile 回调在锁内执行。
     void reconcileAndSyncStage1Queue(const RenderJob& templateJob,
                                      const std::function<void()>& reconcile);
+    // cache 为空表示丢弃全部 Stage1 排队项（clearAll）；否则只丢弃该 cache 的项。
     void discardStage1Queue(RenderCache* cache);
-    void discardAllStage1Queue();
     bool enqueue(RenderJob job);
 
     /**
@@ -103,7 +103,6 @@ public:
     std::size_t queueDepth() const noexcept;
     int inFlight() const noexcept;
     bool isPaused() const noexcept;
-    bool isJoinable() const noexcept;
 
 private:
     struct RejectedStage1Job
@@ -114,6 +113,12 @@ private:
 
     void loop();
     bool enqueueLocked(RenderJob job);
+    // renderJobCallback 抛异常后的统一结算：记日志、按 revision 结算失败 chunk，
+    // 租约仍匹配时通知 owner 的 renderFailureCallback。
+    void settleRenderCallbackFailure(const RenderJob& job,
+                                     const RenderExecutionLease& leaseCopy,
+                                     const juce::String& logMessage,
+                                     const juce::String& reason);
 
     // 物理 Stage1 队列与 cache pending chunk 集合同步。仅可在 mutex_ 持有时调用。
     // 每个 (RenderCache, chunk start) 身份只允许一个排队项。

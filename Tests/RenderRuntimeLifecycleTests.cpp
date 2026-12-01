@@ -764,7 +764,6 @@ bool runBoundaryIdentityPublishesRawContract()
     job.audioSampleRate = 44100.0;
     job.startSample = pending.front().startSample;
     job.endSampleExclusive = pending.front().endSampleExclusive;
-    job.queuedChunkStartSample = pending.front().startSample;
     job.targetRevision = pending.front().targetRevision;
 
     auto& runtime = OpenTune::ProcessRenderRuntime::getInstance();
@@ -813,7 +812,6 @@ bool runClaimBeyondAudioSettlesFailureContract()
     job.audioSampleRate = 44100.0;
     job.startSample = pending.front().startSample;
     job.endSampleExclusive = pending.front().endSampleExclusive;
-    job.queuedChunkStartSample = pending.front().startSample;
     job.targetRevision = pending.front().targetRevision;
 
     auto& runtime = OpenTune::ProcessRenderRuntime::getInstance();

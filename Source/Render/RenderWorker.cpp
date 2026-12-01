@@ -148,7 +148,6 @@ void RenderWorker::reconcileAndSyncStage1Queue(const RenderJob& templateJob,
             RenderJob failedJob = templateJob;
             failedJob.startSample = failure.pending.startSample;
             failedJob.endSampleExclusive = failure.pending.endSampleExclusive;
-            failedJob.queuedChunkStartSample = failure.pending.startSample;
             failedJob.targetRevision = failure.pending.targetRevision;
             failureLease.renderFailureCallback(failedJob, failure.reason);
         }
@@ -174,21 +173,18 @@ void RenderWorker::syncStage1QueueLocked(
         [cache, &desired](const RenderJob& queued) {
             if (queued.kind != RenderJob::Kind::Stage1Render || queued.renderCache.get() != cache)
                 return false;
-            const auto pending = desired.find(queued.queuedChunkStartSample);
+            const auto pending = desired.find(queued.startSample);
             return pending == desired.end()
-                || queued.startSample != pending->second.startSample
                 || queued.endSampleExclusive != pending->second.endSampleExclusive
                 || queued.targetRevision != pending->second.targetRevision;
         }), queue_.end());
 
     for (const auto& pending : pendingJobs)
     {
-        const auto startSample = pending.startSample;
         auto queuedIt = std::find_if(queue_.begin(), queue_.end(),
             [cache, &pending](const RenderJob& queued) {
                 return queued.kind == RenderJob::Kind::Stage1Render
                     && queued.renderCache.get() == cache
-                    && queued.queuedChunkStartSample == pending.startSample
                     && queued.startSample == pending.startSample
                     && queued.endSampleExclusive == pending.endSampleExclusive
                     && queued.targetRevision == pending.targetRevision;
@@ -206,7 +202,6 @@ void RenderWorker::syncStage1QueueLocked(
         queued.startSample = pending.startSample;
         queued.endSampleExclusive = pending.endSampleExclusive;
         queued.targetRevision = pending.targetRevision;
-        queued.queuedChunkStartSample = startSample;
         if (!enqueueLocked(std::move(queued)))
         {
             const juce::String reason = !lease_.isValid()
@@ -227,29 +222,8 @@ void RenderWorker::discardStage1Queue(RenderCache* cache)
         std::lock_guard<std::mutex> lk(mutex_);
         auto it = std::stable_partition(queue_.begin(), queue_.end(),
             [cache](const RenderJob& queued) {
-                return !(queued.kind == RenderJob::Kind::Stage1Render
-                    && queued.renderCache.get() == cache);
-            });
-        discarded.insert(discarded.end(), std::make_move_iterator(it),
-                         std::make_move_iterator(queue_.end()));
-        queue_.erase(it, queue_.end());
-    }
-    for (const auto& job : discarded)
-        if (job.renderCache != nullptr)
-            job.renderCache->completeChunkRenderFailure(
-                job.startSample, job.targetRevision,
-                RenderCache::FailureMatch::RejectedBeforeClaim);
-    cv_.notify_all();
-}
-
-void RenderWorker::discardAllStage1Queue()
-{
-    std::deque<RenderJob> discarded;
-    {
-        std::lock_guard<std::mutex> lk(mutex_);
-        auto it = std::stable_partition(queue_.begin(), queue_.end(),
-            [](const RenderJob& queued) {
-                return queued.kind != RenderJob::Kind::Stage1Render;
+                return queued.kind != RenderJob::Kind::Stage1Render
+                    || (cache != nullptr && queued.renderCache.get() != cache);
             });
         discarded.insert(discarded.end(), std::make_move_iterator(it),
                          std::make_move_iterator(queue_.end()));
@@ -273,8 +247,11 @@ bool RenderWorker::enqueue(RenderJob job)
         std::lock_guard<std::mutex> lk(mutex_);
         if (job.kind == RenderJob::Kind::Stage1Render)
         {
-            jassert(job.renderCache != nullptr && job.queuedChunkStartSample >= 0);
-            if (job.renderCache == nullptr || job.queuedChunkStartSample < 0)
+            jassert(job.renderCache != nullptr);
+            if (job.renderCache == nullptr)
+                return false;
+
+            if (!lease_.isValid())
             {
                 failureCache = job.renderCache;
                 failureStartSample = job.startSample;
@@ -282,24 +259,15 @@ bool RenderWorker::enqueue(RenderJob job)
             }
             else
             {
-                if (!lease_.isValid())
-                {
-                    failureCache = job.renderCache;
-                    failureStartSample = job.startSample;
-                    failureRevision = job.targetRevision;
-                }
-                else
-                {
-                    const auto* cache = job.renderCache.get();
-                    const bool alreadyQueued = std::any_of(queue_.begin(), queue_.end(),
-                        [cache, &job](const RenderJob& queued) {
-                            return queued.kind == RenderJob::Kind::Stage1Render
-                                && queued.renderCache.get() == cache
-                                && queued.queuedChunkStartSample == job.queuedChunkStartSample;
-                        });
-                    if (alreadyQueued)
-                        return true;
-                }
+                const auto* cache = job.renderCache.get();
+                const bool alreadyQueued = std::any_of(queue_.begin(), queue_.end(),
+                    [cache, &job](const RenderJob& queued) {
+                        return queued.kind == RenderJob::Kind::Stage1Render
+                            && queued.renderCache.get() == cache
+                            && queued.startSample == job.startSample;
+                    });
+                if (alreadyQueued)
+                    return true;
             }
         }
 
@@ -341,7 +309,7 @@ bool RenderWorker::enqueueLocked(RenderJob job)
         [cache, &job](const RenderJob& queued) {
             return queued.kind == RenderJob::Kind::Stage1Render
                 && queued.renderCache.get() == cache
-                && queued.queuedChunkStartSample > job.queuedChunkStartSample;
+                && queued.startSample > job.startSample;
         });
     queue_.insert(insertIt, std::move(job));
     return true;
@@ -396,10 +364,23 @@ bool RenderWorker::isPaused() const noexcept
     return paused_;
 }
 
-bool RenderWorker::isJoinable() const noexcept
+void RenderWorker::settleRenderCallbackFailure(const RenderJob& job,
+                                               const RenderExecutionLease& leaseCopy,
+                                               const juce::String& logMessage,
+                                               const juce::String& reason)
 {
-    std::lock_guard<std::mutex> lk(mutex_);
-    return thread_.joinable();
+    AppLogger::error(logMessage);
+    if (job.kind != RenderJob::Kind::Stage1Render || job.renderCache == nullptr)
+        return;
+    if (!job.renderCache->completeChunkRenderFailure(job.startSample, job.targetRevision))
+        return;
+    bool leaseStillAttached = false;
+    {
+        std::lock_guard<std::mutex> lk(mutex_);
+        leaseStillAttached = !stopping_.load() && lease_.owner == leaseCopy.owner;
+    }
+    if (leaseStillAttached && leaseCopy.renderFailureCallback)
+        leaseCopy.renderFailureCallback(job, reason);
 }
 
 // ============================================================
@@ -478,35 +459,16 @@ void RenderWorker::loop()
             }
             catch (const std::exception& e)
             {
-                AppLogger::error("[RenderWorker] render callback threw: " + juce::String(e.what()));
-                if (job.kind == RenderJob::Kind::Stage1Render && job.renderCache != nullptr
-                    && job.renderCache->completeChunkRenderFailure(job.startSample, job.targetRevision))
-                {
-                    bool leaseStillAttached = false;
-                    {
-                        std::lock_guard<std::mutex> lk(mutex_);
-                        leaseStillAttached = !stopping_.load() && lease_.owner == leaseCopy.owner;
-                    }
-                    if (leaseStillAttached && leaseCopy.renderFailureCallback)
-                        leaseCopy.renderFailureCallback(job,
-                            "Render callback threw std::exception: " + juce::String(e.what()));
-                }
+                const juce::String what(e.what());
+                settleRenderCallbackFailure(job, leaseCopy,
+                    "[RenderWorker] render callback threw: " + what,
+                    "Render callback threw std::exception: " + what);
             }
             catch (...)
             {
-                AppLogger::error("[RenderWorker] render callback threw unknown exception");
-                if (job.kind == RenderJob::Kind::Stage1Render && job.renderCache != nullptr
-                    && job.renderCache->completeChunkRenderFailure(job.startSample, job.targetRevision))
-                {
-                    bool leaseStillAttached = false;
-                    {
-                        std::lock_guard<std::mutex> lk(mutex_);
-                        leaseStillAttached = !stopping_.load() && lease_.owner == leaseCopy.owner;
-                    }
-                    if (leaseStillAttached && leaseCopy.renderFailureCallback)
-                        leaseCopy.renderFailureCallback(job,
-                            "Render callback threw an unknown exception");
-                }
+                settleRenderCallbackFailure(job, leaseCopy,
+                    "[RenderWorker] render callback threw unknown exception",
+                    "Render callback threw an unknown exception");
             }
         }
     }

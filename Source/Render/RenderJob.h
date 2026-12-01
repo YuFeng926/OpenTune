@@ -27,12 +27,10 @@ struct RenderJob
     std::shared_ptr<const juce::AudioBuffer<float>> audioBuffer;
     double audioSampleRate{0.0};
 
+    // Stage1 queue identity: startSample 唯一标识 job 对应的 pending chunk，
+    // revision 由 RenderCache 拥有。
     int64_t startSample{0};
     int64_t endSampleExclusive{0};
-
-    // Stage1 queue identity. The RenderCache owns the current revision; this
-    // field only identifies which pending chunk the worker is allowed to claim.
-    int64_t queuedChunkStartSample{-1};
 
     // Snapshot-wide identity for application failure deduplication.
     uint64_t contentRevision{0};

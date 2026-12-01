@@ -747,7 +747,6 @@ bool runRenderWorkSignalRegression(OpenTune::OpenTuneDocumentController& control
         job.audioSampleRate = OpenTune::RenderCache::kSampleRate;
         job.startSample = chunk.startSample;
         job.endSampleExclusive = chunk.endSampleExclusive;
-        job.queuedChunkStartSample = chunk.startSample;
         job.targetRevision = chunk.targetRevision;
         return job;
     };

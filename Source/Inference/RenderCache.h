@@ -4,7 +4,6 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <vector>
 #include <map>
-#include <set>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -53,9 +52,10 @@ public:
         int64_t startSample{0};
         int64_t endSampleExclusive{0};
     };
-    // 以完整计划原子重建 chunks_/pendingChunks_，返回当前需要物理排队的
-    // Stage1 chunk 身份。contentRevision 来自 EditableContentSnapshot：同几何且
-    // 同内容版本时跳过 desiredRevision 递增。
+    // 以完整计划原子重建 chunks_，返回当前需要物理排队的 Stage1 chunk 身份。
+    // pending 即 chunks_ 中 status==Pending 的子集，只维护这一份状态账本。
+    // contentRevision 来自 EditableContentSnapshot：同几何且同内容版本时跳过
+    // desiredRevision 递增。
     struct ReconcileResult {
         bool stateChanged{false};
     };
@@ -236,7 +236,6 @@ private:
 
     mutable juce::SpinLock lock_;
     std::map<int64_t, Chunk> chunks_;
-    std::set<int64_t> pendingChunks_;
     uint64_t renderGeneration_{0};
     uint64_t audioRevisionCounter_{0};
     // 全缓存单调的目标版本计数器：clear() 与 chunk 表重建都不复位，

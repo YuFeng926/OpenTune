@@ -608,7 +608,6 @@ void RenderCache::clear() {
         {
             const juce::SpinLock::ScopedLockType guard(lock_);
             chunksToRelease = std::move(chunks_);
-            pendingChunks_.clear();
             publishLocked(std::make_shared<PublishedRenderSnapshot>());
             publishedSnapshot_.collect();
         }
@@ -662,7 +661,6 @@ RenderCache::ReconcileResult RenderCache::reconcileFullPlanAndRequest(
         const juce::SpinLock::ScopedLockType guard(lock_);
 
         std::map<int64_t, Chunk> newChunks;
-        std::set<int64_t> newPendingChunks;
         oldChunksToRelease = std::move(chunks_);
 
         auto oldIt = oldChunksToRelease.begin();
@@ -729,7 +727,6 @@ RenderCache::ReconcileResult RenderCache::reconcileFullPlanAndRequest(
                     else if (contentUnchanged && newChunk.status == Chunk::Status::Pending)
                     {
                         // Already queued for same revision: no-op
-                        newPendingChunks.insert(planned.startSample);
                     }
                     else if (contentUnchanged && newChunk.status == Chunk::Status::Running)
                     {
@@ -743,7 +740,6 @@ RenderCache::ReconcileResult RenderCache::reconcileFullPlanAndRequest(
                         newChunk.runningRevision = 0;
                         newChunk.publishedRevision = 0;
                         audioReleases.push_back(std::move(newChunk.audio));
-                        newPendingChunks.insert(planned.startSample);
                         result.stateChanged = true;
                     }
                     else
@@ -751,22 +747,13 @@ RenderCache::ReconcileResult RenderCache::reconcileFullPlanAndRequest(
                         newChunk.desiredRevision = nextTargetRevision_++;
                         newChunk.lastRequestedContentRevision = contentRevision;
                         newChunk.audioRevision = ++audioRevisionCounter_;
-                        if (newChunk.status == Chunk::Status::Pending)
-                        {
-                            newPendingChunks.insert(planned.startSample);
-                        }
-                        else
+                        if (newChunk.status != Chunk::Status::Pending)
                         {
                             newChunk.status = Chunk::Status::Pending;
                             newChunk.runningRevision = 0;
-                            newPendingChunks.insert(planned.startSample);
                         }
                         result.stateChanged = true;
                     }
-                }
-                else if (newChunk.status == Chunk::Status::Pending)
-                {
-                    newPendingChunks.insert(planned.startSample);
                 }
             }
             else
@@ -783,10 +770,11 @@ RenderCache::ReconcileResult RenderCache::reconcileFullPlanAndRequest(
                 newChunk.audio = nullptr;
                 newChunk.lastRequestedContentRevision = contentRevision;
                 newChunk.audioRevision = ++audioRevisionCounter_;
-                newPendingChunks.insert(planned.startSample);
                 result.stateChanged = true;
             }
 
+            if (newChunk.status == Chunk::Status::Pending)
+                ++pendingChunkCount;
             newChunks.emplace(startSample, std::move(newChunk));
         }
 
@@ -797,10 +785,8 @@ RenderCache::ReconcileResult RenderCache::reconcileFullPlanAndRequest(
         }
 
         chunks_ = std::move(newChunks);
-        pendingChunks_ = std::move(newPendingChunks);
         if (result.stateChanged)
             renderGeneration_ = nextRenderGeneration();
-        pendingChunkCount = pendingChunks_.size();
         // Do NOT publish or rebuild on geometry change: the old snapshot (or empty
         // initial) stays visible to the audio thread until all chunks are settled.
         // prepareChunkCompletion gates the canonical publish on isCanonicalSettled.
@@ -824,13 +810,8 @@ bool RenderCache::claimPendingJob(const RenderCache::PendingJob& expectedJob) {
     {
         std::lock_guard<std::mutex> transactionGuard(snapshotTransactionMutex_);
         const juce::SpinLock::ScopedLockType guard(lock_);
-        auto pendingIt = pendingChunks_.find(expectedJob.startSample);
-        if (pendingIt == pendingChunks_.end())
-            return false;
-
         auto it = chunks_.find(expectedJob.startSample);
         if (it == chunks_.end()) {
-            pendingChunks_.erase(pendingIt);
             return false;
         }
 
@@ -841,8 +822,6 @@ bool RenderCache::claimPendingJob(const RenderCache::PendingJob& expectedJob) {
             || chunk.status != Chunk::Status::Pending) {
             return false;
         }
-
-        pendingChunks_.erase(pendingIt);
 
         chunk.status = Chunk::Status::Running;
         chunk.runningRevision = chunk.desiredRevision;
@@ -861,12 +840,9 @@ std::vector<RenderCache::PendingJob> RenderCache::getPendingJobs() const
 {
     const juce::SpinLock::ScopedLockType guard(lock_);
     std::vector<PendingJob> jobs;
-    jobs.reserve(pendingChunks_.size());
-    for (const auto startSample : pendingChunks_) {
-        const auto it = chunks_.find(startSample);
-        if (it != chunks_.end() && it->second.status == Chunk::Status::Pending)
-            jobs.push_back({it->second.startSample, it->second.endSampleExclusive,
-                            it->second.desiredRevision});
+    for (const auto& [startSample, chunk] : chunks_) {
+        if (chunk.status == Chunk::Status::Pending)
+            jobs.push_back({startSample, chunk.endSampleExclusive, chunk.desiredRevision});
     }
     return jobs;
 }
@@ -1109,7 +1085,6 @@ bool RenderCache::completeChunkRenderFailure(int64_t startSample, uint64_t revis
             chunk.publishedRevision = 0;
             chunk.status = Chunk::Status::Failed;
             chunk.runningRevision = 0;
-            pendingChunks_.erase(startSample);
             // Do NOT publish on failure: the old snapshot (or empty) remains visible
             // to the audio thread. Failure keeps this chunk unsettled.
 

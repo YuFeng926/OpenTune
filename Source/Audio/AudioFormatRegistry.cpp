@@ -200,11 +200,4 @@ FileProbeResult probeFile(const juce::File& file)
     return result;
 }
 
-std::unique_ptr<juce::AudioFormatReader> createReaderFor(const juce::File& file)
-{
-    juce::AudioFormatManager formatManager;
-    registerImportFormats(formatManager);
-    return std::unique_ptr<juce::AudioFormatReader>(formatManager.createReaderFor(file));
-}
-
 } // namespace OpenTune::AudioFormatRegistry
