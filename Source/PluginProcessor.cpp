@@ -2260,7 +2260,7 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
                 {
                     if (const auto timeSec = hostPosOpt->getTimeInSeconds())
                     {
-                        const double nowClock = juce::Time::getMillisecondCounterHiRes() * 0.001;
+                        const double nowClock = TimeCoordinate::monotonicSeconds();
                         if (sharedState->getCanonicalPositionSeconds() == *timeSec)
                             sharedState->presentationProjection.tryPublish(
                                 *timeSec, nowClock, *timeSec + blockDurationSeconds, updateResult.epoch);
@@ -2278,7 +2278,7 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     if (!isBoundToARA())
 #endif
     {
-        const double nowClock = juce::Time::getMillisecondCounterHiRes() * 0.001;
+        const double nowClock = TimeCoordinate::monotonicSeconds();
         const double blockDur = (numSamples > 0)
             ? static_cast<double>(numSamples) / currentSampleRate_.load(std::memory_order_relaxed)
             : 0.0;
@@ -2436,7 +2436,7 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
             && !isFadingOut()
             && controlSnapshotHeldAtStart;
         if (publishProjection) {
-            const double nowClock = juce::Time::getMillisecondCounterHiRes() * 0.001;
+            const double nowClock = TimeCoordinate::monotonicSeconds();
             playHeadState_.presentationProjection.publish(currentPosSeconds, nowClock, blockEndSeconds, blockEpoch);
         }
     }

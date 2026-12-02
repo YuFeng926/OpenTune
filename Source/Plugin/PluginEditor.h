@@ -245,7 +245,7 @@ private:
     static constexpr juce::uint32 kRenderDoneSpeechMinMs = 1000;
     bool renderBadgeWasShown_ = false;
     int lastExternalEditAppliedCount_ = -1;
-    juce::uint32 renderStartedMs_ = 0;
+    double renderStartedMs_ = 0.0;
     // 编辑器自有离散位（与 processor 的 editorDiscreteDirty_ 同一消费形状）。
     std::atomic<std::uint32_t> editorLocalDiscreteDirty_{0};
     // 非 ARA 捕获投影缓存：placements 与快照一一对齐，刷新只发生在离散位/事件路径。

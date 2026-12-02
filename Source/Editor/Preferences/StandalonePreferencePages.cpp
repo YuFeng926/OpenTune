@@ -1,4 +1,5 @@
 #include "StandalonePreferencePages.h"
+#include "Utils/TimeCoordinate.h"
 
 #include "Inference/IF0Extractor.h"
 #include "Standalone/StandaloneAudioDeviceSync.h"
@@ -278,7 +279,8 @@ private:
         for (int i = 0; i < availableBufferSizes_.size(); ++i) {
             const int bufferSize = availableBufferSizes_[i];
             const double milliseconds = sampleRate > 0.0
-                ? (static_cast<double>(bufferSize) * 1000.0) / sampleRate
+                ? TimeCoordinate::secondsToMilliseconds(
+                      TimeCoordinate::samplesToSeconds(bufferSize, sampleRate))
                 : 0.0;
             bufferSizeSelector_.addItem(Loc::format(LOC(kAudioBufferFormat),
                                                     juce::String(bufferSize),

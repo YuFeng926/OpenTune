@@ -30,6 +30,9 @@ public:
 
     static bool validate(const std::vector<Note>& notes);
 
+    /** 尾部延长秒数：毫秒参数 → 秒的唯一实现，生成与自检共用。 */
+    static double tailExtendSeconds(double tailExtendMs);
+
 private:
     static float representativePitch(
         const float* pitches,

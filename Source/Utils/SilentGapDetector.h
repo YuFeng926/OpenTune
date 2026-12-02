@@ -91,15 +91,6 @@ public:
     // ============================================================================
     
     /**
-     * 获取最小静息持续时长（秒）
-     * @param minDurationMs 最小持续时长（毫秒，默认 50ms）
-     * @return 秒数
-     */
-    static double getMinGapDurationSec(double minDurationMs = 50.0) {
-        return minDurationMs / 1000.0;
-    }
-    
-    /**
      * 将线性幅度转换为 dB
      */
     static float linearToDb(float linear) {

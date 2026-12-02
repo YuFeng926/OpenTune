@@ -956,6 +956,7 @@ set(OPENTUNE_COMMON_SOURCES
         Source/Utils/TimeGridEditAction.h
         Source/Utils/SilentGapDetector.cpp
         Source/Utils/SilentGapDetector.h
+        Source/Utils/TimeCoordinate.cpp
         Source/Utils/TimeCoordinate.h
         Source/Utils/CaptureContentSlice.cpp
         Source/Utils/CaptureContentSlice.h
@@ -1850,7 +1851,10 @@ if(OPENTUNE_BUILD_TESTS)
     endif()
 
     # PlayHeadState header-only contract test (projection publish entry, read boundaries)
-    add_executable(OpenTunePlayHeadStateTests Tests/PlayHeadStateTests.cpp)
+    add_executable(OpenTunePlayHeadStateTests
+        Tests/PlayHeadStateTests.cpp
+        Source/Utils/TimeCoordinate.cpp
+    )
     target_include_directories(OpenTunePlayHeadStateTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
     target_link_libraries(OpenTunePlayHeadStateTests PRIVATE juce::juce_audio_processors)
     if(MSVC)

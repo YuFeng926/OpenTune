@@ -713,7 +713,7 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
         // The edit cursor always moves. Host transport is optional.
         pendingSeekTime_ = time;
         pendingSeekEpoch_ = seekEpoch;
-        pendingSeekIssuedAtSeconds_ = juce::Time::getMillisecondCounterHiRes() * 0.001;
+        pendingSeekIssuedAtSeconds_ = TimeCoordinate::monotonicSeconds();
         pendingSeekHostBound_ = hostAccepted;
         pendingSeekHostTimeAtGesture_ = hostTime;
         pendingSeekHostWasPlaying_ = hostWasPlaying;
@@ -1815,11 +1815,11 @@ void PianoRollComponent::invalidateLiveNotes(const std::vector<Note>& beforeNote
 {
     // 一次活动读取：旧/新音符矩形经各活动 placement 自己的映射投影（同 key 多
     // placement 逐一覆盖），端点裁剪与 F0 选区派生共用同一 committed 快照
-    const double buildT0 = juce::Time::getMillisecondCounterHiRes();
+    const double buildT0 = OpenTune::TimeCoordinate::monotonicMilliseconds();
     auto active = buildContentRenderItem(editedContentKey_);
     if (active.has_value())
         recordRenderProbe(RenderProbePoint::SnapshotBuild,
-                          juce::Time::getMillisecondCounterHiRes() - buildT0, 1);
+                          OpenTune::TimeCoordinate::monotonicMilliseconds() - buildT0, 1);
 
     juce::Rectangle<int> dirty;
     if (active.has_value())
@@ -2526,7 +2526,7 @@ void PianoRollComponent::drawSelectionBox(juce::Graphics& g, const PianoRollTime
 }
 void PianoRollComponent::paint(juce::Graphics& g)
 {
-    const double paintStartMs = juce::Time::getMillisecondCounterHiRes();
+    const double paintStartMs = OpenTune::TimeCoordinate::monotonicMilliseconds();
     const int vpW = getTimelineViewportBounds().getWidth();
     const int vpH = getTimelineViewportBounds().getHeight();
     if (vpW <= 0 || vpH <= 0) return;
@@ -2558,7 +2558,7 @@ void PianoRollComponent::paint(juce::Graphics& g)
         pendingContentRaster_.clear();
         if (zoomPending && !zoomActive)
             recordRenderProbe(RenderProbePoint::ZoomCommitRaster,
-                              juce::Time::getMillisecondCounterHiRes() - paintStartMs);
+                              OpenTune::TimeCoordinate::monotonicMilliseconds() - paintStartMs);
     } else if (!pendingContentRaster_.isEmpty() || !waveformDamage.isEmpty()) {
         paintItems.emplace(buildContentRenderItems());
         const auto logicalBounds = [this](juce::Rectangle<int> physical) {
@@ -2610,7 +2610,7 @@ void PianoRollComponent::paint(juce::Graphics& g)
         overlayPass.shared = &*paintItems;
     drawOverlay(g, overlayPass);
 
-    const double paintEndMs = juce::Time::getMillisecondCounterHiRes();
+    const double paintEndMs = OpenTune::TimeCoordinate::monotonicMilliseconds();
     recordRenderProbe(RenderProbePoint::RootPaint, paintEndMs - paintStartMs);
     // 缩放事务进行中的 paint 计入 ZoomPreviewPaint（预览帧成本）；
     // 截止后才呈现的提交栅格由 contentDirty_ 分支计入 ZoomCommitRaster
@@ -2626,7 +2626,7 @@ void PianoRollComponent::paint(juce::Graphics& g)
 
 void PianoRollComponent::drawOverlay(juce::Graphics& g, OverlayPassItems& pass)
 {
-    const double t0 = juce::Time::getMillisecondCounterHiRes();
+    const double t0 = OpenTune::TimeCoordinate::monotonicMilliseconds();
     juce::Graphics::ScopedSaveState overlaySave(g);
 
     // 1. 播放头
@@ -2653,7 +2653,7 @@ void PianoRollComponent::drawOverlay(juce::Graphics& g, OverlayPassItems& pass)
     drawPianoKeysPressed(g);
 
     recordRenderProbe(RenderProbePoint::OverlayPresent,
-                      juce::Time::getMillisecondCounterHiRes() - t0, 1);
+                      OpenTune::TimeCoordinate::monotonicMilliseconds() - t0, 1);
 }
 
 std::optional<PianoRollRenderer::PlacedContent> PianoRollComponent::activeContent(OverlayPassItems& pass)
@@ -2674,11 +2674,11 @@ std::optional<PianoRollRenderer::PlacedContent> PianoRollComponent::activeConten
             else
             {
                 // 干净 blit + overlay 路径：惰性构建一次，失败缓存空不重试
-                const double buildT0 = juce::Time::getMillisecondCounterHiRes();
+                const double buildT0 = OpenTune::TimeCoordinate::monotonicMilliseconds();
                 pass.activeItem = buildContentRenderItem(pass.activePlacement->contentKey);
                 if (pass.activeItem.has_value())
                     recordRenderProbe(RenderProbePoint::SnapshotBuild,
-                                      juce::Time::getMillisecondCounterHiRes() - buildT0, 1);
+                                      OpenTune::TimeCoordinate::monotonicMilliseconds() - buildT0, 1);
             }
         }
     }
@@ -2751,7 +2751,7 @@ void PianoRollComponent::recordRenderProbe(RenderProbePoint point, double elapse
     probe->count += samples;
     probe->totalMs += elapsedMs;
 
-    const double now = juce::Time::getMillisecondCounterHiRes();
+    const double now = OpenTune::TimeCoordinate::monotonicMilliseconds();
     if (probeReportWindowStart_ == 0.0) probeReportWindowStart_ = now;
     if (now - probeReportWindowStart_ >= 2000.0) {
         auto avg = [](const RasterProbe& p) { return p.count > 0 ? p.totalMs / p.count : 0.0; };
@@ -2940,7 +2940,7 @@ void PianoRollComponent::rasterizeStatic(
     std::optional<juce::Rectangle<int>> dirtyRect,
     std::optional<juce::Rectangle<int>> physicalDirtyRect)
 {
-    const double t0 = juce::Time::getMillisecondCounterHiRes();
+    const double t0 = OpenTune::TimeCoordinate::monotonicMilliseconds();
 
     const int imgW = staticSurface_.getWidth();
     const int imgH = staticSurface_.getHeight();
@@ -2970,7 +2970,7 @@ void PianoRollComponent::rasterizeStatic(
     if (!dirtyRect.has_value())
         staticDirty_ = false;
 
-    recordRenderProbe(RenderProbePoint::StaticRaster, juce::Time::getMillisecondCounterHiRes() - t0);
+    recordRenderProbe(RenderProbePoint::StaticRaster, OpenTune::TimeCoordinate::monotonicMilliseconds() - t0);
 }
 
 void PianoRollComponent::rasterizeLabels()
@@ -3089,7 +3089,7 @@ void PianoRollComponent::rasterizeContent(
     std::optional<juce::Rectangle<int>> dirtyRect,
     std::optional<juce::Rectangle<int>> physicalDirtyRect)
 {
-    const double t0 = juce::Time::getMillisecondCounterHiRes();
+    const double t0 = OpenTune::TimeCoordinate::monotonicMilliseconds();
 
     const int w = getTimelineViewportBounds().getWidth();
     const int h = getTimelineViewportBounds().getHeight();
@@ -3115,7 +3115,7 @@ void PianoRollComponent::rasterizeContent(
     if (fullRaster)
         contentDirty_ = false;
 
-    recordRenderProbe(RenderProbePoint::ContentRaster, juce::Time::getMillisecondCounterHiRes() - t0);
+    recordRenderProbe(RenderProbePoint::ContentRaster, OpenTune::TimeCoordinate::monotonicMilliseconds() - t0);
 }
 
 void PianoRollComponent::rasterizeWaveform(
@@ -3206,12 +3206,12 @@ juce::Rectangle<int> PianoRollComponent::commitCameraDelta(bool exactCamera)
         const int dst = timeline.getX() + std::max(0, -shift);
         const int width = timeline.getWidth() - std::abs(shift);
         if (width > 0) {
-            const double started = juce::Time::getMillisecondCounterHiRes();
+            const double started = OpenTune::TimeCoordinate::monotonicMilliseconds();
             staticSurface_.moveImageSection(dst, timeline.getY(), src, timeline.getY(), width, timeline.getHeight());
             waveformSurface_.moveImageSection(dst, timeline.getY(), src, timeline.getY(), width, timeline.getHeight());
             contentSurface_.moveImageSection(dst, timeline.getY(), src, timeline.getY(), width, timeline.getHeight());
             recordRenderProbe(RenderProbePoint::MoveImageSection,
-                              juce::Time::getMillisecondCounterHiRes() - started, 3);
+                              OpenTune::TimeCoordinate::monotonicMilliseconds() - started, 3);
         }
 
         const int exposed = std::min(std::abs(shift), timeline.getWidth());
@@ -3231,12 +3231,12 @@ juce::Rectangle<int> PianoRollComponent::commitCameraDelta(bool exactCamera)
         const int dst = pitchArea.getY() + std::max(0, -shift);
         const int height = pitchArea.getHeight() - std::abs(shift);
         if (height > 0) {
-            const double started = juce::Time::getMillisecondCounterHiRes();
+            const double started = OpenTune::TimeCoordinate::monotonicMilliseconds();
             staticSurface_.moveImageSection(0, dst, 0, src, pitchArea.getWidth(), height);
             contentSurface_.moveImageSection(0, dst, 0, src, pitchArea.getWidth(), height);
             // 波形以视口为参考，纵向保持原位。
             recordRenderProbe(RenderProbePoint::MoveImageSection,
-                              juce::Time::getMillisecondCounterHiRes() - started, 2);
+                              OpenTune::TimeCoordinate::monotonicMilliseconds() - started, 2);
         }
 
         const int exposed = std::min(std::abs(shift), pitchArea.getHeight());
@@ -3290,7 +3290,7 @@ void PianoRollComponent::handleVerticalScrollPixels(double pixelDelta)
 
 PianoRollComponent::Items PianoRollComponent::buildContentRenderItems()
 {
-    const double buildT0 = juce::Time::getMillisecondCounterHiRes();
+    const double buildT0 = OpenTune::TimeCoordinate::monotonicMilliseconds();
     Items items;
     // 先按有效 placement 占位唯一 key，再逐 key 填 item，读取为空的条目删除
     for (const auto& placement : timelineContentPlacements_)
@@ -3309,7 +3309,7 @@ PianoRollComponent::Items PianoRollComponent::buildContentRenderItems()
     // 空集零样本零耗时
     if (!items.empty())
         recordRenderProbe(RenderProbePoint::SnapshotBuild,
-                          juce::Time::getMillisecondCounterHiRes() - buildT0,
+                          OpenTune::TimeCoordinate::monotonicMilliseconds() - buildT0,
                           static_cast<int>(items.size()));
     return items;
 }
@@ -4420,7 +4420,7 @@ void PianoRollComponent::onScrollVBlankCallback(double timestampSec)
         return;
     }
 
-    lastVBlankMs_ = juce::Time::getMillisecondCounterHiRes();
+    lastVBlankMs_ = OpenTune::TimeCoordinate::monotonicMilliseconds();
     juce::ignoreUnused(timestampSec);
 
     // 一次读齐的宿主观测：pending seek 判据与当帧绘制值共用这份绝对秒。
@@ -4554,7 +4554,7 @@ void PianoRollComponent::onScrollVBlankCallback(double timestampSec)
         pendingSeekInput.pendingTimeSeconds = pendingSeekTime_;
         pendingSeekInput.hostTimeAtGestureSeconds = pendingSeekHostTimeAtGesture_;
         pendingSeekInput.issuedAtSeconds = pendingSeekIssuedAtSeconds_;
-        pendingSeekInput.nowSeconds = juce::Time::getMillisecondCounterHiRes() * 0.001;
+        pendingSeekInput.nowSeconds = TimeCoordinate::monotonicSeconds();
         pendingSeekInput.pendingEpoch = pendingSeekEpoch_;
         pendingSeekInput.hostBound = pendingSeekHostBound_;
         pendingSeekInput.hostWasPlayingAtGesture = pendingSeekHostWasPlaying_;
@@ -4609,11 +4609,11 @@ void PianoRollComponent::onScrollVBlankCallback(double timestampSec)
     std::optional<Item> activeItem;
     if (editedContentKey_.isValid()
         && ((oldPlaying && oldPlayheadTime > 0.0) || (playingNow && playheadTime > 0.0))) {
-        const double buildT0 = juce::Time::getMillisecondCounterHiRes();
+        const double buildT0 = OpenTune::TimeCoordinate::monotonicMilliseconds();
         activeItem = buildContentRenderItem(editedContentKey_);
         if (activeItem.has_value())
             recordRenderProbe(RenderProbePoint::SnapshotBuild,
-                              juce::Time::getMillisecondCounterHiRes() - buildT0, 1);
+                              OpenTune::TimeCoordinate::monotonicMilliseconds() - buildT0, 1);
     }
     const auto oldHits = collectHitNotes(activeItem, oldPlayheadTime, oldPlaying);
     const auto newHits = collectHitNotes(activeItem, playheadTime, playingNow);

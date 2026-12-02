@@ -1,4 +1,5 @@
 #include "TimeGrid.h"
+#include "Utils/TimeCoordinate.h"
 #include "AppLogger.h"
 
 #include <algorithm>
@@ -112,9 +113,11 @@ bool TimeGridSnapshot::validate(const std::vector<TimeHandle>& handles, juce::St
         }
         // Internal handle spacing: require 150 ms minimum source-time spacing
         if (!isEndpointOnly && !hasMinimumSourceSpacing(prev.source_seconds, curr.source_seconds)) {
-            const double srcGapMs = (curr.source_seconds - prev.source_seconds) * 1000.0;
+            const double srcGapMs =
+                TimeCoordinate::secondsToMilliseconds(curr.source_seconds - prev.source_seconds);
             outError = "Handles must have source_seconds spacing >= "
-                       + juce::String(static_cast<int>(kMinSourceSpacingSeconds * 1000.0))
+                       + juce::String(static_cast<int>(
+                             TimeCoordinate::secondsToMilliseconds(kMinSourceSpacingSeconds)))
                        + " ms at index "
                        + juce::String((int)i)
                        + " (prev=" + juce::String(prev.source_seconds, 9)

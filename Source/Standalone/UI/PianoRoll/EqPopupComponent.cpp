@@ -11,6 +11,7 @@
 #include "../../../Utils/LocalizationManager.h"
 #include "../../../Utils/EqFilterEditOps.h"
 #include "../../../Utils/ScreenReaderAnnouncer.h"
+#include "../../../Utils/TimeCoordinate.h"
 #include <cmath>
 #include <utility>
 
@@ -1341,7 +1342,7 @@ void EqPopupComponent::timerCallback()
     renderer_.advanceSpectrumColorCycle(dt);
     updateHoverBandFade(dt);
 
-    if (commitPending_ && juce::Time::getMillisecondCounterHiRes() >= commitDeadlineMs_)
+    if (commitPending_ && OpenTune::TimeCoordinate::monotonicMilliseconds() >= commitDeadlineMs_)
         flushPendingCommit();
 
     // 频谱动画每帧刷新（60fps 流畅动画）
@@ -2146,7 +2147,7 @@ bool EqPopupComponent::handleConfirmKey(const juce::KeyPress& key)
 void EqPopupComponent::scheduleCommit()
 {
     commitPending_ = true;
-    commitDeadlineMs_ = juce::Time::getMillisecondCounterHiRes() + 400.0;
+    commitDeadlineMs_ = OpenTune::TimeCoordinate::monotonicMilliseconds() + 400.0;
 }
 
 void EqPopupComponent::flushPendingCommit()

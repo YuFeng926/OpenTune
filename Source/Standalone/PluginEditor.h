@@ -374,7 +374,7 @@ private:
     // 手动设置未持久化时不会被回读覆盖）
     int lastResolvedScaleRootNote_ = 0;
     int lastResolvedScaleType_ = 1;  // 1=Major
-    uint32_t lastUndoRedoShortcutMs_ = 0;
+    double lastUndoRedoShortcutMs_ = 0.0;
     bool suppressScaleChangedCallback_ = false;
     std::array<float, OpenTuneAudioProcessor::MAX_TRACKS> lastTrackVolumes_;
     

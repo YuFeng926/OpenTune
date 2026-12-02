@@ -1803,23 +1803,18 @@ void TransportBarComponent::setPositionSeconds(double seconds)
 
     if (timelineDisplayMode_ == TimelineDisplayMode::Bars)
     {
-        // Convert seconds to bars/beats using canonical BPM and time signature
-        const double beatSeconds = TimeCoordinate::beatSecondsFor(currentBpm_, currentTimeSigDenom_);
-
-        const double totalBeats = seconds / beatSeconds;
-        const int bar = static_cast<int>(totalBeats / currentTimeSigNum_) + 1;
-        const int beat = (static_cast<int>(totalBeats) % currentTimeSigNum_) + 1;
-
-        timeDisplay_.setBarsString(bar, beat);
+        const auto position = TimeCoordinate::barBeatFor(
+            seconds, TimeCoordinate::MusicalGrid{currentBpm_, currentTimeSigNum_, currentTimeSigDenom_});
+        timeDisplay_.setBarsString(static_cast<int>(position.bar), position.beat);
     }
     else
     {
-        const int totalSeconds = static_cast<int>(seconds);
-        const int minutes = totalSeconds / 60;
-        const int secs = totalSeconds % 60;
-        const int milliseconds = static_cast<int>(std::fmod(seconds * 1000.0, 1000.0));
-
-        timeDisplay_.setTimeString(juce::String::formatted("%02d:%02d.%03d", minutes, secs, milliseconds));
+        const auto digits = TimeCoordinate::clockDigitsFor(seconds);
+        const auto text = juce::String::formatted(digits.negative ? "-%02d:%02d.%03d" : "%02d:%02d.%03d",
+                                                  static_cast<int>(digits.minutes),
+                                                  digits.seconds,
+                                                  digits.milliseconds);
+        timeDisplay_.setTimeString(text);
     }
 }
 

@@ -1,4 +1,5 @@
 #include "WaveformMipmap.h"
+#include "Utils/TimeCoordinate.h"
 #include <algorithm>
 #include <cmath>
 
@@ -105,7 +106,7 @@ bool WaveformMipmap::buildIncremental(double timeBudgetMs)
     if (!audioBuffer_ || numSamples_ <= 0)
         return false;
 
-    const double startMs = juce::Time::getMillisecondCounterHiRes();
+    const double startMs = OpenTune::TimeCoordinate::monotonicMilliseconds();
     bool levelCompleted = false;
     bool outOfBudget = false;
 
@@ -120,7 +121,7 @@ bool WaveformMipmap::buildIncremental(double timeBudgetMs)
             if (levels_[level].fullyBuilt())
                 continue;
 
-            const double nowMs = juce::Time::getMillisecondCounterHiRes();
+            const double nowMs = OpenTune::TimeCoordinate::monotonicMilliseconds();
             const double remain = timeBudgetMs - (nowMs - startMs);
             if (remain <= 0.0)
                 break;
@@ -148,7 +149,7 @@ bool WaveformMipmap::buildPreheatWindows(double timeBudgetMs)
     if (!audioBuffer_ || numSamples_ <= 0)
         return false;
 
-    const double startMs = juce::Time::getMillisecondCounterHiRes();
+    const double startMs = OpenTune::TimeCoordinate::monotonicMilliseconds();
     bool outOfBudget = false;
     const bool levelCompleted = sweepPreheatWindows(startMs, timeBudgetMs, outOfBudget);
     clearCompletedPreheatWindows();
@@ -167,7 +168,7 @@ bool WaveformMipmap::sweepPreheatWindows(double startMs, double timeBudgetMs, bo
         if (!windowLevel)
             continue;
 
-        const double nowMs = juce::Time::getMillisecondCounterHiRes();
+        const double nowMs = OpenTune::TimeCoordinate::monotonicMilliseconds();
         const double remain = timeBudgetMs - (nowMs - startMs);
         if (remain <= 0.0)
         {
@@ -234,7 +235,7 @@ void WaveformMipmap::buildLevelSlice(int level, double timeBudgetMs)
     if (totalPeaks <= 0)
         return;
 
-    const double startMs = juce::Time::getMillisecondCounterHiRes();
+    const double startMs = OpenTune::TimeCoordinate::monotonicMilliseconds();
 
     // 默认通道：左→右补齐剩余区块（跳过窗口通道已建区块）。
     // 按采样工作量限批：单批最坏扫描量恒定（粗层批更少块），时钟检查更频繁，
@@ -247,7 +248,7 @@ void WaveformMipmap::buildLevelSlice(int level, double timeBudgetMs)
         buildBlockRange(level, lvl.buildProgress, endIdx);
         lvl.buildProgress = endIdx;
 
-        const double nowMs = juce::Time::getMillisecondCounterHiRes();
+        const double nowMs = OpenTune::TimeCoordinate::monotonicMilliseconds();
         if ((nowMs - startMs) >= timeBudgetMs)
             break;
     }
@@ -268,7 +269,7 @@ void WaveformMipmap::buildPreheatWindowSlice(int level, double timeBudgetMs)
     if (totalPeaks <= 0)
         return;
 
-    const double startMs = juce::Time::getMillisecondCounterHiRes();
+    const double startMs = OpenTune::TimeCoordinate::monotonicMilliseconds();
     constexpr int64_t kBatchSamples = 65536;
     const int64_t batchSize = std::max<int64_t>(1, kBatchSamples / kSamplesPerPeak[level]);
 
@@ -299,7 +300,7 @@ void WaveformMipmap::buildPreheatWindowSlice(int level, double timeBudgetMs)
                 if (++skippedSinceClockCheck >= 64)
                 {
                     skippedSinceClockCheck = 0;
-                    if ((juce::Time::getMillisecondCounterHiRes() - startMs) >= timeBudgetMs)
+                    if ((OpenTune::TimeCoordinate::monotonicMilliseconds() - startMs) >= timeBudgetMs)
                         return;
                 }
             }
@@ -310,7 +311,7 @@ void WaveformMipmap::buildPreheatWindowSlice(int level, double timeBudgetMs)
             buildBlockRange(level, scan, endIdx);
             scan = endIdx;
 
-            const double nowMs = juce::Time::getMillisecondCounterHiRes();
+            const double nowMs = OpenTune::TimeCoordinate::monotonicMilliseconds();
             if ((nowMs - startMs) >= timeBudgetMs)
                 return;
         }
@@ -618,7 +619,7 @@ bool WaveformMipmapCache::buildIncremental(double timeBudgetMs)
     if (allMipmapsComplete_)
         return false;
 
-    const double startMs = juce::Time::getMillisecondCounterHiRes();
+    const double startMs = OpenTune::TimeCoordinate::monotonicMilliseconds();
     bool levelCompleted = false;
 
     // 三轮：第一轮把剩余预算均分给全部欠债 mipmap 的窗口通道（跨拍逐 key 都有
@@ -639,7 +640,7 @@ bool WaveformMipmapCache::buildIncremental(double timeBudgetMs)
         {
             if (!kv.second->hasPreheatDebt())
                 continue;
-            const double remainAll = timeBudgetMs - (juce::Time::getMillisecondCounterHiRes() - startMs);
+            const double remainAll = timeBudgetMs - (OpenTune::TimeCoordinate::monotonicMilliseconds() - startMs);
             if (remainAll <= 0.0)
                 break;
             const double share = remainAll / static_cast<double>(remainingDebtors);
@@ -654,7 +655,7 @@ bool WaveformMipmapCache::buildIncremental(double timeBudgetMs)
     {
         if (!kv.second->hasPreheatDebt())
             continue;
-        const double remain = timeBudgetMs - (juce::Time::getMillisecondCounterHiRes() - startMs);
+        const double remain = timeBudgetMs - (OpenTune::TimeCoordinate::monotonicMilliseconds() - startMs);
         if (remain <= 0.0)
             break;
         if (kv.second->buildIncremental(remain))
@@ -664,7 +665,7 @@ bool WaveformMipmapCache::buildIncremental(double timeBudgetMs)
     {
         if (kv.second->hasPreheatDebt())
             continue;
-        const double remain = timeBudgetMs - (juce::Time::getMillisecondCounterHiRes() - startMs);
+        const double remain = timeBudgetMs - (OpenTune::TimeCoordinate::monotonicMilliseconds() - startMs);
         if (remain <= 0.0)
             break;
         if (kv.second->buildIncremental(remain))

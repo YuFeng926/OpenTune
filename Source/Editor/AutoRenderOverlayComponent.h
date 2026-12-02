@@ -4,6 +4,7 @@
 #include <cmath>
 #include "Standalone/UI/UIColors.h"
 #include "Utils/LocalizationManager.h"
+#include "Utils/TimeCoordinate.h"
 
 namespace OpenTune {
 
@@ -60,7 +61,7 @@ public:
         );
         g.drawText(messageText_, textBounds, juce::Justification::centred, false);
 
-        const double time = juce::Time::getMillisecondCounterHiRes() * 0.001;
+        const double time = OpenTune::TimeCoordinate::monotonicSeconds();
         const float phase = static_cast<float>(std::fmod(time * 1.5, 1.0));
         const float startAngle = phase * juce::MathConstants<float>::twoPi;
         const float endAngle = startAngle + juce::MathConstants<float>::pi * 1.5f;

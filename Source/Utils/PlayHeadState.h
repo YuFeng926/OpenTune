@@ -24,6 +24,8 @@
 #include <cstdint>
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include "TimeCoordinate.h"
+
 namespace OpenTune {
 
 static_assert(std::atomic<double>::is_always_lock_free);
@@ -234,7 +236,7 @@ struct PlayHeadState
 
     double getPresentedPositionSeconds() const
     {
-        return getPresentedPositionAt(juce::Time::getMillisecondCounterHiRes() * 0.001);
+        return getPresentedPositionAt(TimeCoordinate::monotonicSeconds());
     }
 
     double getCanonicalPositionSeconds() const

@@ -1,6 +1,7 @@
 #include "LegacyNoteGenerator.h"
 #include "SimdPerceptualPitchEstimator.h"
 #include "PitchUtils.h"
+#include "TimeCoordinate.h"
 
 #include <algorithm>
 #include <cmath>
@@ -118,6 +119,11 @@ void LegacyNoteGenerator::commitNote(
     current = Note{};
 }
 
+double LegacyNoteGenerator::tailExtendSeconds(double tailExtendMs)
+{
+    return std::max(0.0, TimeCoordinate::millisecondsToSeconds(tailExtendMs));
+}
+
 std::vector<Note> LegacyNoteGenerator::generate(
     const float*               f0,
     int                        f0Count,
@@ -141,14 +147,15 @@ std::vector<Note> LegacyNoteGenerator::generate(
     const double hopSecs = static_cast<double>(hopSize) / f0SampleRate;
 
     const float effectiveMinDurationMs = std::max(0.0f, params.policy.minDurationMs);
-    const double minNoteDuration = std::max(hopSecs, effectiveMinDurationMs / 1000.0);
+    const double minNoteDuration =
+        std::max(hopSecs, TimeCoordinate::millisecondsToSeconds(effectiveMinDurationMs));
 
-    const double tailExtendDuration = std::max(0.0, params.policy.tailExtendMs / 1000.0);
+    const double tailExtendDuration = tailExtendSeconds(params.policy.tailExtendMs);
 
     const int gapBridgeFrames = std::max<int>(
         0,
         static_cast<int>(std::ceil(
-            (params.policy.gapBridgeMs / 1000.0) / hopSecs)));
+            TimeCoordinate::millisecondsToSeconds(params.policy.gapBridgeMs) / hopSecs)));
 
     auto frameToTime = [hopSecs](int frame) -> double {
         // 帧索引转换为时间（秒）

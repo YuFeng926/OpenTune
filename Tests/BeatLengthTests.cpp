@@ -37,6 +37,10 @@ void expectTrue(bool condition, const char* label, double bpm, int denominator)
 int main()
 {
     using OpenTune::TimeCoordinate::beatSecondsFor;
+    using OpenTune::TimeCoordinate::barSecondsFor;
+    using OpenTune::TimeCoordinate::barBeatFor;
+    using OpenTune::TimeCoordinate::clockDigitsFor;
+    using OpenTune::TimeCoordinate::MusicalGrid;
 
     // 1. 典型拍长（严格相等，无容差）。
     expectExact(0.5, beatSecondsFor(120.0, 4), "120/4", 120.0, 4);
@@ -69,6 +73,47 @@ int main()
     // 4. 无零值守卫的既有行为：bpm 或分母为 0 时得正无穷。
     expectTrue(std::isinf(beatSecondsFor(0.0, 4)), "bpm-zero", 0.0, 4);
     expectTrue(std::isinf(beatSecondsFor(120.0, 0)), "denominator-zero", 120.0, 0);
+
+    // 5. 小节长 = 拍长 × 拍号分子：4/4 四个四分音符，3/4 三个，6/8 六个八分音符。
+    expectExact(2.0, barSecondsFor(120.0, 4, 4), "bar-4/4", 120.0, 4);
+    expectExact(1.5, barSecondsFor(120.0, 3, 4), "bar-3/4", 120.0, 4);
+    expectExact(1.5, barSecondsFor(120.0, 6, 8), "bar-6/8", 120.0, 8);
+    expectExact(0.0, barSecondsFor(0.0, 4, 4), "bar-bpm-zero", 0.0, 4);
+    expectExact(0.0, barSecondsFor(120.0, 0, 4), "bar-numerator-zero", 120.0, 4);
+
+    // 6. 走带数字分解：毫秒四舍五入并进位，负时间带符号分解绝对值。
+    {
+        const auto rounded = clockDigitsFor(59.9996);
+        expectTrue(rounded.minutes == 1 && rounded.seconds == 0 && rounded.milliseconds == 0
+                       && !rounded.negative,
+                   "digits-round-carry", 0.0, 0);
+
+        const auto longSpan = clockDigitsFor(3661.234);
+        expectTrue(longSpan.minutes == 61 && longSpan.seconds == 1 && longSpan.milliseconds == 234,
+                   "digits-61-minutes", 0.0, 0);
+
+        const auto negative = clockDigitsFor(-0.5);
+        expectTrue(negative.negative && negative.minutes == 0 && negative.seconds == 0
+                       && negative.milliseconds == 500,
+                   "digits-negative", 0.0, 0);
+    }
+
+    // 7. 小节/拍显示：4/4 与 6/8 都从 1 小节 1 拍起，格子与标尺同源。
+    {
+        const MusicalGrid grid44{120.0, 4, 4};
+        const auto start = barBeatFor(0.0, grid44);
+        expectTrue(start.bar == 1 && start.beat == 1, "barbeat-start", 120.0, 4);
+
+        const auto fifthBeat = barBeatFor(2.5, grid44);
+        expectTrue(fifthBeat.bar == 2 && fifthBeat.beat == 2, "barbeat-fifth-beat", 120.0, 4);
+
+        const MusicalGrid grid68{120.0, 6, 8};
+        const auto barTwo = barBeatFor(1.5, grid68);
+        expectTrue(barTwo.bar == 2 && barTwo.beat == 1, "barbeat-6/8-bar-two", 120.0, 8);
+
+        const auto beforeZero = barBeatFor(-0.5, grid44);
+        expectTrue(beforeZero.bar == 1 && beforeZero.beat == 1, "barbeat-before-zero", 120.0, 4);
+    }
 
     if (gFailures != 0)
     {

@@ -306,12 +306,12 @@ static bool runDebugSelfTests(OpenTuneAudioProcessor& processor, juce::AudioProc
         if (notes.empty()) {
             return false;
         }
-        // LegacyNoteGenerator extends the tail by whole-frame steps derived from tailExtendMs.
+        // 生成器的尾部延长与本自检共用 tailExtendSeconds 单一实现。
         const double hopSecs = 160.0 / 16000.0;
         const double baseEndSeconds = static_cast<double>(f0.size()) * hopSecs;
-        const double tailExtendSeconds = (std::ceil(params.policy.tailExtendMs / 1000.0 / hopSecs)) * hopSecs;
+        const double tailExtendSeconds = LegacyNoteGenerator::tailExtendSeconds(params.policy.tailExtendMs);
         const double expectedEndSeconds = baseEndSeconds + tailExtendSeconds;
-        if (std::abs(notes[0].endTime - expectedEndSeconds) > 480.0 / TimeCoordinate::kRenderSampleRate) {
+        if (std::abs(notes[0].endTime - expectedEndSeconds) > 1.0 / TimeCoordinate::kRenderSampleRate) {
             return false;
         }
     }
@@ -1033,10 +1033,10 @@ OpenTuneAudioProcessorEditor::~OpenTuneAudioProcessorEditor()
             }
 
         AppLogger::log("ShutdownDiag: restoreAsioSampleRateToSystem begin");
-        const auto restoreStart = juce::Time::getMillisecondCounter();
+        const double restoreStart = OpenTune::TimeCoordinate::monotonicMilliseconds();
         restoreAsioSampleRateToSystem(holder->deviceManager, "editor exit");
         AppLogger::log("ShutdownDiag: restoreAsioSampleRateToSystem elapsedMs="
-            + juce::String(juce::Time::getMillisecondCounter() - restoreStart));
+            + juce::String(OpenTune::TimeCoordinate::monotonicMilliseconds() - restoreStart));
     }
 
     // Stop timer
@@ -1059,11 +1059,11 @@ OpenTuneAudioProcessorEditor::~OpenTuneAudioProcessorEditor()
     const auto projectJobCount = projectWorkerPool_.getNumJobs();
     AppLogger::log("ShutdownDiag: projectWorkerPool.removeAllJobs begin jobCount="
         + juce::String(projectJobCount));
-    const auto projectJobsStart = juce::Time::getMillisecondCounter();
+    const double projectJobsStart = OpenTune::TimeCoordinate::monotonicMilliseconds();
     projectWorkerPool_.removeAllJobs(false, -1);
     AppLogger::log("ShutdownDiag: projectWorkerPool.removeAllJobs jobCount="
         + juce::String(projectJobCount)
-        + " elapsedMs=" + juce::String(juce::Time::getMillisecondCounter() - projectJobsStart));
+        + " elapsedMs=" + juce::String(OpenTune::TimeCoordinate::monotonicMilliseconds() - projectJobsStart));
 
     // Remove custom LookAndFeel
     setLookAndFeel(nullptr);
@@ -1507,8 +1507,8 @@ bool OpenTuneAudioProcessorEditor::keyPressed(const juce::KeyPress& key)
 
 bool OpenTuneAudioProcessorEditor::shouldAcceptUndoRedoShortcut()
 {
-    const uint32_t nowMs = juce::Time::getMillisecondCounter();
-    constexpr uint32_t debounceMs = 120;
+    const double nowMs = OpenTune::TimeCoordinate::monotonicMilliseconds();
+    constexpr double debounceMs = 120.0;
 
     if (lastUndoRedoShortcutMs_ != 0 && (nowMs - lastUndoRedoShortcutMs_) < debounceMs) {
         return false;

@@ -403,7 +403,7 @@ void PianoRollRenderer::drawWaveform(juce::Graphics& g,
 
     // [PR-Perf] WaveformQuery：逐像素 queryExactPeak 查询环累计耗时（缓存命中的
     // 区块消费与未建区块的 PCM 下沉扫描都计入），全量波形栅格由调用方结算。
-    const double waveformQueryStartMs = juce::Time::getMillisecondCounterHiRes();
+    const double waveformQueryStartMs = OpenTune::TimeCoordinate::monotonicMilliseconds();
 
     double sourceStart = map.xToSource(drawStartX);
     for (int x = drawStartX; x < drawEndX; ++x)
@@ -425,7 +425,7 @@ void PianoRollRenderer::drawWaveform(juce::Graphics& g,
         waveformPath.lineTo(fx, yMax + padding);
     }
 
-    waveformQueryMs += juce::Time::getMillisecondCounterHiRes() - waveformQueryStartMs;
+    waveformQueryMs += OpenTune::TimeCoordinate::monotonicMilliseconds() - waveformQueryStartMs;
 
     if (!waveformPath.isEmpty())
     {

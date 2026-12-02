@@ -21,7 +21,7 @@ std::vector<SilentGap> SilentGapDetector::detectAllGapsAdaptive(
     
     const DetectionConfig cfg{};
     const double sampleRate = kInternalSampleRate;
-    const int64_t minGapSamples = TimeCoordinate::secondsToSamples(getMinGapDurationSec(cfg.minGapDurationMs), sampleRate);
+    const int64_t minGapSamples = TimeCoordinate::secondsToSamples(TimeCoordinate::millisecondsToSeconds(cfg.minGapDurationMs), sampleRate);
     
     // 分析窗口大小：约 2ms，用于平滑电平检测
     const int64_t windowSize = std::max<int64_t>(1, TimeCoordinate::secondsToSamples(0.002, sampleRate));

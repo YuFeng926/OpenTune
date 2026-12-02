@@ -1502,8 +1502,9 @@ auto ArrangementViewComponent::resolveMoveDragTarget(
     int trackDelta) const -> MoveDragResolvedTarget
 {
     const double rawStart = juce::jmax(0.0, state.startSeconds + deltaSeconds);
-    const double bpm = processor_.getBpm();
-    const double snappedStart = SnapUtils::snapTime(rawStart, bpm, processor_.getSnapSettings());
+    const TimeCoordinate::MusicalGrid grid{
+        processor_.getBpm(), processor_.getTimeSigNumerator(), processor_.getTimeSigDenominator()};
+    const double snappedStart = SnapUtils::snapTime(rawStart, grid, processor_.getSnapSettings());
     return {
         juce::jlimit(0, OpenTuneAudioProcessor::MAX_TRACKS - 1, state.trackId + trackDelta),
         snappedStart
@@ -2545,9 +2546,10 @@ void ArrangementViewComponent::dispatchMouseDrag(const juce::MouseEvent& e)
     if (currentDragOp_ == DragOperation::TrimLeft || currentDragOp_ == DragOperation::TrimRight) {
         const double pixelsPerSec = camera_.pixelsPerSecond;
         const double deltaSeconds = static_cast<double>(e.x - dragStartPos_.x) / pixelsPerSec;
-        const double bpm = processor_.getBpm();
+        const TimeCoordinate::MusicalGrid grid{
+            processor_.getBpm(), processor_.getTimeSigNumerator(), processor_.getTimeSigDenominator()};
         const SnapSettings snap = processor_.getSnapSettings();
-        const double snappedDelta = SnapUtils::snapDelta(deltaSeconds, bpm, snap);
+        const double snappedDelta = SnapUtils::snapDelta(deltaSeconds, grid, snap);
         if (dragOperationPlacementId_ == 0)
             return;
         const auto contentSnapshot = processor_.getContentSnapshot(dragStartPlacement_.contentKey);

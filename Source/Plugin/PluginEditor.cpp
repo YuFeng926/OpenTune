@@ -759,9 +759,10 @@ void OpenTuneAudioProcessorEditor::updateRenderBadgeFromDiscreteState()
     // a while is done, so it is clear playback now has the correction. Short renders stay silent
     // so this does not talk over the note speech after every key press.
     if (shouldShowBadge && !renderBadgeWasShown_) {
-        renderStartedMs_ = juce::Time::getMillisecondCounter();
+        renderStartedMs_ = OpenTune::TimeCoordinate::monotonicMilliseconds();
     } else if (!shouldShowBadge && renderBadgeWasShown_ && !shouldShowOverlay
-               && juce::Time::getMillisecondCounter() - renderStartedMs_ >= kRenderDoneSpeechMinMs) {
+               && OpenTune::TimeCoordinate::monotonicMilliseconds() - renderStartedMs_
+                      >= static_cast<double>(kRenderDoneSpeechMinMs)) {
         a11y::announce(pianoRoll_, LOC_RAW("Rendering done"), a11y::SpeechQueue::keepAll);
     }
     renderBadgeWasShown_ = shouldShowBadge;
