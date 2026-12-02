@@ -39,7 +39,6 @@ void expectTrue(bool condition, const char* label, double bpm, int denominator)
 int main()
 {
     using OpenTune::TimeCoordinate::beatSecondsFor;
-    using OpenTune::TimeCoordinate::barSecondsFor;
     using OpenTune::TimeCoordinate::barBeatFor;
     using OpenTune::TimeCoordinate::clockDigitsFor;
     using OpenTune::TimeCoordinate::MusicalGrid;
@@ -79,12 +78,30 @@ int main()
     expectTrue(std::isinf(beatSecondsFor(0.0, 4)), "bpm-zero", 0.0, 4);
     expectTrue(std::isinf(beatSecondsFor(120.0, 0)), "denominator-zero", 120.0, 0);
 
-    // 5. 小节长 = 拍长 × 拍号分子：4/4 四个四分音符，3/4 三个，6/8 六个八分音符。
-    expectExact(2.0, barSecondsFor(120.0, 4, 4), "bar-4/4", 120.0, 4);
-    expectExact(1.5, barSecondsFor(120.0, 3, 4), "bar-3/4", 120.0, 4);
-    expectExact(1.5, barSecondsFor(120.0, 6, 8), "bar-6/8", 120.0, 8);
-    expectExact(0.0, barSecondsFor(0.0, 4, 4), "bar-bpm-zero", 0.0, 4);
-    expectExact(0.0, barSecondsFor(120.0, 0, 4), "bar-numerator-zero", 120.0, 4);
+    // 5. 索引 ↔ 秒：正向映射反解，容差常量不参与判据。
+    {
+        using OpenTune::TimeCoordinate::stepsToSeconds;
+        using OpenTune::TimeCoordinate::stepIndexAtOrBefore;
+        using OpenTune::TimeCoordinate::stepIndexAtOrAfter;
+
+        // 0.07 / 0.01 得 7.0000000000000009：判据必须回到 7，不是 8。
+        expectTrue(stepIndexAtOrBefore(0.07, 0.01) == 7, "index-before-0.07", 0.0, 0);
+        expectTrue(stepIndexAtOrAfter(0.07, 0.01) == 7, "index-after-0.07", 0.0, 0);
+        expectTrue(stepIndexAtOrBefore(stepsToSeconds(3, 0.01), 0.01) == 3, "index-roundtrip", 0.0, 0);
+
+        // 33.3 BPM：k × beat ÷ beat 落到 k - 1 ULP，第 k 拍仍在。
+        const double beat33 = beatSecondsFor(33.3, 4);
+        for (const int k : { 5, 10, 20, 40 })
+            expectTrue(stepIndexAtOrBefore(static_cast<double>(k) * beat33, beat33) == k,
+                       "index-beat-33.3", 33.3, k);
+
+        expectTrue(stepsToSeconds(5, beat33) == 5.0 * beat33, "index-forward", 33.3, 5);
+        expectTrue(stepIndexAtOrBefore(5.5 * beat33, beat33) == 5, "index-between", 33.3, 5);
+        expectTrue(stepIndexAtOrBefore(-1.0, beat33) == 0, "index-negative", 33.3, 0);
+        expectTrue(stepsToSeconds(0, beat33, 0.25) == 0.25, "index-origin-forward", 33.3, 0);
+        expectTrue(stepIndexAtOrBefore(0.24, beat33, 0.25) == 0, "index-origin-before", 33.3, 0);
+        expectTrue(stepIndexAtOrBefore(0.25 + beat33, beat33, 0.25) == 1, "index-origin-one", 33.3, 0);
+    }
 
     // 6. 走带数字分解：毫秒四舍五入并进位，负时间带符号分解绝对值。
     {
@@ -118,6 +135,12 @@ int main()
 
         const auto beforeZero = barBeatFor(-0.5, grid44);
         expectTrue(beforeZero.bar == 1 && beforeZero.beat == 1, "barbeat-before-zero", 120.0, 4);
+
+        // 33.3 BPM 第 5 拍：拍长往返少一拍，显示仍应是第 2 小节第 2 拍。
+        const MusicalGrid grid333{33.3, 4, 4};
+        const double beat333 = beatSecondsFor(33.3, 4);
+        const auto fifth333 = barBeatFor(5.0 * beat333, grid333);
+        expectTrue(fifth333.bar == 2 && fifth333.beat == 2, "barbeat-33.3-fifth", 33.3, 4);
 
         // 8. 吸附网格常量与历史表达式逐位一致：Beat 为十六分音符，Bar 为全音符。
         constexpr double kSnapBpms[] = { 33.3, 60.0, 120.0, 174.99 };

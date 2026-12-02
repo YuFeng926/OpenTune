@@ -30,6 +30,43 @@ double TimelineLayerComposer::selectMarkerInterval(double pixelsPerSecond) {
     return 1.0;
 }
 
+namespace {
+
+/** Bars 网格的一次解析：拍长、稀疏步距（拍号分子的整数倍）、可见拍索引区间。
+ *  网格线与标尺共用，秒 → 拍索引只有 TimeCoordinate::stepIndexAtOrBefore 一处判据。 */
+struct BeatGrid
+{
+    double  beatSeconds = 0.0;
+    int64_t beatInterval = 1;
+    int64_t startBeat = 0;
+    int64_t endBeat = 0;
+    int64_t numerator = 1;
+};
+
+BeatGrid beatGridFor(const RenderParams& params, double pixelsPerSecond,
+                     double clipStartSeconds, double clipEndSeconds, int64_t maxBeatCount)
+{
+    BeatGrid grid;
+    grid.beatSeconds = TimeCoordinate::beatSecondsFor(params.tempo, params.timeSigDenominator);
+    grid.numerator = params.timeSigNumerator > 0 ? params.timeSigNumerator : 1;
+    if (!(grid.beatSeconds > 0.0))
+        return grid;
+
+    grid.beatInterval = static_cast<int64_t>(
+        TimelineLayerComposer::selectBeatInterval(pixelsPerSecond * grid.beatSeconds));
+    if (grid.beatInterval > 1)
+        grid.beatInterval = ((grid.beatInterval + grid.numerator - 1) / grid.numerator) * grid.numerator;
+
+    const int64_t firstVisible = TimeCoordinate::stepIndexAtOrBefore(clipStartSeconds, grid.beatSeconds);
+    grid.startBeat = (firstVisible / grid.beatInterval) * grid.beatInterval;
+    grid.endBeat = TimeCoordinate::stepIndexAtOrBefore(clipEndSeconds, grid.beatSeconds) + 1;
+    if (maxBeatCount > 0 && grid.endBeat - grid.startBeat > maxBeatCount)
+        grid.endBeat = grid.startBeat + maxBeatCount;
+    return grid;
+}
+
+} // namespace
+
 // ============================================================================
 // resolveRulerStyle — 从 themeId 推导 ruler 视觉样式
 // ============================================================================
@@ -87,16 +124,6 @@ void TimelineLayerComposer::drawGridLines(juce::Graphics& g, const RenderParams&
     const double pps = params.pixelsPerSecond;
 
     if (params.displayMode == TimelineDisplayMode::Bars) {
-        const double beatSeconds = TimeCoordinate::beatSecondsFor(params.tempo, params.timeSigDenominator);
-        const double pixelsPerBeat = pps * beatSeconds;
-        const double rawBeatInterval = selectBeatInterval(pixelsPerBeat);
-        const int num = params.timeSigNumerator;
-
-        // 稀疏刻度保持小节对齐：step 必须是 num 的整数倍
-        int64_t beatInterval = static_cast<int64_t>(rawBeatInterval);
-        if (beatInterval > 1)
-            beatInterval = ((beatInterval + num - 1) / num) * num;
-
         // ── performance: narrow beat range to clip bounds ──
         const auto clip = g.getClipBounds();
         constexpr int kGridClipPadX = 2;
@@ -105,18 +132,15 @@ void TimelineLayerComposer::drawGridLines(juce::Graphics& g, const RenderParams&
         const double gridClipEndTime = params.visibleStartSeconds +
             static_cast<double>(std::min(w, clip.getRight() + kGridClipPadX)) / pps;
 
-        int64_t startBeat = static_cast<int64_t>(gridClipStartTime / beatSeconds);
-        if (startBeat < 0) startBeat = 0;
-        startBeat = (startBeat / beatInterval) * beatInterval;
-        int64_t endBeat = static_cast<int64_t>(std::min(gridClipEndTime, params.visibleEndSeconds) / beatSeconds) + 1;
-        if (endBeat - startBeat > 2000) endBeat = startBeat + 2000;
+        const BeatGrid grid = beatGridFor(params, pps, gridClipStartTime,
+                                          std::min(gridClipEndTime, params.visibleEndSeconds), 2000);
 
-        for (int64_t beatIndex = startBeat; beatIndex <= endBeat; beatIndex += beatInterval) {
-            double time = static_cast<double>(beatIndex) * beatSeconds;
+        for (int64_t beatIndex = grid.startBeat; beatIndex <= grid.endBeat; beatIndex += grid.beatInterval) {
+            const double time = TimeCoordinate::stepsToSeconds(beatIndex, grid.beatSeconds);
             int pixelX = static_cast<int>(std::llround((time - params.visibleStartSeconds) * pps));
             if (pixelX < -2 || pixelX > w + 2) continue;
 
-            const bool isMeasure = (beatIndex % num) == 0;
+            const bool isMeasure = (beatIndex % grid.numerator) == 0;
             g.setColour(resolveGridLineColour(themeId, isMeasure));
             g.drawVerticalLine(pixelX, 0.0f, static_cast<float>(h));
         }
@@ -170,16 +194,6 @@ void TimelineLayerComposer::drawTimeRuler(juce::Graphics& g, const RenderParams&
     }
 
     if (params.displayMode == TimelineDisplayMode::Bars) {
-        const double beatSeconds = TimeCoordinate::beatSecondsFor(params.tempo, params.timeSigDenominator);
-        const double pixelsPerBeat = pps * beatSeconds;
-        const double rawBeatInterval = selectBeatInterval(pixelsPerBeat);
-        const int num = params.timeSigNumerator;
-
-        // 稀疏刻度保持小节对齐：step 必须是 num 的整数倍
-        int64_t beatInterval = static_cast<int64_t>(rawBeatInterval);
-        if (beatInterval > 1)
-            beatInterval = ((beatInterval + num - 1) / num) * num;
-
         // ── performance: narrow beat range to clip bounds ──
         const auto clip = g.getClipBounds();
         const double rulerClipStartTime = params.visibleStartSeconds +
@@ -187,15 +201,13 @@ void TimelineLayerComposer::drawTimeRuler(juce::Graphics& g, const RenderParams&
         const double rulerClipEndTime = params.visibleStartSeconds +
             static_cast<double>(std::min(params.viewportWidth, clip.getRight() + kRulerLabelPaintOverflowX)) / pps;
 
-        int64_t startBeat = static_cast<int64_t>(rulerClipStartTime / beatSeconds);
-        if (startBeat < 0) startBeat = 0;
-        startBeat = (startBeat / beatInterval) * beatInterval;
-        int64_t endBeat = static_cast<int64_t>(std::min(rulerClipEndTime, params.visibleEndSeconds) / beatSeconds) + 1;
+        const BeatGrid grid = beatGridFor(params, pps, rulerClipStartTime,
+                                          std::min(rulerClipEndTime, params.visibleEndSeconds), 0);
 
         g.setFont(UIColors::getUIFontExact(13.0f));
 
-        for (int64_t beatIndex = startBeat; beatIndex <= endBeat; beatIndex += beatInterval) {
-            double time = static_cast<double>(beatIndex) * beatSeconds;
+        for (int64_t beatIndex = grid.startBeat; beatIndex <= grid.endBeat; beatIndex += grid.beatInterval) {
+            const double time = TimeCoordinate::stepsToSeconds(beatIndex, grid.beatSeconds);
             int pixelX = static_cast<int>(std::llround((time - params.visibleStartSeconds) * pps));
 
             g.setColour(rulerStyle.tickColour);
@@ -203,11 +215,11 @@ void TimelineLayerComposer::drawTimeRuler(juce::Graphics& g, const RenderParams&
                        static_cast<float>(pixelX), static_cast<float>(rulerBottom),
                        rulerStyle.tickStroke);
 
-            const int64_t bar = beatIndex / num + 1;
-            const int64_t beatInBar = beatIndex % num + 1;
-            juce::String label = (beatInterval >= static_cast<int64_t>(num))
-                ? juce::String(bar)
-                : juce::String::formatted("%lld.%lld", static_cast<long long>(bar), static_cast<long long>(beatInBar));
+            const auto position = TimeCoordinate::barBeatForBeatIndex(beatIndex, grid.numerator);
+            juce::String label = (grid.beatInterval >= grid.numerator)
+                ? juce::String(static_cast<long long>(position.bar))
+                : juce::String::formatted("%lld.%lld", static_cast<long long>(position.bar),
+                                          static_cast<long long>(position.beat));
 
             g.setColour(rulerStyle.labelColour);
             juce::Rectangle<int> labelRect { pixelX - 20, rulerTop + 2, 40, rulerHeight - 12 };

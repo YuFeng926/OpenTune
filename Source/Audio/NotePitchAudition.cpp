@@ -498,7 +498,7 @@ void NotePitchAudition::run()
                 const auto& curve = *source.contentSnapshot->pitchCurve;
                 if (curve.getHopSize() > 0 && curve.getSampleRate() > 0.0) {
                     const double frameRate =
-                        curve.getSampleRate() / static_cast<double>(curve.getHopSize());
+                        TimeCoordinate::framesPerSecondFor(curve.getHopSize(), curve.getSampleRate());
                     const auto& track = curve.getOriginalF0();
                     if (frameRate > 0.0 && !track.empty()) {
                         originalF0 = track.data();

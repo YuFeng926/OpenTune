@@ -305,7 +305,7 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToRange(
     const float slopeAt45DegSemitonesPerSecond = 7.0f;
 
     const F0Timeline f0tl(hopSize, sampleRate, maxFrame);
-    const double secondsPerFrame = TimeCoordinate::samplesToSeconds(hopSize, sampleRate);
+    const double secondsPerFrame = f0tl.secondsPerFrame();
     std::vector<size_t> relevantNoteIndices;
     for (size_t noteIndex = 0; noteIndex < notes.size(); ++noteIndex) {
         const auto& note = notes[noteIndex];

@@ -61,6 +61,7 @@ public:
     bool isEmpty() const noexcept { return endFrameExclusive_ <= 0; }
     int endFrameExclusive() const noexcept { return endFrameExclusive_; }
     double originSeconds() const noexcept { return originSeconds_; }
+    double secondsPerFrame() const noexcept { return secondsPerFrame_; }
 
     double timeAtFrame(int frame) const noexcept {
         assert(!isEmpty());
@@ -79,7 +80,7 @@ public:
                      endFrameExclusive_);
     }
 
-    // 帧号归属由乘法谓词 f * secondsPerFrame 与秒值直接比较确定：
+    // 帧号归属委托 TimeCoordinate 的索引判据（乘法谓词，不是除法取整）：
     // 除法在 0.07 / 0.01 = 7.0000000000000009 这类边界会取整到错误的一侧。
     // 边界外的秒值先夹到时间线端点，越界量不做整数转换。
     int frameAtOrBefore(double seconds) const noexcept {
@@ -89,10 +90,8 @@ public:
             return 0;
         if (ratio >= static_cast<double>(endFrameExclusive_ - 1))
             return endFrameExclusive_ - 1;
-        int frame = static_cast<int>(std::floor(ratio));
-        while (static_cast<double>(frame + 1) * secondsPerFrame_ <= seconds)
-            ++frame;
-        return frame;
+        return static_cast<int>(
+            TimeCoordinate::stepIndexAtOrBefore(seconds, secondsPerFrame_, originSeconds_));
     }
 
     int exclusiveFrameAt(double seconds) const noexcept {
@@ -102,10 +101,8 @@ public:
             return 0;
         if (ratio >= static_cast<double>(endFrameExclusive_))
             return endFrameExclusive_;
-        int frame = static_cast<int>(std::ceil(ratio));
-        while (frame > 0 && static_cast<double>(frame - 1) * secondsPerFrame_ >= seconds)
-            --frame;
-        return frame;
+        return static_cast<int>(
+            TimeCoordinate::stepIndexAtOrAfter(seconds, secondsPerFrame_, originSeconds_));
     }
 
     F0FrameRange rangeForTimes(double startSeconds, double endSeconds) const noexcept {

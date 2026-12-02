@@ -12,8 +12,10 @@ namespace OpenTune::TimeCoordinate {
  *  1. 单调时基读取（monotonicMilliseconds / monotonicSeconds）；
  *  2. 秒与毫秒互换（millisecondsToSeconds / secondsToMilliseconds）；
  *  3. 样本与秒互换（samplesToSeconds / secondsToSamples*）；
- *  4. 秒与乐理网格、秒与显示数字的映射（beatSecondsFor / barSecondsFor /
- *     clockDigitsFor / barBeatFor）。
+ *  4. 秒与乐理网格、秒与显示数字的映射（beatSecondsFor / barBeatFor /
+ *     clockDigitsFor）；
+ *  5. 离散索引与秒的正反换算（stepsToSeconds / stepIndexAtOrBefore /
+ *     stepIndexAtOrAfter），帧号与拍号共用一套判据。
  *
  * 时间值（走带位置、片段位置、事件时刻）以绝对秒为唯一单位；毫秒只用于
  * 时长度量（预算、探针、日志）与用户毫秒参数解析。绝对时间由上述规范
@@ -62,8 +64,45 @@ inline double secondsToMilliseconds(double seconds) noexcept
 }
 
 // ============================================================================
-// 样本与秒
+// 离散索引与秒（帧、拍、标尺标记共用一套正反换算）
 // ============================================================================
+
+/** 索引 → 秒：originSeconds + index × stepSeconds。帧号、拍号、标记序号共用此式。 */
+inline double stepsToSeconds(int64_t index, double stepSeconds, double originSeconds = 0.0) noexcept
+{
+    return originSeconds + static_cast<double>(index) * stepSeconds;
+}
+
+/** 反解位置（单位是索引，未取整）。k × step 再除以 step 会落到 k - 1 ULP，
+ *  索引必须由 stepIndexAtOrBefore / stepIndexAtOrAfter 判定，不用这个值。 */
+inline double secondsToStepPosition(double seconds, double stepSeconds, double originSeconds = 0.0) noexcept
+{
+    if (!(stepSeconds > 0.0)) return 0.0;
+    return (seconds - originSeconds) / stepSeconds;
+}
+
+/** 满足 stepsToSeconds(k) <= seconds 的最大索引，下界夹到 0。
+ *  除法只给候选，边界由正向乘法谓词判定：k × step / step 落到 k - 1 ULP 时仍返回 k
+ *  （33.3 BPM 的第 5 拍不会丢）。 */
+inline int64_t stepIndexAtOrBefore(double seconds, double stepSeconds, double originSeconds = 0.0) noexcept
+{
+    const double position = secondsToStepPosition(seconds, stepSeconds, originSeconds);
+    if (position <= 0.0) return 0;
+    int64_t index = static_cast<int64_t>(std::floor(position));
+    while (stepsToSeconds(index + 1, stepSeconds, originSeconds) <= seconds) ++index;
+    while (index > 0 && stepsToSeconds(index, stepSeconds, originSeconds) > seconds) --index;
+    return index;
+}
+
+/** 满足 stepsToSeconds(k) >= seconds 的最小索引，下界夹到 0。 */
+inline int64_t stepIndexAtOrAfter(double seconds, double stepSeconds, double originSeconds = 0.0) noexcept
+{
+    const double position = secondsToStepPosition(seconds, stepSeconds, originSeconds);
+    if (position <= 0.0) return 0;
+    int64_t index = static_cast<int64_t>(std::ceil(position));
+    while (index > 0 && stepsToSeconds(index - 1, stepSeconds, originSeconds) >= seconds) --index;
+    return index;
+}
 
 // ============================================================================
 // F0 frame and second
@@ -76,13 +115,25 @@ inline double secondsPerFrameFor(int hopSize, double sampleRate) noexcept
     return static_cast<double>(hopSize) / sampleRate;
 }
 
+/** F0 帧率（Hz）。与 secondsPerFrameFor 各自一次除法：1 / 0.01 与 16000 / 160
+ *  不是一个数，DSP 需要这一侧的精确值。 */
+inline double framesPerSecondFor(int hopSize, double sampleRate) noexcept
+{
+    if (hopSize <= 0 || sampleRate <= 0.0) return 0.0;
+    return sampleRate / static_cast<double>(hopSize);
+}
+
 /// Frame index to seconds: originSeconds + frame * frameLength.
 /// originSeconds carries the sub-frame phase kept by slicing.
 inline double framesToSeconds(int frame, int hopSize, double sampleRate,
                               double originSeconds = 0.0) noexcept
 {
-    return originSeconds + static_cast<double>(frame) * secondsPerFrameFor(hopSize, sampleRate);
+    return stepsToSeconds(frame, secondsPerFrameFor(hopSize, sampleRate), originSeconds);
 }
+
+// ============================================================================
+// 样本与秒
+// ============================================================================
 
 inline double samplesToSeconds(int64_t samples, double sampleRate) {
     if (sampleRate <= 0.0) return 0.0;
@@ -144,14 +195,6 @@ inline double beatSecondsFor(double bpm, int timeSigDenominator)
     return quarterSeconds * 4.0 / static_cast<double>(timeSigDenominator);
 }
 
-/** 小节长（秒）= 拍长 × 拍号分子。4/4 为四个四分音符，3/4 为三个，6/8 为六个八分音符。 */
-inline double barSecondsFor(double bpm, int timeSigNumerator, int timeSigDenominator) noexcept
-{
-    if (!(bpm > 0.0) || timeSigNumerator <= 0 || timeSigDenominator <= 0)
-        return 0.0;
-    return beatSecondsFor(bpm, timeSigDenominator) * static_cast<double>(timeSigNumerator);
-}
-
 /** 吸附网格用的十六分音符时长（四分音符 ÷ 4），与历史 (60.0 / bpm) / 4.0 逐位一致。
  *  该网格不随拍号变化，是待审批的缺陷项。 */
 inline double sixteenthNoteSecondsFor(double bpm) noexcept
@@ -207,20 +250,25 @@ struct BarBeatPosition
     int       beat = 1;
 };
 
-inline BarBeatPosition barBeatFor(double seconds, const MusicalGrid& grid) noexcept
+/** 拍索引 → 小节/拍（均从 1 开始）。索引是整数，小节与拍内偏移由整除给出。 */
+inline BarBeatPosition barBeatForBeatIndex(int64_t beatIndex, int timeSigNumerator) noexcept
 {
     BarBeatPosition position;
+    const int64_t numerator = timeSigNumerator > 0 ? static_cast<int64_t>(timeSigNumerator) : 1;
+    const int64_t barIndex = beatIndex >= 0 ? beatIndex / numerator : 0;
+    position.bar = barIndex + 1;
+    position.beat = static_cast<int>(beatIndex - barIndex * numerator) + 1;
+    return position;
+}
+
+inline BarBeatPosition barBeatFor(double seconds, const MusicalGrid& grid) noexcept
+{
     const double beatSeconds = beatSecondsFor(grid.bpm, grid.denominator);
     if (!(beatSeconds > 0.0) || grid.numerator <= 0)
-        return position;
+        return BarBeatPosition{};
 
     const double secondsFromZero = seconds > 0.0 ? seconds : 0.0;
-    const double beats = std::floor(secondsFromZero / beatSeconds);
-    const long long beatIndex = static_cast<long long>(beats);
-    const long long barIndex = static_cast<long long>(std::floor(beats / static_cast<double>(grid.numerator)));
-    position.bar = barIndex + 1;
-    position.beat = static_cast<int>(beatIndex - barIndex * grid.numerator) + 1;
-    return position;
+    return barBeatForBeatIndex(stepIndexAtOrBefore(secondsFromZero, beatSeconds), grid.numerator);
 }
 
 } // namespace OpenTune::TimeCoordinate

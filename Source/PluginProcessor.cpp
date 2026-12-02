@@ -442,8 +442,8 @@ ReferenceFeatureSet OpenTuneAudioProcessor::buildStandardAutoReferenceFeatureSet
         params);
     LegacyNoteGenerator::validate(notes);
 
-    const double sourceDurationSeconds = TimeCoordinate::samplesToSeconds(
-        static_cast<int64_t>(originalF0.size()) * static_cast<int64_t>(hopSize), sampleRate);
+    const double sourceDurationSeconds = TimeCoordinate::framesToSeconds(
+        static_cast<int>(originalF0.size()), hopSize, sampleRate);
     return makeReferenceFeatureSetFromNotes(
         ReferenceFeatureProducer::StandardAuto,
         static_cast<int64_t>(snapshot.audioRevision),

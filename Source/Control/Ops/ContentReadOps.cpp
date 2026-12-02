@@ -8,6 +8,7 @@
 #include "Utils/LegacyNoteGenerator.h"
 #include "Utils/PitchControlConfig.h"
 #include "Utils/PitchUtils.h"
+#include "Utils/TimeCoordinate.h"
 #include "Utils/TuningConfig.h"
 
 #include <algorithm>
@@ -22,9 +23,6 @@ constexpr std::int64_t kNotesMaxLimit = 500;
 constexpr std::int64_t kCurveDefaultLimit = 10000;
 constexpr std::int64_t kCurveMaxLimit = 10000;
 constexpr std::int64_t kCurveMaxStepFrame = 1000;
-/** Frame length of the pitch analysis before one exists: the F0 extractor's hop of 160 samples at
-    16 kHz. Reported as derived. */
-constexpr double kAnalysisHopSec = 160.0 / 16000.0;
 
 constexpr char kNotesCursor = 'n';
 constexpr char kCurveCursor = 'p';
@@ -310,8 +308,9 @@ Result<JsonValue> runGetPitchCurve(ControlOpContext& context, const CurveParams&
         return cursorStale();
 
     const bool usable = snapshot.hasUsableOriginalF0();
-    const double hopSec =
-        usable ? snapshot.pitchCurve->getHopSize() / snapshot.pitchCurve->getSampleRate() : kAnalysisHopSec;
+    const int curveHopSize = usable ? snapshot.pitchCurve->getHopSize() : kAnalysisDefaultHopSize;
+    const double curveSampleRate = usable ? snapshot.pitchCurve->getSampleRate() : kAnalysisDefaultSampleRate;
+    const double hopSec = TimeCoordinate::secondsPerFrameFor(curveHopSize, curveSampleRate);
     const auto frameCount = usable ? static_cast<std::int64_t>(snapshot.pitchCurve->size()) : 0;
     std::int64_t firstFrame = 0;
     std::int64_t endFrame = frameCount; // exclusive
@@ -370,7 +369,8 @@ Result<JsonValue> runGetPitchCurve(ControlOpContext& context, const CurveParams&
     result.appendMember("hopSec", controlJsonNumber(hopSec, 9));
     result.appendMember("stepFrame", JsonValue::integer(step));
     result.appendMember("startContentSec",
-                        controlJsonSeconds(static_cast<double>(std::max<std::int64_t>(0, startFrame)) * hopSec));
+                        controlJsonSeconds(TimeCoordinate::framesToSeconds(
+                            static_cast<int>(std::max<std::int64_t>(0, startFrame)), curveHopSize, curveSampleRate)));
     result.appendMember("pointCount", JsonValue::integer(std::max<std::int64_t>(0, count)));
     result.appendMember("originalMidi", std::move(original));
     result.appendMember("correctedMidi", std::move(corrected));

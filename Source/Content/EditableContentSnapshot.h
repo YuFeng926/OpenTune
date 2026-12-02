@@ -18,6 +18,11 @@
 
 namespace OpenTune {
 
+/** 分析网格默认值：F0 提取器的 hop 与采样率（160 @ 16 kHz）。曲线尚不可用时，
+ *  控制面按此网格报告帧长。 */
+constexpr int    kAnalysisDefaultHopSize = 160;
+constexpr double kAnalysisDefaultSampleRate = 16000.0;
+
 struct EditableContentSnapshot
 {
     SourceWindow sourceWindow;
