@@ -306,11 +306,14 @@ static bool runDebugSelfTests(OpenTuneAudioProcessor& processor, juce::AudioProc
         if (notes.empty()) {
             return false;
         }
-        // 生成器的尾部延长与本自检共用 tailExtendSeconds 单一实现。
-        const double hopSecs = 160.0 / 16000.0;
+        // 端点用独立字面量锁定业务契约：200 帧 × 10 ms + 15 ms 尾延 = 2.015 s。
+        constexpr double hopSecs = 160.0 / 16000.0;
+        constexpr double kExpectedTailSeconds = 0.015;
         const double baseEndSeconds = static_cast<double>(f0.size()) * hopSecs;
-        const double tailExtendSeconds = LegacyNoteGenerator::tailExtendSeconds(params.policy.tailExtendMs);
-        const double expectedEndSeconds = baseEndSeconds + tailExtendSeconds;
+        const double expectedEndSeconds = baseEndSeconds + kExpectedTailSeconds;
+        if (LegacyNoteGenerator::tailExtendSeconds(params.policy.tailExtendMs) != kExpectedTailSeconds) {
+            return false;
+        }
         if (std::abs(notes[0].endTime - expectedEndSeconds) > 1.0 / TimeCoordinate::kRenderSampleRate) {
             return false;
         }

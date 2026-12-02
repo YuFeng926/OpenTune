@@ -84,18 +84,17 @@ int main()
     // 6. 走带数字分解：毫秒四舍五入并进位，负时间带符号分解绝对值。
     {
         const auto rounded = clockDigitsFor(59.9996);
-        expectTrue(rounded.minutes == 1 && rounded.seconds == 0 && rounded.milliseconds == 0
-                       && !rounded.negative,
+        expectTrue(rounded.minutes == 1 && rounded.seconds == 0 && rounded.milliseconds == 0,
                    "digits-round-carry", 0.0, 0);
 
         const auto longSpan = clockDigitsFor(3661.234);
         expectTrue(longSpan.minutes == 61 && longSpan.seconds == 1 && longSpan.milliseconds == 234,
                    "digits-61-minutes", 0.0, 0);
 
-        const auto negative = clockDigitsFor(-0.5);
-        expectTrue(negative.negative && negative.minutes == 0 && negative.seconds == 0
-                       && negative.milliseconds == 500,
-                   "digits-negative", 0.0, 0);
+        const auto beforeZero = clockDigitsFor(-0.5);
+        expectTrue(beforeZero.minutes == 0 && beforeZero.seconds == 0
+                       && beforeZero.milliseconds == 0,
+                   "digits-before-zero", 0.0, 0);
     }
 
     // 7. 小节/拍显示：4/4 与 6/8 都从 1 小节 1 拍起，格子与标尺同源。

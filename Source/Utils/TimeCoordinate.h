@@ -145,11 +145,10 @@ struct MusicalGrid
 // 显示分解
 // ============================================================================
 
-/** 走带数字显示的分钟/秒/毫秒分解。毫秒四舍五入到整数毫秒并进位，
- *  负时间用 negative 标记，各分量取绝对值分解。 */
+/** 走带数字显示的分钟/秒/毫秒分解。毫秒四舍五入到整数毫秒并进位；
+ *  七段显示器件没有负号字模，零之前的走带与零位置一样显示为 00:00.000。 */
 struct ClockDigits
 {
-    bool      negative = false;
     long long minutes = 0;
     int       seconds = 0;
     int       milliseconds = 0;
@@ -157,13 +156,11 @@ struct ClockDigits
 
 inline ClockDigits clockDigitsFor(double seconds) noexcept
 {
-    const bool negativeInput = seconds < 0.0;
-    const double magnitude = negativeInput ? -seconds : seconds;
+    const double secondsFromZero = seconds > 0.0 ? seconds : 0.0;
     const long long totalMilliseconds =
-        static_cast<long long>(std::llround(magnitude * kMillisecondsPerSecond));
+        static_cast<long long>(std::llround(secondsFromZero * kMillisecondsPerSecond));
 
     ClockDigits digits;
-    digits.negative = negativeInput && totalMilliseconds > 0;
     digits.minutes = totalMilliseconds / 60000;
     digits.seconds = static_cast<int>((totalMilliseconds / 1000) % 60);
     digits.milliseconds = static_cast<int>(totalMilliseconds % 1000);

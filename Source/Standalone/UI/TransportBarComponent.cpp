@@ -1810,7 +1810,7 @@ void TransportBarComponent::setPositionSeconds(double seconds)
     else
     {
         const auto digits = TimeCoordinate::clockDigitsFor(seconds);
-        const auto text = juce::String::formatted(digits.negative ? "-%02d:%02d.%03d" : "%02d:%02d.%03d",
+        const auto text = juce::String::formatted("%02d:%02d.%03d",
                                                   static_cast<int>(digits.minutes),
                                                   digits.seconds,
                                                   digits.milliseconds);

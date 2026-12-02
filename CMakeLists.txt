@@ -2477,6 +2477,7 @@ if(OPENTUNE_BUILD_TESTS)
     add_executable(OpenTuneWaveformRangePeakTests
         Tests/WaveformRangePeakTests.cpp
         Source/Standalone/UI/WaveformMipmap.cpp
+        Source/Utils/TimeCoordinate.cpp
     )
     target_include_directories(OpenTuneWaveformRangePeakTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
     target_link_libraries(OpenTuneWaveformRangePeakTests PRIVATE juce::juce_audio_basics)
