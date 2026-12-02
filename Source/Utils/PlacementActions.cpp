@@ -522,7 +522,7 @@ double placementContentOutputSeconds(const EditableContentSnapshot& content)
     if (content.timeGrid != nullptr && content.timeGrid->totalDurationSeconds() > 0.0)
         return content.timeGrid->totalDurationSeconds();
     if (content.audioBuffer != nullptr && content.audioSampleRate > 0.0)
-        return static_cast<double>(content.audioBuffer->getNumSamples()) / content.audioSampleRate;
+        return TimeCoordinate::samplesToSeconds(content.audioBuffer->getNumSamples(), content.audioSampleRate);
     return 0.0;
 }
 

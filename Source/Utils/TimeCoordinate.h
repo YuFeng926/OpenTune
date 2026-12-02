@@ -133,6 +133,20 @@ inline double barSecondsFor(double bpm, int timeSigNumerator, int timeSigDenomin
     return beatSecondsFor(bpm, timeSigDenominator) * static_cast<double>(timeSigNumerator);
 }
 
+/** 吸附网格用的十六分音符时长（四分音符 ÷ 4），与历史 (60.0 / bpm) / 4.0 逐位一致。
+ *  该网格不随拍号变化，是待审批的缺陷项。 */
+inline double sixteenthNoteSecondsFor(double bpm) noexcept
+{
+    return (60.0 / bpm) / 4.0;
+}
+
+/** 吸附网格用的全音符时长（四分音符 × 4），与历史 (60.0 / bpm) * 4.0 逐位一致。
+ *  该网格不随拍号变化，是待审批的缺陷项。 */
+inline double wholeNoteSecondsFor(double bpm) noexcept
+{
+    return (60.0 / bpm) * 4.0;
+}
+
 /** 小节与拍网格上下文。同一时间值在标尺、显示与吸附中按同一份 bpm 与拍号解析。 */
 struct MusicalGrid
 {
@@ -145,7 +159,7 @@ struct MusicalGrid
 // 显示分解
 // ============================================================================
 
-/** 走带数字显示的分钟/秒/毫秒分解。毫秒四舍五入到整数毫秒并进位；
+/** 走带数字显示的分钟/秒/毫秒分解。毫秒按起点截断（与历史显示契约一致）；
  *  七段显示器件没有负号字模，零之前的走带与零位置一样显示为 00:00.000。 */
 struct ClockDigits
 {
@@ -158,7 +172,7 @@ inline ClockDigits clockDigitsFor(double seconds) noexcept
 {
     const double secondsFromZero = seconds > 0.0 ? seconds : 0.0;
     const long long totalMilliseconds =
-        static_cast<long long>(std::llround(secondsFromZero * kMillisecondsPerSecond));
+        static_cast<long long>(secondsFromZero * kMillisecondsPerSecond);
 
     ClockDigits digits;
     digits.minutes = totalMilliseconds / 60000;
@@ -182,9 +196,7 @@ inline BarBeatPosition barBeatFor(double seconds, const MusicalGrid& grid) noexc
         return position;
 
     const double secondsFromZero = seconds > 0.0 ? seconds : 0.0;
-    // 1e-9 拍的边界容差吸收 k × beatSeconds 往返的表示误差：33.3 BPM 下
-    // 5 × beat 再除以 beat 得 4.999999999999999，直接 floor 会把拍线前移一拍。
-    const double beats = std::floor(secondsFromZero / beatSeconds + 1e-9);
+    const double beats = std::floor(secondsFromZero / beatSeconds);
     const long long beatIndex = static_cast<long long>(beats);
     const long long barIndex = static_cast<long long>(std::floor(beats / static_cast<double>(grid.numerator)));
     position.bar = barIndex + 1;

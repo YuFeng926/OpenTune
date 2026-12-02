@@ -156,7 +156,7 @@ double contentDurationSeconds(const EditableContentSnapshot& snap)
     if (snap.audioBuffer != nullptr
         && snap.audioBuffer->getNumSamples() > 0
         && snap.audioSampleRate > 0.0) {
-        return static_cast<double>(snap.audioBuffer->getNumSamples()) / snap.audioSampleRate;
+        return TimeCoordinate::samplesToSeconds(snap.audioBuffer->getNumSamples(), snap.audioSampleRate);
     }
 
     return 0.0;
@@ -442,8 +442,8 @@ ReferenceFeatureSet OpenTuneAudioProcessor::buildStandardAutoReferenceFeatureSet
         params);
     LegacyNoteGenerator::validate(notes);
 
-    const double sourceDurationSeconds = static_cast<double>(originalF0.size())
-        * static_cast<double>(hopSize) / sampleRate;
+    const double sourceDurationSeconds = TimeCoordinate::samplesToSeconds(
+        static_cast<int64_t>(originalF0.size()) * static_cast<int64_t>(hopSize), sampleRate);
     return makeReferenceFeatureSetFromNotes(
         ReferenceFeatureProducer::StandardAuto,
         static_cast<int64_t>(snapshot.audioRevision),
@@ -2425,7 +2425,8 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     jassert(clipReadScratch_.getNumChannels() >= totalNumOutputChannels);
     jassert(clipReadScratch_.getNumSamples() >= numSamples);
 
-    const double blockDurationSeconds = static_cast<double>(numSamples) / deviceSampleRate;
+    const double blockDurationSeconds =
+        TimeCoordinate::samplesToSeconds(numSamples, deviceSampleRate);
     const double currentPosSeconds = TimeCoordinate::samplesToSeconds(blockStartSample, deviceSampleRate);
     const double blockEndSeconds = currentPosSeconds + blockDurationSeconds;
     const int64_t blockEndSample = blockStartSample + static_cast<int64_t>(numSamples);
@@ -2495,7 +2496,7 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
                 const int64_t samplesToCopy64 = overlap.end - overlap.begin;
                 const int64_t readStartSample = overlap.begin - geometry.offsetSamples;
                 const double outputStartSeconds = placement.outputAnchorSeconds
-                    + static_cast<double>(overlap.begin - geometry.playbackBeginSample) / deviceSampleRate;
+                    + TimeCoordinate::samplesToSeconds(overlap.begin - geometry.playbackBeginSample, deviceSampleRate);
                 const int offsetInBlock = static_cast<int>(overlap.begin - blockStartSample);
                 const int samplesToCopy = static_cast<int>(samplesToCopy64);
 
@@ -4392,7 +4393,7 @@ bool OpenTuneAudioProcessor::prepareImport(juce::AudioBuffer<float>&& inBuffer,
 
     // 权威来源时长只由原始媒体帧数/率取得一次；之后所有派生 buffer 长度只作存储边界。
     const double sourceDurationSeconds =
-        static_cast<double>(inBuffer.getNumSamples()) / inSampleRate;
+        TimeCoordinate::samplesToSeconds(inBuffer.getNumSamples(), inSampleRate);
     auto nativeBuffer = std::make_shared<const juce::AudioBuffer<float>>(std::move(inBuffer));
 
     out.displayName = displayName;

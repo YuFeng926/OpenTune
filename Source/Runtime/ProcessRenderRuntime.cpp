@@ -348,7 +348,7 @@ RenderRouteDecision decideRoute(const EditableContentSnapshot& contentSnap,
         boundaries.trueStartSample, TimeCoordinate::kRenderSampleRate);
     decision.trueEndSeconds = TimeCoordinate::samplesToSeconds(
         boundaries.trueEndSample, TimeCoordinate::kRenderSampleRate);
-    decision.hopDuration = static_cast<double>(boundaries.hopSize) / RenderCache::kSampleRate;
+    decision.hopDuration = TimeCoordinate::samplesToSeconds(boundaries.hopSize, RenderCache::kSampleRate);
 
     if (pitchCurve == nullptr)
     {

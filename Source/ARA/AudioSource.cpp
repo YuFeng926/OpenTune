@@ -1,11 +1,12 @@
 #include "AudioSource.h"
+#include "Utils/TimeCoordinate.h"
 
 namespace OpenTune {
 
 double AraSourceShape::durationSeconds() const noexcept
 {
     return sourceSampleRate > 0.0
-        ? static_cast<double>(numSamples) / sourceSampleRate
+        ? TimeCoordinate::samplesToSeconds(numSamples, sourceSampleRate)
         : 0.0;
 }
 

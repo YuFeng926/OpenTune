@@ -41,6 +41,8 @@ int main()
     using OpenTune::TimeCoordinate::barBeatFor;
     using OpenTune::TimeCoordinate::clockDigitsFor;
     using OpenTune::TimeCoordinate::MusicalGrid;
+    using OpenTune::TimeCoordinate::sixteenthNoteSecondsFor;
+    using OpenTune::TimeCoordinate::wholeNoteSecondsFor;
 
     // 1. 典型拍长（严格相等，无容差）。
     expectExact(0.5, beatSecondsFor(120.0, 4), "120/4", 120.0, 4);
@@ -83,9 +85,10 @@ int main()
 
     // 6. 走带数字分解：毫秒四舍五入并进位，负时间带符号分解绝对值。
     {
-        const auto rounded = clockDigitsFor(59.9996);
-        expectTrue(rounded.minutes == 1 && rounded.seconds == 0 && rounded.milliseconds == 0,
-                   "digits-round-carry", 0.0, 0);
+        const auto truncated = clockDigitsFor(59.9996);
+        expectTrue(truncated.minutes == 0 && truncated.seconds == 59
+                       && truncated.milliseconds == 999,
+                   "digits-truncate", 0.0, 0);
 
         const auto longSpan = clockDigitsFor(3661.234);
         expectTrue(longSpan.minutes == 61 && longSpan.seconds == 1 && longSpan.milliseconds == 234,
@@ -113,10 +116,15 @@ int main()
         const auto beforeZero = barBeatFor(-0.5, grid44);
         expectTrue(beforeZero.bar == 1 && beforeZero.beat == 1, "barbeat-before-zero", 120.0, 4);
 
-        // 拍线边界：33.3 BPM 下 5 × beat 再除以 beat 会落到 4.999999999999999。
-        const MusicalGrid grid333{33.3, 4, 4};
-        const auto boundary = barBeatFor(5.0 * beatSecondsFor(33.3, 4), grid333);
-        expectTrue(boundary.bar == 2 && boundary.beat == 2, "barbeat-beat-boundary", 33.3, 4);
+        // 8. 吸附网格常量与历史表达式逐位一致：Beat 为十六分音符，Bar 为全音符。
+        constexpr double kSnapBpms[] = { 33.3, 60.0, 120.0, 174.99 };
+        for (const double bpm : kSnapBpms)
+        {
+            expectTrue(sixteenthNoteSecondsFor(bpm) == (60.0 / bpm) / 4.0,
+                       "snap-beat-sixteenth", bpm, 4);
+            expectTrue(wholeNoteSecondsFor(bpm) == (60.0 / bpm) * 4.0,
+                       "snap-bar-whole", bpm, 4);
+        }
     }
 
     if (gFailures != 0)

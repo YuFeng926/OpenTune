@@ -71,7 +71,7 @@ inline bool extractOriginalF0ForImportedClip(F0InferenceService& f0Service,
     }
 
     constexpr double internalSampleRate = TimeCoordinate::kRenderSampleRate;
-    out.audioDurationSeconds = static_cast<double>(numSamples) / internalSampleRate;
+    out.audioDurationSeconds = TimeCoordinate::samplesToSeconds(numSamples, internalSampleRate);
 
     {
         int firstAudibleSample = -1;
@@ -83,7 +83,7 @@ inline bool extractOriginalF0ForImportedClip(F0InferenceService& f0Service,
             }
         }
         out.firstAudibleTimeSeconds = (firstAudibleSample >= 0)
-            ? static_cast<double>(firstAudibleSample) / internalSampleRate
+            ? TimeCoordinate::samplesToSeconds(firstAudibleSample, internalSampleRate)
             : -1.0;
     }
 

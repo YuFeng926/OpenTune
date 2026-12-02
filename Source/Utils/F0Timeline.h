@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include "Utils/TimeCoordinate.h"
 #include <cmath>
 #include <optional>
 #include <utility>
@@ -49,7 +50,7 @@ public:
     F0Timeline() = default;
 
     F0Timeline(int hopSize, double sampleRate, int frameCount) noexcept
-        : secondsPerFrame_(static_cast<double>(hopSize) / sampleRate),
+        : secondsPerFrame_(TimeCoordinate::samplesToSeconds(hopSize, sampleRate)),
           endFrameExclusive_(frameCount)
     {}
 

@@ -144,7 +144,7 @@ std::vector<Note> LegacyNoteGenerator::generate(
 
     const float tuningHz = TuningConfig::currentTuningHz();  // 一次生成固定同一 tuning
 
-    const double hopSecs = static_cast<double>(hopSize) / f0SampleRate;
+    const double hopSecs = TimeCoordinate::samplesToSeconds(hopSize, f0SampleRate);
 
     const float effectiveMinDurationMs = std::max(0.0f, params.policy.minDurationMs);
     const double minNoteDuration =

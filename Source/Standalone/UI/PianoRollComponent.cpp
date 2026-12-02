@@ -6347,7 +6347,7 @@ void PianoRollComponent::fitToScreen() {
         duration = activeProjection.timelineEndSeconds() - fitStartSeconds;
     }
     if (!hasProjectedClipTimeline && audioBuffer_ && audioBufferSampleRate_ > 0.0) {
-        duration = static_cast<double>(audioBuffer_->getNumSamples()) / audioBufferSampleRate_;
+        duration = TimeCoordinate::samplesToSeconds(audioBuffer_->getNumSamples(), audioBufferSampleRate_);
     }
 
     // Available width: current timeline content viewport width
@@ -6966,7 +6966,7 @@ void PianoRollComponent::auditionNote(const Note& note, const RenderCache* rende
     if (const auto snapshot = readEditedSnapshot(); snapshot != nullptr && !snapshot->volumeEnvelope.empty()) {
         constexpr float kDbToLinear = 0.11512925465f; // ln(10) / 20
         for (int s = 0; s < numSamples; ++s) {
-            const double sourceSeconds = static_cast<double>(startSample + s) / sampleRate;
+            const double sourceSeconds = TimeCoordinate::samplesToSeconds(startSample + s, sampleRate);
             const float gain = std::exp(snapshot->volumeEnvelope.evalAt(sourceSeconds) * kDbToLinear);
             for (int channel = 0; channel < segment.getNumChannels(); ++channel)
                 segment.getWritePointer(channel)[s] *= gain;

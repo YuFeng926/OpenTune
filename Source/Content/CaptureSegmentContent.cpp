@@ -1,4 +1,5 @@
 #include "CaptureSegmentContent.h"
+#include "Utils/TimeCoordinate.h"
 #include "ContentSnapshotProjection.h"
 #include "../Utils/PlaybackSampleGeometry.h"
 #include <algorithm>
@@ -107,7 +108,7 @@ void CaptureSegmentContent::applyAudioBuffer(std::shared_ptr<const juce::AudioBu
     if (buffer == nullptr)
         return;
 
-    const double durationSeconds = static_cast<double>(buffer->getNumSamples()) / sampleRate;
+    const double durationSeconds = TimeCoordinate::samplesToSeconds(buffer->getNumSamples(), sampleRate);
 
     content_.audioBuffer = std::move(buffer);
     content_.sampleRate = sampleRate;

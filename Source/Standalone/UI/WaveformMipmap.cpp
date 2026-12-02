@@ -354,7 +354,7 @@ int WaveformMipmap::selectBestLevelIndex(double pixelsPerSecond) const
     
     for (int i = kNumLevels - 1; i >= 0; --i)
     {
-        const double secondsPerPeak = static_cast<double>(kSamplesPerPeak[i]) / kBaseSampleRate;
+        const double secondsPerPeak = TimeCoordinate::samplesToSeconds(kSamplesPerPeak[i], kBaseSampleRate);
 
         if (secondsPerPeak <= secondsPerPixel * 2.0 && levels_[i].fullyBuilt())
         {

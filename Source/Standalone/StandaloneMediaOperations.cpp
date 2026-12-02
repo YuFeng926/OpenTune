@@ -659,7 +659,7 @@ void renderExportPlacement(const StandaloneArrangement::PlaybackPlacement& place
         if (destination < 0 || destination >= outputLength)
             continue;
         const float gain = baseGain * placementFadeGain(
-            static_cast<double>(sample) / sampleRate, placement.durationSeconds,
+            TimeCoordinate::samplesToSeconds(sample, sampleRate), placement.durationSeconds,
             placement.fadeInDuration, placement.fadeOutDuration);
         for (int channel = 0; channel < output.getNumChannels(); ++channel)
             output.addSample(channel, static_cast<int>(destination), placementAudio.getSample(channel, sample) * gain);

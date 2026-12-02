@@ -1,4 +1,5 @@
 #include "PitchCurve.h"
+#include "Utils/TimeCoordinate.h"
 #include "Content/ContentPatchGeometry.h"
 #include "PitchUtils.h"
 #include <algorithm>
@@ -304,7 +305,7 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToRange(
     const float slopeAt45DegSemitonesPerSecond = 7.0f;
 
     const F0Timeline f0tl(hopSize, sampleRate, maxFrame);
-    const double secondsPerFrame = static_cast<double>(hopSize) / sampleRate;
+    const double secondsPerFrame = TimeCoordinate::samplesToSeconds(hopSize, sampleRate);
     std::vector<size_t> relevantNoteIndices;
     for (size_t noteIndex = 0; noteIndex < notes.size(); ++noteIndex) {
         const auto& note = notes[noteIndex];
