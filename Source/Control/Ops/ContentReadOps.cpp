@@ -161,8 +161,7 @@ JsonValue noteJson(std::size_t index, const Note& note, const EditableContentSna
     bool corrected = false;
     if (snapshot.hasUsableOriginalF0()) {
         // 与引擎同一帧谓词：F0Timeline 的乘法边界判定就是唯一帧号来源。
-        const F0Timeline timeline{snapshot.pitchCurve->getHopSize(), snapshot.pitchCurve->getSampleRate(),
-                                  static_cast<int>(snapshot.pitchCurve->size())};
+        const F0Timeline timeline = F0Timeline::forCurve(*snapshot.pitchCurve);
         const int startFrame = timeline.frameAtOrBefore(note.startTime);
         const int endFrame = timeline.exclusiveFrameAt(note.endTime);
         // PitchCurveSnapshot::hasCorrectionInRange(): a correction segment covers part of the note.
@@ -316,8 +315,7 @@ Result<JsonValue> runGetPitchCurve(ControlOpContext& context, const CurveParams&
     std::int64_t endFrame = frameCount; // exclusive
     if (params.range && usable) {
         // 与引擎同一帧谓词：F0Timeline 的乘法边界判定就是唯一帧号来源。
-        const F0Timeline timeline{snapshot.pitchCurve->getHopSize(), snapshot.pitchCurve->getSampleRate(),
-                                  static_cast<int>(snapshot.pitchCurve->size())};
+        const F0Timeline timeline = F0Timeline::forCurve(*snapshot.pitchCurve);
         firstFrame = timeline.exclusiveFrameAt(params.range->start);
         endFrame = std::min<std::int64_t>(frameCount, timeline.exclusiveFrameAt(params.range->end));
     }

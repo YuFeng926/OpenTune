@@ -16,9 +16,6 @@ EditableContentSnapshot makeContentSnapshot(const ContentState& state)
     snap.pitchCurve = state.analysis.pitchCurve != nullptr
         ? state.analysis.pitchCurve->getSnapshot()
         : nullptr;
-    snap.pitchCurveOriginSeconds = state.analysis.pitchCurve != nullptr
-        ? state.analysis.pitchCurve->getOriginSeconds()
-        : 0.0;
     snap.timeGrid = state.timeGrid;
     snap.pitchShiftSettings = state.pitchShiftSettings;
     snap.originalF0State = state.analysis.originalF0State;
@@ -56,7 +53,6 @@ ContentState contentStateFromSnapshot(const EditableContentSnapshot& snapshot)
     state.audioRevision = snapshot.audioRevision;
     if (auto curve = PitchCurve::fromSnapshot(snapshot.pitchCurve))
     {
-        curve->setOriginSeconds(snapshot.pitchCurveOriginSeconds);
         state.analysis.pitchCurve = std::move(curve);
     }
     else

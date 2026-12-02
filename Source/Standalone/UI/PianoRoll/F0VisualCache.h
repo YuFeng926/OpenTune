@@ -26,6 +26,7 @@ struct F0VisualCacheEntry
     int frameCount = 0;
     int hopSize = 0;
     double sampleRate = 0.0;
+    double originSeconds = 0.0;
 
     // ── 设备无关数据（全曲线帧域）───────────────────────────
     /// [帧] sourceToTimeline(timeAtFrame(f))——绘制期 X 重映射的源

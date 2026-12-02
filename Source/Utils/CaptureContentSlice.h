@@ -11,19 +11,6 @@
 
 namespace OpenTune {
 
-/// snapshot 版 seconds → frame 区间换算（委托 F0Timeline 的 5 参版本）。
-inline std::optional<F0FrameRange> f0FrameRangeForSeconds(
-    const PitchCurveSnapshot& snapshot,
-    double startSeconds,
-    double endSeconds)
-{
-    return f0FrameRangeForSeconds(snapshot.getHopSize(),
-                                  snapshot.getSampleRate(),
-                                  static_cast<int>(snapshot.getOriginalF0().size()),
-                                  startSeconds,
-                                  endSeconds);
-}
-
 /// notes 按本地秒区间 [startSeconds, endSeconds) 相交裁剪并平移为 0 起点。
 std::vector<Note> sliceNotesToLocalRange(const std::vector<Note>& notes,
                                          double startSeconds,

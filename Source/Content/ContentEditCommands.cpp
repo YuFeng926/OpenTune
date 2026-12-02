@@ -82,7 +82,7 @@ std::optional<ContentNoteRangePatch> ContentEditCommands::planGenerateNotesOnly(
         if (note.originalPitch > 0.0f)
             note.pitch = note.originalPitch;
 
-    const F0Timeline timeline{curve.getHopSize(), curve.getSampleRate(), count};
+    const F0Timeline timeline = F0Timeline::forCurve(curve);
     ContentNoteRangePatch patch;
     patch.affectedRange = {0.0, timeline.timeAtFrame(count)};
     for (const auto& note : generated) {
@@ -186,7 +186,7 @@ std::vector<F0FrameRange> ContentEditCommands::noteFrameRanges(
     const int count = static_cast<int>(curve.size());
     if (count <= 0)
         return {};
-    const F0Timeline timeline{curve.getHopSize(), curve.getSampleRate(), count};
+    const F0Timeline timeline = F0Timeline::forCurve(curve);
     std::vector<F0FrameRange> ranges;
     ranges.reserve(positions.size());
     for (const auto position : positions) {
@@ -362,7 +362,7 @@ std::optional<ContentAutoTuneRangesPlan> ContentEditCommands::planAutoTuneRanges
     if (count <= 0)
         return std::nullopt;
 
-    const F0Timeline timeline{curve.getHopSize(), curve.getSampleRate(), count};
+    const F0Timeline timeline = F0Timeline::forCurve(curve);
     auto notes = snapshot.notes;
     ContentAutoTuneRangesPlan plan;
 

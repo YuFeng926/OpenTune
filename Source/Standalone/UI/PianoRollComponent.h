@@ -569,8 +569,7 @@ private:
     void stopNotePitchAudition();
     PianoRollToolHandler::Context buildToolHandlerContext();
     void initializeToolHandler();
-    void applyEditedContentCurve(std::shared_ptr<const PitchCurveSnapshot> curve,
-                                 double originSeconds);
+    void applyEditedContentCurve(std::shared_ptr<const PitchCurveSnapshot> curve);
     void applyEditedContentAudioBuffer(std::shared_ptr<const juce::AudioBuffer<float>> buffer, double sampleRate);
     void applyEditedContent(ContentKey contentKey,
                             std::shared_ptr<const PitchCurveSnapshot> curve,
@@ -611,8 +610,7 @@ private:
 
     F0Timeline currentF0Timeline() const noexcept {
         if (currentCurve_ == nullptr || currentCurve_->size() == 0) return {};
-        return { currentCurve_->getHopSize(), currentCurve_->getSampleRate(),
-                 static_cast<int>(currentCurve_->size()), currentCurveOriginSeconds_ };
+        return F0Timeline::forCurve(*currentCurve_);
     }
 
     const TimelineContentPlacement* findEditedPlacement() const noexcept;
@@ -787,7 +785,6 @@ private:
     std::vector<Note> getEditedContentNotesCopy() const;
 
     std::shared_ptr<const PitchCurveSnapshot> currentCurve_;
-    double currentCurveOriginSeconds_ = 0.0;
     
     std::unique_ptr<PianoRollRenderer> renderer_;
     std::unique_ptr<PianoRollToolHandler> toolHandler_;

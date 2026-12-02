@@ -3817,10 +3817,7 @@ FrameSelection PianoRollToolHandler::collectSelectedFrameRanges(const EditableCo
     const auto& selectedIndices = ctx_.getState().noteSelection.selectedIndices;
     if (committed != nullptr && !selectedIndices.empty()
         && committed->pitchCurve != nullptr && committed->pitchCurve->size() > 0) {
-        const F0Timeline f0tl{ committed->pitchCurve->getHopSize(),
-                               committed->pitchCurve->getSampleRate(),
-                               static_cast<int>(committed->pitchCurve->size()),
-                               committed->pitchCurveOriginSeconds };
+        const F0Timeline f0tl = F0Timeline::forCurve(*committed->pitchCurve);
         if (!f0tl.isEmpty()) {
             constexpr int kGapMarginFrames = 10;   // 音符前后间隙上下文（帧）
             const auto& notes = committed->notes;

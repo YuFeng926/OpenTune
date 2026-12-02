@@ -17,8 +17,7 @@ float calculateEffectivePIP(const EditableContentSnapshot& snapshot, const Note&
 
     const auto& curve = *snapshot.pitchCurve;
     const auto& originalF0 = curve.getOriginalF0();
-    const F0Timeline timeline(curve.getHopSize(), curve.getSampleRate(),
-                              static_cast<int>(curve.size()));
+    const F0Timeline timeline = F0Timeline::forCurve(curve);
     if (timeline.isEmpty())
         return -1.0f;
 
@@ -124,8 +123,7 @@ DrawNoteEditPlan planDrawNoteEdit(const EditableContentSnapshot& snapshot,
 
     if (snapshot.pitchCurve != nullptr) {
         const auto& curveSnapshot = snapshot.pitchCurve;
-        const F0Timeline timeline(curveSnapshot->getHopSize(), curveSnapshot->getSampleRate(),
-                                  static_cast<int>(curveSnapshot->size()));
+        const F0Timeline timeline = F0Timeline::forCurve(*curveSnapshot);
         // 写区 = 新音符帧体（两端 exclusiveFrameAt）：帧空时没有曲线写区，
         // 只走音符拓扑提交，不把画笔秒区扩成整帧。
         const F0FrameRange noteRange = noteFrameBody(newNote, timeline);

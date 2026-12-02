@@ -21,6 +21,7 @@ bool sameKey(const F0VisualCacheEntry& a, const F0VisualCacheEntry& b) noexcept
         && a.frameCount == b.frameCount
         && a.hopSize == b.hopSize
         && a.sampleRate == b.sampleRate
+        && a.originSeconds == b.originSeconds
         && sameProjection(a.projection, b.projection);
 }
 
@@ -43,6 +44,7 @@ const F0VisualCacheEntry* F0VisualCacheStore::resolve(
     key.frameCount = static_cast<int>(pitchCurve->size());
     key.hopSize = pitchCurve->getHopSize();
     key.sampleRate = pitchCurve->getSampleRate();
+    key.originSeconds = pitchCurve->getOriginSeconds();
 
     for (auto& stored : entries_)
     {
@@ -55,7 +57,7 @@ const F0VisualCacheEntry* F0VisualCacheStore::resolve(
 
     // 未命中：按同一帧轴/网格/投影构建时间数组。owner 快照（含拖拽预览的
     // 临时烘焙快照）与 committed 快照共用——预览保留帧轴，时间数组不变。
-    const F0Timeline f0Timeline(key.hopSize, key.sampleRate, key.frameCount);
+    const F0Timeline f0Timeline = F0Timeline::forCurve(*pitchCurve);
     const PianoRollTimeMap map(key.projection, *key.timeGrid, ViewMapper{});
     key.timelineSeconds.resize(static_cast<std::size_t>(key.frameCount));
     for (int frame = 0; frame < key.frameCount; ++frame)

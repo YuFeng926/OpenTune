@@ -51,6 +51,8 @@ namespace {
 
         stream.writeInt(snapshot->getHopSize());
         stream.writeDouble(snapshot->getSampleRate());
+        // F0 帧 0 的来源时间：切片保留的子帧相位，回档必须还原。
+        stream.writeDouble(snapshot->getOriginSeconds());
         writeFloatVector(stream, snapshot->getOriginalF0());
         writeFloatVector(stream, snapshot->getOriginalEnergy());
 
@@ -78,7 +80,8 @@ namespace {
     std::shared_ptr<PitchCurve> readPitchCurve(juce::MemoryInputStream& stream,
                                                bool hasPitchDriftScale,
                                                bool hasErasedRanges,
-                                               bool hasBaseF0Data)
+                                               bool hasBaseF0Data,
+                                               bool hasOriginSeconds)
     {
         if (stream.readInt() == 0)
             return nullptr;
@@ -86,6 +89,7 @@ namespace {
         auto curve = std::make_shared<PitchCurve>();
         curve->setHopSize(stream.readInt());
         curve->setSampleRate(stream.readDouble());
+        const double originSeconds = hasOriginSeconds ? stream.readDouble() : 0.0;
         curve->setOriginalF0(readFloatVector(stream));
         curve->setOriginalEnergy(readFloatVector(stream));
 
@@ -120,6 +124,8 @@ namespace {
         curve->replaceCorrectionSegments(segments);
         if (!erasedRanges.empty())
             curve->replaceErasedRangesInRange(0, static_cast<int>(curve->size()), erasedRanges);
+        // The origin is written once, after every field is in place.
+        curve->setOriginSeconds(originSeconds);
         return curve;
     }
 }  // namespace
@@ -366,7 +372,8 @@ bool CapturePersistence::deserialize(CaptureSession& session, const juce::Memory
         p.detectedKey.origin = static_cast<Origin>(stream.readInt());
         p.pitchCurve = readPitchCurve(stream, /*hasPitchDriftScale=*/true,
                                       /*hasErasedRanges=*/fileVersion >= 13,
-                                      /*hasBaseF0Data=*/fileVersion >= 14);
+                                      /*hasBaseF0Data=*/fileVersion >= 14,
+                                      /*hasOriginSeconds=*/fileVersion >= 16);
 
         const int noteCount = stream.readInt();
         if (noteCount < 0)

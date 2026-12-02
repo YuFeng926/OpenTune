@@ -58,6 +58,15 @@ public:
           originSeconds_(originSeconds)
     {}
 
+    /** 时间线的唯一构造入口：hop、采样率、帧数、原点从同一个分析对象取齐。
+     *  PitchCurve 与 PitchCurveSnapshot 都满足这个形状，调用点不再逐个传原点。 */
+    template <typename Curve>
+    static F0Timeline forCurve(const Curve& curve) noexcept
+    {
+        return F0Timeline(curve.getHopSize(), curve.getSampleRate(),
+                          static_cast<int>(curve.size()), curve.getOriginSeconds());
+    }
+
     bool isEmpty() const noexcept { return endFrameExclusive_ <= 0; }
     int endFrameExclusive() const noexcept { return endFrameExclusive_; }
     double originSeconds() const noexcept { return originSeconds_; }
@@ -170,6 +179,21 @@ inline std::optional<F0FrameRange> f0FrameRangeForSeconds(
         return std::nullopt;
 
     return timeline.rangeForTimes(startSeconds, endSeconds);
+}
+
+/** 分析对象版 seconds → frame 区间换算：hop/采样率/帧数/原点从同一个对象取齐。 */
+template <typename Curve>
+inline std::optional<F0FrameRange> f0FrameRangeForSeconds(
+    const Curve& curve,
+    double startSeconds,
+    double endSeconds)
+{
+    return f0FrameRangeForSeconds(curve.getHopSize(),
+                                  curve.getSampleRate(),
+                                  static_cast<int>(curve.size()),
+                                  startSeconds,
+                                  endSeconds,
+                                  curve.getOriginSeconds());
 }
 
 } // namespace OpenTune

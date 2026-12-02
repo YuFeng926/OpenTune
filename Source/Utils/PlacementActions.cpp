@@ -682,7 +682,7 @@ PlacementSplitPlan planPlacementSplit(const StandaloneArrangement::Placement& pl
 
     const auto& curve = *content.pitchCurve;
     const int frames = static_cast<int>(curve.getOriginalF0().size());
-    const F0Timeline timeline(curve.getHopSize(), curve.getSampleRate(), frames);
+    const F0Timeline timeline = F0Timeline::forCurve(curve);
     const int boundary = timeline.nearestFrameBoundary(placement.clipInSeconds + offset);
     if (boundary <= 0 || boundary >= frames)
         return {PlacementSplitIssue::OutOfRange, 0.0};

@@ -1007,8 +1007,7 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
                 return plan;
 
             const auto& curve = *snapshot.pitchCurve;
-            const F0Timeline timeline{curve.getHopSize(), curve.getSampleRate(),
-                                      static_cast<int>(curve.size()), snapshot.pitchCurveOriginSeconds};
+            const F0Timeline timeline = F0Timeline::forCurve(curve);
             if (timeline.isEmpty()) {
                 plan.status = ContentAutoSnapPlan::Status::EmptyRange;
                 return plan;
@@ -3055,8 +3054,7 @@ std::optional<SplitOutcome> OpenTuneAudioProcessor::splitPlacementAtSeconds(int 
 
     const auto& f0Curve = *originalSnapshot->pitchCurve;
     const int f0FrameCount = static_cast<int>(f0Curve.getOriginalF0().size());
-    const F0Timeline f0Timeline(f0Curve.getHopSize(), f0Curve.getSampleRate(), f0FrameCount,
-                                originalSnapshot->pitchCurveOriginSeconds);
+    const F0Timeline f0Timeline = F0Timeline::forCurve(f0Curve);
 
     // identity grid：content-local source 秒 == output 秒。
     const double requestedSourceSeconds = originalPlacement.clipInSeconds + requestedOffsetSeconds;
@@ -3101,7 +3099,7 @@ std::optional<SplitOutcome> OpenTuneAudioProcessor::splitPlacementAtSeconds(int 
     ++leadingPayload.timeGridRevision;
     leadingPayload.analysis.pitchCurve = slicePitchCurveToFrameRange(
         originalSnapshot->pitchCurve, 0, frameBoundary,
-        originalSnapshot->pitchCurveOriginSeconds);
+        originalSnapshot->pitchCurve->getOriginSeconds());
     leadingPayload.notes = sliceNotesToLocalRange(originalSnapshot->notes, 0.0, splitSourceSeconds);
     leadingPayload.volumeEnvelope = AutomationLane::sliceToLocalRange(
         originalSnapshot->volumeEnvelope, 0.0, splitSourceSeconds);
@@ -3120,7 +3118,7 @@ std::optional<SplitOutcome> OpenTuneAudioProcessor::splitPlacementAtSeconds(int 
     ++trailingPayload.timeGridRevision;
     trailingPayload.analysis.pitchCurve = slicePitchCurveToFrameRange(
         originalSnapshot->pitchCurve, frameBoundary, f0FrameCount,
-        originalSnapshot->pitchCurveOriginSeconds);
+        originalSnapshot->pitchCurve->getOriginSeconds());
     trailingPayload.notes = sliceNotesToLocalRange(originalSnapshot->notes,
                                                    splitSourceSeconds,
                                                    parentDurationSeconds);
@@ -3929,7 +3927,7 @@ void OpenTuneAudioProcessor::onContentLocalMutationCompleted(
     if (!snap || !snap->pitchCurve || affectedRanges.empty()) return;
     const int curveHopSize = snap->pitchCurve->getHopSize();
     const double curveSampleRate = snap->pitchCurve->getSampleRate();
-    const double curveOriginSeconds = snap->pitchCurveOriginSeconds;
+    const double curveOriginSeconds = snap->pitchCurve->getOriginSeconds();
     std::vector<NoteRangeSeconds> secondsRanges;
     secondsRanges.reserve(affectedRanges.size());
     for (const auto& range : affectedRanges)
@@ -5933,8 +5931,7 @@ ContentCommitSnapshot OpenTuneAudioProcessor::commitContentNotesAndSegmentsInter
     std::vector<NoteRangeSeconds> invalidationRanges = noteRanges;
     if (writeCurve) {
         const auto& curve = *snap->pitchCurve;
-        const F0Timeline timeline{curve.getHopSize(), curve.getSampleRate(),
-                                  static_cast<int>(curve.size()), snap->pitchCurveOriginSeconds};
+        const F0Timeline timeline = F0Timeline::forCurve(curve);
         invalidationRanges.reserve(noteRanges.size() + writes.size());
         for (const auto& write : writes)
             invalidationRanges.push_back({timeline.timeAtFrame(write.startFrame),

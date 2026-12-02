@@ -375,7 +375,7 @@ void diffNotes(const std::vector<Note>& before, const std::vector<Note>& after,
                std::vector<std::size_t>& removed, std::vector<std::size_t>& created)
 {
     // 与提交 owner 同一判定：音符与提交区间按秒严格相交才算被替换，不做帧投影。
-    const F0Timeline timeline{curve.getHopSize(), curve.getSampleRate(), static_cast<int>(curve.size())};
+    const F0Timeline timeline = F0Timeline::forCurve(curve);
     std::vector<NoteRangeSeconds> committedSeconds;
     committedSeconds.reserve(committed.size());
     for (const auto& range : committed)
@@ -474,8 +474,7 @@ std::vector<F0FrameRange> frameRanges(const PitchCurveSnapshot& curve, const Aut
             out.push_back({0, static_cast<int>(curve.size())});
     } else {
         for (const auto& [start, end] : params.ranges) {
-            if (const auto range = f0FrameRangeForSeconds(curve.getHopSize(), curve.getSampleRate(),
-                                                          static_cast<int>(curve.size()), start, end))
+            if (const auto range = f0FrameRangeForSeconds(curve, start, end))
                 out.push_back(*range);
         }
     }
@@ -551,8 +550,7 @@ Result<JsonValue> runRegenerate(ControlOpContext& context, const AutoTuneParams&
     for (const auto stored : removed) {
         const auto index = beforeIndex[stored];
         const auto& note = beforeNotes[stored];
-        const auto noteRange = f0FrameRangeForSeconds(curve.getHopSize(), curve.getSampleRate(),
-                                                      static_cast<int>(curve.size()), note.startTime, note.endTime);
+        const auto noteRange = f0FrameRangeForSeconds(curve, note.startTime, note.endTime);
         const bool inside = noteRange && std::any_of(committed.begin(), committed.end(), [&noteRange](const auto& range) {
             return noteRange->startFrame >= range.startFrame
                    && noteRange->endFrameExclusive <= range.endFrameExclusive;
@@ -673,8 +671,7 @@ Result<JsonValue> runSnapNotes(ControlOpContext& context, const AutoTuneParams& 
         targets.emplace();
         std::vector<std::pair<double, double>> activeRanges;
         for (const auto& [start, end] : params.ranges)
-            if (f0FrameRangeForSeconds(curve.getHopSize(), curve.getSampleRate(),
-                                       static_cast<int>(curve.size()), start, end))
+            if (f0FrameRangeForSeconds(curve, start, end))
                 activeRanges.emplace_back(start, end);
         for (std::size_t index = 0; index < beforeNotes.size(); ++index) {
             const auto& note = beforeNotes[index];

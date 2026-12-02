@@ -40,7 +40,7 @@ void PitchCurve::replaceOriginalAnalysis(std::vector<float> f0, std::vector<floa
     auto next = std::make_shared<const PitchCurveSnapshot>(
         std::move(f0), std::make_shared<const OriginalEnergy>(std::move(energy)),
         previous->getCorrectionSegments(),
-        hopSize, sampleRate, incrementGeneration(), erasedRanges);
+        hopSize, sampleRate, incrementGeneration(), erasedRanges, previous->getOriginSeconds());
     std::atomic_store(&snapshot_, std::move(next));
 }
 
@@ -304,7 +304,7 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToRange(
     const float slopeAngleMaxDeg = 30.0f;
     const float slopeAt45DegSemitonesPerSecond = 7.0f;
 
-    const F0Timeline f0tl(hopSize, sampleRate, maxFrame);
+    const F0Timeline f0tl = F0Timeline::forCurve(*this);
     const double secondsPerFrame = f0tl.secondsPerFrame();
     std::vector<size_t> relevantNoteIndices;
     for (size_t noteIndex = 0; noteIndex < notes.size(); ++noteIndex) {
@@ -717,7 +717,7 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToRange(
         std::move(correctionSegments),
         hopSize,
         sampleRate,
-        newGen, oldSnapshot->getErasedRanges()
+        newGen, oldSnapshot->getErasedRanges(), oldSnapshot->getOriginSeconds()
     );
     std::atomic_store(&snapshot_, newSnapshot);
     return newSnapshot;
@@ -742,7 +742,7 @@ void PitchCurve::retainVoicedCorrectionSegments()
         oldSnapshot->getHopSize(),
         oldSnapshot->getSampleRate(),
         newGen,
-        oldSnapshot->getErasedRanges());
+        oldSnapshot->getErasedRanges(), oldSnapshot->getOriginSeconds());
     std::atomic_store(&snapshot_, newSnapshot);
 }
 
@@ -772,7 +772,7 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::setManualCorrectionRange(
         std::move(correctionSegments),
         oldSnapshot->getHopSize(),
         oldSnapshot->getSampleRate(),
-        newGen, oldSnapshot->getErasedRanges()
+        newGen, oldSnapshot->getErasedRanges(), oldSnapshot->getOriginSeconds()
     );
     std::atomic_store(&snapshot_, newSnapshot);
     return newSnapshot;
@@ -795,7 +795,7 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::clearCorrectionRange(int s
         std::move(correctionSegments),
         oldSnapshot->getHopSize(),
         oldSnapshot->getSampleRate(),
-        newGen, oldSnapshot->getErasedRanges()
+        newGen, oldSnapshot->getErasedRanges(), oldSnapshot->getOriginSeconds()
     );
     std::atomic_store(&snapshot_, newSnapshot);
     return newSnapshot;

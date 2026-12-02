@@ -70,8 +70,7 @@ SelectedNoteDeletePlan planSelectedNoteDelete(
 
     if (snapshot.pitchCurve != nullptr) {
         const auto& curveSnapshot = snapshot.pitchCurve;
-        const F0Timeline timeline(curveSnapshot->getHopSize(), curveSnapshot->getSampleRate(),
-                                  static_cast<int>(curveSnapshot->size()));
+        const F0Timeline timeline = F0Timeline::forCurve(*curveSnapshot);
         std::vector<F0FrameRange> correctionClearRanges;
         if (!timeline.isEmpty()) {
             // 清除区用音符帧体（两端 exclusiveFrameAt）：帧空短音没有帧体，

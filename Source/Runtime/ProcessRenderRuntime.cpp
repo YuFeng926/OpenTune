@@ -379,7 +379,7 @@ RenderRouteDecision decideRoute(const EditableContentSnapshot& contentSnap,
 
     const int originalF0Size = static_cast<int>(pitchCurve->getOriginalF0().size());
     const double f0FrameRate = TimeCoordinate::framesPerSecondFor(f0HopSize, f0SampleRate);
-    const F0Timeline f0Timeline(f0HopSize, f0SampleRate, originalF0Size);
+    const F0Timeline f0Timeline = F0Timeline::forCurve(*pitchCurve);
     const double f0TimelineEndSeconds = f0Timeline.timeAtFrame(originalF0Size);
     if (decision.trueEndSeconds <= 0.0 || decision.trueStartSeconds >= f0TimelineEndSeconds)
     {
