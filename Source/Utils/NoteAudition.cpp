@@ -1,5 +1,7 @@
 #include "NoteAudition.h"
 
+#include "TimeCoordinate.h"
+
 namespace OpenTune {
 
 void NoteAudition::play(const juce::AudioBuffer<float>& source, double sourceSampleRate,
@@ -12,7 +14,8 @@ void NoteAudition::play(const juce::AudioBuffer<float>& source, double sourceSam
 
     startSample = juce::jlimit(0, sourceLength, startSample);
     numSamples = juce::jlimit(0, sourceLength - startSample, numSamples);
-    numSamples = juce::jmin(numSamples, static_cast<int>(kMaxDurationSeconds * sourceSampleRate));
+    numSamples = juce::jmin(
+        numSamples, static_cast<int>(TimeCoordinate::secondsToSamples(kMaxDurationSeconds, sourceSampleRate)));
     if (numSamples <= 0)
         return;
 
@@ -32,7 +35,7 @@ void NoteAudition::play(const juce::AudioBuffer<float>& source, double sourceSam
     for (int ch = 0; ch < sourceChannels; ++ch)
         clip.mono.addFrom(0, 0, source, ch, startSample, numSamples, channelGain);
 
-    const int fade = juce::jmin(numSamples / 2, static_cast<int>(0.005 * sourceSampleRate));
+    const int fade = juce::jmin(numSamples / 2, static_cast<int>(TimeCoordinate::secondsToSamples(0.005, sourceSampleRate)));
     if (fade > 0) {
         clip.mono.applyGainRamp(0, 0, fade, 0.0f, 1.0f);
         clip.mono.applyGainRamp(0, numSamples - fade, fade, 1.0f, 0.0f);

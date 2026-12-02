@@ -83,12 +83,14 @@ void CaptureSegmentContent::applyContentState(ContentState state)
         content_.sourceWindow.sourceStartSeconds = 0.0;
         content_.sourceWindow.sourceEndSeconds =
             content_.sampleRate > 0.0 && content_.audioBuffer != nullptr
-                ? static_cast<double>(content_.audioBuffer->getNumSamples()) / content_.sampleRate
+                ? TimeCoordinate::samplesToSeconds(content_.audioBuffer->getNumSamples(),
+                                                   content_.sampleRate)
                 : 0.0;
     }
     if (content_.timeGrid == nullptr || content_.timeGrid->empty()) {
         const double durationSeconds = content_.sampleRate > 0.0 && content_.audioBuffer != nullptr
-            ? static_cast<double>(content_.audioBuffer->getNumSamples()) / content_.sampleRate
+            ? TimeCoordinate::samplesToSeconds(content_.audioBuffer->getNumSamples(),
+                                               content_.sampleRate)
             : 0.0;
         if (auto grid = TimeGridSnapshot::makeIdentity(durationSeconds))
             content_.timeGrid = std::move(grid);

@@ -84,7 +84,8 @@ public:
             return 0;
         if (seconds >= timeAtFrame(endFrameExclusive_))
             return endFrameExclusive_;
-        return clamp(static_cast<int>(std::round((seconds - originSeconds_) / secondsPerFrame_)),
+        return clamp(static_cast<int>(std::round(
+                         TimeCoordinate::secondsToStepPosition(seconds, secondsPerFrame_, originSeconds_))),
                      0,
                      endFrameExclusive_);
     }
@@ -94,7 +95,8 @@ public:
     // 边界外的秒值先夹到时间线端点，越界量不做整数转换。
     int frameAtOrBefore(double seconds) const noexcept {
         assert(!isEmpty());
-        const double ratio = (seconds - originSeconds_) / secondsPerFrame_;
+        const double ratio =
+            TimeCoordinate::secondsToStepPosition(seconds, secondsPerFrame_, originSeconds_);
         if (ratio <= 0.0)
             return 0;
         if (ratio >= static_cast<double>(endFrameExclusive_ - 1))
@@ -105,7 +107,8 @@ public:
 
     int exclusiveFrameAt(double seconds) const noexcept {
         assert(!isEmpty());
-        const double ratio = (seconds - originSeconds_) / secondsPerFrame_;
+        const double ratio =
+            TimeCoordinate::secondsToStepPosition(seconds, secondsPerFrame_, originSeconds_);
         if (ratio <= 0.0)
             return 0;
         if (ratio >= static_cast<double>(endFrameExclusive_))

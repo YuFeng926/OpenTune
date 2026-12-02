@@ -2517,9 +2517,8 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
 
                     for (int s = 0; s < availableReadSamples; ++s) {
                         // 显式放置锚点 A 加相对样本遍历；每个声道独立求值。
-                        const double fadeSeconds =
-                            static_cast<double>(overlap.begin + s - geometry.playbackBeginSample)
-                            / deviceSampleRate;
+                        const double fadeSeconds = TimeCoordinate::samplesToSeconds(
+                            overlap.begin + s - geometry.playbackBeginSample, deviceSampleRate);
                         const float fade = placementFadeGain(fadeSeconds,
                                                              placement.durationSeconds,
                                                              fadeInSeconds,

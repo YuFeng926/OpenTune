@@ -255,8 +255,8 @@ void CaptureSession::processBlock(juce::AudioBuffer<float>& buffer,
             const int overlapNumSamples = static_cast<int>(overlap.end - overlap.begin);
             const int64_t readStartSample = overlap.begin - replacement->placement.offsetSamples;
             const double outputStartSeconds = replacement->outputAnchorSeconds
-                + static_cast<double>(overlap.begin - replacement->placement.playbackBeginSample)
-                    / hostSampleRate;
+                + TimeCoordinate::samplesToSeconds(
+                    overlap.begin - replacement->placement.playbackBeginSample, hostSampleRate);
             bindings_.replaceWithRendered(buffer, destStart, overlapNumSamples,
                                           replacement->source, readStartSample,
                                           outputStartSeconds, hostSampleRate);
@@ -969,8 +969,8 @@ void CaptureSession::publishSegmentsView()
 
             replacement.placement = PlaybackSampleGeometry::makePlacement(
                 currentSampleRate_,
-                static_cast<double>(start) / seg->captureSampleRate,
-                static_cast<double>(start + count) / seg->captureSampleRate,
+                TimeCoordinate::samplesToSeconds(start, seg->captureSampleRate),
+                TimeCoordinate::samplesToSeconds(start + count, seg->captureSampleRate),
                 sourceStartSeconds);
             replacement.outputAnchorSeconds = outputAnchorSeconds;
             view->replacements.push_back(std::move(replacement));
@@ -1046,7 +1046,8 @@ bool CaptureSession::finalizePendingCapture(CaptureSegment& pending)
                    + " hostSamples=" + juce::String(hostSpan)
                    + " spans=" + juce::String(numSpans)
                    + " durationSec=" + juce::String(
-                         hostSpan / juce::jmax(1.0, pending.captureSampleRate), 3)
+                         TimeCoordinate::samplesToSeconds(
+                            hostSpan, juce::jmax(1.0, pending.captureSampleRate)), 3)
                    + " observedPeak=" + juce::String(observedPeak, 6)
                    + (windowFull ? " [WARNING: host window exhausted; publishing content up to the limit]" : "")
                    + (observedPeak < 1e-4f ? " [WARNING: near-silent buffer; host may not be routing audio to plugin]" : ""));
@@ -1135,9 +1136,10 @@ bool CaptureSession::finalizePendingCapture(CaptureSegment& pending)
         target->hostStartSample.store(interval.start, std::memory_order_release);
         target->hostSampleCount.store(static_cast<int64_t>(count), std::memory_order_release);
         target->takeOriginHostSample = interval.start;
-        target->T_start.store(static_cast<double>(interval.start) / pending.captureSampleRate,
-                              std::memory_order_release);
-        target->durationSeconds = static_cast<double>(count) / pending.captureSampleRate;
+        target->T_start.store(
+            TimeCoordinate::samplesToSeconds(interval.start, pending.captureSampleRate),
+            std::memory_order_release);
+        target->durationSeconds = TimeCoordinate::samplesToSeconds(count, pending.captureSampleRate);
 
         target->content->applyAudioBuffer(std::move(pcm), pending.captureSampleRate);
         target->content->applyOriginalF0State(OriginalF0State::Extracting);
@@ -1266,9 +1268,10 @@ void CaptureSession::trimOverlappedSegments(const std::vector<std::pair<int64_t,
                 newSeg->hostStartSample.store(keptStart, std::memory_order_release);
                 newSeg->hostSampleCount.store(count, std::memory_order_release);
                 newSeg->takeOriginHostSample = seg->takeOriginHostSample;
-                newSeg->T_start.store(static_cast<double>(keptStart) / seg->captureSampleRate,
-                                      std::memory_order_release);
-                newSeg->durationSeconds = static_cast<double>(count) / seg->captureSampleRate;
+                newSeg->T_start.store(
+                    TimeCoordinate::samplesToSeconds(keptStart, seg->captureSampleRate),
+                    std::memory_order_release);
+                newSeg->durationSeconds = TimeCoordinate::samplesToSeconds(count, seg->captureSampleRate);
                 newSeg->content = std::make_unique<OpenTune::CaptureSegmentContent>(newId);
                 const auto& parentContent = seg->content->content();
                 const int64_t parentWindowStartSample = PlaybackSampleGeometry::projectToSample(

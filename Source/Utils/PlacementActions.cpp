@@ -546,7 +546,7 @@ std::optional<PlacementEditPlan> planPlacementTrim(const StandaloneArrangement::
                                                    int trackId, bool trimStart, double targetTimelineSeconds)
 {
     constexpr double minDurationSeconds = 0.01;
-    constexpr double timelineEpsilon = 1.0 / TimeCoordinate::kRenderSampleRate;
+    constexpr double timelineEpsilon = TimeCoordinate::kSecondsPerRenderSample;
     const auto& grid = content.timeGrid;
     const double outputStart = grid != nullptr ? grid->tauForward(placement.clipInSeconds)
                                                 : placement.clipInSeconds;
@@ -704,7 +704,7 @@ PlacementMergePlan planPlacementMerge(int leadingTrackId, const StandaloneArrang
                                       const StandaloneArrangement::Placement& trailing,
                                       const EditableContentSnapshot& trailingContent)
 {
-    constexpr double timelineEpsilon = 1.0 / TimeCoordinate::kRenderSampleRate;
+    constexpr double timelineEpsilon = TimeCoordinate::kSecondsPerRenderSample;
     constexpr float gainTolerance = 1.0e-6f;
     constexpr float keyConfidenceTolerance = 1.0e-6f;
     PlacementMergePlan plan{PlacementMergeIssue::None, leadingTrackId,

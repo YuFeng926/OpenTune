@@ -32,7 +32,7 @@ namespace {
 constexpr std::size_t kMaxItems = 64;
 /** Timeline positions this close are one: one sample at OpenTune's render rate, the tolerance of
     OpenTuneAudioProcessor::mergePlacements() and of the arrangement's timeline setters. */
-constexpr double kTimelineEpsilon = 1.0 / TimeCoordinate::kRenderSampleRate;
+constexpr double kTimelineEpsilon = TimeCoordinate::kSecondsPerRenderSample;
 // ---- Shared pieces ------------------------------------------------------------------------------
 
 std::string fixed2(double value)

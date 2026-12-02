@@ -780,7 +780,7 @@ bool StandaloneArrangement::setPlacementTimelineStartSeconds(int trackId,
 
     auto& placement = tracks_[static_cast<size_t>(trackId)].placements[static_cast<size_t>(index)];
     const double clampedTimelineStartSeconds = std::max(0.0, timelineStartSeconds);
-    constexpr double epsilonSeconds = 1.0 / TimeCoordinate::kRenderSampleRate;
+    constexpr double epsilonSeconds = TimeCoordinate::kSecondsPerRenderSample;
     if (std::abs(placement.timelineStartSeconds - clampedTimelineStartSeconds) <= epsilonSeconds) {
         return true;
     }

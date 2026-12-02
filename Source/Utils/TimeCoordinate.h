@@ -31,6 +31,8 @@ namespace OpenTune::TimeCoordinate {
  * 均引用此常量，确保一致性。
  */
 constexpr double kRenderSampleRate = 44100.0;
+/// 一个渲染样本的时长（秒）：采样级容差的唯一来源。
+constexpr double kSecondsPerRenderSample = 1.0 / kRenderSampleRate;
 
 /** 每秒毫秒数。毫秒与秒互换只有一个除数。 */
 constexpr double kMillisecondsPerSecond = 1000.0;

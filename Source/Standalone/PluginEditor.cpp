@@ -314,7 +314,7 @@ static bool runDebugSelfTests(OpenTuneAudioProcessor& processor, juce::AudioProc
         if (LegacyNoteGenerator::tailExtendSeconds(params.policy.tailExtendMs) != kExpectedTailSeconds) {
             return false;
         }
-        if (std::abs(notes[0].endTime - expectedEndSeconds) > 1.0 / TimeCoordinate::kRenderSampleRate) {
+        if (std::abs(notes[0].endTime - expectedEndSeconds) > TimeCoordinate::kSecondsPerRenderSample) {
             return false;
         }
     }

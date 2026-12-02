@@ -1904,7 +1904,7 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
         vocoderUv.assign(static_cast<size_t>(actualFrames), 0.0f);
         for (int i = 0; i < actualFrames; ++i)
         {
-            const double melTimeSec = trueStartSeconds + i * hopDuration;
+            const double melTimeSec = TimeCoordinate::stepsToSeconds(i, hopDuration, trueStartSeconds);
             const double srcPos = melTimeSec * f0FrameRate - static_cast<double>(f0StartFrame);
             if (srcPos < 0.0)
                 continue;

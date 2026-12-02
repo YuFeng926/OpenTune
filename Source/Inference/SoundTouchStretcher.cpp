@@ -22,7 +22,7 @@ constexpr int kSettingSeekWindowMs  = 25;
 constexpr int kSettingOverlapMs     = 8;
 
 // Sample-positional tolerance for "is at segment boundary" checks (1 render sample).
-constexpr double kBoundaryEpsilonSeconds = 1.0 / TimeCoordinate::kRenderSampleRate;
+constexpr double kBoundaryEpsilonSeconds = TimeCoordinate::kSecondsPerRenderSample;
 
 } // namespace
 
@@ -158,7 +158,8 @@ void SoundTouchStretcher::push(const float* input, size_t numSamples, bool isLas
         // Walk through segments; if a single push spans a boundary, sub-split.
         size_t consumed = 0;
         while (consumed < numSamples) {
-            const double tSrcSec = static_cast<double>(totalPushedSamples_ + consumed) / sampleRate_;
+            const double tSrcSec =
+                TimeCoordinate::samplesToSeconds(totalPushedSamples_ + consumed, sampleRate_);
             const size_t segIdx = activeSchedule_.findSegmentIndex(tSrcSec);
             const double segEndSrcSec = activeSchedule_.anchors[segIdx + 1].sourceSeconds;
             const size_t framesUntilSegEnd =

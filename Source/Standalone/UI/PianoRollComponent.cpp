@@ -6936,10 +6936,13 @@ void PianoRollComponent::auditionNote(const Note& note, const RenderCache* rende
     const double sampleRate = audioBufferSampleRate_;
     const int totalSamples = audioBuffer_->getNumSamples();
     const int startSample = juce::jlimit(0, totalSamples,
-                                         static_cast<int>(std::llround(note.startTime * sampleRate)));
+                                         static_cast<int>(TimeCoordinate::secondsToSamplesNearest(note.startTime, sampleRate)));
     int numSamples = juce::jlimit(0, totalSamples - startSample,
-                                  static_cast<int>(std::llround(note.getDuration() * sampleRate)));
-    numSamples = juce::jmin(numSamples, static_cast<int>(NoteAudition::kMaxDurationSeconds * sampleRate));
+                                  static_cast<int>(TimeCoordinate::secondsToSamplesNearest(
+                                      note.getDuration(), sampleRate)));
+    numSamples = juce::jmin(
+        numSamples,
+        static_cast<int>(TimeCoordinate::secondsToSamples(NoteAudition::kMaxDurationSeconds, sampleRate)));
     if (numSamples <= 0)
         return;
 

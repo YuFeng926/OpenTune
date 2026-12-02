@@ -223,7 +223,7 @@ ProjectSnapshot ProjectSession::captureSnapshot(SaveTask::Mode mode) const
         entry.numChannels = srcSnap.numChannels;
         entry.lengthSamples = srcSnap.numSamples;
         entry.lengthSeconds = (srcSnap.sampleRate > 0.0)
-            ? static_cast<double>(srcSnap.numSamples) / srcSnap.sampleRate : 0.0;
+            ? TimeCoordinate::samplesToSeconds(srcSnap.numSamples, srcSnap.sampleRate) : 0.0;
         entry.contentHash = juce::String::toHexString(static_cast<juce::int64>(srcSnap.sourceId));
         entry.fileSizeBytes = 0; // Unknown until file copy
 

@@ -45,7 +45,8 @@ bool parseDetailsParams(const JsonValue& params, DetailsParams& out, std::string
 double contentDurationSec(const EditableContentSnapshot& snapshot)
 {
     if (snapshot.audioBuffer != nullptr && snapshot.audioSampleRate > 0.0)
-        return snapshot.audioBuffer->getNumSamples() / snapshot.audioSampleRate;
+        return TimeCoordinate::samplesToSeconds(snapshot.audioBuffer->getNumSamples(),
+                                                snapshot.audioSampleRate);
     return snapshot.timeGrid != nullptr ? snapshot.timeGrid->totalDurationSeconds() : 0.0;
 }
 

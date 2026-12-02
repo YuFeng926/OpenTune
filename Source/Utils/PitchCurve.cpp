@@ -180,7 +180,8 @@ double noteTransitionFrameAt(const Note& leftNote,
                              const Note& rightNote,
                              double secondsPerFrame) noexcept
 {
-    return 0.5 * (leftNote.endTime + rightNote.startTime) / secondsPerFrame;
+    return TimeCoordinate::secondsToStepPosition(
+        0.5 * (leftNote.endTime + rightNote.startTime), secondsPerFrame);
 }
 
 struct NoteTransitionSpan
@@ -394,8 +395,8 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToRange(
 
         const size_t leftIndex = relevantNoteIndices[position];
         const size_t rightIndex = relevantNoteIndices[position + 1];
-        const double gapFrames =
-            (notes[rightIndex].startTime - notes[leftIndex].endTime) / secondsPerFrame;
+        const double gapFrames = TimeCoordinate::secondsToStepPosition(
+            notes[rightIndex].startTime - notes[leftIndex].endTime, secondsPerFrame);
         // 最大可能 span 需要的间隙（两侧都取 default 时的总宽度）
         const double maxLeftHalf = defaultHalfWidthFrames * (1.0 - noteInfos[leftIndex].retuneSpeed);
         const double maxRightHalf = defaultHalfWidthFrames * (1.0 - noteInfos[rightIndex].retuneSpeed);
@@ -412,9 +413,9 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToRange(
         if (position > 0) {
             const size_t previousLeftIndex = relevantNoteIndices[position - 1];
             const size_t previousRightIndex = relevantNoteIndices[position];
-            const double previousGapFrames =
-                (notes[previousRightIndex].startTime - notes[previousLeftIndex].endTime)
-                / secondsPerFrame;
+            const double previousGapFrames = TimeCoordinate::secondsToStepPosition(
+                notes[previousRightIndex].startTime - notes[previousLeftIndex].endTime,
+                secondsPerFrame);
             const double prevMaxLeftHalf = defaultHalfWidthFrames
                 * (1.0 - noteInfos[previousLeftIndex].retuneSpeed);
             const double prevMaxRightHalf = defaultHalfWidthFrames
@@ -431,9 +432,9 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToRange(
         if (position + 2 < relevantNoteIndices.size()) {
             const size_t nextLeftIndex = relevantNoteIndices[position + 1];
             const size_t nextRightIndex = relevantNoteIndices[position + 2];
-            const double nextGapFrames =
-                (notes[nextRightIndex].startTime - notes[nextLeftIndex].endTime)
-                / secondsPerFrame;
+            const double nextGapFrames = TimeCoordinate::secondsToStepPosition(
+                notes[nextRightIndex].startTime - notes[nextLeftIndex].endTime,
+                secondsPerFrame);
             const double nextMaxLeftHalf = defaultHalfWidthFrames
                 * (1.0 - noteInfos[nextLeftIndex].retuneSpeed);
             const double nextMaxRightHalf = defaultHalfWidthFrames
