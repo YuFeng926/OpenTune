@@ -310,14 +310,15 @@ Result<JsonValue> runGetPitchCurve(ControlOpContext& context, const CurveParams&
     const int curveHopSize = usable ? snapshot.pitchCurve->getHopSize() : kAnalysisDefaultHopSize;
     const double curveSampleRate = usable ? snapshot.pitchCurve->getSampleRate() : kAnalysisDefaultSampleRate;
     const double hopSec = TimeCoordinate::secondsPerFrameFor(curveHopSize, curveSampleRate);
+    const F0Timeline curveTimeline = usable ? F0Timeline::forCurve(*snapshot.pitchCurve)
+                                           : F0Timeline{};
     const auto frameCount = usable ? static_cast<std::int64_t>(snapshot.pitchCurve->size()) : 0;
     std::int64_t firstFrame = 0;
     std::int64_t endFrame = frameCount; // exclusive
     if (params.range && usable) {
         // 与引擎同一帧谓词：F0Timeline 的乘法边界判定就是唯一帧号来源。
-        const F0Timeline timeline = F0Timeline::forCurve(*snapshot.pitchCurve);
-        firstFrame = timeline.exclusiveFrameAt(params.range->start);
-        endFrame = std::min<std::int64_t>(frameCount, timeline.exclusiveFrameAt(params.range->end));
+        firstFrame = curveTimeline.exclusiveFrameAt(params.range->start);
+        endFrame = std::min<std::int64_t>(frameCount, curveTimeline.exclusiveFrameAt(params.range->end));
     }
     const std::int64_t step = params.stepFrame;
     const std::int64_t total = endFrame > firstFrame ? (endFrame - firstFrame + step - 1) / step : 0;
@@ -367,8 +368,9 @@ Result<JsonValue> runGetPitchCurve(ControlOpContext& context, const CurveParams&
     result.appendMember("hopSec", controlJsonNumber(hopSec, 9));
     result.appendMember("stepFrame", JsonValue::integer(step));
     result.appendMember("startContentSec",
-                        controlJsonSeconds(TimeCoordinate::framesToSeconds(
-                            static_cast<int>(std::max<std::int64_t>(0, startFrame)), curveHopSize, curveSampleRate)));
+                        controlJsonSeconds(usable
+                            ? curveTimeline.timeAtFrame(static_cast<int>(std::max<std::int64_t>(0, startFrame)))
+                            : 0.0));
     result.appendMember("pointCount", JsonValue::integer(std::max<std::int64_t>(0, count)));
     result.appendMember("originalMidi", std::move(original));
     result.appendMember("correctedMidi", std::move(corrected));

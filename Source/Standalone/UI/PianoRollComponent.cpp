@@ -4211,9 +4211,7 @@ bool PianoRollComponent::tryConsumeInitialF0View(ContentKey contentKey)
         return false;
     }
 
-    const F0Timeline f0Timeline(curveSnapshot->getHopSize(),
-                                curveSnapshot->getSampleRate(),
-                                static_cast<int>(curveSnapshot->size()));
+    const F0Timeline f0Timeline = F0Timeline::forCurve(*curveSnapshot);
     if (f0Timeline.isEmpty()) {
         pendingInitialF0ViewContentKey_ = ContentKey{};
         return false;
