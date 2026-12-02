@@ -115,10 +115,10 @@ std::shared_ptr<PitchCurve> slicePitchCurveToLocalRange(
     }
 
     // 子曲线帧 0 落在切片起点之前的最近帧边界，残差记作原点，帧时间不再重排。
-    const double frameTime = f0FrameToSeconds(frameRange->startFrame,
-                                              pitchCurve->getHopSize(),
-                                              pitchCurve->getSampleRate(),
-                                              parentOriginSeconds);
+    const double frameTime = TimeCoordinate::framesToSeconds(frameRange->startFrame,
+                                                             pitchCurve->getHopSize(),
+                                                             pitchCurve->getSampleRate(),
+                                                             parentOriginSeconds);
     return slicePitchCurveToFrameRange(pitchCurve, frameRange->startFrame,
                                        frameRange->endFrameExclusive,
                                        frameTime - startSeconds);

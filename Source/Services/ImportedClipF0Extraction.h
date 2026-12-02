@@ -23,8 +23,8 @@ inline std::vector<float> computeFrameEnergy(
 
     const int halfRmsWindowSamples = juce::jmax(1,
         static_cast<int>(std::round(static_cast<double>(sourceSampleRate) * 0.010)));
-    const double f0SecondsPerFrame = static_cast<double>(hopSize)
-        / static_cast<double>(juce::jmax(1, f0SampleRate));
+    const double f0SecondsPerFrame = TimeCoordinate::secondsPerFrameFor(
+        hopSize, static_cast<double>(juce::jmax(1, f0SampleRate)));
 
     for (size_t i = 0; i < f0.size(); ++i) {
         if (!std::isfinite(f0[i]) || f0[i] <= 0.0f)
@@ -124,9 +124,8 @@ inline bool extractOriginalF0ForImportedClip(F0InferenceService& f0Service,
         for (size_t i = 0; i < out.f0.size(); ++i) {
             if (std::isfinite(out.f0[i]) && out.f0[i] > 0.0f) {
                 out.firstVoicedFrame = static_cast<int>(i);
-                const double secondsPerFrame = static_cast<double>(hopSize)
-                    / static_cast<double>(juce::jmax(1, f0SampleRate));
-                out.firstVoicedTimeSeconds = static_cast<double>(i) * secondsPerFrame;
+                out.firstVoicedTimeSeconds = OpenTune::TimeCoordinate::framesToSeconds(
+                    static_cast<int>(i), hopSize, static_cast<double>(juce::jmax(1, f0SampleRate)));
                 break;
             }
         }

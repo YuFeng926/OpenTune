@@ -148,18 +148,18 @@ int main()
 
     // 10. F0 帧时间：唯一入口与原点相位。
     {
-        using OpenTune::f0FrameToSeconds;
-        using OpenTune::f0SecondsPerFrame;
+        using OpenTune::TimeCoordinate::framesToSeconds;
+        using OpenTune::TimeCoordinate::secondsPerFrameFor;
         auto near = [](double a, double b) { return std::abs(a - b) <= 1e-12; };
-        expectTrue(near(f0SecondsPerFrame(160, 16000.0), 0.01), "f0-spf", 0.0, 0);
-        expectTrue(near(f0FrameToSeconds(3, 160, 16000.0), 0.03), "f0-frame3", 0.0, 0);
+        expectTrue(near(secondsPerFrameFor(160, 16000.0), 0.01), "f0-spf", 0.0, 0);
+        expectTrue(near(framesToSeconds(3, 160, 16000.0), 0.03), "f0-frame3", 0.0, 0);
         const OpenTune::F0Timeline shifted(160, 16000.0, 100, -0.004);
         expectTrue(near(shifted.timeAtFrame(0), -0.004), "f0-origin0", 0.0, 0);
         expectTrue(near(shifted.timeAtFrame(1), 0.006), "f0-origin1", 0.0, 0);
         expectTrue(shifted.frameAtOrBefore(0.0) == 0, "f0-before", 0.0, 0);
         expectTrue(shifted.frameAtOrBefore(0.006) == 1, "f0-exact", 0.0, 0);
         // 切片残差：帧 4 在 0.040，切在 0.044 → 子原点 -0.004，帧时间连续。
-        expectTrue(near(f0FrameToSeconds(4, 160, 16000.0) - 0.044, -0.004), "f0-residual", 0.0, 0);
+        expectTrue(near(framesToSeconds(4, 160, 16000.0) - 0.044, -0.004), "f0-residual", 0.0, 0);
     }
 
     if (gFailures != 0)

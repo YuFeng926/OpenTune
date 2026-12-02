@@ -3927,13 +3927,17 @@ void OpenTuneAudioProcessor::onContentLocalMutationCompleted(
 {
     auto snap = getContentSnapshot(key);
     if (!snap || !snap->pitchCurve || affectedRanges.empty()) return;
-    const double secondsPerFrame = static_cast<double>(snap->pitchCurve->getHopSize())
-                                 / snap->pitchCurve->getSampleRate();
+    const int curveHopSize = snap->pitchCurve->getHopSize();
+    const double curveSampleRate = snap->pitchCurve->getSampleRate();
+    const double curveOriginSeconds = snap->pitchCurveOriginSeconds;
     std::vector<NoteRangeSeconds> secondsRanges;
     secondsRanges.reserve(affectedRanges.size());
     for (const auto& range : affectedRanges)
-        secondsRanges.push_back({static_cast<double>(range.startFrame) * secondsPerFrame,
-                                 static_cast<double>(range.endFrameExclusive) * secondsPerFrame});
+        secondsRanges.push_back({
+            TimeCoordinate::framesToSeconds(range.startFrame, curveHopSize, curveSampleRate,
+                                            curveOriginSeconds),
+            TimeCoordinate::framesToSeconds(range.endFrameExclusive, curveHopSize, curveSampleRate,
+                                            curveOriginSeconds)});
     onContentLocalMutationCompletedSeconds(key, secondsRanges, std::move(snap));
 }
 

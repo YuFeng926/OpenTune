@@ -65,6 +65,25 @@ inline double secondsToMilliseconds(double seconds) noexcept
 // 样本与秒
 // ============================================================================
 
+// ============================================================================
+// F0 frame and second
+// ============================================================================
+
+/// F0 frame grid length in seconds: hop samples / sample rate.
+inline double secondsPerFrameFor(int hopSize, double sampleRate) noexcept
+{
+    if (sampleRate <= 0.0) return 0.0;
+    return static_cast<double>(hopSize) / sampleRate;
+}
+
+/// Frame index to seconds: originSeconds + frame * frameLength.
+/// originSeconds carries the sub-frame phase kept by slicing.
+inline double framesToSeconds(int frame, int hopSize, double sampleRate,
+                              double originSeconds = 0.0) noexcept
+{
+    return originSeconds + static_cast<double>(frame) * secondsPerFrameFor(hopSize, sampleRate);
+}
+
 inline double samplesToSeconds(int64_t samples, double sampleRate) {
     if (sampleRate <= 0.0) return 0.0;
     return static_cast<double>(samples) / sampleRate;

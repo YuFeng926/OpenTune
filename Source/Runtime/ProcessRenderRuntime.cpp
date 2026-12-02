@@ -1787,8 +1787,8 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
         // snapMode 逐帧轨道：默认锁定（DSP 跳过 EMA 直接锁目标），只有
         // retuneSpeed < 1.0 的音符命中其时间区间的帧才切到 EMA。远处慢速
         // 音符不再改变本块 100% 修音音符的音频。
-        const double f0SecondsPerFrame = static_cast<double>(pitchCurve->getHopSize())
-            / pitchCurve->getSampleRate();
+        const double f0SecondsPerFrame = OpenTune::TimeCoordinate::secondsPerFrameFor(
+            pitchCurve->getHopSize(), pitchCurve->getSampleRate());
         const std::unique_ptr<bool[]> snapModeFrames = OpenTune::buildSnapModeTrack(
             contentSnap->notes, f0SecondsPerFrame, f0StartFrame, safeNumF0Frames);
 

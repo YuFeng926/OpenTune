@@ -45,25 +45,15 @@ inline std::vector<F0FrameRange> mergeFrameRanges(std::vector<F0FrameRange> rang
     return merged;
 }
 
-/// F0 帧时间的唯一换算入口：帧 0 的来源时间 + frame × (hop / sampleRate)。
-inline double f0SecondsPerFrame(int hopSize, double sampleRate) noexcept
-{
-    return static_cast<double>(hopSize) / sampleRate;
-}
-
-inline double f0FrameToSeconds(int frame, int hopSize, double sampleRate,
-                               double originSeconds = 0.0) noexcept
-{
-    return originSeconds + static_cast<double>(frame) * f0SecondsPerFrame(hopSize, sampleRate);
-}
-
 class F0Timeline {
 public:
     F0Timeline() = default;
 
     F0Timeline(int hopSize, double sampleRate, int frameCount,
                double originSeconds = 0.0) noexcept
-        : secondsPerFrame_(TimeCoordinate::samplesToSeconds(hopSize, sampleRate)),
+        : secondsPerFrame_(TimeCoordinate::secondsPerFrameFor(hopSize, sampleRate)),
+          hopSize_(hopSize > 0 ? hopSize : 1),
+          sampleRate_(sampleRate > 0.0 ? sampleRate : 1.0),
           endFrameExclusive_(frameCount),
           originSeconds_(originSeconds)
     {}
@@ -74,7 +64,7 @@ public:
 
     double timeAtFrame(int frame) const noexcept {
         assert(!isEmpty());
-        return originSeconds_ + static_cast<double>(frame) * secondsPerFrame_;
+        return TimeCoordinate::framesToSeconds(frame, hopSize_, sampleRate_, originSeconds_);
     }
 
     // Nearest frame boundary for split/interval partitioning; ties go to the later frame.
@@ -155,6 +145,8 @@ private:
     }
 
     double secondsPerFrame_ = 1.0;
+    int hopSize_ = 1;
+    double sampleRate_ = 1.0;
     int endFrameExclusive_ = 0;
     double originSeconds_ = 0.0;
 };
