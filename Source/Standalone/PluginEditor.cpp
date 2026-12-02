@@ -307,9 +307,9 @@ static bool runDebugSelfTests(OpenTuneAudioProcessor& processor, juce::AudioProc
             return false;
         }
         // 端点用独立字面量锁定业务契约：200 帧 × 10 ms + 15 ms 尾延 = 2.015 s。
-        constexpr double hopSecs = 160.0 / 16000.0;
         constexpr double kExpectedTailSeconds = 0.015;
-        const double baseEndSeconds = static_cast<double>(f0.size()) * hopSecs;
+        const double baseEndSeconds =
+            TimeCoordinate::framesToSeconds(static_cast<int>(f0.size()), kHopSize, kF0SampleRate);
         const double expectedEndSeconds = baseEndSeconds + kExpectedTailSeconds;
         if (LegacyNoteGenerator::tailExtendSeconds(params.policy.tailExtendMs) != kExpectedTailSeconds) {
             return false;

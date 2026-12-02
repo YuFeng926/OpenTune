@@ -52,13 +52,12 @@ void TimeStretchCache::prepareEntry(Entry& entry, double targetSr)
         return;
     }
 
-    using PlaybackSampleGeometry::projectToSample;
     const int64_t canonicalLength = static_cast<int64_t>(entry.canonicalAudio->size());
     const int64_t canonicalEnd = entry.firstCanonicalOutputSample + canonicalLength;
-    const int64_t preparedBegin = projectToSample(
-        static_cast<double>(entry.firstCanonicalOutputSample) * targetSr / entry.sampleRate);
-    const int64_t preparedEnd = projectToSample(
-        static_cast<double>(canonicalEnd) * targetSr / entry.sampleRate);
+    const int64_t preparedBegin = TimeCoordinate::sampleRateProject(
+        entry.firstCanonicalOutputSample, entry.sampleRate, targetSr);
+    const int64_t preparedEnd =
+        TimeCoordinate::sampleRateProject(canonicalEnd, entry.sampleRate, targetSr);
     const int64_t outputLength = preparedEnd - preparedBegin;
     if (outputLength <= 0
         || outputLength > static_cast<int64_t>(std::numeric_limits<int>::max()))

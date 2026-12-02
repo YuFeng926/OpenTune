@@ -133,8 +133,9 @@ bool Stage2TimeStretchRebuilder::rebuild(ContentRenderService& crs,
 
     // Stage2 output lives on the TimeGrid local output grid. The origin comes
     // from the authoritative TimeGrid handle, never from buffer lengths.
-    const int64_t firstCanonicalOutputSample = PlaybackSampleGeometry::projectToSample(
-        snapshot.timeGrid->handles().front().output_seconds * sampleRate);
+    const int64_t firstCanonicalOutputSample =
+        TimeCoordinate::secondsToSamplesNearest(
+            snapshot.timeGrid->handles().front().output_seconds, sampleRate);
 
     if (!isCurrentPublishedRequest())
         return false;

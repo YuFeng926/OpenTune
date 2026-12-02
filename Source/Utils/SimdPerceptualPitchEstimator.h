@@ -1,6 +1,7 @@
 #pragma once
 
 #include "SimdAccelerator.h"
+#include "TimeCoordinate.h"
 
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <vector>
@@ -44,7 +45,8 @@ public:
 
         // --- 2. Pre-compute VNC (Vibrato-Neutral Center) ---
         // Filter window: at least 150ms to cover vibrato cycle
-        const int vncWin = std::max(1, static_cast<int>(0.150f / hopSizeTime)); 
+        const int vncWin = std::max(
+            1, static_cast<int>(TimeCoordinate::secondsToStepPosition(0.150, hopSizeTime)));
         computeMovingAverage(f0, vncBuffer.getData(), numSamples, vncWin);
 
         // --- 3. Calculate Fusion Weights (SSA * Energy) ---

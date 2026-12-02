@@ -66,6 +66,21 @@ inline double secondsToMilliseconds(double seconds) noexcept
 }
 
 // ============================================================================
+// 取整规则（索引与样本共用）：半格朝 +∞
+// ============================================================================
+
+/** 有限操作坐标取整到 int64：半格朝 +∞。
+ *  按整数部分与小数部分拆分，满足 Q(x + n) == Q(x) + n，避免
+ *  floor(x + 0.5) 在大数值与 0.49999999999999994 附近的精度问题。 */
+inline int64_t roundHalfUpToInt64(double value) noexcept
+{
+    const double whole = std::floor(value);
+    const double fraction = value - whole;
+    const int64_t base = static_cast<int64_t>(whole);
+    return fraction >= 0.5 ? base + 1 : base;
+}
+
+// ============================================================================
 // 离散索引与秒（帧、拍、标尺标记共用一套正反换算）
 // ============================================================================
 
@@ -73,6 +88,14 @@ inline double secondsToMilliseconds(double seconds) noexcept
 inline double stepsToSeconds(int64_t index, double stepSeconds, double originSeconds = 0.0) noexcept
 {
     return originSeconds + static_cast<double>(index) * stepSeconds;
+}
+
+/** 秒 → 索引位置（乘法形式，单位是索引，未取整）。已知每秒步数时用它：
+ *  与 secondsToStepPosition 是同一个量的两种参数化，二者互为倒量。 */
+inline double stepsForSeconds(double seconds, double stepsPerSecond, double originSeconds = 0.0) noexcept
+{
+    if (!(stepsPerSecond > 0.0)) return 0.0;
+    return (seconds - originSeconds) * stepsPerSecond;
 }
 
 /** 反解位置（单位是索引，未取整）。k × step 再除以 step 会落到 k - 1 ULP，
@@ -94,6 +117,13 @@ inline int64_t stepIndexAtOrBefore(double seconds, double stepSeconds, double or
     while (stepsToSeconds(index + 1, stepSeconds, originSeconds) <= seconds) ++index;
     while (index > 0 && stepsToSeconds(index, stepSeconds, originSeconds) > seconds) --index;
     return index;
+}
+
+/** 离 seconds 最近的索引（半格朝 +∞）。吸附网格用；结果允许为负，
+ *  因为吸附位置可以落在原点之前，索引域由调用方决定。 */
+inline int64_t stepIndexNearest(double seconds, double stepSeconds, double originSeconds = 0.0) noexcept
+{
+    return roundHalfUpToInt64(secondsToStepPosition(seconds, stepSeconds, originSeconds));
 }
 
 /** 满足 stepsToSeconds(k) >= seconds 的最小索引，下界夹到 0。 */
@@ -137,12 +167,12 @@ inline double framesToSeconds(int frame, int hopSize, double sampleRate,
 // 样本与秒
 // ============================================================================
 
-inline double samplesToSeconds(int64_t samples, double sampleRate) {
+constexpr double samplesToSeconds(int64_t samples, double sampleRate) noexcept {
     if (sampleRate <= 0.0) return 0.0;
     return static_cast<double>(samples) / sampleRate;
 }
 
-inline double secondsToSamplesExact(double seconds, double sampleRate) {
+constexpr double secondsToSamplesExact(double seconds, double sampleRate) noexcept {
     if (sampleRate <= 0.0) return 0.0;
     return seconds * sampleRate;
 }
@@ -156,9 +186,10 @@ inline int64_t secondsToSamples(double seconds, double sampleRate) {
 
 // Nearest sample for a point that must be centered on the target sample grid.
 // This is for operation/model coordinates only; it never changes the source time.
+// 半样本朝 +∞：与 roundHalfUpToInt64 同一规则，整样本平移后结果同步平移。
 inline int64_t secondsToSamplesNearest(double seconds, double sampleRate) {
     if (sampleRate <= 0.0) return 0;
-    return static_cast<int64_t>(std::round(secondsToSamplesExact(seconds, sampleRate)));
+    return roundHalfUpToInt64(secondsToSamplesExact(seconds, sampleRate));
 }
 
 // Lower endpoint of a sample interval. Use with secondsToSamplesCeil for coverage.
@@ -173,16 +204,16 @@ inline int64_t secondsToSamplesCeil(double seconds, double sampleRate) {
     return static_cast<int64_t>(std::ceil(secondsToSamplesExact(seconds, sampleRate)));
 }
 
-/** 将样本位置从一个采样率投影到另一个采样率。
+/** 将样本位置从一个采样率投影到另一个采样率（唯一的跨率投影）。
  *  timeSeconds = samples / fromSr 是精确量（不取整），
- *  目标样本 = round(timeSeconds * toSr)，
- *  保证相邻 chunk 投影后边界连续无缝隙。
+ *  目标样本 = Q(timeSeconds * toSr)，Q 是半样本朝 +∞ 的取整，
+ *  保证相邻 chunk 投影后边界连续无缝隙，接缝两侧取同一个值。
  *  返回值只用于目标采样率的离散访问，不回写绝对时间。
  */
 inline int64_t sampleRateProject(int64_t sample, double fromSr, double toSr) {
     if (fromSr <= 0.0 || toSr <= 0.0) return 0;
     const double seconds = static_cast<double>(sample) / fromSr;
-    return static_cast<int64_t>(std::round(seconds * toSr));
+    return roundHalfUpToInt64(seconds * toSr);
 }
 
 // ============================================================================

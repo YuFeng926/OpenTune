@@ -419,7 +419,9 @@ RenderRouteDecision decideRoute(const EditableContentSnapshot& contentSnap,
     decision.numF0Frames = numF0Frames;
     decision.f0FrameRate = f0FrameRate;
     decision.firstSampleFramePhase =
-        decision.trueStartSeconds * f0FrameRate - static_cast<double>(f0StartFrame);
+        TimeCoordinate::stepsForSeconds(decision.trueStartSeconds, f0FrameRate,
+                                        f0Timeline.originSeconds())
+        - static_cast<double>(f0StartFrame);
 
     // 轻量路由只在恒等移调且掩码未命中时成立。声码器掩码已涵盖轻量合同的
     // 全部判定：NoteBased 修正帧按 ±75 音分阈值标记，手工段有声帧无条件标记，
@@ -1905,7 +1907,10 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
         for (int i = 0; i < actualFrames; ++i)
         {
             const double melTimeSec = TimeCoordinate::stepsToSeconds(i, hopDuration, trueStartSeconds);
-            const double srcPos = melTimeSec * f0FrameRate - static_cast<double>(f0StartFrame);
+            const double srcPos =
+                TimeCoordinate::stepsForSeconds(melTimeSec, f0FrameRate,
+                                                pitchCurve->getOriginSeconds())
+                - static_cast<double>(f0StartFrame);
             if (srcPos < 0.0)
                 continue;
             const int srcIdx0 = static_cast<int>(srcPos);

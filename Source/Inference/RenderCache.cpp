@@ -334,7 +334,6 @@ bool RenderCache::rebuildPrepared(double requestedSampleRate)
     preparedSnapshot->sampleRate = targetSr;
 
     if (targetSr > 0.0 && canonicalSnapshot && !canonicalSnapshot->chunks.empty()) {
-        using PlaybackSampleGeometry::projectToSample;
         const bool aliasCanonical = targetSr == kSampleRate;
         preparedSnapshot->chunks.reserve(canonicalSnapshot->chunks.size());
 
@@ -351,10 +350,8 @@ bool RenderCache::rebuildPrepared(double requestedSampleRate)
                 pc.startSample = globalBegin;
                 pc.endSampleExclusive = globalEnd;
             } else {
-                pc.startSample = projectToSample(
-                    static_cast<double>(globalBegin) * targetSr / kSampleRate);
-                pc.endSampleExclusive = projectToSample(
-                    static_cast<double>(globalEnd) * targetSr / kSampleRate);
+                pc.startSample = TimeCoordinate::sampleRateProject(globalBegin, kSampleRate, targetSr);
+                pc.endSampleExclusive = TimeCoordinate::sampleRateProject(globalEnd, kSampleRate, targetSr);
             }
             if (pc.endSampleExclusive <= pc.startSample)
                 continue;

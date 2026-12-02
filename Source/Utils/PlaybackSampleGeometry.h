@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstdint>
 
+#include "TimeCoordinate.h"
+
 /*
  * 播放专用固定映射几何。
  *
@@ -16,22 +18,6 @@
  */
 namespace OpenTune::PlaybackSampleGeometry {
 
-/**
- * 播放专用最近点投影 Q。
- *
- * 半样本 tie 选择较大整数（朝向 +infinity），因此对整数 n 满足
- * Q(x + n) == Q(x) + n。实现按整数部分与小数部分拆分，避免
- * floor(x + 0.5) 在大数值与 0.49999999999999994 附近的精度问题。
- * 输入为有限操作坐标，取整结果在 int64 范围内；返回值只作为操作坐标使用。
- */
-inline int64_t projectToSample(double value) noexcept
-{
-    const double whole = std::floor(value);
-    const double fraction = value - whole;
-    const int64_t base = static_cast<int64_t>(whole);
-    return fraction >= 0.5 ? base + 1 : base;
-}
-
 /** 半开样本区间 [begin, end)。 */
 /** 把一个网格上的边界样本投影到另一个网格，只用于访问坐标。
  *  同网格原样返回；异网格按 Q 取整一次，禁止把结果回填为时间。 */
@@ -39,7 +25,7 @@ inline int64_t projectBoundaryToGrid(int64_t boundarySample, double fromRate, do
 {
     if (fromRate == toRate || fromRate <= 0.0 || toRate <= 0.0)
         return boundarySample;
-    return projectToSample(static_cast<double>(boundarySample) * (toRate / fromRate));
+    return TimeCoordinate::sampleRateProject(boundarySample, fromRate, toRate);
 }
 
 struct SampleSpan
@@ -80,9 +66,10 @@ inline Placement makePlacement(double playbackRate,
                                double sourceStartSeconds) noexcept
 {
     return { playbackRate,
-             projectToSample((playbackStartSeconds - sourceStartSeconds) * playbackRate),
-             projectToSample(playbackStartSeconds * playbackRate),
-             projectToSample(playbackEndSeconds * playbackRate) };
+             TimeCoordinate::secondsToSamplesNearest(
+                 playbackStartSeconds - sourceStartSeconds, playbackRate),
+             TimeCoordinate::secondsToSamplesNearest(playbackStartSeconds, playbackRate),
+             TimeCoordinate::secondsToSamplesNearest(playbackEndSeconds, playbackRate) };
 }
 
 /**
@@ -95,8 +82,8 @@ inline Placement makeContiguousSlice(const Placement& parent,
 {
     return { parent.playbackRate,
              parent.offsetSamples,
-             projectToSample(playbackStartSeconds * parent.playbackRate),
-             projectToSample(playbackEndSeconds * parent.playbackRate) };
+             TimeCoordinate::secondsToSamplesNearest(playbackStartSeconds, parent.playbackRate),
+             TimeCoordinate::secondsToSamplesNearest(playbackEndSeconds, parent.playbackRate) };
 }
 
 /** host 播放区间 [A, Z)。 */

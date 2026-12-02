@@ -157,11 +157,15 @@ void TimelineLayerComposer::drawGridLines(juce::Graphics& g, const RenderParams&
 
         double startTime = gridClipStartTime;
         if (startTime < 0.0) startTime = 0.0;
-        startTime = std::floor(startTime / markerInterval) * markerInterval;
+        const int64_t firstGridIndex =
+            TimeCoordinate::stepIndexAtOrBefore(startTime, markerInterval);
         double endTime = std::min(gridClipEndTime, params.visibleEndSeconds);
 
         const auto minorColour = resolveGridLineColour(themeId, false);
-        for (double time = startTime; time < endTime + markerInterval; time += markerInterval) {
+        for (int64_t gridIndex = firstGridIndex;
+             TimeCoordinate::stepsToSeconds(gridIndex, markerInterval) < endTime + markerInterval;
+             ++gridIndex) {
+            const double time = TimeCoordinate::stepsToSeconds(gridIndex, markerInterval);
             int pixelX = static_cast<int>(std::llround((time - params.visibleStartSeconds) * pps));
             if (pixelX < -2 || pixelX > w + 2) continue;
 
@@ -239,11 +243,15 @@ void TimelineLayerComposer::drawTimeRuler(juce::Graphics& g, const RenderParams&
 
         double startTime = rulerClipStartTime;
         if (startTime < 0.0) startTime = 0.0;
-        startTime = std::floor(startTime / markerInterval) * markerInterval;
+        const int64_t firstMarkerIndex =
+            TimeCoordinate::stepIndexAtOrBefore(startTime, markerInterval);
         double endTime = std::min(rulerClipEndTime, params.visibleEndSeconds);
 
         g.setFont(UIColors::getUIFontExact(13.0f));
-        for (double time = startTime; time < endTime; time += markerInterval) {
+        for (int64_t markerIndex = firstMarkerIndex;
+             TimeCoordinate::stepsToSeconds(markerIndex, markerInterval) < endTime;
+             ++markerIndex) {
+            const double time = TimeCoordinate::stepsToSeconds(markerIndex, markerInterval);
             int pixelX = static_cast<int>(std::llround((time - params.visibleStartSeconds) * pps));
 
             g.setColour(rulerStyle.tickColour);
@@ -339,9 +347,8 @@ juce::String TimelineLayerComposer::formatSecondsRulerLabel(int totalSeconds)
 {
     if (totalSeconds == 0)
         return "0";
-    const int mins = totalSeconds / 60;
-    const int secs = totalSeconds % 60;
-    return juce::String::formatted("%02d:%02d", mins, secs);
+    const auto digits = TimeCoordinate::clockDigitsFor(static_cast<double>(totalSeconds));
+    return juce::String::formatted("%02d:%02d", static_cast<int>(digits.minutes), digits.seconds);
 }
 
 // ============================================================================

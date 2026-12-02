@@ -125,7 +125,8 @@ std::vector<float> PhaseVocoderPitchShifter::render(
 
     const auto logRatioAtSample = [&](double samplePosition)
     {
-        const double f0Position = samplePosition * f0FrameRate / sampleRate_;
+        const double f0Position =
+            samplePosition * (f0FrameRate / sampleRate_);
         if (f0Position <= 0.0)
             return logRatios.front();
         if (f0Position >= static_cast<double>(numF0Frames - 1))

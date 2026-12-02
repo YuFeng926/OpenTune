@@ -1274,8 +1274,9 @@ void CaptureSession::trimOverlappedSegments(const std::vector<std::pair<int64_t,
                 newSeg->durationSeconds = TimeCoordinate::samplesToSeconds(count, seg->captureSampleRate);
                 newSeg->content = std::make_unique<OpenTune::CaptureSegmentContent>(newId);
                 const auto& parentContent = seg->content->content();
-                const int64_t parentWindowStartSample = PlaybackSampleGeometry::projectToSample(
-                    parentContent.sourceWindow.sourceStartSeconds * seg->captureSampleRate);
+                const int64_t parentWindowStartSample =
+                    TimeCoordinate::secondsToSamplesNearest(
+                        parentContent.sourceWindow.sourceStartSeconds, seg->captureSampleRate);
                 newSeg->content->applyContentState(
                     OpenTune::sliceContentState(parentContent, offset, count,
                                                 seg->captureSampleRate, parentWindowStartSample));

@@ -1402,11 +1402,12 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
             const double canonicalRate = TimeCoordinate::kRenderSampleRate;
             // Owner initialization established the authoritative source window:
             // both canonical boundaries project from its absolute seconds.
-            const int64_t firstCanonicalSample = PlaybackSampleGeometry::projectToSample(
-                snapshot->sourceWindow.sourceStartSeconds * canonicalRate);
+            const int64_t firstCanonicalSample =
+                TimeCoordinate::secondsToSamplesNearest(snapshot->sourceWindow.sourceStartSeconds,
+                                                        canonicalRate);
             const int64_t canonicalEndSample = std::max(firstCanonicalSample + 1,
-                PlaybackSampleGeometry::projectToSample(
-                    snapshot->sourceWindow.sourceEndSeconds * canonicalRate));
+                TimeCoordinate::secondsToSamplesNearest(snapshot->sourceWindow.sourceEndSeconds,
+                                                        canonicalRate));
 
             const int canonicalLength = static_cast<int>(canonicalEndSample - firstCanonicalSample);
             int64_t canonicalFirstSample = firstCanonicalSample;
@@ -3081,7 +3082,7 @@ std::optional<SplitOutcome> OpenTuneAudioProcessor::splitPlacementAtSeconds(int 
 
     // canonical 裁剪地址来自全局 source 网格，减去父 buffer 的全局起点。
     const int64_t boundaryCanonicalSample =
-        PlaybackSampleGeometry::projectToSample(boundarySourceSeconds * canonicalRate);
+        TimeCoordinate::secondsToSamplesNearest(boundarySourceSeconds, canonicalRate);
     const int64_t leadingCanonicalSamples =
         boundaryCanonicalSample - originalSnapshot->firstCanonicalSample;
     const int64_t totalCanonicalSamples = originalSnapshot->audioBuffer->getNumSamples();
@@ -4418,7 +4419,7 @@ bool OpenTuneAudioProcessor::prepareImport(juce::AudioBuffer<float>&& inBuffer,
         const int numChannels = nativeBuffer->getNumChannels();
         const int canonicalLength = static_cast<int>(juce::jmax<int64_t>(
             1,
-            PlaybackSampleGeometry::projectToSample(sourceDurationSeconds * canonicalRate)));
+            TimeCoordinate::secondsToSamplesNearest(sourceDurationSeconds, canonicalRate)));
         auto canonicalBuffer = std::make_shared<juce::AudioBuffer<float>>(numChannels, canonicalLength);
         for (int ch = 0; ch < numChannels; ++ch) {
             const auto resampled = resampler.resampleRange(
@@ -6685,10 +6686,10 @@ ContentKey OpenTuneAudioProcessor::copyContentRange(ContentKey sourceContentKey,
 
     // canonical 裁剪地址来自全局 source 网格与父 buffer 全局起点的差。
     const int64_t cropBeginSample =
-        PlaybackSampleGeometry::projectToSample(requestedWindow.sourceStartSeconds * canonicalRate)
+        TimeCoordinate::secondsToSamplesNearest(requestedWindow.sourceStartSeconds, canonicalRate)
         - sourceSnap->firstCanonicalSample;
     const int64_t cropEndSample =
-        PlaybackSampleGeometry::projectToSample(requestedWindow.sourceEndSeconds * canonicalRate)
+        TimeCoordinate::secondsToSamplesNearest(requestedWindow.sourceEndSeconds, canonicalRate)
         - sourceSnap->firstCanonicalSample;
     if (cropBeginSample < 0 || cropEndSample <= cropBeginSample
         || cropEndSample > totalCanonicalSamples) {
@@ -6704,7 +6705,7 @@ ContentKey OpenTuneAudioProcessor::copyContentRange(ContentKey sourceContentKey,
     payload.audioBuffer = sliceAudioBuffer(sourceSnap->audioBuffer, cropBeginSample, cropEndSample);
     payload.sampleRate = canonicalRate;
     payload.firstCanonicalSample =
-        PlaybackSampleGeometry::projectToSample(requestedWindow.sourceStartSeconds * canonicalRate);
+        TimeCoordinate::secondsToSamplesNearest(requestedWindow.sourceStartSeconds, canonicalRate);
     payload.analysis.pitchCurve = slicePitchCurveToLocalRange(sourceSnap->pitchCurve,
                                                      localStartSeconds,
                                                      localEndSeconds);

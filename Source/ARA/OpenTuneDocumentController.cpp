@@ -1476,10 +1476,10 @@ bool OpenTuneDocumentController::birthContentForModification(AudioModification& 
     // 3. Canonical editing input derived directly from the native PCM. Its first
     //    element is the Q projection of the authoritative window start.
     const double canonicalRate = TimeCoordinate::kRenderSampleRate;
-    const int64_t firstCanonicalSample = PlaybackSampleGeometry::projectToSample(
-        sourceWindow.sourceStartSeconds * canonicalRate);
+    const int64_t firstCanonicalSample =
+        TimeCoordinate::secondsToSamplesNearest(sourceWindow.sourceStartSeconds, canonicalRate);
     const int64_t canonicalEndSample = std::max(firstCanonicalSample + 1,
-        PlaybackSampleGeometry::projectToSample(sourceWindow.sourceEndSeconds * canonicalRate));
+        TimeCoordinate::secondsToSamplesNearest(sourceWindow.sourceEndSeconds, canonicalRate));
     const int64_t canonicalLength = canonicalEndSample - firstCanonicalSample;
 
     if (canonicalLength > static_cast<int64_t>(std::numeric_limits<int>::max()))

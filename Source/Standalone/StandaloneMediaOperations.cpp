@@ -633,7 +633,8 @@ void renderExportPlacement(const StandaloneArrangement::PlaybackPlacement& place
         return;
 
     const auto& geometry = placement.sampleGeometry;
-    const std::int64_t outputOriginSample = PlaybackSampleGeometry::projectToSample(outputOriginSeconds * sampleRate);
+    const std::int64_t outputOriginSample =
+        TimeCoordinate::secondsToSamplesNearest(outputOriginSeconds, sampleRate);
     const std::int64_t destinationStart = geometry.playbackBeginSample - outputOriginSample;
     if (destinationStart >= outputLength)
         return;

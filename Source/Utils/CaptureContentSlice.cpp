@@ -194,8 +194,8 @@ ContentState sliceContentState(const ContentState& source,
     sliced.sourceWindow.sourceEndSeconds = TimeCoordinate::samplesToSeconds(
         parentWindowStartSample + clampedEnd, sampleRate);
     sliced.nativeSource = source.nativeSource;
-    sliced.firstCanonicalSample = PlaybackSampleGeometry::projectToSample(
-        slicedStartSeconds * TimeCoordinate::kRenderSampleRate);
+    sliced.firstCanonicalSample = TimeCoordinate::secondsToSamplesNearest(
+        slicedStartSeconds, TimeCoordinate::kRenderSampleRate);
     sliced.sampleRate = sampleRate;
 
     // 时间网格保留局部 warp：内部 handle 保持父坐标不拉伸，尾段延到总时长守恒。

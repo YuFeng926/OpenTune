@@ -491,11 +491,14 @@ Result<ProjectSession::OpenedProjectFacts> ProjectSession::commitPreparedOpen(Pr
 
         // 与 prepareImport 保持相同的最小存储长度：正时长窗口至少保留一个
         // canonical 样本。全覆盖由 cropCanonicalRange 共享 prepared 存储；秒值保持原样。
-        const int64_t canonicalBegin = PlaybackSampleGeometry::projectToSample(
-            contentEntry.sourceWindow.sourceStartSeconds * canonicalRate) - prepared.canonicalFirstSample;
+        const int64_t canonicalBegin =
+            TimeCoordinate::secondsToSamplesNearest(
+                contentEntry.sourceWindow.sourceStartSeconds, canonicalRate)
+            - prepared.canonicalFirstSample;
         const int64_t canonicalEnd = std::max(canonicalBegin + 1,
-            PlaybackSampleGeometry::projectToSample(
-                contentEntry.sourceWindow.sourceEndSeconds * canonicalRate) - prepared.canonicalFirstSample);
+            TimeCoordinate::secondsToSamplesNearest(
+                contentEntry.sourceWindow.sourceEndSeconds, canonicalRate)
+            - prepared.canonicalFirstSample);
         auto windowedBuffer = cropCanonicalRange(
             prepared.canonicalAudioBuffer, canonicalBegin, canonicalEnd);
         if (windowedBuffer == nullptr) {

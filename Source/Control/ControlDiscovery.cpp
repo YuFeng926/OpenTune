@@ -3,6 +3,7 @@
 
 #include "ControlJson.h"
 #include "SecureRandom.h"
+#include "../Utils/TimeCoordinate.h"
 
 #include <chrono>
 #include <vector>
@@ -287,7 +288,9 @@ std::int64_t controlProcessStartTimeMs()
     if (sysctl(mib, 4, &info, &size, nullptr, 0) != 0)
         return 0;
     const auto& started = info.kp_proc.p_starttime;
-    return static_cast<std::int64_t>(started.tv_sec) * 1000 + static_cast<std::int64_t>(started.tv_usec) / 1000;
+    return static_cast<std::int64_t>(TimeCoordinate::secondsToMilliseconds(
+        static_cast<double>(started.tv_sec)
+        + TimeCoordinate::samplesToSeconds(static_cast<std::int64_t>(started.tv_usec), 1000000.0)));
 #elif defined(__linux__)
     // Field 22 of /proc/self/stat is the start time in clock ticks after boot; /proc/stat has the
     // boot time ("btime") in seconds since the epoch.
@@ -311,8 +314,10 @@ std::int64_t controlProcessStartTimeMs()
     const long ticksPerSecond = sysconf(_SC_CLK_TCK);
     if (bootSeconds < 0 || ticksPerSecond <= 0)
         return 0;
-    return static_cast<std::int64_t>(bootSeconds) * 1000
-           + static_cast<std::int64_t>(startTicks * 1000ULL / static_cast<unsigned long long>(ticksPerSecond));
+    return static_cast<std::int64_t>(TimeCoordinate::secondsToMilliseconds(
+        static_cast<double>(bootSeconds)
+        + TimeCoordinate::samplesToSeconds(static_cast<std::int64_t>(startTicks),
+                                           static_cast<double>(ticksPerSecond))));
 #else
     return 0;
 #endif

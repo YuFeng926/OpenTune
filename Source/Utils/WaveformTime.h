@@ -3,6 +3,8 @@
 #include <cmath>
 #include <cstdint>
 
+#include "TimeCoordinate.h"
+
 namespace OpenTune {
 
 // Peaks are buckets of raw audio samples. Source time is seconds on that
@@ -11,10 +13,10 @@ namespace OpenTune {
 // grows in proportion to time.
 inline double waveformSecondsPerPeak(int samplesPerPeak, double sampleRate) noexcept
 {
-    const double rate = sampleRate > 0.0 ? sampleRate : 44100.0;
+    const double rate = sampleRate > 0.0 ? sampleRate : TimeCoordinate::kRenderSampleRate;
     if (samplesPerPeak <= 0 || !std::isfinite(rate))
         return 0.0;
-    return static_cast<double>(samplesPerPeak) / rate;
+    return TimeCoordinate::secondsPerFrameFor(samplesPerPeak, rate);
 }
 
 inline int64_t waveformPeakIndexAtSourceTime(double sourceSeconds,
@@ -26,7 +28,7 @@ inline int64_t waveformPeakIndexAtSourceTime(double sourceSeconds,
     const double secondsPerPeak = waveformSecondsPerPeak(samplesPerPeak, sampleRate);
     if (!(secondsPerPeak > 0.0))
         return -1;
-    return static_cast<int64_t>(std::floor(sourceSeconds / secondsPerPeak));
+    return TimeCoordinate::stepIndexAtOrBefore(sourceSeconds, secondsPerPeak);
 }
 
 } // namespace OpenTune

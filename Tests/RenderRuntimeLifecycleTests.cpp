@@ -282,8 +282,8 @@ bool runRenderCacheCapacityContract()
         limit.store(baseline + 8192, std::memory_order_release);
         OpenTune::RenderCache cache;
         cache.setCanonicalSource(canonicalPcm, 0, nativeSource);
-        using OpenTune::PlaybackSampleGeometry::projectToSample;
-        const int preparedSamples = static_cast<int>(projectToSample(
+        using OpenTune::TimeCoordinate::roundHalfUpToInt64;
+        const int preparedSamples = static_cast<int>(roundHalfUpToInt64(
             static_cast<double>(256) * 48000.0 / OpenTune::RenderCache::kSampleRate));
         cache.reconcileFullPlanAndRequest({{0, 256}}, {{0, 256}}, 1);
         const auto job = cache.getPendingJobs();
@@ -364,8 +364,8 @@ bool runRenderCacheCapacityContract()
         limit.store(baseline + 65536, std::memory_order_release);
         OpenTune::RenderCache cache;
         cache.setCanonicalSource(canonicalPcm, 0, nativeSource);
-        using OpenTune::PlaybackSampleGeometry::projectToSample;
-        const int preparedSamples = static_cast<int>(projectToSample(
+        using OpenTune::TimeCoordinate::roundHalfUpToInt64;
+        const int preparedSamples = static_cast<int>(roundHalfUpToInt64(
             static_cast<double>(512) * 48000.0 / OpenTune::RenderCache::kSampleRate));
         const std::vector<OpenTune::RenderCache::PlannedChunk> plan{{0, 256}, {256, 512}};
         cache.reconcileFullPlanAndRequest(plan, {{0, 512}}, 1);
@@ -540,10 +540,10 @@ bool runRenderCacheCapacityContract()
         {
             const size_t bytesBeforeEdit =
                 OpenTune::RenderCache::renderCacheCurrentBytes().load(std::memory_order_acquire);
-            using OpenTune::PlaybackSampleGeometry::projectToSample;
-            const int64_t preparedFirstEnd = projectToSample(
+            using OpenTune::TimeCoordinate::roundHalfUpToInt64;
+            const int64_t preparedFirstEnd = roundHalfUpToInt64(
                 static_cast<double>(256) * 48000.0 / OpenTune::RenderCache::kSampleRate);
-            const int64_t preparedPlanEnd = projectToSample(
+            const int64_t preparedPlanEnd = roundHalfUpToInt64(
                 static_cast<double>(512) * 48000.0 / OpenTune::RenderCache::kSampleRate);
             const int64_t preparedChunkStart = preparedFirstEnd;
             // Both adjacent canonical chunks intersect the other chunk's real

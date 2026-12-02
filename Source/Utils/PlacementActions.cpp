@@ -692,7 +692,8 @@ PlacementSplitPlan planPlacementSplit(const StandaloneArrangement::Placement& pl
         return {PlacementSplitIssue::OutOfRange, 0.0};
 
     const double boundarySourceSeconds = content.sourceWindow.sourceStartSeconds + timeline.timeAtFrame(boundary);
-    const auto boundarySample = PlaybackSampleGeometry::projectToSample(boundarySourceSeconds * content.audioSampleRate);
+    const auto boundarySample =
+        TimeCoordinate::secondsToSamplesNearest(boundarySourceSeconds, content.audioSampleRate);
     const auto leadingSamples = boundarySample - content.firstCanonicalSample;
     if (leadingSamples <= 0 || leadingSamples >= content.audioBuffer->getNumSamples())
         return {PlacementSplitIssue::BoundaryOutsideAudio, 0.0};

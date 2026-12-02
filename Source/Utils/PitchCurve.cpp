@@ -464,7 +464,10 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToRange(
     
     // 窗口大小：约500ms（~43帧@86Hz帧率），汉宁窗-3dB点约0.44/fs
     // 500ms窗口截止频率约2Hz，确保vibrato(>5Hz)不泄漏
-    const int driftWindowFrames = std::max(5, static_cast<int>(std::lround(0.5 * sampleRate / hopSize)));
+    const int driftWindowFrames = std::max(
+        5, static_cast<int>(std::lround(
+               TimeCoordinate::stepsForSeconds(
+                   0.5, TimeCoordinate::framesPerSecondFor(hopSize, sampleRate)))));
     
     for (size_t ni = 0; ni < notes.size(); ++ni) {
         const auto& note = notes[ni];

@@ -209,12 +209,10 @@ PlaybackPreparedDry PlaybackSourcePublisher::prepareDry(const NativePcmSource& n
         return dry;
     }
 
-    using PlaybackSampleGeometry::projectToSample;
-    dry.firstPreparedSample = projectToSample(
-        static_cast<double>(native.firstSourceSample) * targetSr / native.sampleRate);
-    const int64_t end = projectToSample(
-        static_cast<double>(native.firstSourceSample + native.buffer->getNumSamples())
-        * targetSr / native.sampleRate);
+    dry.firstPreparedSample =
+        TimeCoordinate::sampleRateProject(native.firstSourceSample, native.sampleRate, targetSr);
+    const int64_t end = TimeCoordinate::sampleRateProject(
+        native.firstSourceSample + native.buffer->getNumSamples(), native.sampleRate, targetSr);
     const int outputLength = static_cast<int>(end - dry.firstPreparedSample);
     auto preparedBuf = std::make_shared<juce::AudioBuffer<float>>(
         native.buffer->getNumChannels(), outputLength);

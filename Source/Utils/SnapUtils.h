@@ -30,7 +30,8 @@ inline double snapTime(double seconds, double bpm, const SnapSettings& settings)
 
     double gridSize = detail::getGridSize(settings.mode, bpm);
     if (gridSize <= 0.0) return seconds;
-    return std::round(seconds / gridSize) * gridSize;
+    return TimeCoordinate::stepsToSeconds(
+        TimeCoordinate::stepIndexNearest(seconds, gridSize), gridSize);
 }
 
 /// Snap a duration delta (seconds) to the grid — ensures minimum increment.
@@ -41,7 +42,8 @@ inline double snapDelta(double rawDelta, double bpm, const SnapSettings& setting
 
     double gridSize = detail::getGridSize(settings.mode, bpm);
     if (gridSize <= 0.0) return rawDelta;
-    return std::round(rawDelta / gridSize) * gridSize;
+    return TimeCoordinate::stepsToSeconds(
+        TimeCoordinate::stepIndexNearest(rawDelta, gridSize), gridSize);
 }
 
 } // namespace OpenTune::SnapUtils

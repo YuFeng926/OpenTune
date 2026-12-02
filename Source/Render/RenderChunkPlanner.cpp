@@ -8,7 +8,8 @@ namespace {
 
 constexpr double kMaxRenderChunkDurationSeconds = 8.0;
 constexpr int64_t kMaxRenderChunkSamples = static_cast<int64_t>(
-    kMaxRenderChunkDurationSeconds * TimeCoordinate::kRenderSampleRate);
+    TimeCoordinate::secondsToSamplesExact(kMaxRenderChunkDurationSeconds,
+                                          TimeCoordinate::kRenderSampleRate));
 
 bool findPreferredHopAlignedBoundarySample(const SilentGap& gap,
                                            int hopSize,

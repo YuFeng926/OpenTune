@@ -72,8 +72,9 @@ void CaptureSegmentContent::applyContentState(ContentState state)
 
     // 内容状态携带原率描述时保留；仅有 local PCM 时以该 PCM 建立 native 描述。
     if (content_.nativeSource.buffer == nullptr && content_.audioBuffer != nullptr) {
-        const int64_t firstSourceSample = PlaybackSampleGeometry::projectToSample(
-            content_.sourceWindow.sourceStartSeconds * content_.sampleRate);
+        const int64_t firstSourceSample =
+            TimeCoordinate::secondsToSamplesNearest(content_.sourceWindow.sourceStartSeconds,
+                                                    content_.sampleRate);
         content_.nativeSource = NativePcmSource{
             content_.audioBuffer, content_.sampleRate, firstSourceSample, content_.audioRevision};
     }
