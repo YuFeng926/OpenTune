@@ -1007,7 +1007,8 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
                 return plan;
 
             const auto& curve = *snapshot.pitchCurve;
-            const F0Timeline timeline{curve.getHopSize(), curve.getSampleRate(), static_cast<int>(curve.size())};
+            const F0Timeline timeline{curve.getHopSize(), curve.getSampleRate(),
+                                      static_cast<int>(curve.size()), snapshot.pitchCurveOriginSeconds};
             if (timeline.isEmpty()) {
                 plan.status = ContentAutoSnapPlan::Status::EmptyRange;
                 return plan;
@@ -3054,7 +3055,8 @@ std::optional<SplitOutcome> OpenTuneAudioProcessor::splitPlacementAtSeconds(int 
 
     const auto& f0Curve = *originalSnapshot->pitchCurve;
     const int f0FrameCount = static_cast<int>(f0Curve.getOriginalF0().size());
-    const F0Timeline f0Timeline(f0Curve.getHopSize(), f0Curve.getSampleRate(), f0FrameCount);
+    const F0Timeline f0Timeline(f0Curve.getHopSize(), f0Curve.getSampleRate(), f0FrameCount,
+                                originalSnapshot->pitchCurveOriginSeconds);
 
     // identity grid：content-local source 秒 == output 秒。
     const double requestedSourceSeconds = originalPlacement.clipInSeconds + requestedOffsetSeconds;
@@ -3097,7 +3099,9 @@ std::optional<SplitOutcome> OpenTuneAudioProcessor::splitPlacementAtSeconds(int 
     leadingPayload.firstCanonicalSample = originalSnapshot->firstCanonicalSample;
     leadingPayload.timeGrid = TimeGridSnapshot::makeIdentity(leadingPayload.sourceWindow.durationSeconds());
     ++leadingPayload.timeGridRevision;
-    leadingPayload.analysis.pitchCurve = slicePitchCurveToFrameRange(originalSnapshot->pitchCurve, 0, frameBoundary);
+    leadingPayload.analysis.pitchCurve = slicePitchCurveToFrameRange(
+        originalSnapshot->pitchCurve, 0, frameBoundary,
+        originalSnapshot->pitchCurveOriginSeconds);
     leadingPayload.notes = sliceNotesToLocalRange(originalSnapshot->notes, 0.0, splitSourceSeconds);
     leadingPayload.volumeEnvelope = AutomationLane::sliceToLocalRange(
         originalSnapshot->volumeEnvelope, 0.0, splitSourceSeconds);
@@ -3115,7 +3119,8 @@ std::optional<SplitOutcome> OpenTuneAudioProcessor::splitPlacementAtSeconds(int 
     trailingPayload.timeGrid = TimeGridSnapshot::makeIdentity(trailingPayload.sourceWindow.durationSeconds());
     ++trailingPayload.timeGridRevision;
     trailingPayload.analysis.pitchCurve = slicePitchCurveToFrameRange(
-        originalSnapshot->pitchCurve, frameBoundary, f0FrameCount);
+        originalSnapshot->pitchCurve, frameBoundary, f0FrameCount,
+        originalSnapshot->pitchCurveOriginSeconds);
     trailingPayload.notes = sliceNotesToLocalRange(originalSnapshot->notes,
                                                    splitSourceSeconds,
                                                    parentDurationSeconds);
@@ -5925,7 +5930,7 @@ ContentCommitSnapshot OpenTuneAudioProcessor::commitContentNotesAndSegmentsInter
     if (writeCurve) {
         const auto& curve = *snap->pitchCurve;
         const F0Timeline timeline{curve.getHopSize(), curve.getSampleRate(),
-                                  static_cast<int>(curve.size())};
+                                  static_cast<int>(curve.size()), snap->pitchCurveOriginSeconds};
         invalidationRanges.reserve(noteRanges.size() + writes.size());
         for (const auto& write : writes)
             invalidationRanges.push_back({timeline.timeAtFrame(write.startFrame),

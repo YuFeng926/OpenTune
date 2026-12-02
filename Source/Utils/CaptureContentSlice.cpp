@@ -37,7 +37,8 @@ std::vector<Note> sliceNotesToLocalRange(const std::vector<Note>& notes,
 std::shared_ptr<PitchCurve> slicePitchCurveToFrameRange(
     const std::shared_ptr<const PitchCurveSnapshot>& pitchCurve,
     int startFrame,
-    int endFrameExclusive)
+    int endFrameExclusive,
+    double originSeconds)
 {
     if (pitchCurve == nullptr || endFrameExclusive <= startFrame) {
         return nullptr;
@@ -58,6 +59,7 @@ std::shared_ptr<PitchCurve> slicePitchCurveToFrameRange(
     auto slicedCurve = std::make_shared<PitchCurve>();
     slicedCurve->setHopSize(hopSize);
     slicedCurve->setSampleRate(sampleRate);
+    slicedCurve->setOriginSeconds(originSeconds);
 
     slicedCurve->setOriginalF0(std::vector<float>(originalF0.begin() + startFrame, originalF0.begin() + endFrameExclusive));
 
@@ -97,18 +99,29 @@ std::shared_ptr<PitchCurve> slicePitchCurveToFrameRange(
 std::shared_ptr<PitchCurve> slicePitchCurveToLocalRange(
     const std::shared_ptr<const PitchCurveSnapshot>& pitchCurve,
     double startSeconds,
-    double endSeconds)
+    double endSeconds,
+    double parentOriginSeconds)
 {
     if (pitchCurve == nullptr || endSeconds <= startSeconds) {
         return nullptr;
     }
 
-    const auto frameRange = f0FrameRangeForSeconds(*pitchCurve, startSeconds, endSeconds);
+    const auto frameRange = f0FrameRangeForSeconds(
+        pitchCurve->getHopSize(), pitchCurve->getSampleRate(),
+        static_cast<int>(pitchCurve->getOriginalF0().size()),
+        startSeconds, endSeconds, parentOriginSeconds);
     if (!frameRange.has_value()) {
         return nullptr;
     }
 
-    return slicePitchCurveToFrameRange(pitchCurve, frameRange->startFrame, frameRange->endFrameExclusive);
+    // 子曲线帧 0 落在切片起点之前的最近帧边界，残差记作原点，帧时间不再重排。
+    const double frameTime = f0FrameToSeconds(frameRange->startFrame,
+                                              pitchCurve->getHopSize(),
+                                              pitchCurve->getSampleRate(),
+                                              parentOriginSeconds);
+    return slicePitchCurveToFrameRange(pitchCurve, frameRange->startFrame,
+                                       frameRange->endFrameExclusive,
+                                       frameTime - startSeconds);
 }
 
 ContentState sliceContentState(const ContentState& source,
@@ -159,7 +172,9 @@ ContentState sliceContentState(const ContentState& source,
     std::shared_ptr<const PitchCurveSnapshot> sourceCurve = source.analysis.pitchCurve
         ? source.analysis.pitchCurve->getSnapshot()
         : nullptr;
-    sliced.analysis.pitchCurve = slicePitchCurveToLocalRange(sourceCurve, offsetSeconds, endSeconds);
+    sliced.analysis.pitchCurve = slicePitchCurveToLocalRange(
+        sourceCurve, offsetSeconds, endSeconds,
+        source.analysis.pitchCurve != nullptr ? source.analysis.pitchCurve->getOriginSeconds() : 0.0);
     sliced.analysis.originalF0State = sliced.analysis.pitchCurve != nullptr
         ? OriginalF0State::Ready
         : OriginalF0State::NotRequested;

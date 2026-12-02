@@ -34,6 +34,8 @@ struct EditableContentSnapshot
 
     std::vector<Note> notes;
     std::shared_ptr<const PitchCurveSnapshot> pitchCurve;
+    /// F0 帧 0 的来源时间；0 表示与内容起点对齐。
+    double pitchCurveOriginSeconds{0.0};
     // Snapshot identity follows ContentState: an empty/new snapshot still has
     // a non-null identity grid rather than using nullptr as a sentinel.
     std::shared_ptr<const TimeGridSnapshot> timeGrid{TimeGridSnapshot::bootstrapIdentity()};

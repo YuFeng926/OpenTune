@@ -257,6 +257,10 @@ public:
     size_t size() const { return getSnapshot()->size(); }
     int getHopSize() const { return getSnapshot()->getHopSize(); }
     double getSampleRate() const { return getSnapshot()->getSampleRate(); }
+
+    /// F0 帧 0 的来源时间。切片保留相位时非 0；重建快照不改变它。
+    double getOriginSeconds() const { return originSeconds_.load(std::memory_order_acquire); }
+    void setOriginSeconds(double seconds) { originSeconds_.store(seconds, std::memory_order_release); }
     bool hasCorrectionInRange(int startFrame, int endFrame) const {
         return getSnapshot()->hasCorrectionInRange(startFrame, endFrame);
     }
@@ -540,6 +544,7 @@ public:
     {
         auto derived = std::make_shared<PitchCurve>();
         std::atomic_store(&derived->snapshot_, getSnapshot());
+        derived->originSeconds_.store(getOriginSeconds(), std::memory_order_relaxed);
         derived->nextRenderGeneration_.store(
             nextRenderGeneration_.load(std::memory_order_relaxed), std::memory_order_relaxed);
         return derived;
@@ -547,6 +552,7 @@ public:
 
 private:
     std::shared_ptr<const PitchCurveSnapshot> snapshot_;
+    std::atomic<double> originSeconds_{0.0};
     std::atomic<uint64_t> nextRenderGeneration_{1};
 
     uint64_t incrementGeneration() {

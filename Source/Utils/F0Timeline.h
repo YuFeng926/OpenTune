@@ -45,21 +45,36 @@ inline std::vector<F0FrameRange> mergeFrameRanges(std::vector<F0FrameRange> rang
     return merged;
 }
 
+/// F0 帧时间的唯一换算入口：帧 0 的来源时间 + frame × (hop / sampleRate)。
+inline double f0SecondsPerFrame(int hopSize, double sampleRate) noexcept
+{
+    return static_cast<double>(hopSize) / sampleRate;
+}
+
+inline double f0FrameToSeconds(int frame, int hopSize, double sampleRate,
+                               double originSeconds = 0.0) noexcept
+{
+    return originSeconds + static_cast<double>(frame) * f0SecondsPerFrame(hopSize, sampleRate);
+}
+
 class F0Timeline {
 public:
     F0Timeline() = default;
 
-    F0Timeline(int hopSize, double sampleRate, int frameCount) noexcept
+    F0Timeline(int hopSize, double sampleRate, int frameCount,
+               double originSeconds = 0.0) noexcept
         : secondsPerFrame_(TimeCoordinate::samplesToSeconds(hopSize, sampleRate)),
-          endFrameExclusive_(frameCount)
+          endFrameExclusive_(frameCount),
+          originSeconds_(originSeconds)
     {}
 
     bool isEmpty() const noexcept { return endFrameExclusive_ <= 0; }
     int endFrameExclusive() const noexcept { return endFrameExclusive_; }
+    double originSeconds() const noexcept { return originSeconds_; }
 
     double timeAtFrame(int frame) const noexcept {
         assert(!isEmpty());
-        return static_cast<double>(frame) * secondsPerFrame_;
+        return originSeconds_ + static_cast<double>(frame) * secondsPerFrame_;
     }
 
     // Nearest frame boundary for split/interval partitioning; ties go to the later frame.
@@ -69,7 +84,7 @@ public:
             return 0;
         if (seconds >= timeAtFrame(endFrameExclusive_))
             return endFrameExclusive_;
-        return clamp(static_cast<int>(std::round(seconds / secondsPerFrame_)),
+        return clamp(static_cast<int>(std::round((seconds - originSeconds_) / secondsPerFrame_)),
                      0,
                      endFrameExclusive_);
     }
@@ -79,7 +94,7 @@ public:
     // 边界外的秒值先夹到时间线端点，越界量不做整数转换。
     int frameAtOrBefore(double seconds) const noexcept {
         assert(!isEmpty());
-        const double ratio = seconds / secondsPerFrame_;
+        const double ratio = (seconds - originSeconds_) / secondsPerFrame_;
         if (ratio <= 0.0)
             return 0;
         if (ratio >= static_cast<double>(endFrameExclusive_ - 1))
@@ -92,7 +107,7 @@ public:
 
     int exclusiveFrameAt(double seconds) const noexcept {
         assert(!isEmpty());
-        const double ratio = seconds / secondsPerFrame_;
+        const double ratio = (seconds - originSeconds_) / secondsPerFrame_;
         if (ratio <= 0.0)
             return 0;
         if (ratio >= static_cast<double>(endFrameExclusive_))
@@ -141,6 +156,7 @@ private:
 
     double secondsPerFrame_ = 1.0;
     int endFrameExclusive_ = 0;
+    double originSeconds_ = 0.0;
 };
 
 // seconds → frame 区间换算（hop/sampleRate/framcount 直接给定）。
@@ -149,7 +165,8 @@ inline std::optional<F0FrameRange> f0FrameRangeForSeconds(
     double sampleRate,
     int frameCount,
     double startSeconds,
-    double endSeconds)
+    double endSeconds,
+    double originSeconds = 0.0)
 {
     if (endSeconds <= startSeconds
         || hopSize <= 0
@@ -158,7 +175,7 @@ inline std::optional<F0FrameRange> f0FrameRangeForSeconds(
         return std::nullopt;
     }
 
-    const F0Timeline timeline(hopSize, sampleRate, frameCount);
+    const F0Timeline timeline(hopSize, sampleRate, frameCount, originSeconds);
     const double timelineEndSeconds = timeline.timeAtFrame(frameCount);
     if (endSeconds <= 0.0 || startSeconds >= timelineEndSeconds)
         return std::nullopt;

@@ -34,13 +34,15 @@ std::vector<Note> sliceNotesToLocalRange(const std::vector<Note>& notes,
 std::shared_ptr<PitchCurve> slicePitchCurveToFrameRange(
     const std::shared_ptr<const PitchCurveSnapshot>& pitchCurve,
     int startFrame,
-    int endFrameExclusive);
+    int endFrameExclusive,
+    double originSeconds = 0.0);
 
 /// seconds 版：按端点秒数求覆盖 frame range 后委托 frame index 版。
 std::shared_ptr<PitchCurve> slicePitchCurveToLocalRange(
     const std::shared_ptr<const PitchCurveSnapshot>& pitchCurve,
     double startSeconds,
-    double endSeconds);
+    double endSeconds,
+    double parentOriginSeconds = 0.0);
 
 /// 按 [offsetSamples, offsetSamples+count) 裁剪一份 ContentState：
 /// 音频/notes/silentGaps/pitchCurve/volumeEnvelope 同步裁剪并平移为 0 起点；
