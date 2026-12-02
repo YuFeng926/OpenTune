@@ -149,13 +149,14 @@ private:
 ///   content timeline is never walked frame by frame.
 inline std::unique_ptr<bool[]> buildSnapModeTrack(
     const std::vector<Note>& notes, double secondsPerFrame,
-    int chunkStartFrame, int chunkFrameCount)
+    int chunkStartFrame, int chunkFrameCount, double originSeconds)
 {
     // Both window bounds use the same multiplication as the hit predicate, so
     // a Note skipped here could not have won any frame comparison below.
-    const double firstFrameTime = TimeCoordinate::stepsToSeconds(chunkStartFrame, secondsPerFrame);
-    const double lastFrameTime =
-        TimeCoordinate::stepsToSeconds(chunkStartFrame + chunkFrameCount - 1, secondsPerFrame);
+    const double firstFrameTime =
+        TimeCoordinate::stepsToSeconds(chunkStartFrame, secondsPerFrame, originSeconds);
+    const double lastFrameTime = TimeCoordinate::stepsToSeconds(
+        chunkStartFrame + chunkFrameCount - 1, secondsPerFrame, originSeconds);
 
     std::vector<const Note*> candidates;
     for (const auto& note : notes) {
@@ -169,7 +170,8 @@ inline std::unique_ptr<bool[]> buildSnapModeTrack(
     std::unique_ptr<bool[]> track(new bool[chunkFrameCount]);
     std::fill_n(track.get(), chunkFrameCount, true);
     for (int i = 0; i < chunkFrameCount; ++i) {
-        const double time = TimeCoordinate::stepsToSeconds(chunkStartFrame + i, secondsPerFrame);
+        const double time =
+            TimeCoordinate::stepsToSeconds(chunkStartFrame + i, secondsPerFrame, originSeconds);
         for (const Note* note : candidates) {
             if (time >= note->startTime && time < note->endTime) {
                 track[i] = false;

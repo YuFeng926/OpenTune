@@ -80,14 +80,10 @@ public:
     // Nearest frame boundary for split/interval partitioning; ties go to the later frame.
     int nearestFrameBoundary(double seconds) const noexcept {
         assert(!isEmpty());
-        if (seconds <= 0.0)
-            return 0;
-        if (seconds >= timeAtFrame(endFrameExclusive_))
-            return endFrameExclusive_;
-        return clamp(static_cast<int>(std::round(
-                         TimeCoordinate::secondsToStepPosition(seconds, secondsPerFrame_, originSeconds_))),
-                     0,
-                     endFrameExclusive_);
+        const int64_t index =
+            TimeCoordinate::stepIndexNearest(seconds, secondsPerFrame_, originSeconds_);
+        return static_cast<int>(
+            std::clamp<int64_t>(index, 0, static_cast<int64_t>(endFrameExclusive_)));
     }
 
     // 帧号归属委托 TimeCoordinate 的索引判据（乘法谓词，不是除法取整）：
@@ -95,26 +91,18 @@ public:
     // 边界外的秒值先夹到时间线端点，越界量不做整数转换。
     int frameAtOrBefore(double seconds) const noexcept {
         assert(!isEmpty());
-        const double ratio =
-            TimeCoordinate::secondsToStepPosition(seconds, secondsPerFrame_, originSeconds_);
-        if (ratio <= 0.0)
-            return 0;
-        if (ratio >= static_cast<double>(endFrameExclusive_ - 1))
-            return endFrameExclusive_ - 1;
+        const int64_t index =
+            TimeCoordinate::stepIndexAtOrBefore(seconds, secondsPerFrame_, originSeconds_);
         return static_cast<int>(
-            TimeCoordinate::stepIndexAtOrBefore(seconds, secondsPerFrame_, originSeconds_));
+            std::clamp<int64_t>(index, 0, static_cast<int64_t>(endFrameExclusive_ - 1)));
     }
 
     int exclusiveFrameAt(double seconds) const noexcept {
         assert(!isEmpty());
-        const double ratio =
-            TimeCoordinate::secondsToStepPosition(seconds, secondsPerFrame_, originSeconds_);
-        if (ratio <= 0.0)
-            return 0;
-        if (ratio >= static_cast<double>(endFrameExclusive_))
-            return endFrameExclusive_;
+        const int64_t index =
+            TimeCoordinate::stepIndexAtOrAfter(seconds, secondsPerFrame_, originSeconds_);
         return static_cast<int>(
-            TimeCoordinate::stepIndexAtOrAfter(seconds, secondsPerFrame_, originSeconds_));
+            std::clamp<int64_t>(index, 0, static_cast<int64_t>(endFrameExclusive_)));
     }
 
     F0FrameRange rangeForTimes(double startSeconds, double endSeconds) const noexcept {

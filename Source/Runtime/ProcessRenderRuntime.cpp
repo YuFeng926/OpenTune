@@ -1792,7 +1792,8 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
         const double f0SecondsPerFrame = OpenTune::TimeCoordinate::secondsPerFrameFor(
             pitchCurve->getHopSize(), pitchCurve->getSampleRate());
         const std::unique_ptr<bool[]> snapModeFrames = OpenTune::buildSnapModeTrack(
-            contentSnap->notes, f0SecondsPerFrame, f0StartFrame, safeNumF0Frames);
+            contentSnap->notes, f0SecondsPerFrame, f0StartFrame, safeNumF0Frames,
+            pitchCurve->getOriginSeconds());
 
         auto repair = autoTuneShifter.shiftChunkWithOctaveRepair(
             monoAudio.data(),
@@ -1904,21 +1905,24 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
 
         vocoderF0.assign(static_cast<size_t>(actualFrames), 0.0f);
         vocoderUv.assign(static_cast<size_t>(actualFrames), 0.0f);
+        // 帧号由时间线的乘法判据给出，插值小数在同一网格上取：
+        // 连续帧位置在最坏情况会落到 -1 ULP，用它判断越界会把合法帧误丢。
+        const F0Timeline melTimeline = F0Timeline::forCurve(*pitchCurve);
+        const double melTimelineStart = melTimeline.timeAtFrame(0);
+        const double melTimelineEnd = melTimeline.timeAtFrame(melTimeline.endFrameExclusive());
         for (int i = 0; i < actualFrames; ++i)
         {
             const double melTimeSec = TimeCoordinate::stepsToSeconds(i, hopDuration, trueStartSeconds);
-            const double srcPos =
-                TimeCoordinate::stepsForSeconds(melTimeSec, f0FrameRate,
-                                                pitchCurve->getOriginSeconds())
-                - static_cast<double>(f0StartFrame);
-            if (srcPos < 0.0)
+            // 半开覆盖 [timeAtFrame(0), timeAtFrame(end))：覆盖外不插值，按静音条件化。
+            if (melTimeSec < melTimelineStart || melTimeSec >= melTimelineEnd)
                 continue;
-            const int srcIdx0 = static_cast<int>(srcPos);
-            if (srcIdx0 >= numF0Frames)
+            const int globalIdx0 = melTimeline.frameAtOrBefore(melTimeSec);
+            const int srcIdx0 = globalIdx0 - f0StartFrame;
+            if (srcIdx0 < 0 || srcIdx0 >= numF0Frames)
                 continue;
             const int srcIdx1 = std::min(srcIdx0 + 1, numF0Frames - 1);
-            const double frac = srcPos - static_cast<double>(srcIdx0);
-            const int globalIdx0 = f0StartFrame + srcIdx0;
+            const double frac = TimeCoordinate::secondsToStepPosition(
+                melTimeSec - melTimeline.timeAtFrame(globalIdx0), melTimeline.secondsPerFrame());
             const int globalIdx1 = f0StartFrame + srcIdx1;
             const auto isErased = [&](int frame) {
                 return std::any_of(pitchCurve->getErasedRanges().begin(), pitchCurve->getErasedRanges().end(),

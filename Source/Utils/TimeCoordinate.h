@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <cmath>
+#include <algorithm>
 
 namespace OpenTune::TimeCoordinate {
 
@@ -69,6 +70,9 @@ inline double secondsToMilliseconds(double seconds) noexcept
 // 取整规则（索引与样本共用）：半格朝 +∞
 // ============================================================================
 
+/** 候选上界：binary64 能精确表示连续整数的上限（2^53）。越界输入不进入索引域。 */
+constexpr double kMaxStepPosition = 9007199254740992.0;
+
 /** 有限操作坐标取整到 int64：半格朝 +∞。
  *  按整数部分与小数部分拆分，满足 Q(x + n) == Q(x) + n，避免
  *  floor(x + 0.5) 在大数值与 0.49999999999999994 附近的精度问题。 */
@@ -112,27 +116,30 @@ inline double secondsToStepPosition(double seconds, double stepSeconds, double o
 inline int64_t stepIndexAtOrBefore(double seconds, double stepSeconds, double originSeconds = 0.0) noexcept
 {
     const double position = secondsToStepPosition(seconds, stepSeconds, originSeconds);
-    if (position <= 0.0) return 0;
-    int64_t index = static_cast<int64_t>(std::floor(position));
-    while (stepsToSeconds(index + 1, stepSeconds, originSeconds) <= seconds) ++index;
-    while (index > 0 && stepsToSeconds(index, stepSeconds, originSeconds) > seconds) --index;
+    if (!(position > 0.0) || !std::isfinite(position)) return 0;
+    int64_t index = static_cast<int64_t>(std::floor(std::min(position, kMaxStepPosition)));
+    if (stepsToSeconds(index + 1, stepSeconds, originSeconds) <= seconds) ++index;
+    else if (index > 0 && stepsToSeconds(index, stepSeconds, originSeconds) > seconds) --index;
     return index;
 }
 
-/** 离 seconds 最近的索引（半格朝 +∞）。吸附网格用；结果允许为负，
- *  因为吸附位置可以落在原点之前，索引域由调用方决定。 */
+/** 离 seconds 最近的索引。吸附网格用：半格远离 0（对称），
+ *  这样 -62.5 ms 在 125 ms 的格子上落到 -125 ms，而不是吸回 0。
+ *  与样本投影的 roundHalfUpToInt64（半格朝 +∞、平移不变）分属两个域：
+ *  样本网格要求相邻边界平移后仍相邻，吸附要求正负对称。 */
 inline int64_t stepIndexNearest(double seconds, double stepSeconds, double originSeconds = 0.0) noexcept
 {
-    return roundHalfUpToInt64(secondsToStepPosition(seconds, stepSeconds, originSeconds));
+    return static_cast<int64_t>(std::round(secondsToStepPosition(seconds, stepSeconds, originSeconds)));
 }
 
 /** 满足 stepsToSeconds(k) >= seconds 的最小索引，下界夹到 0。 */
 inline int64_t stepIndexAtOrAfter(double seconds, double stepSeconds, double originSeconds = 0.0) noexcept
 {
     const double position = secondsToStepPosition(seconds, stepSeconds, originSeconds);
-    if (position <= 0.0) return 0;
-    int64_t index = static_cast<int64_t>(std::ceil(position));
-    while (index > 0 && stepsToSeconds(index - 1, stepSeconds, originSeconds) >= seconds) --index;
+    if (!(position > 0.0) || !std::isfinite(position)) return 0;
+    int64_t index = static_cast<int64_t>(std::ceil(std::min(position, kMaxStepPosition)));
+    if (stepsToSeconds(index, stepSeconds, originSeconds) < seconds) ++index;
+    else if (index > 0 && stepsToSeconds(index - 1, stepSeconds, originSeconds) >= seconds) --index;
     return index;
 }
 
@@ -193,15 +200,27 @@ inline int64_t secondsToSamplesNearest(double seconds, double sampleRate) {
 }
 
 // Lower endpoint of a sample interval. Use with secondsToSamplesCeil for coverage.
+// 端点由正向值 samplesToSeconds 落定：n / r × r 会落到 n ± 1 ULP，
+// 直接 floor 会把区间端点挪到隔壁样本（44100 Hz 下 n = 15 会得到 14）。
 inline int64_t secondsToSamplesFloor(double seconds, double sampleRate) {
     if (sampleRate <= 0.0) return 0;
-    return static_cast<int64_t>(std::floor(secondsToSamplesExact(seconds, sampleRate)));
+    const double exact = secondsToSamplesExact(seconds, sampleRate);
+    if (!std::isfinite(exact)) return 0;
+    int64_t sample = static_cast<int64_t>(std::floor(std::min(exact, kMaxStepPosition)));
+    if (samplesToSeconds(sample + 1, sampleRate) <= seconds) ++sample;
+    else if (samplesToSeconds(sample, sampleRate) > seconds) --sample;
+    return sample;
 }
 
 // Exclusive upper endpoint of a sample interval. Use with secondsToSamplesFloor for coverage.
 inline int64_t secondsToSamplesCeil(double seconds, double sampleRate) {
     if (sampleRate <= 0.0) return 0;
-    return static_cast<int64_t>(std::ceil(secondsToSamplesExact(seconds, sampleRate)));
+    const double exact = secondsToSamplesExact(seconds, sampleRate);
+    if (!std::isfinite(exact)) return 0;
+    int64_t sample = static_cast<int64_t>(std::ceil(std::min(exact, kMaxStepPosition)));
+    if (samplesToSeconds(sample, sampleRate) < seconds) ++sample;
+    else if (sample > 0 && samplesToSeconds(sample - 1, sampleRate) >= seconds) --sample;
+    return sample;
 }
 
 /** 将样本位置从一个采样率投影到另一个采样率（唯一的跨率投影）。

@@ -156,10 +156,13 @@ void SoundTouchStretcher::push(const float* input, size_t numSamples, bool isLas
         }
     } else {
         // Walk through segments; if a single push spans a boundary, sub-split.
+        // 输入位置在本次 push 内只由一个累计量给出：循环体里 totalPushedSamples_ 同步推进，
+        // 再叠加 consumed 会把第二个子块的起点算成本块已消费长度。
+        const int64_t pushStartSample = totalPushedSamples_;
         size_t consumed = 0;
         while (consumed < numSamples) {
-            const double tSrcSec =
-                TimeCoordinate::samplesToSeconds(totalPushedSamples_ + consumed, sampleRate_);
+            const double tSrcSec = TimeCoordinate::samplesToSeconds(
+                pushStartSample + static_cast<int64_t>(consumed), sampleRate_);
             const size_t segIdx = activeSchedule_.findSegmentIndex(tSrcSec);
             const double segEndSrcSec = activeSchedule_.anchors[segIdx + 1].sourceSeconds;
             const size_t framesUntilSegEnd =

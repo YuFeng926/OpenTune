@@ -3116,9 +3116,9 @@ std::optional<SplitOutcome> OpenTuneAudioProcessor::splitPlacementAtSeconds(int 
     trailingPayload.firstCanonicalSample = boundaryCanonicalSample;
     trailingPayload.timeGrid = TimeGridSnapshot::makeIdentity(trailingPayload.sourceWindow.durationSeconds());
     ++trailingPayload.timeGridRevision;
+    // 尾片的帧 0 落在子内容零点上（边界就是该帧的时刻），原点为 0。
     trailingPayload.analysis.pitchCurve = slicePitchCurveToFrameRange(
-        originalSnapshot->pitchCurve, frameBoundary, f0FrameCount,
-        originalSnapshot->pitchCurve->getOriginSeconds());
+        originalSnapshot->pitchCurve, frameBoundary, f0FrameCount, 0.0);
     trailingPayload.notes = sliceNotesToLocalRange(originalSnapshot->notes,
                                                    splitSourceSeconds,
                                                    parentDurationSeconds);

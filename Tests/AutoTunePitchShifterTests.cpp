@@ -2626,7 +2626,7 @@ void testSnapModeTrackLocksFullRetuneNoteBesideSlowNote()
         makeNote(1.31, 1.99, 0.15f),
     };
     const auto track = OpenTune::buildSnapModeTrack(
-        notes, kSecondsPerFrame, kChunkStartFrame, kChunkFrameCount);
+        notes, kSecondsPerFrame, kChunkStartFrame, kChunkFrameCount, 0.0);
 
     int fullRetuneFrames = 0;
     int slowFrames = 0;
@@ -2656,7 +2656,7 @@ void testSnapModeTrackLocksFullRetuneNoteBesideSlowNote()
     // left inside the block.
     constexpr int kOffsetChunkStartFrame = 100;
     const auto offsetTrack = OpenTune::buildSnapModeTrack(
-        notes, kSecondsPerFrame, kOffsetChunkStartFrame, kChunkFrameCount);
+        notes, kSecondsPerFrame, kOffsetChunkStartFrame, kChunkFrameCount, 0.0);
     int offsetSlowFrames = 0;
     for (int frame = 0; frame < kChunkFrameCount; ++frame) {
         const double time = static_cast<double>(kOffsetChunkStartFrame + frame)
@@ -2707,7 +2707,7 @@ void testSnapModeTrackKeepsRemoteChunkBitExact()
             makeNote(10.0, 11.0, remoteRetuneSpeed),
         };
         const auto track = OpenTune::buildSnapModeTrack(
-            notes, kSecondsPerFrame, 0, kNumF0Frames);
+            notes, kSecondsPerFrame, 0, kNumF0Frames, 0.0);
         for (int frame = 0; frame < kNumF0Frames; ++frame)
             expectTrue(track[frame],
                        "remote chunk: 100% note frames stay locked");
@@ -2854,7 +2854,7 @@ void testSnapModeTrackFramePredicateMatchesTargetF0()
         makeNote(0.955, 1.2, 0.15f),
     };
     const auto track = OpenTune::buildSnapModeTrack(
-        notes, kSecondsPerFrame, 0, kChunkFrameCount);
+        notes, kSecondsPerFrame, 0, kChunkFrameCount, 0.0);
 
     int hitFrames = 0;
     for (int frame = 0; frame < kChunkFrameCount; ++frame) {
@@ -2885,7 +2885,7 @@ void testSnapModeTrackFramePredicateMatchesTargetF0()
     // would unlock the first twenty entries instead.
     constexpr int kOffsetChunkStartFrame = 100;
     const auto offsetTrack = OpenTune::buildSnapModeTrack(
-        notes, kSecondsPerFrame, kOffsetChunkStartFrame, kChunkFrameCount);
+        notes, kSecondsPerFrame, kOffsetChunkStartFrame, kChunkFrameCount, 0.0);
     int offsetHitFrames = 0;
     for (int frame = 0; frame < kChunkFrameCount; ++frame) {
         const double time = static_cast<double>(kOffsetChunkStartFrame + frame)
