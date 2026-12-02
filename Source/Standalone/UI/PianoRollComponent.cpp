@@ -314,7 +314,8 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
             cachedNotes_ = result.contentSnapshot->notes;
             lastKnownNotesRevision_ = result.contentSnapshot->notesRevision;
             lastKnownPitchRevision_ = result.contentSnapshot->pitchRevision;
-            applyEditedContentCurve(result.contentSnapshot->pitchCurve);
+            applyEditedContentCurve(result.contentSnapshot->pitchCurve,
+                                     result.contentSnapshot->pitchCurveOriginSeconds);
         }
 
         if (result.status == DrawNoteCommitStatus::Applied) {
@@ -371,7 +372,8 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
             cachedNotes_ = result.contentSnapshot->notes;
             lastKnownNotesRevision_ = result.contentSnapshot->notesRevision;
             lastKnownPitchRevision_ = result.contentSnapshot->pitchRevision;
-            applyEditedContentCurve(result.contentSnapshot->pitchCurve);
+            applyEditedContentCurve(result.contentSnapshot->pitchCurve,
+                                     result.contentSnapshot->pitchCurveOriginSeconds);
         }
 
         using Status = OpenTuneAudioProcessor::NoteDraftCommitStatus;
@@ -411,7 +413,8 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
             cachedNotes_ = result.contentSnapshot->notes;
             lastKnownNotesRevision_ = result.contentSnapshot->notesRevision;
             lastKnownPitchRevision_ = result.contentSnapshot->pitchRevision;
-            applyEditedContentCurve(result.contentSnapshot->pitchCurve);
+            applyEditedContentCurve(result.contentSnapshot->pitchCurve,
+                                     result.contentSnapshot->pitchCurveOriginSeconds);
         }
 
         if (result.status == OpenTuneAudioProcessor::NoteResizeCommitStatus::StaleRevision) {
@@ -546,7 +549,8 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
                 cachedNotes_ = result.contentSnapshot->notes;
                 lastKnownNotesRevision_ = result.contentSnapshot->notesRevision;
                 lastKnownPitchRevision_ = result.contentSnapshot->pitchRevision;
-                applyEditedContentCurve(result.contentSnapshot->pitchCurve);
+                applyEditedContentCurve(result.contentSnapshot->pitchCurve,
+                                     result.contentSnapshot->pitchCurveOriginSeconds);
             }
             parameterTargetDidChange();
             requestContentRedraw();
@@ -559,7 +563,8 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
         interactionState_.noteSelection.clear();
         lastKnownNotesRevision_ = result.contentSnapshot->notesRevision;
         lastKnownPitchRevision_ = result.contentSnapshot->pitchRevision;
-        applyEditedContentCurve(result.contentSnapshot->pitchCurve);
+        applyEditedContentCurve(result.contentSnapshot->pitchCurve,
+                                     result.contentSnapshot->pitchCurveOriginSeconds);
         pendingUndoDescription_ = {};
         requestContentRedraw();
         return result;
@@ -587,7 +592,8 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
             lastKnownPitchRevision_ = result.contentSnapshot->pitchRevision;
             if (result.status == SelectedNoteDeleteStatus::StaleRevision)
                 parameterTargetDidChange();
-            applyEditedContentCurve(result.contentSnapshot->pitchCurve);
+            applyEditedContentCurve(result.contentSnapshot->pitchCurve,
+                                     result.contentSnapshot->pitchCurveOriginSeconds);
             requestContentRedraw();
             if (result.status == SelectedNoteDeleteStatus::Applied) {
                 pendingUndoDescription_ = {};
@@ -739,7 +745,8 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
             interactionState_.noteSelection.trimToNoteCount(static_cast<int>(cachedNotes_.size()));
             lastKnownNotesRevision_ = result.contentSnapshot->notesRevision;
             lastKnownPitchRevision_ = result.contentSnapshot->pitchRevision;
-            applyEditedContentCurve(result.contentSnapshot->pitchCurve);
+            applyEditedContentCurve(result.contentSnapshot->pitchCurve,
+                                     result.contentSnapshot->pitchCurveOriginSeconds);
             pendingUndoDescription_ = {};
             requestContentRedraw();
         }
@@ -1383,7 +1390,8 @@ bool PianoRollComponent::commitNoteDraft()
         cachedNotes_ = result.contentSnapshot->notes;
         lastKnownNotesRevision_ = result.contentSnapshot->notesRevision;
         lastKnownPitchRevision_ = result.contentSnapshot->pitchRevision;
-        applyEditedContentCurve(result.contentSnapshot->pitchCurve);
+        applyEditedContentCurve(result.contentSnapshot->pitchCurve,
+                                     result.contentSnapshot->pitchCurveOriginSeconds);
     }
     if (result.status == Status::StaleRevision || result.status == Status::Failed)
         interactionState_.noteSelection.clear();
@@ -1632,7 +1640,7 @@ void PianoRollComponent::applyCommittedContentEditSync(const ContentCommitSnapsh
     interactionState_.noteSelection.trimToNoteCount(static_cast<int>(cachedNotes_.size()));
 
     if (committed->pitchCurve) {
-        applyEditedContentCurve(committed->pitchCurve);
+        applyEditedContentCurve(committed->pitchCurve, committed->pitchCurveOriginSeconds);
     }
     pendingUndoDescription_ = {};
     lastKnownNotesRevision_ = committed->notesRevision;
@@ -3486,7 +3494,8 @@ AudioEditingScheme::ParameterEditResult PianoRollComponent::editParameter(AudioE
                 cachedNotes_ = edit.contentSnapshot->notes;
                 interactionState_.noteSelection.clear();
                 if (edit.contentSnapshot->pitchCurve != nullptr)
-                    applyEditedContentCurve(edit.contentSnapshot->pitchCurve);
+                    applyEditedContentCurve(edit.contentSnapshot->pitchCurve,
+                                            edit.contentSnapshot->pitchCurveOriginSeconds);
                 lastKnownNotesRevision_ = edit.contentSnapshot->notesRevision;
                 lastKnownPitchRevision_ = edit.contentSnapshot->pitchRevision;
                 requestContentRedraw();
@@ -3504,7 +3513,8 @@ AudioEditingScheme::ParameterEditResult PianoRollComponent::editParameter(AudioE
         cachedNotes_ = committedSnapshot->notes;
         interactionState_.noteSelection.trimToNoteCount(static_cast<int>(cachedNotes_.size()));
         if (committedSnapshot->pitchCurve != nullptr)
-            applyEditedContentCurve(committedSnapshot->pitchCurve);
+            applyEditedContentCurve(committedSnapshot->pitchCurve,
+                                    committedSnapshot->pitchCurveOriginSeconds);
         pendingUndoDescription_ = {};
         lastKnownNotesRevision_ = committedSnapshot->notesRevision;
         lastKnownPitchRevision_ = committedSnapshot->pitchRevision;
@@ -3678,9 +3688,11 @@ void PianoRollComponent::resized() {
     verticalZoomSlider_.toFront(false);
 }
 
-void PianoRollComponent::applyEditedContentCurve(std::shared_ptr<const PitchCurveSnapshot> curve)
+void PianoRollComponent::applyEditedContentCurve(std::shared_ptr<const PitchCurveSnapshot> curve,
+                                                 double originSeconds)
 {
     currentCurve_ = std::move(curve);
+    currentCurveOriginSeconds_ = originSeconds;
 }
 
 void PianoRollComponent::applyEditedContentAudioBuffer(std::shared_ptr<const juce::AudioBuffer<float>> buffer,
@@ -3956,8 +3968,9 @@ void PianoRollComponent::applyEditedContent(ContentKey contentKey,
     // notes 和 pitchCurve 通过 commitNotesAndPitchCurve 同步写入 store
     // 读侧也必须同步读：curveChanged 时需 refresh notes，否则 undo/redo 后不一致
     // 曲线回退后 notes 视觉残留的不对称（cachedNotes_ 滞后）。
+    std::shared_ptr<const EditableContentSnapshot> snapshot;
     if (contentChanged || curveChanged) {
-        const auto snapshot = refreshEditedContentNotes();
+        snapshot = refreshEditedContentNotes();
         if (contentChanged) {
             if (snapshot) {
                 lastKnownNotesRevision_ = snapshot->notesRevision;
@@ -3968,7 +3981,7 @@ void PianoRollComponent::applyEditedContent(ContentKey contentKey,
     }
 
     if (contentChanged || curveChanged) {
-        applyEditedContentCurve(std::move(curve));
+        applyEditedContentCurve(std::move(curve), snapshot != nullptr ? snapshot->pitchCurveOriginSeconds : 0.0);
     }
 
     if (contentChanged || bufferChanged) {
@@ -6251,7 +6264,8 @@ std::optional<PianoRollRenderer::ContentRenderItem> PianoRollComponent::buildCon
     // 唯一 F0 来源：ownerSnapshot 的 pitchCurve（预览 = 烘焙 scratch，否则 = committed）
     if (const auto& curve = item.ownerSnapshot->pitchCurve; curve != nullptr && curve->size() > 0)
         item.f0Timeline = { curve->getHopSize(), curve->getSampleRate(),
-                            static_cast<int>(curve->size()) };
+                            static_cast<int>(curve->size()),
+                            item.ownerSnapshot->pitchCurveOriginSeconds };
 
     // OpenDyne blob 主音符图形由 Renderer 从持久 originalEnergy 构建，
     // 不注入可选 PCM/mipmap；背景波形（非 OpenDyne）由 drawContent 直接读缓存。
@@ -6445,7 +6459,7 @@ PianoRollComponent::AutoTuneApplyResult PianoRollComponent::applyAutoTuneToSelec
         return { AutoTuneApplyStatus::EmptyOriginalF0 };
     }
     const F0Timeline f0tl{ curveSnap->getHopSize(), curveSnap->getSampleRate(),
-                           static_cast<int>(curveSnap->size()) };
+                           static_cast<int>(curveSnap->size()), snap->pitchCurveOriginSeconds };
     if (f0tl.isEmpty()) {
         return { AutoTuneApplyStatus::EmptyTimeline };
     }
