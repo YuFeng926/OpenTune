@@ -462,6 +462,15 @@ bool CapturePersistence::deserialize(CaptureSession& session, const juce::Memory
     uint64_t maxIdSeen = 0;
     std::vector<ContentKey> keysToPublish;
     for (auto& p : persisted) {
+        // 载入边界不变量：权威整数跨度必须与 PCM 样本数一致，不一致的记录不参与恢复。
+        if (p.hostSampleCount > 0 && p.audio != nullptr
+            && static_cast<int64_t>(p.audio->getNumSamples()) != p.hostSampleCount) {
+            AppLogger::warn("CapturePersistence: dropping segment id="
+                            + juce::String(static_cast<juce::int64>(p.id))
+                            + " hostSampleCount=" + juce::String(static_cast<juce::int64>(p.hostSampleCount))
+                            + " pcmSamples=" + juce::String(p.audio->getNumSamples()));
+            continue;
+        }
         auto seg = std::make_shared<CaptureSegment>();
         seg->contentKey = ContentKey{DomainKind::RegularVST3Capture, p.id, 0};
         seg->creationOrder = p.creationOrder;

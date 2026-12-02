@@ -49,9 +49,12 @@ std::shared_ptr<PitchCurve> slicePitchCurveToLocalRange(
 /// firstCanonicalSample 只由切片绝对起点投影一次，不累加已取整的 canonical 增量；
 /// timeGrid 以切片权威时长重建 identity；
 /// revision 字段由调用方（owner 的 apply 方法）重新生成。
+ /// parentWindowStartSample 是父段来源窗口起点在来源网格上的精确样本地址；
+/// 切片窗口两端由它加整数偏移各自投影一次，不做秒值累加。
 ContentState sliceContentState(const ContentState& source,
                                int64_t offsetSamples,
                                int64_t count,
-                               double sampleRate);
+                               double sampleRate,
+                               int64_t parentWindowStartSample);
 
 } // namespace OpenTune

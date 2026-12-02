@@ -100,6 +100,10 @@ struct CaptureSegment
      *  tick() ends the take and finalize publishes the content written so far. */
     std::atomic<bool> windowExhausted { false };
 
+    /** Latched by the audio thread when the host block rate differs from the take's
+     *  frozen capture rate. tick() ends the take; no sample of another grid is written. */
+    std::atomic<bool> captureRateMismatch { false };
+
     /** Authoritative absolute host sample range. Set at finalize (message thread).
      *  Audio thread reads for playback replacement. */
     std::atomic<int64_t> hostStartSample { 0 };

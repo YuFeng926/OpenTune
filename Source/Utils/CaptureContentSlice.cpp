@@ -114,7 +114,8 @@ std::shared_ptr<PitchCurve> slicePitchCurveToLocalRange(
 ContentState sliceContentState(const ContentState& source,
                                int64_t offsetSamples,
                                int64_t count,
-                               double sampleRate)
+                               double sampleRate,
+                               int64_t parentWindowStartSample)
 {
     ContentState sliced;
 
@@ -138,19 +139,19 @@ ContentState sliceContentState(const ContentState& source,
         sliced.audioBuffer = std::move(bufferCopy);
     }
 
-    const double offsetSeconds = static_cast<double>(clampedStart) / sampleRate;
-    const double endSeconds = static_cast<double>(clampedEnd) / sampleRate;
+    const double offsetSeconds = TimeCoordinate::samplesToSeconds(clampedStart, sampleRate);
+    const double endSeconds = TimeCoordinate::samplesToSeconds(clampedEnd, sampleRate);
 
     sliced.notes = sliceNotesToLocalRange(source.notes, offsetSeconds, endSeconds);
     sliced.analysis.silentGaps.clear();
     for (const auto& gap : source.analysis.silentGaps) {
-        const int64_t overlapStart = std::max<int64_t>(gap.startSample, offsetSamples);
-        const int64_t overlapEnd = std::min<int64_t>(gap.endSampleExclusive, offsetSamples + count);
+        const int64_t overlapStart = std::max<int64_t>(gap.startSample, clampedStart);
+        const int64_t overlapEnd = std::min<int64_t>(gap.endSampleExclusive, clampedEnd);
         if (overlapEnd <= overlapStart)
             continue;
         SilentGap slicedGap;
-        slicedGap.startSample = overlapStart - offsetSamples;
-        slicedGap.endSampleExclusive = overlapEnd - offsetSamples;
+        slicedGap.startSample = overlapStart - clampedStart;
+        slicedGap.endSampleExclusive = overlapEnd - clampedStart;
         slicedGap.minLevel_dB = gap.minLevel_dB;
         sliced.analysis.silentGaps.push_back(slicedGap);
     }
@@ -169,21 +170,22 @@ ContentState sliceContentState(const ContentState& source,
     sliced.analysis.detectedKey = source.analysis.detectedKey;
     sliced.pitchShiftSettings = source.pitchShiftSettings;
     sliced.noteTopologyInitialized = source.noteTopologyInitialized;
-    // 保留原始 native 共享描述；来源窗口按父权威起点加本次操作秒偏移更新，
-    // canonical 原点只从绝对秒投影一次，不累加已取整的 canonical 增量。
+    // 保留原始 native 共享描述；来源窗口两端由父窗口的精确样本地址加整数偏移
+    // 各自投影一次，不再累加已经投影过的秒值。
     sliced.sourceWindow = source.sourceWindow;
-    const double slicedStartSeconds = source.sourceWindow.sourceStartSeconds + offsetSeconds;
+    const double slicedStartSeconds = TimeCoordinate::samplesToSeconds(
+        parentWindowStartSample + clampedStart, sampleRate);
     sliced.sourceWindow.sourceStartSeconds = slicedStartSeconds;
-    sliced.sourceWindow.sourceEndSeconds = slicedStartSeconds
-        + static_cast<double>(std::max<int64_t>(0, clampedEnd - clampedStart)) / sampleRate;
+    sliced.sourceWindow.sourceEndSeconds = TimeCoordinate::samplesToSeconds(
+        parentWindowStartSample + clampedEnd, sampleRate);
     sliced.nativeSource = source.nativeSource;
     sliced.firstCanonicalSample = PlaybackSampleGeometry::projectToSample(
         slicedStartSeconds * TimeCoordinate::kRenderSampleRate);
     sliced.sampleRate = sampleRate;
 
-    // 显式使用切片权威区间初始化时长网格。
+    // 时长只由同一整数区间投影一次，供网格与调用方共用。
     const double slicedDurationSeconds =
-        static_cast<double>(std::max<int64_t>(0, clampedEnd - clampedStart)) / sampleRate;
+        TimeCoordinate::samplesToSeconds(std::max<int64_t>(0, clampedEnd - clampedStart), sampleRate);
     if (auto grid = TimeGridSnapshot::makeIdentity(slicedDurationSeconds))
         sliced.timeGrid = std::move(grid);
 

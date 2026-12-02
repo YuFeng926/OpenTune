@@ -33,6 +33,15 @@ inline int64_t projectToSample(double value) noexcept
 }
 
 /** 半开样本区间 [begin, end)。 */
+/** 把一个网格上的边界样本投影到另一个网格，只用于访问坐标。
+ *  同网格原样返回；异网格按 Q 取整一次，禁止把结果回填为时间。 */
+inline int64_t projectBoundaryToGrid(int64_t boundarySample, double fromRate, double toRate) noexcept
+{
+    if (fromRate == toRate || fromRate <= 0.0 || toRate <= 0.0)
+        return boundarySample;
+    return projectToSample(static_cast<double>(boundarySample) * (toRate / fromRate));
+}
+
 struct SampleSpan
 {
     int64_t begin{0};

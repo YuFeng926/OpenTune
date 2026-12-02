@@ -288,6 +288,13 @@ void CaptureSession::processBlock(juce::AudioBuffer<float>& buffer,
             break;
         }
 
+        // 采集率在 arm 时冻结：宿主换率后本 take 不再写入，交由 tick 收尾。
+        if (hostSampleRate != seg->captureSampleRate) {
+            seg->captureRateMismatch.store(true, std::memory_order_release);
+            seg->releaseWriter();
+            break;
+        }
+
         const int64_t blockStart = hostAbsoluteSample;
         const int64_t blockEnd = blockStart + static_cast<int64_t>(numSamples);
         const int64_t capacity = static_cast<int64_t>(seg->capacitySamples);
@@ -376,11 +383,17 @@ void CaptureSession::tick()
             const bool windowFull = seg->windowExhausted.load(std::memory_order_acquire);
             const bool hostStopped = !lastHostPlaying_.load(std::memory_order_acquire)
                 && seg->numSpans.load(std::memory_order_acquire) > 0;
-            if (!userStop && !windowFull && !hostStopped)
+            const bool rateChanged = seg->captureRateMismatch.load(std::memory_order_acquire);
+            if (!userStop && !windowFull && !hostStopped && !rateChanged)
                 continue;
             if (!seg->tryStopCapturing())
                 continue;
             seg->stopRequested.store(false, std::memory_order_release);
+            if (rateChanged)
+                AppLogger::warn("CaptureSession: host sample rate changed mid-take, ending take id="
+                                + juce::String(static_cast<juce::int64>(seg->contentKey.objectId))
+                                + " captureRate=" + juce::String(seg->captureSampleRate, 1)
+                                + " spans=" + juce::String(seg->numSpans.load(std::memory_order_acquire)));
             if (windowFull)
                 AppLogger::warn("CaptureSession: host window exhausted, ending take id="
                                 + juce::String(static_cast<juce::int64>(seg->contentKey.objectId))
@@ -1147,12 +1160,13 @@ bool CaptureSession::finalizePendingCapture(CaptureSegment& pending)
     for (const auto& interval : merged)
         newRanges.emplace_back(interval.start, interval.end);
 
-    trimOverlappedSegments(newRanges, newKeys);
+    trimOverlappedSegments(newRanges, pending.captureSampleRate, newKeys);
 
     return true;
 }
 
 void CaptureSession::trimOverlappedSegments(const std::vector<std::pair<int64_t, int64_t>>& newRanges,
+                                            double newRangeRate,
                                             const std::vector<ContentKey>& newKeys)
 {
     struct TrimPiece
@@ -1184,10 +1198,23 @@ void CaptureSession::trimOverlappedSegments(const std::vector<std::pair<int64_t,
             const int64_t s = seg->hostStartSample.load(std::memory_order_acquire);
             const int64_t e = s + seg->hostSampleCount.load(std::memory_order_acquire);
 
+            // 覆盖区间属于新 take 的采集网格；先投影到本段网格再做半开区间减法。
+            // 投影结果是访问坐标，只用于裁剪 PCM 与内容，不回填成时间。
+            std::vector<std::pair<int64_t, int64_t>> localRanges;
+            localRanges.reserve(newRanges.size());
+            for (const auto& [nStart, nEnd] : newRanges) {
+                const int64_t localStart = PlaybackSampleGeometry::projectBoundaryToGrid(
+                    nStart, newRangeRate, seg->captureSampleRate);
+                const int64_t localEnd = PlaybackSampleGeometry::projectBoundaryToGrid(
+                    nEnd, newRangeRate, seg->captureSampleRate);
+                if (localEnd > localStart)
+                    localRanges.emplace_back(localStart, localEnd);
+            }
+
             // remaining = [s,e) - N, ascending. N is sorted and merged.
             std::vector<std::pair<int64_t, int64_t>> remaining;
             int64_t cursor = s;
-            for (const auto& [nStart, nEnd] : newRanges) {
+            for (const auto& [nStart, nEnd] : localRanges) {
                 if (nEnd <= cursor)
                     continue;
                 if (nStart >= e)
@@ -1238,8 +1265,12 @@ void CaptureSession::trimOverlappedSegments(const std::vector<std::pair<int64_t,
                                       std::memory_order_release);
                 newSeg->durationSeconds = static_cast<double>(count) / seg->captureSampleRate;
                 newSeg->content = std::make_unique<OpenTune::CaptureSegmentContent>(newId);
+                const auto& parentContent = seg->content->content();
+                const int64_t parentWindowStartSample = PlaybackSampleGeometry::projectToSample(
+                    parentContent.sourceWindow.sourceStartSeconds * seg->captureSampleRate);
                 newSeg->content->applyContentState(
-                    OpenTune::sliceContentState(seg->content->content(), offset, count, seg->captureSampleRate));
+                    OpenTune::sliceContentState(parentContent, offset, count,
+                                                seg->captureSampleRate, parentWindowStartSample));
                 newSeg->setState(state);
 
                 TrimPiece piece;

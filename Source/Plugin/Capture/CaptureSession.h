@@ -302,6 +302,7 @@ private:
      *  newKeys are the keys published by this finalize; they are never trimmed.
      *  Message thread only; called at the end of a successful finalizePendingCapture. */
     void trimOverlappedSegments(const std::vector<std::pair<int64_t, int64_t>>& newRanges,
+                                double newRangeRate,
                                 const std::vector<ContentKey>& newKeys);
 
     /** Allocate the next monotonic id. */

@@ -5,6 +5,7 @@
 // secondsToSamples 与像素取整链路。
 
 #include "../Source/Utils/TimeCoordinate.h"
+#include "../Source/Utils/PlaybackSampleGeometry.h"
 
 #include <cmath>
 #include <cstdio>
@@ -42,6 +43,7 @@ int main()
     using OpenTune::TimeCoordinate::clockDigitsFor;
     using OpenTune::TimeCoordinate::MusicalGrid;
     using OpenTune::TimeCoordinate::sixteenthNoteSecondsFor;
+    using OpenTune::PlaybackSampleGeometry::projectBoundaryToGrid;
     using OpenTune::TimeCoordinate::wholeNoteSecondsFor;
 
     // 1. 典型拍长（严格相等，无容差）。
@@ -125,6 +127,22 @@ int main()
             expectTrue(wholeNoteSecondsFor(bpm) == (60.0 / bpm) * 4.0,
                        "snap-bar-whole", bpm, 4);
         }
+    }
+
+    // 9. 跨网格覆盖边界：只按 Q 投影一次，投影结果只作访问坐标。
+    {
+        expectTrue(projectBoundaryToGrid(24000, 48000.0, 48000.0) == 24000,
+                   "grid-same-rate", 48000.0, 0);
+        // 48 kHz 新 take 覆盖前 0.5 s，投影到 44.1 kHz 旧段网格 = 22050。
+        expectTrue(projectBoundaryToGrid(24000, 48000.0, 44100.0) == 22050,
+                   "grid-48k-to-44k1", 48000.0, 0);
+        expectTrue(projectBoundaryToGrid(22050, 44100.0, 48000.0) == 24000,
+                   "grid-44k1-to-48k", 44100.0, 0);
+        // 非整数比：0.91875 → 1，1.0884 → 1。
+        expectTrue(projectBoundaryToGrid(1, 48000.0, 44100.0) == 1,
+                   "grid-round-up", 48000.0, 0);
+        expectTrue(projectBoundaryToGrid(1, 44100.0, 48000.0) == 1,
+                   "grid-round-down", 44100.0, 0);
     }
 
     if (gFailures != 0)
