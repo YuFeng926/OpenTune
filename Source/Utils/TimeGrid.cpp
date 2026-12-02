@@ -196,6 +196,63 @@ std::shared_ptr<const TimeGridSnapshot> TimeGridSnapshot::bootstrapIdentity()
     return bootstrap;
 }
 
+std::shared_ptr<const TimeGridSnapshot> TimeGridSnapshot::sliceToLocalRange(double startSeconds,
+                                                                           double endSeconds) const
+{
+    const double duration = endSeconds - startSeconds;
+    if (isIdentity())
+        return makeIdentity(duration);
+
+    const double outputStart = tauForward(startSeconds);
+
+    std::vector<TimeHandle> handles;
+    handles.reserve(handles_.size() + 1);
+
+    TimeHandle clipStart;
+    clipStart.id = makeStableId();
+    clipStart.kind = HandleKind::ClipStart;
+    handles.push_back(clipStart);
+
+    for (const auto& handle : handles_)
+    {
+        if (handle.isEndpoint())
+            continue;
+
+        const double sourceLocal = handle.source_seconds - startSeconds;
+        const double outputLocal = handle.output_seconds - outputStart;
+        if (sourceLocal >= duration || outputLocal >= duration)
+            break;  // 源/输出单调：后续 handle 只会更靠外
+        if (sourceLocal <= 0.0 || outputLocal <= 0.0)
+            continue;
+        if (sourceLocal < kMinSourceSpacingSeconds
+            || sourceLocal > duration - kMinSourceSpacingSeconds)
+            continue;
+        if (sourceLocal - handles.back().source_seconds < kMinSourceSpacingSeconds)
+            continue;
+        if (outputLocal <= handles.back().output_seconds)
+            continue;
+
+        TimeHandle sliced = handle;
+        sliced.source_seconds = sourceLocal;
+        sliced.output_seconds = outputLocal;
+        handles.push_back(sliced);
+    }
+
+    if (handles.size() > 1 && duration - handles.back().source_seconds < kMinSourceSpacingSeconds)
+        return makeIdentity(duration);
+
+    TimeHandle clipEnd;
+    clipEnd.id = makeStableId();
+    clipEnd.source_seconds = duration;
+    clipEnd.output_seconds = duration;
+    clipEnd.kind = HandleKind::ClipEnd;
+    handles.push_back(clipEnd);
+
+    if (auto sliced = makeFromHandles(std::move(handles)))
+        return sliced;
+    return makeIdentity(duration);
+}
+
 double TimeGridSnapshot::totalDurationSeconds() const noexcept
 {
     if (handles_.size() < 2) return 0.0;

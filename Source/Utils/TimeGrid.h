@@ -103,6 +103,16 @@ public:
     static std::shared_ptr<const TimeGridSnapshot> makeFromHandles(std::vector<TimeHandle> handles);
 
     /**
+     * 按来源秒区间 [startSeconds, endSeconds) 切出子网格 (source/output 同时重定基)。
+     *
+     * 内部 handle 保持父网格的输出坐标（局部 warp 不拉伸），子网格尾段延长/压缩到
+     * 总时长守恒；无法在守恒约束下表示的窗口（内部 handle 落点超出长度、或与端点
+     * 间隔不足）退化为恒等网格。
+     */
+    std::shared_ptr<const TimeGridSnapshot> sliceToLocalRange(double startSeconds,
+                                                             double endSeconds) const;
+
+    /**
      * 验证不变量。
      * 失败时通过 outError 返回详细信息(空字符串表示成功)。
      */

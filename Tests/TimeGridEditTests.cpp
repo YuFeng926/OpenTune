@@ -35,6 +35,58 @@ std::shared_ptr<const TimeGridSnapshot> dragGrid()
     });
 }
 
+std::shared_ptr<const TimeGridSnapshot> warpGrid()
+{
+    return grid({
+        handle(20, 0.0, 0.0, HandleKind::ClipStart),
+        handle(21, 1.0, 1.5),
+        handle(22, 2.0, 2.0, HandleKind::ClipEnd)
+    });
+}
+
+bool checkSlicePreservesLocalWarp()
+{
+    const auto original = warpGrid();
+    if (original == nullptr)
+        return false;
+
+    const auto sliced = original->sliceToLocalRange(0.5, 1.5);
+    if (sliced == nullptr || sliced->handles().size() != 3)
+        return false;
+    if (std::abs(sliced->totalDurationSeconds() - 1.0) > 1e-12)
+        return false;
+    // 内部 handle 保持父坐标（0.5, 0.75），局部斜率 1.5 不变；尾段延到总时长守恒。
+    const auto& inner = sliced->handles()[1];
+    if (std::abs(inner.source_seconds - 0.5) > 1e-12 || std::abs(inner.output_seconds - 0.75) > 1e-12)
+        return false;
+    if (std::abs(sliced->tauForward(0.25) - 0.375) > 1e-12)
+        return false;
+    const auto& last = sliced->handles().back();
+    return last.kind == HandleKind::ClipEnd
+        && std::abs(last.source_seconds - 1.0) < 1e-12
+        && std::abs(last.output_seconds - 1.0) < 1e-12;
+}
+
+bool checkSliceIdentityAndEmptyWindow()
+{
+    const auto identity = TimeGridSnapshot::makeIdentity(2.0);
+    if (identity == nullptr)
+        return false;
+    const auto slicedIdentity = identity->sliceToLocalRange(0.5, 1.5);
+    if (slicedIdentity == nullptr || slicedIdentity->handles().size() != 2)
+        return false;
+    if (std::abs(slicedIdentity->totalDurationSeconds() - 1.0) > 1e-12)
+        return false;
+    if (std::abs(slicedIdentity->tauForward(0.3) - 0.3) > 1e-12)
+        return false;
+
+    // 窗口内没有内部 handle：守恒约束下退化为恒等。
+    const auto flat = warpGrid()->sliceToLocalRange(0.0, 0.9);
+    if (flat == nullptr || flat->handles().size() != 2)
+        return false;
+    return std::abs(flat->tauForward(0.45) - 0.45) < 1e-12;
+}
+
 bool checkSingleHandleClamp()
 {
     const auto original = dragGrid();
@@ -167,6 +219,14 @@ int main()
     }
     if (!checkInsertBoundariesRejected()) {
         std::cerr << "TimeGrid insert boundary rejection failed\n";
+        return 1;
+    }
+    if (!checkSlicePreservesLocalWarp()) {
+        std::cerr << "TimeGrid slice local warp failed\n";
+        return 1;
+    }
+    if (!checkSliceIdentityAndEmptyWindow()) {
+        std::cerr << "TimeGrid slice identity/empty window failed\n";
         return 1;
     }
     if (!checkDeleteSelectedHandleAndEndpoints()) {

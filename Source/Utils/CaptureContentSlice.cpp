@@ -183,11 +183,11 @@ ContentState sliceContentState(const ContentState& source,
         slicedStartSeconds * TimeCoordinate::kRenderSampleRate);
     sliced.sampleRate = sampleRate;
 
-    // 时长只由同一整数区间投影一次，供网格与调用方共用。
-    const double slicedDurationSeconds =
-        TimeCoordinate::samplesToSeconds(std::max<int64_t>(0, clampedEnd - clampedStart), sampleRate);
-    if (auto grid = TimeGridSnapshot::makeIdentity(slicedDurationSeconds))
-        sliced.timeGrid = std::move(grid);
+    // 时间网格保留局部 warp：内部 handle 保持父坐标不拉伸，尾段延到总时长守恒。
+    sliced.timeGrid = source.timeGrid != nullptr
+        ? source.timeGrid->sliceToLocalRange(offsetSeconds, endSeconds)
+        : TimeGridSnapshot::makeIdentity(
+              TimeCoordinate::samplesToSeconds(std::max<int64_t>(0, clampedEnd - clampedStart), sampleRate));
 
     return sliced;
 }
