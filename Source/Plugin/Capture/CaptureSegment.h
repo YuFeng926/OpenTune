@@ -114,6 +114,9 @@ struct CaptureSegment
     std::atomic<double> T_start { 0.0 };
     double durationSeconds = 0.0;
 
+    /** 归属 take 的首个绝对宿主样本。子段继承父段，用于把来源窗口还原到 take 本地坐标。 */
+    int64_t takeOriginHostSample = 0;
+
     /** Lifecycle state + writer-active flag packed into one atomic word.
      *  bits 0-3 = SegmentState, bit 4 = writerActive. Audio thread reads,
      *  message thread writes the state field; the writer bit is a CAS handshake. */

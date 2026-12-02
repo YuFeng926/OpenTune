@@ -37,7 +37,7 @@ bool testEmptyArchive()
 bool testReplaceRetireSemantics()
 {
     CaptureSession archiveSource({});
-    archiveSource.testInjectEditedSegment(0.0, 1.0, 5, makeAudio(256), 44100.0);
+    archiveSource.testInjectEditedSegment(0.0, 1.0, 5, makeAudio(44100), 44100.0);
     const auto archive = archiveSource.serialize();
 
     std::vector<ContentKey> retired;
@@ -45,8 +45,8 @@ bool testReplaceRetireSemantics()
     bindings.retireSegment = [&retired](ContentKey key) { retired.push_back(key); };
     CaptureSession restored(std::move(bindings));
 
-    restored.testInjectEditedSegment(0.0, 1.0, 5, makeAudio(256), 44100.0);
-    restored.testInjectProcessingSegment(0.0, 2.0, 7, makeAudio(512), 44100.0);
+    restored.testInjectEditedSegment(0.0, 1.0, 5, makeAudio(44100), 44100.0);
+    restored.testInjectProcessingSegment(0.0, 2.0, 7, makeAudio(88200), 44100.0);
 
     // The restored archive reuses key 5 and replaces key 7. The stale owner of key 5
     // must not retire the cache the restored segment republishes.

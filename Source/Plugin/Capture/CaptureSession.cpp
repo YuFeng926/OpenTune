@@ -842,6 +842,7 @@ uint64_t CaptureSession::testInjectEditedSegment(double T_start,
         seg->captureChannels = pcm ? pcm->getNumChannels() : 2;
         seg->T_start.store(T_start, std::memory_order_release);
         seg->hostStartSample.store(TimeCoordinate::secondsToSamples(T_start, sampleRate), std::memory_order_release);
+        seg->takeOriginHostSample = seg->hostStartSample.load(std::memory_order_acquire);
         seg->hostSampleCount.store(TimeCoordinate::secondsToSamples(durationSeconds, sampleRate), std::memory_order_release);
         seg->durationSeconds = durationSeconds;
         seg->content = std::make_unique<CaptureSegmentContent>(id);
@@ -876,6 +877,7 @@ uint64_t CaptureSession::testInjectProcessingSegment(double T_start,
         seg->captureChannels = pcm ? pcm->getNumChannels() : 1;
         seg->T_start.store(T_start, std::memory_order_release);
         seg->hostStartSample.store(TimeCoordinate::secondsToSamples(T_start, sampleRate), std::memory_order_release);
+        seg->takeOriginHostSample = seg->hostStartSample.load(std::memory_order_acquire);
         seg->hostSampleCount.store(TimeCoordinate::secondsToSamples(durationSeconds, sampleRate), std::memory_order_release);
         seg->durationSeconds = durationSeconds;
         seg->content = std::make_unique<CaptureSegmentContent>(id);
@@ -909,6 +911,7 @@ uint64_t CaptureSession::testInjectSegment(OpenTune::ContentState state,
         seg->captureChannels = state.audioBuffer ? state.audioBuffer->getNumChannels() : 1;
         seg->T_start.store(T_start, std::memory_order_release);
         seg->hostStartSample.store(TimeCoordinate::secondsToSamples(T_start, sampleRate), std::memory_order_release);
+        seg->takeOriginHostSample = seg->hostStartSample.load(std::memory_order_acquire);
         seg->hostSampleCount.store(TimeCoordinate::secondsToSamples(durationSeconds, sampleRate), std::memory_order_release);
         seg->durationSeconds = durationSeconds;
         seg->content = std::make_unique<CaptureSegmentContent>(id);
@@ -1131,6 +1134,7 @@ bool CaptureSession::finalizePendingCapture(CaptureSegment& pending)
         // Authoritative absolute host range; T_start/durationSeconds are presentation only.
         target->hostStartSample.store(interval.start, std::memory_order_release);
         target->hostSampleCount.store(static_cast<int64_t>(count), std::memory_order_release);
+        target->takeOriginHostSample = interval.start;
         target->T_start.store(static_cast<double>(interval.start) / pending.captureSampleRate,
                               std::memory_order_release);
         target->durationSeconds = static_cast<double>(count) / pending.captureSampleRate;
@@ -1261,6 +1265,7 @@ void CaptureSession::trimOverlappedSegments(const std::vector<std::pair<int64_t,
                 newSeg->capacitySamples = seg->capacitySamples;
                 newSeg->hostStartSample.store(keptStart, std::memory_order_release);
                 newSeg->hostSampleCount.store(count, std::memory_order_release);
+                newSeg->takeOriginHostSample = seg->takeOriginHostSample;
                 newSeg->T_start.store(static_cast<double>(keptStart) / seg->captureSampleRate,
                                       std::memory_order_release);
                 newSeg->durationSeconds = static_cast<double>(count) / seg->captureSampleRate;

@@ -643,7 +643,7 @@ bool testRetireHappensAfterAudioReadersExitOnce()
 bool testRetireCoalescedPendingSegmentAfterReaderExit()
 {
     CaptureSession archiveSource({});
-    auto audio = std::make_shared<juce::AudioBuffer<float>>(2, 512);
+    auto audio = std::make_shared<juce::AudioBuffer<float>>(2, 48000);
     audio->clear();
     archiveSource.testInjectEditedSegment(0.0, 1.0, 17, audio, 48000.0);
     const auto segmentArchive = archiveSource.serialize();

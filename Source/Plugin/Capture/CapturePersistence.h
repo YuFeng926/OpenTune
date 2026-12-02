@@ -53,7 +53,7 @@ class CaptureSession;
 class CapturePersistence
 {
 public:
-    static constexpr int kArchiveVersion = 14;
+    static constexpr int kArchiveVersion = 15;
 
     static juce::MemoryBlock serialize(const CaptureSession& session);
     static bool deserialize(CaptureSession& session, const juce::MemoryBlock& block);

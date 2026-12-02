@@ -5,6 +5,7 @@
 #include "../../Content/EditableContentSnapshot.h"
 #include "../../Utils/AppLogger.h"
 #include "../../Utils/ChannelLayoutLogger.h"
+#include "../../Utils/TimeCoordinate.h"
 #include "../../Utils/PitchCurve.h"
 #include "../../Utils/NoteEqSettings.h"
 
@@ -179,6 +180,8 @@ juce::MemoryBlock CapturePersistence::serialize(const CaptureSession& session)
             // v12+: authoritative absolute sample range (sole recovery truth for playback position).
             stream.writeInt64(seg->hostStartSample.load(std::memory_order_acquire));
             stream.writeInt64(seg->hostSampleCount.load(std::memory_order_acquire));
+            // v15: take 原点，来源窗口按 (hostStartSample - takeOrigin) 还原。
+            stream.writeInt64(static_cast<juce::int64>(seg->takeOriginHostSample));
 
             int numSamples = 0;
             int numChannels = 0;
@@ -306,6 +309,7 @@ bool CapturePersistence::deserialize(CaptureSession& session, const juce::Memory
         SegmentState segmentState{SegmentState::Processing};
         int64_t  hostStartSample{0};
         int64_t  hostSampleCount{0};
+        int64_t  takeOriginHostSample{0};
         std::shared_ptr<juce::AudioBuffer<float>> audio;
         OriginalF0State originalF0State{OriginalF0State::NotRequested};
         DetectedKey detectedKey;
@@ -343,6 +347,8 @@ bool CapturePersistence::deserialize(CaptureSession& session, const juce::Memory
         // v12+: authoritative absolute sample range.
         p.hostStartSample   = stream.readInt64();
         p.hostSampleCount   = stream.readInt64();
+        // v15+: take 原点；v12–v14 视为根段（窗口从 0 开始）。
+        p.takeOriginHostSample = fileVersion >= 15 ? stream.readInt64() : p.hostStartSample;
 
         const int numAudioSamples  = stream.readInt();
         const int numAudioChannels = stream.readInt();
@@ -487,6 +493,14 @@ bool CapturePersistence::deserialize(CaptureSession& session, const juce::Memory
 
         if (p.audio && p.audio->getNumSamples() > 0) {
             seg->content->applyAudioBuffer(*p.audio, p.captureSampleRate);
+            // 来源窗口按 take 本地整数位置还原：两端各投影一次，不经秒值累加。
+            const int64_t localStartSample =
+                juce::jmax<int64_t>(0, p.hostStartSample - p.takeOriginHostSample);
+            auto& restored = seg->content->content();
+            restored.sourceWindow.sourceStartSeconds = TimeCoordinate::samplesToSeconds(
+                localStartSample, p.captureSampleRate);
+            restored.sourceWindow.sourceEndSeconds = TimeCoordinate::samplesToSeconds(
+                localStartSample + p.hostSampleCount, p.captureSampleRate);
         }
         seg->content->applyDetectedKey(p.detectedKey);
         const bool hasPitchCurve = p.pitchCurve != nullptr;
