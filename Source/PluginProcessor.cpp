@@ -2253,8 +2253,8 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
             const auto updateResult = sharedState->update(hostPosOpt);
             if (numSamples > 0)
             {
-                const double blockDurationSeconds = static_cast<double>(numSamples)
-                    / currentSampleRate_.load(std::memory_order_relaxed);
+                const double blockDurationSeconds = TimeCoordinate::samplesToSeconds(
+                    numSamples, currentSampleRate_.load(std::memory_order_relaxed));
                 sharedState->blockDurationSeconds.store(blockDurationSeconds, std::memory_order_relaxed);
                 if (updateResult.timeChanged)
                 {
@@ -2280,7 +2280,7 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     {
         const double nowClock = TimeCoordinate::monotonicSeconds();
         const double blockDur = (numSamples > 0)
-            ? static_cast<double>(numSamples) / currentSampleRate_.load(std::memory_order_relaxed)
+            ? TimeCoordinate::samplesToSeconds(numSamples, currentSampleRate_.load(std::memory_order_relaxed))
             : 0.0;
         playHeadState_.blockDurationSeconds.store(blockDur, std::memory_order_relaxed);
         const uint64_t epoch = playHeadState_.presentationEpoch.load(std::memory_order_relaxed);
@@ -2413,7 +2413,7 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
             const double posSec = TimeCoordinate::samplesToSeconds(transportCursor_, deviceSampleRate);
             playHeadState_.timeInSeconds.store(posSec, std::memory_order_relaxed);
             playHeadState_.blockDurationSeconds.store(
-                static_cast<double>(numSamples) / currentSampleRate_.load(std::memory_order_relaxed),
+                TimeCoordinate::samplesToSeconds(numSamples, currentSampleRate_.load(std::memory_order_relaxed)),
                 std::memory_order_relaxed);
             playHeadState_.isPlaying.store(shouldPresentAsPlaying(), std::memory_order_release);
         }
@@ -2616,7 +2616,7 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         const double posSec = TimeCoordinate::samplesToSeconds(transportCursor_, deviceSampleRate);
         playHeadState_.timeInSeconds.store(posSec, std::memory_order_relaxed);
         playHeadState_.blockDurationSeconds.store(
-            static_cast<double>(numSamples) / currentSampleRate_.load(std::memory_order_relaxed),
+            TimeCoordinate::samplesToSeconds(numSamples, currentSampleRate_.load(std::memory_order_relaxed)),
             std::memory_order_relaxed);
         playHeadState_.isPlaying.store(shouldPresentAsPlaying(), std::memory_order_release);
     }

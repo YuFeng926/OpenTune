@@ -182,7 +182,9 @@ inline BarBeatPosition barBeatFor(double seconds, const MusicalGrid& grid) noexc
         return position;
 
     const double secondsFromZero = seconds > 0.0 ? seconds : 0.0;
-    const double beats = std::floor(secondsFromZero / beatSeconds);
+    // 1e-9 拍的边界容差吸收 k × beatSeconds 往返的表示误差：33.3 BPM 下
+    // 5 × beat 再除以 beat 得 4.999999999999999，直接 floor 会把拍线前移一拍。
+    const double beats = std::floor(secondsFromZero / beatSeconds + 1e-9);
     const long long beatIndex = static_cast<long long>(beats);
     const long long barIndex = static_cast<long long>(std::floor(beats / static_cast<double>(grid.numerator)));
     position.bar = barIndex + 1;

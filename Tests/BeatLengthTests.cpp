@@ -112,6 +112,11 @@ int main()
 
         const auto beforeZero = barBeatFor(-0.5, grid44);
         expectTrue(beforeZero.bar == 1 && beforeZero.beat == 1, "barbeat-before-zero", 120.0, 4);
+
+        // 拍线边界：33.3 BPM 下 5 × beat 再除以 beat 会落到 4.999999999999999。
+        const MusicalGrid grid333{33.3, 4, 4};
+        const auto boundary = barBeatFor(5.0 * beatSecondsFor(33.3, 4), grid333);
+        expectTrue(boundary.bar == 2 && boundary.beat == 2, "barbeat-beat-boundary", 33.3, 4);
     }
 
     if (gFailures != 0)
