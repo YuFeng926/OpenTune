@@ -1075,6 +1075,40 @@ bool runNoteTopologyRegression(OpenTune::OpenTuneDocumentController& controller,
     return passed;
 }
 
+struct ContentArchiveRecord
+{
+    juce::String archivedId;
+    juce::String xml;
+};
+
+// Independent golden of the archive magic: the fixture decoder must not be
+// validated by the code it feeds.
+constexpr int kContentArchiveMagicGolden = 0x4F544143;
+
+bool parseContentArchiveStream(const juce::MemoryBlock& bytes,
+                               int& version,
+                               std::vector<ContentArchiveRecord>& records)
+{
+    juce::MemoryInputStream input(bytes, false);
+    const int magic = input.readInt();
+    version = input.readInt();
+    const int count = input.readInt();
+    if (magic != kContentArchiveMagicGolden || count < 0 || count > 64)
+        return false;
+
+    records.clear();
+    for (int index = 0; index < count; ++index)
+    {
+        ContentArchiveRecord record;
+        record.archivedId = input.readString();
+        record.xml = input.readString();
+        if (record.archivedId.isEmpty() || record.xml.isEmpty())
+            return false;
+        records.push_back(std::move(record));
+    }
+    return input.getPosition() == input.getTotalLength();
+}
+
 bool runArchiveRestoreStampRegression(ARA::Host::DocumentController& documentController,
                                       HostArchiving& archive,
                                       OpenTune::OpenTuneDocumentController& controller,
@@ -1271,53 +1305,125 @@ bool runArchiveRestoreStampRegression(ARA::Host::DocumentController& documentCon
                && cloneCurve->getErasedRanges().front().startFrame == 32,
            "clone_non_ready_lost_user_edits");
 
+    // Host rebind: a host may legally rewrite a live ARA object's persistentId
+    // inside the document. The content identity, the adopted archive F0, the
+    // materialized PCM and the published read source belong to the objects, so a
+    // plain play never re-analyses and the user Read short-circuits on the same
+    // input.
+    ARA::ARAPersistentID reboundSourceId = "restore-source-1-renamed";
+    ARA::ARAPersistentID reboundModificationId = "restore-mod-1-renamed";
+    auto reboundSourceProperties = archiveSourceProps;
+    reboundSourceProperties.persistentID = reboundSourceId;
+    auto reboundModificationProperties = archiveModProps;
+    reboundModificationProperties.persistentID = reboundModificationId;
+
+    documentController.beginEditing();
+    documentController.updateAudioSourceProperties(archiveSource, &reboundSourceProperties);
+    documentController.updateAudioModificationProperties(archiveModification, &reboundModificationProperties);
+    documentController.endEditing();
+
+    const auto reboundKey =
+        controller.getPlaybackRegionProjectionsFor(archiveRegionProjections)[0].contentKey;
+    const auto reboundState = controller.readOriginalF0State(reboundKey);
+    const auto reboundCurve = controller.readPitchCurve(reboundKey);
+    expect(reboundKey == archiveKey, "rebind_rewrote_content_key");
+    expect(reboundState == OriginalF0State::Ready, "rebind_lost_ready_f0");
+    expect(controller.readAudioBuffer(reboundKey) != nullptr, "rebind_dropped_materialized_pcm");
+    expect(reboundCurve != nullptr
+               && reboundCurve->getOriginalF0().size() == 64
+               && reboundCurve->getCorrectionSegments().size() == 1
+               && reboundCurve->getErasedRanges().size() == 1,
+           "rebind_damaged_user_edits");
+    expect(controller.requestReadAudioForPlaybackRegion(archiveRegionProjections[0]) == 0,
+           "rebind_restarted_analysis");
+
+    // The archive names the source the analysis is bound to: the live alias moved
+    // by the rebind, in both the window declaration and the analysis stamp.
+    {
+        archive.bytes.reset();
+        if (!expect(documentController.storeObjectsToArchive(
+                        reinterpret_cast<ARA::ARAArchiveWriterHostRef>(&archive), nullptr),
+                    "rebind_archive_write_failed"))
+            return false;
+
+        int reboundVersion = 0;
+        std::vector<ContentArchiveRecord> reboundRecords;
+        if (!expect(parseContentArchiveStream(archive.bytes, reboundVersion, reboundRecords),
+                    "rebind_archive_parse_failed"))
+            return false;
+
+        const auto record = std::find_if(reboundRecords.begin(), reboundRecords.end(),
+            [](const ContentArchiveRecord& candidate)
+            {
+                return candidate.archivedId == "restore-mod-1-renamed";
+            });
+        if (!expect(record != reboundRecords.end(), "rebind_archive_missing_record"))
+            return false;
+
+        const auto root = juce::XmlDocument::parse(record->xml);
+        const auto* windowXml = root != nullptr ? root->getChildByName("SourceWindow") : nullptr;
+        const auto* analysisXml = root != nullptr ? root->getChildByName("AnalysisState") : nullptr;
+        expect(windowXml != nullptr
+                   && windowXml->getStringAttribute("sourcePersistentId") == "restore-source-1-renamed"
+                   && analysisXml != nullptr
+                   && analysisXml->getStringAttribute("sourcePersistentId") == "restore-source-1-renamed",
+               "rebind_archive_declared_stale_source_alias");
+    }
+
+    // Reopening that stream adopts the analysis on a fresh wrapper: the declared
+    // alias equals the live one, so no second F0 run is requested.
+    ARA::ARAPersistentID reopenModificationId = "restore-mod-1-reopened";
+    auto reopenModificationProperties = modificationProperties;
+    reopenModificationProperties.persistentID = reopenModificationId;
+    documentController.beginEditing();
+    const auto reopenModification =
+        documentController.createAudioModification(archiveSource, nullptr, &reopenModificationProperties);
+    const auto reopenRegion = reopenModification != nullptr
+        ? documentController.createPlaybackRegion(reopenModification, nullptr, &regionProperties)
+        : nullptr;
+    documentController.endEditing();
+    if (!expect(reopenModification != nullptr && reopenRegion != nullptr, "rebind_reopen_create_failed"))
+        return false;
+
+    ARA::ARARestoreObjectsFilter reopenFilter {};
+    reopenFilter.structSize = sizeof (reopenFilter);
+    reopenFilter.audioSourceIDsCount = 1;
+    reopenFilter.audioSourceArchiveIDs = &reboundSourceId;
+    reopenFilter.audioSourceCurrentIDs = &reboundSourceId;
+    reopenFilter.audioModificationIDsCount = 1;
+    reopenFilter.audioModificationArchiveIDs = &reboundModificationId;
+    reopenFilter.audioModificationCurrentIDs = &reopenModificationId;
+
+    documentController.beginEditing();
+    const bool reopenRestored = documentController.restoreObjectsFromArchive(
+        reinterpret_cast<ARA::ARAArchiveReaderHostRef>(&archive), &reopenFilter);
+    documentController.endEditing();
+    if (!expect(reopenRestored, "rebind_reopen_restore_failed"))
+        return false;
+
+    const std::vector<juce::ARAPlaybackRegion*> reopenRegionProjections{
+        ARA::PlugIn::fromRef<juce::ARAPlaybackRegion>(reopenRegion)};
+    const auto reopenKey = controller.getPlaybackRegionProjectionsFor(reopenRegionProjections)[0].contentKey;
+    expect(controller.readOriginalF0State(reopenKey) == OriginalF0State::Ready,
+           "rebind_reopen_reanalysed");
+    expect(controller.readAudioBuffer(reopenKey) != nullptr,
+           "rebind_reopen_not_materialized");
+
     documentController.enableAudioSourceSamplesAccess(archiveSource, false);
     documentController.enableAudioSourceSamplesAccess(pasteSource, false);
     documentController.beginEditing();
     documentController.destroyPlaybackRegion(archiveRegion);
     documentController.destroyPlaybackRegion(pasteRegion);
     documentController.destroyPlaybackRegion(cloneRegion);
+    documentController.destroyPlaybackRegion(reopenRegion);
     documentController.destroyAudioModification(archiveModification);
     documentController.destroyAudioModification(pasteModification);
     documentController.destroyAudioModification(cloneModification);
+    documentController.destroyAudioModification(reopenModification);
     documentController.destroyAudioSource(archiveSource);
     documentController.destroyAudioSource(pasteSource);
     documentController.endEditing();
     return passed;
-}
-
-struct ContentArchiveRecord
-{
-    juce::String archivedId;
-    juce::String xml;
-};
-
-// Independent golden of the archive magic: the fixture decoder must not be
-// validated by the code it feeds.
-constexpr int kContentArchiveMagicGolden = 0x4F544143;
-
-bool parseContentArchiveStream(const juce::MemoryBlock& bytes,
-                               int& version,
-                               std::vector<ContentArchiveRecord>& records)
-{
-    juce::MemoryInputStream input(bytes, false);
-    const int magic = input.readInt();
-    version = input.readInt();
-    const int count = input.readInt();
-    if (magic != kContentArchiveMagicGolden || count < 0 || count > 64)
-        return false;
-
-    records.clear();
-    for (int index = 0; index < count; ++index)
-    {
-        ContentArchiveRecord record;
-        record.archivedId = input.readString();
-        record.xml = input.readString();
-        if (record.archivedId.isEmpty() || record.xml.isEmpty())
-            return false;
-        records.push_back(std::move(record));
-    }
-    return input.getPosition() == input.getTotalLength();
 }
 
 juce::MemoryBlock buildContentArchiveStream(int version,
@@ -2265,8 +2371,9 @@ bool runShutdownScenario()
             });
 
         auto araFace = OpenTune::F0ExtractionServiceTestAccess::createAraFace(4);
+        // Standalone face: no ARA source object exists, so the stamp carries the
+        // shape only and the object identity stays null.
         OpenTune::OriginalF0InputStamp stamp;
-        stamp.sourcePersistentId = "ara-rejection-source";
         stamp.sourceStartSeconds = 0.0;
         stamp.sourceEndSeconds = 0.2;
         stamp.sourceSampleRate = 48000.0;
@@ -2276,7 +2383,7 @@ bool runShutdownScenario()
             OpenTune::F0ExtractionService::snapshotAraConfig(48000.0)};
         const OpenTune::AraF0Receiver receiver{
             OpenTune::ContentKey{OpenTune::DomainKind::ARAAudioModification, 7002, 0},
-            1, 1, "ara-rejection-modification", stamp};
+            1, 1, stamp};
         const auto submission = araFace->submit(flights, local,
             OpenTune::AraF0Pcm{std::vector<float>(9600, 0.25f), 48000.0, 1}, receiver);
         if (check(submission.admission == OpenTune::AraF0Admission::Accepted,

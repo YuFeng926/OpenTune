@@ -54,7 +54,7 @@ bool decodeArchiveFloats(const juce::String& encoded, std::vector<float>& values
 
 void serializeAudioModificationContent(const ContentState& content,
                                        bool analysisContinuationPending,
-                                       const std::optional<OriginalF0InputStamp>& originalF0InputStamp,
+                                       const std::optional<ArchivedF0InputStamp>& originalF0InputStamp,
                                        juce::XmlElement& el)
 {
     writeSourceWindowToArchive(content.sourceWindow, el);
@@ -591,7 +591,7 @@ std::optional<RestoredModificationContent> restoreAudioModificationContent(
             && !analysisContinuationPending
             && analysis->hasAttribute("sourcePersistentId"))
         {
-            OriginalF0InputStamp stamp;
+            ArchivedF0InputStamp stamp;
             stamp.sourcePersistentId = analysis->getStringAttribute("sourcePersistentId");
             stamp.sourceSampleGeneration = static_cast<uint64_t>(
                 analysis->getStringAttribute("sourceSampleGeneration").getLargeIntValue());

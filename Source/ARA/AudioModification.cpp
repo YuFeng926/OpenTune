@@ -15,29 +15,30 @@ void AudioModification::updateIdentity(juce::ARAAudioModification* modification)
         : juce::String();
 }
 
-bool AudioModification::attachSource(const AudioSource& source)
+void AudioModification::attachSource(const AudioSource& source)
 {
-    juce::ignoreUnused(source);
+    const auto& sourcePersistentId = source.getIdentity().persistentId;
+
     if (content.has_value())
     {
-        if (content->sourceWindow.sourcePersistentId != source.getIdentity().persistentId)
-            return false;
-
-        return true;
+        // 宿主可以合法改写 live source 的 persistentId。窗口里的源声明是存档
+        // 绑定，跟随对象而不是保留出生时的字符串。
+        content->sourceWindow.sourcePersistentId = sourcePersistentId;
+        return;
     }
 
     // 端点 0.0 / numSamples / sourceSampleRate 本身落在 source sample 网格上，
     // 无需再经 helper 对齐。
     const SourceWindow newWindow{
         0,
-        source.getIdentity().persistentId,
+        sourcePersistentId,
         0.0,
         source.getShape().durationSeconds()
     };
 
     const auto grid = TimeGridSnapshot::makeIdentity(newWindow.durationSeconds());
     if (grid == nullptr)
-        return false;
+        return;
 
     ContentState state;
     state.sourceWindow = newWindow;
@@ -45,7 +46,6 @@ bool AudioModification::attachSource(const AudioSource& source)
     state.timeGridRevision = 1;
     content.emplace(std::move(state));
     birthState = AudioModificationBirthState::WaitingForSource;
-    return true;
 }
 
 void AudioModification::revokeAnalysisReception() noexcept
@@ -88,7 +88,9 @@ bool AudioModification::isRenderable() const noexcept
         return false;
     if (birthState != AudioModificationBirthState::Ready)
         return false;
-    return content->sourceWindow.isValid();
+    // Only the span matters here; the source alias in the window is the archive
+    // declaration and stays out of runtime decisions.
+    return content->sourceWindow.durationSeconds() > 0.0;
 }
 
 ContentKey AudioModification::contentKey() const noexcept
@@ -137,7 +139,8 @@ bool AudioModification::applyTimeGrid(std::shared_ptr<const TimeGridSnapshot> gr
         return false;
 
     const auto& sourceWindow = content->sourceWindow;
-    if (sourceWindow.sourcePersistentId.isEmpty() || !sourceWindow.isValid())
+    // Same rule as birth: the span decides, the source alias stays a declaration.
+    if (sourceWindow.durationSeconds() <= 0.0)
         return false;
 
     if (grid == nullptr)

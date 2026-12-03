@@ -18,6 +18,7 @@
 
 #include "AudioModification.h"
 #include "AudioSource.h"
+#include "AraContentArchive.h"
 #include "../Render/ContentRenderService.h"
 #include "../Runtime/ProcessRenderRuntime.h"
 #include "../Services/F0ExtractionService.h"
@@ -245,9 +246,13 @@ private:
     AudioModification* findAudioModification(const juce::String& persistentId);
     const AudioModification* findAudioModification(const juce::String& persistentId) const;
     AudioModification* findAudioModification(juce::ARAAudioModification* audioModification);
-    ContentKey bindAudioModificationIdentity(AudioModification& modification);
+    const AudioModification* findAudioModification(juce::ARAAudioModification* audioModification) const;
+    // Mints the content identity once per wrapper and afterwards only moves the
+    // alias bookkeeping: a host may rewrite a live object's persistentId, and
+    // every keyed artifact stays with the object.
+    ContentKey bindAudioModificationIdentity(AudioModification& modification,
+                                             const juce::String& previousPersistentId);
     ContentKey makeAudioModificationContentKey(const juce::String& persistentId);
-    const juce::String* findPersistentIdForAudioModificationKey(ContentKey key) const;
 
 private:
     // Internal lookup — mutation API callers should use applyXxxToModification() instead
@@ -333,15 +338,11 @@ private:
     void readRestoredAudio(const AudioSource* enabledSource);
     bool birthContentForModification(AudioModification& modification, const AudioSource& source,
                                       const OriginalF0InputStamp& currentStamp);
-    // Reuses a full native PCM already published for the same source identity and
+    // Reuses a full native PCM already published for the same source object and
     // sample content generation. Returns null when a fresh read is required.
     std::shared_ptr<const juce::AudioBuffer<float>> findReusableNativePcm(
         const AudioModification& modification,
-        const juce::String& sourcePersistentId,
-        double sourceSampleRate,
-        int sourceChannelCount,
-        uint64_t sampleGeneration,
-        int64_t sourceSampleCount) const;
+        const AudioSource& source) const;
     void abortSourceF0(const AudioSource& source, AraF0Abort reason);
     void revokeDocumentF0();
     void revokeF0Reception(AudioModification& modification);
@@ -350,6 +351,11 @@ private:
                                    const OriginalF0InputStamp& stamp);
     void commitF0Completion(const AraF0Target& target, const AraF0Result& result);
     static OriginalF0InputStamp makeF0InputStamp(const AudioSource& source, const AudioModification& modification);
+    // Projects a runtime input identity onto the archive-side form, adding the
+    // live alias. The archive keeps the string for the one restore-time decision;
+    // runtime checks never use it.
+    static AraContentArchive::ArchivedF0InputStamp makeArchiveComparableStamp(
+        const OriginalF0InputStamp& input, const AudioSource& source);
     std::shared_ptr<const EditableContentSnapshot> snapshotAudioModification(ContentKey key) const;
     void installDocumentRenderExecution();
     struct RenderTerminalRelay;

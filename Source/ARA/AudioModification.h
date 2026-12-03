@@ -40,7 +40,9 @@ struct AudioModification
 
     // 身份更新
     void updateIdentity(juce::ARAAudioModification* modification);
-    bool attachSource(const AudioSource& source);
+    // 绑定父源对象并让存档声明的源的别名跟随 live 别名；源形状尚未就绪时
+    // 内容保持缺席，由下一次 source 属性更新重试。
+    void attachSource(const AudioSource& source);
     void revokeAnalysisReception() noexcept;
     void clearOriginalAnalysis();
     void registerNoteTopologyInitialization(bool notesPrimary) noexcept;
