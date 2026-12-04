@@ -1808,7 +1808,9 @@ void OpenTuneAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBloc
     // Sync time mirror after projection
     {
         const double posSec = TimeCoordinate::samplesToSeconds(transportCursor_, sampleRate);
-        playHeadState_.timeInSeconds.store(posSec, std::memory_order_relaxed);
+        const uint64_t controlSeq = controlSequence_.load(std::memory_order_acquire);
+        const uint64_t epoch = playHeadState_.presentationEpoch.load(std::memory_order_relaxed);
+        playHeadState_.mirrorLocalTransport(posSec, false, controlSequence_, controlSeq, epoch);
     }
 
 #if JucePlugin_Enable_ARA
@@ -2208,8 +2210,12 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
             {
                 const double blockDurationSeconds = TimeCoordinate::samplesToSeconds(
                     numSamples, currentSampleRate_.load(std::memory_order_relaxed));
-                sharedState->blockDurationSeconds.store(blockDurationSeconds, std::memory_order_relaxed);
-                if (updateResult.timeChanged)
+                // 只有本次真正持有走带提交的观测才有权发布锚；失败的竞争观测
+                // 不能用自己 block 的 PositionInfo 抢锚。该代际还没有锚（例：起播
+                // 落在零样本块）时，即使本次无变化也要补发。
+                if (updateResult.committed
+                    && (updateResult.timeChanged || updateResult.playChanged
+                        || !sharedState->hasAnchorForEpoch(updateResult.epoch)))
                 {
                     if (const auto timeSec = hostPosOpt->getTimeInSeconds())
                     {
@@ -2235,7 +2241,6 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         const double blockDur = (numSamples > 0)
             ? TimeCoordinate::samplesToSeconds(numSamples, currentSampleRate_.load(std::memory_order_relaxed))
             : 0.0;
-        playHeadState_.blockDurationSeconds.store(blockDur, std::memory_order_relaxed);
         const uint64_t epoch = playHeadState_.presentationEpoch.load(std::memory_order_relaxed);
 
         if (hostPosOpt.hasValue())
@@ -2334,6 +2339,9 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         const double compTime = pendingCompletionTime_.load(std::memory_order_relaxed);
         const RuntimePhase termPhase = pendingTerminalPhase_.load(std::memory_order_relaxed);
 
+        // payload 读与序列号复验之间存在 acquire fence：payload 读不得重排到复验
+        // 之后，否则可能消费到上一份快照的字段。
+        std::atomic_thread_fence(std::memory_order_acquire);
         if (controlSequence_.load(std::memory_order_acquire) == blockControlSequence) {
             appliedControlSequence_ = blockControlSequence;
             applyTransportTransition(cmd,
@@ -2360,16 +2368,11 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         for (int trackId = 0; trackId < MAX_TRACKS; ++trackId) {
             standaloneArrangement_->setTrackRmsDb(trackId, -100.0f);
         }
-        // 本块即块尾：镜像写的是无代际的公开位置与播放态，必须就地重判，
-        // 否则本块期间受理的命令会被旧游标覆盖。
-        if (controlSnapshotStable && controlSnapshotHeld(blockControlSequence, blockEpoch)) {
-            const double posSec = TimeCoordinate::samplesToSeconds(transportCursor_, deviceSampleRate);
-            playHeadState_.timeInSeconds.store(posSec, std::memory_order_relaxed);
-            playHeadState_.blockDurationSeconds.store(
-                TimeCoordinate::samplesToSeconds(numSamples, currentSampleRate_.load(std::memory_order_relaxed)),
-                std::memory_order_relaxed);
-            playHeadState_.isPlaying.store(shouldPresentAsPlaying(), std::memory_order_release);
-        }
+        // 本块即块尾：镜像写的是无代际的公开位置与播放态，必须在提交门内复核
+        // 块首控制快照，否则本块期间受理的命令会被旧游标覆盖。
+        const double posSec = TimeCoordinate::samplesToSeconds(transportCursor_, deviceSampleRate);
+        playHeadState_.mirrorLocalTransport(posSec, shouldPresentAsPlaying(),
+                                            controlSequence_, blockControlSequence, blockEpoch);
         return;
     }
 
@@ -2564,14 +2567,11 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         transportCursor_ = audioReadCursor_;
     }
 
-    // UI mirror update (only if epoch unchanged during this block)
-    if (controlSnapshotStable && controlSnapshotHeld(blockControlSequence, blockEpoch)) {
+    // UI mirror：块首控制快照在提交门内复核（见 mirrorLocalTransport）。
+    {
         const double posSec = TimeCoordinate::samplesToSeconds(transportCursor_, deviceSampleRate);
-        playHeadState_.timeInSeconds.store(posSec, std::memory_order_relaxed);
-        playHeadState_.blockDurationSeconds.store(
-            TimeCoordinate::samplesToSeconds(numSamples, currentSampleRate_.load(std::memory_order_relaxed)),
-            std::memory_order_relaxed);
-        playHeadState_.isPlaying.store(shouldPresentAsPlaying(), std::memory_order_release);
+        playHeadState_.mirrorLocalTransport(posSec, shouldPresentAsPlaying(),
+                                            controlSequence_, blockControlSequence, blockEpoch);
     }
 #endif // host-plugin / Standalone audio path
 }
@@ -4088,10 +4088,16 @@ void OpenTuneAudioProcessor::postTransportCommand(TransportCommand cmd, double p
         playStartPosition_.store(completionSeconds);
 
     controlSequence_.fetch_add(1, std::memory_order_acq_rel);
-    playHeadState_.timeInSeconds.store(presentationSeconds, std::memory_order_relaxed);
-    if (cmd != TransportCommand::Seek)
-        playHeadState_.isPlaying.store(terminalPhase == RuntimePhase::Playing, std::memory_order_release);
-    playHeadState_.presentationEpoch.fetch_add(1, std::memory_order_acq_rel);
+    // 命令回显走一致提交：位置、播放态与代际一次生效。Seek 只改位置，播放态在
+    // 提交门内沿用当前值，不会把控制线程门外的旧读数写回。
+    if (cmd == TransportCommand::Seek)
+        playHeadState_.commitLocalPosition(presentationSeconds);
+    else
+        playHeadState_.commitLocalTransport(presentationSeconds,
+                                            terminalPhase == RuntimePhase::Playing);
+    // odd 版本对读者可见之后才写 pending payload：消费方复验序列号时不会把
+    // 本次 payload 与上一份快照混读。
+    std::atomic_thread_fence(std::memory_order_release);
     pendingPresentationTime_.store(presentationSeconds, std::memory_order_relaxed);
     pendingCompletionTime_.store(completionSeconds, std::memory_order_relaxed);
     pendingTerminalPhase_.store(terminalPhase, std::memory_order_relaxed);

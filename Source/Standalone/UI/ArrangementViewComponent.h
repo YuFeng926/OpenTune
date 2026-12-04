@@ -212,12 +212,16 @@ private:
         double pps) const;
 
     void onScrollVBlankCallback(double timestampSec);
-    double readPlayheadSeconds() const;
+    double paintedBlockStartSeconds_ = -1.0;  // 产出当前显示值那份投影的块起点
+    bool playheadIsPlayingForPaint_ = false;  // 与 playheadTimeForPaint_ 同帧提交的播放态
     // 应用「显示不回退」规则并记录本帧显示值；块内回退保持，真实回退跟随。
-    double resolveDisplayedPlayheadSeconds(double candidateSeconds);
+    // 显示值与块起点必须来自调用方传入的同一次一致快照。
+    double resolveDisplayedPlayheadSeconds(double candidateSeconds,
+                                            double blockStartSeconds,
+                                            bool fromProjection);
 
-    // 播放头呈现提交：缓存、脏区账本与重绘的唯一写点。
-    void commitPlayheadPresentation(double seconds);
+    // 播放头呈现提交：缓存（位置与播放态）、脏区账本与重绘的唯一写点。
+    void commitPlayheadPresentation(double seconds, bool playing);
 
 private:
     void updateScrollBars();

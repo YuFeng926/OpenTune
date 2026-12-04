@@ -1668,7 +1668,8 @@ void ArrangementViewComponent::drawPlayhead(juce::Graphics& g)
     const int viewportRight = viewportBounds.getRight();
     const int viewLeftGuardX = viewportBounds.getX();
 
-    const bool playing = playHeadState_.isPlaying.load(std::memory_order_relaxed);
+    // 播放态与呈现位置必须来自同一次提交，不能在 paint 里另读实时播放态。
+    const bool playing = playheadIsPlayingForPaint_;
     const bool continuousMode = scrollMode_ == ScrollMode::Continuous;
 
     const auto pres = TimelineViewportPolicy::computePlayheadPresentation(
@@ -1708,7 +1709,7 @@ juce::Rectangle<int> ArrangementViewComponent::playheadDirtyRect() const
         viewportBounds.getCentreX(),
         viewportBounds.getRight(),
         viewportBounds.getX(),
-        playHeadState_.isPlaying.load(std::memory_order_relaxed),
+        playheadIsPlayingForPaint_,
         scrollMode_ == ScrollMode::Continuous);
     if (!presentation.visible)
         return {};
@@ -1718,12 +1719,14 @@ juce::Rectangle<int> ArrangementViewComponent::playheadDirtyRect() const
         .getIntersection(getLocalBounds());
 }
 
-void ArrangementViewComponent::commitPlayheadPresentation(double seconds)
+void ArrangementViewComponent::commitPlayheadPresentation(double seconds, bool playing)
 {
     // 呈现位置与相机都可能单独变化（相机亚像素移动同样改变播放头像素），
     // 因此总是重算矩形；重绘判据是矩形是否变化，而不是秒是否变化。
+    // 播放态与位置一起提交，paint/dirty 几何只使用这里缓存的同帧值。
     const auto oldRect = lastPlayheadRect_;
     playheadTimeForPaint_ = seconds;
+    playheadIsPlayingForPaint_ = playing;
     const auto newRect = playheadDirtyRect();
     lastPlayheadRect_ = newRect;
     if (newRect == oldRect)
@@ -1735,9 +1738,12 @@ void ArrangementViewComponent::commitPlayheadPresentation(double seconds)
 
 void ArrangementViewComponent::commitPresentedPlayhead()
 {
-    // 显式命令提交（seek/起停边沿）直接采用目标位置并刷新显示基准。
-    lastDisplayedPlayheadSeconds_ = readPlayheadSeconds();
-    commitPlayheadPresentation(lastDisplayedPlayheadSeconds_);
+    // 显式命令提交（seek/起停边沿）：一次取一致快照，位置与投影块起点成对提交。
+    const auto presented = playHeadState_.getPresentedSnapshot(
+        OpenTune::TimeCoordinate::monotonicSeconds());
+    lastDisplayedPlayheadSeconds_ = presented.positionSeconds;
+    paintedBlockStartSeconds_ = presented.fromProjection ? presented.blockStartSeconds : -1.0;
+    commitPlayheadPresentation(lastDisplayedPlayheadSeconds_, presented.transport.isPlaying);
 }
 
 void ArrangementViewComponent::paint(juce::Graphics& g)
@@ -1830,7 +1836,9 @@ void ArrangementViewComponent::onHeartbeatTick()
     if (!isShowing())
         return;
 
-    const bool playingNow = playHeadState_.isPlaying.load(std::memory_order_relaxed);
+    const auto presented = playHeadState_.getPresentedSnapshot(
+        OpenTune::TimeCoordinate::monotonicSeconds());
+    const bool playingNow = presented.transport.isPlaying;
 
     if (playingNow != lastObservedPlayHeadPlaying_) {
         if (playingNow) {
@@ -1843,12 +1851,16 @@ void ArrangementViewComponent::onHeartbeatTick()
         }
 
         lastObservedPlayHeadPlaying_ = playingNow;
-        commitPlayheadPresentation(resolveDisplayedPlayheadSeconds(readPlayheadSeconds()));
+        commitPlayheadPresentation(resolveDisplayedPlayheadSeconds(presented.positionSeconds,
+                                                                        presented.blockStartSeconds,
+                                                                        presented.fromProjection), playingNow);
         repaint();
+    } else if (!playingNow) {
+        // 暂停期每帧只有一次提交：边沿帧的提交已在上面完成。
+        commitPlayheadPresentation(resolveDisplayedPlayheadSeconds(presented.positionSeconds,
+                                                                        presented.blockStartSeconds,
+                                                                        presented.fromProjection), playingNow);
     }
-
-    if (!playingNow)
-        commitPlayheadPresentation(resolveDisplayedPlayheadSeconds(readPlayheadSeconds()));
 
     // 非播放期 waveform 构建限频：低频小预算
     bool progressed = false;
@@ -1888,7 +1900,7 @@ void ArrangementViewComponent::onHeartbeatTick()
             const double p = camera_.pixelsPerSecond;
             const double tileDur = static_cast<double>(TimelineCompositeCache::kTileWidthPx) / p;
             const double viewportDur = static_cast<double>(w) / p;
-            const double playhead = readPlayheadSeconds();
+            const double playhead = presented.positionSeconds;
             constexpr int kMaxAheadTiles = 16;
             constexpr int kMaxBehindTiles = 4;
             const double ahead = std::min(6.0 * viewportDur, kMaxAheadTiles * tileDur);
@@ -1937,10 +1949,18 @@ void ArrangementViewComponent::onHeartbeatTick()
 
 void ArrangementViewComponent::onScrollVBlankCallback(double timestampSec)
 {
-    if (!isShowing() || !playHeadState_.isPlaying.load(std::memory_order_relaxed))
+    if (!isShowing())
         return;
 
-    const double playheadTime = resolveDisplayedPlayheadSeconds(readPlayheadSeconds());
+    // VBlank 的播放门与呈现值来自同一次一致快照，不再裸读实时播放态。
+    const auto presented = playHeadState_.getPresentedSnapshot(
+        OpenTune::TimeCoordinate::monotonicSeconds());
+    if (!presented.transport.isPlaying)
+        return;
+
+    const double playheadTime = resolveDisplayedPlayheadSeconds(presented.positionSeconds,
+                                                                        presented.blockStartSeconds,
+                                                                        presented.fromProjection);
     const int64_t oldOriginPx = surfaceOriginPx_;
     const double oldPps = surfacePps_;
 
@@ -1987,7 +2007,7 @@ void ArrangementViewComponent::onScrollVBlankCallback(double timestampSec)
     requestTransition_ = false;
 
     camera_ = resolvedCamera;
-    commitPlayheadPresentation(playheadTime);
+    commitPlayheadPresentation(playheadTime, presented.transport.isPlaying);
     const int64_t newOriginPx = static_cast<int64_t>(
         std::llround(resolvedCamera.visibleStartSeconds * resolvedCamera.pixelsPerSecond));
     const bool ppsChanged = static_cast<int64_t>(std::llround(oldPps * 1000.0))
@@ -2031,17 +2051,23 @@ void ArrangementViewComponent::onScrollVBlankCallback(double timestampSec)
     }
 }
 
-double ArrangementViewComponent::readPlayheadSeconds() const
+double ArrangementViewComponent::resolveDisplayedPlayheadSeconds(double candidateSeconds,
+                                                                   double blockStartSeconds,
+                                                                   bool fromProjection)
 {
-    // Presented position: projection when playing, canonical when paused.
-    return playHeadState_.getPresentedPositionSeconds();
-}
+    // 显示值与块起点一次读齐：只有播放中的投影才做块内保持；
+    // 暂停与显式跳转（Standalone 的落点就是显示位置）直接跟随。
+    if (!fromProjection) {
+        lastDisplayedPlayheadSeconds_ = candidateSeconds;
+        paintedBlockStartSeconds_ = -1.0;
+        return lastDisplayedPlayheadSeconds_;
+    }
 
-double ArrangementViewComponent::resolveDisplayedPlayheadSeconds(double candidateSeconds)
-{
-    lastDisplayedPlayheadSeconds_ = resolvePlayheadDisplaySeconds(
-        candidateSeconds, lastDisplayedPlayheadSeconds_,
-        playHeadState_.blockDurationSeconds.load(std::memory_order_relaxed));
+    const auto step = OpenTune::resolvePlayingPlayheadSeconds(
+        candidateSeconds, lastDisplayedPlayheadSeconds_, paintedBlockStartSeconds_);
+    lastDisplayedPlayheadSeconds_ = step.seconds;
+    if (!step.heldBackward)
+        paintedBlockStartSeconds_ = blockStartSeconds;
     return lastDisplayedPlayheadSeconds_;
 }
 

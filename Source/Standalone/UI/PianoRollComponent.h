@@ -505,8 +505,9 @@ private:
     bool handlePointerShortcut(const KeyShortcutConfig::KeyBinding& binding);
 
     void onScrollVBlankCallback(double timestampSec);
-    /** 播放头呈现唯一提交点：写呈现位置并按传入脏区 repaint（空脏区不 repaint）。 */
-    void commitPlayheadPresentation(double seconds, const juce::Rectangle<int>& dirtyArea);
+    /** 播放头呈现唯一提交点：写呈现位置与同帧播放态，按传入脏区 repaint（空脏区不 repaint）。 */
+    void commitPlayheadPresentation(double seconds, bool playing,
+                                    const juce::Rectangle<int>& dirtyArea);
     int getTimelineContentViewportWidth() const;
     int getTimelineContentViewportHeight() const;
 
@@ -849,7 +850,11 @@ private:
     juce::MouseCursor eqCursor_;
 
     double playheadTimeForPaint_ = 0.0;
+    bool playheadIsPlayingForPaint_ = false;  // 与 playheadTimeForPaint_ 同帧提交的播放态
     double lastDisplayedPlayheadSeconds_ = -1.0;
+    double paintedBlockStartSeconds_ = -1.0;  // 产出当前显示值那份投影的块起点
+    double pauseHeldSeconds_ = -1.0;  // 宿主停播冻结值
+    double pauseBaselineCanonicalSeconds_ = -1.0;  // 冻结时的 canonical 基线
     double pendingSeekTime_ = -1.0;  // -1.0 sentinel: no pending seek
     double pendingSeekIssuedAtSeconds_ = 0.0;
     double pendingSeekHostTimeAtGesture_ = 0.0;

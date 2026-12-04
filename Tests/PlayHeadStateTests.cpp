@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <thread>
 
 namespace {
@@ -78,11 +79,20 @@ void testNeverPublished()
     expectU64(state.presentationProjection.sequence.load(), 0, "1 never-published",
               "sequence stays 0 before the first publish");
 
-    state.timeInSeconds.store(3.25, std::memory_order_relaxed);
+    const auto initial = state.getTransportSnapshot();
+    expectNear(initial.canonicalSeconds, 0.0, "1 never-published",
+               "the coherent tuple starts at the initial canonical time");
+    expect(!initial.isPlaying, "1 never-published", "the coherent tuple starts paused");
+    expectU64(initial.presentationEpoch, 0, "1 never-published",
+              "the coherent tuple starts at generation 0");
+    expect(initial.lastStoppedPositionSeconds < 0.0, "1 never-published",
+           "no stop baseline before the first real stop");
+
+    state.commitLocalTransport(3.25, false);
     expectNear(state.getPresentedPositionAt(100.0), 3.25, "1 never-published",
                "paused state returns canonical seconds");
 
-    state.isPlaying.store(true, std::memory_order_relaxed);
+    state.commitLocalTransport(3.25, true);
     expectNear(state.getPresentedPositionAt(100.0), 3.25, "1 never-published",
                "playing without an anchor returns canonical seconds");
 }
@@ -91,9 +101,8 @@ void testNeverPublished()
 void testProjectionFormula()
 {
     OpenTune::PlayHeadState state;
-    state.timeInSeconds.store(10.0, std::memory_order_relaxed);
-    state.isPlaying.store(true, std::memory_order_relaxed);
-    const uint64_t epoch = state.presentationEpoch.load(std::memory_order_relaxed);
+    state.commitLocalTransport(10.0, true);
+    const uint64_t epoch = state.getTransportSnapshot().presentationEpoch;
     state.presentationProjection.publish(10.0, 100.0, 12.0, epoch);
 
     const Projection::Snapshot snap = state.presentationProjection.load();
@@ -112,10 +121,9 @@ void testProjectionFormula()
 void testZeroSampleBlock()
 {
     OpenTune::PlayHeadState state;
-    state.timeInSeconds.store(7.0, std::memory_order_relaxed);
-    state.isPlaying.store(true, std::memory_order_relaxed);
+    state.commitLocalTransport(7.0, true);
     state.presentationProjection.publish(7.0, 200.0, 7.0,
-                                         state.presentationEpoch.load(std::memory_order_relaxed));
+                                         state.getTransportSnapshot().presentationEpoch);
 
     expectNear(state.presentationProjection.load().projectAt(201.0), 7.0, "3 zero-sample",
                "zero-sample block pins projection to its position");
@@ -127,11 +135,10 @@ void testZeroSampleBlock()
 void testEpochMismatch()
 {
     OpenTune::PlayHeadState state;
-    state.timeInSeconds.store(4.0, std::memory_order_relaxed);
-    state.isPlaying.store(true, std::memory_order_relaxed);
+    state.commitLocalTransport(4.0, true);
     state.presentationProjection.publish(4.0, 300.0, 4.5,
-                                         state.presentationEpoch.load(std::memory_order_relaxed));
-    state.presentationEpoch.fetch_add(1, std::memory_order_release);
+                                         state.getTransportSnapshot().presentationEpoch);
+    state.commitLocalTransport(4.0, true);  // 同值提交同样定义新的走带代际
 
     expectNear(state.getPresentedPositionAt(300.5), 4.0, "4 epoch-mismatch",
                "anchor from an older generation is ignored");
@@ -141,14 +148,16 @@ void testEpochMismatch()
 void testPausedFallsBack()
 {
     OpenTune::PlayHeadState state;
-    state.timeInSeconds.store(2.0, std::memory_order_relaxed);
-    state.isPlaying.store(true, std::memory_order_relaxed);
+    std::atomic<uint64_t> controlSequence { 0 };
+    state.commitLocalTransport(2.0, true);
     state.presentationProjection.publish(2.0, 400.0, 2.5,
-                                         state.presentationEpoch.load(std::memory_order_relaxed));
+                                         state.getTransportSnapshot().presentationEpoch);
     expectNear(state.getPresentedPositionAt(400.2), 2.2, "5 paused",
                "valid anchor projects while playing");
 
-    state.isPlaying.store(false, std::memory_order_release);
+    // 镜像提交播放态但不推进代际：锚仍然有效，仅播放态让呈现读取回退。
+    state.mirrorLocalTransport(2.0, false, controlSequence, 0,
+                               state.getTransportSnapshot().presentationEpoch);
     expectNear(state.getPresentedPositionAt(400.2), 2.0, "5 paused",
                "paused state returns canonical seconds despite a valid anchor");
 }
@@ -157,14 +166,15 @@ void testPausedFallsBack()
 void testUpdate()
 {
     OpenTune::PlayHeadState state;
-    state.timeInSeconds.store(1.0, std::memory_order_relaxed);
-    state.isPlaying.store(true, std::memory_order_relaxed);
-    const uint64_t startEpoch = state.presentationEpoch.load(std::memory_order_relaxed);
+    state.commitLocalTransport(1.0, true);
+    const uint64_t startEpoch = state.getTransportSnapshot().presentationEpoch;
 
     const auto empty = state.update(OptionalPosition{});
     expect(!empty.timeChanged, "6 update nullopt", "nullopt reports timeChanged=false");
+    expect(!empty.playChanged, "6 update nullopt", "nullopt reports playChanged=false");
+    expect(!empty.committed, "6 update nullopt", "nullopt commits nothing");
     expectU64(empty.epoch, startEpoch, "6 update nullopt", "nullopt reports the current epoch");
-    expectU64(state.presentationEpoch.load(std::memory_order_relaxed), startEpoch,
+    expectU64(state.getTransportSnapshot().presentationEpoch, startEpoch,
               "6 update nullopt", "nullopt does not bump the generation");
     expectNear(state.timeInSeconds.load(std::memory_order_relaxed), 1.0, "6 update nullopt",
                "nullopt keeps canonical time");
@@ -173,14 +183,18 @@ void testUpdate()
 
     const auto sameTime = state.update(OptionalPosition{positionInfo(1.0, true)});
     expect(!sameTime.timeChanged, "6 update same-time", "same-time observation is not a change");
-    expectU64(state.presentationEpoch.load(std::memory_order_relaxed), startEpoch,
+    expect(!sameTime.playChanged, "6 update same-time", "same play state is not a change");
+    expect(sameTime.committed, "6 update same-time",
+           "a duplicate observation still owns a transport commit");
+    expectU64(state.getTransportSnapshot().presentationEpoch, startEpoch,
               "6 update same-time", "same-time observation does not bump the generation");
 
     const auto changed = state.update(OptionalPosition{positionInfo(2.5, true)});
     expect(changed.timeChanged, "6 update changed-time", "new time reports timeChanged=true");
+    expect(changed.committed, "6 update changed-time", "the changing observation owns the commit");
     expectU64(changed.epoch, startEpoch + 1, "6 update changed-time",
               "new time bumps the generation once");
-    expectU64(state.presentationEpoch.load(std::memory_order_relaxed), startEpoch + 1,
+    expectU64(state.getTransportSnapshot().presentationEpoch, startEpoch + 1,
               "6 update changed-time", "generation advanced in the state");
     expectNear(state.timeInSeconds.load(std::memory_order_relaxed), 2.5, "6 update changed-time",
                "canonical time advanced");
@@ -189,30 +203,57 @@ void testUpdate()
     noTime.setIsPlaying(false);
     const auto playFlip = state.update(OptionalPosition{noTime});
     expect(!playFlip.timeChanged, "6 update play-flip", "play-state flip is not a time change");
+    expect(playFlip.playChanged, "6 update play-flip", "play-state flip reports playChanged=true");
+    expect(playFlip.committed, "6 update play-flip", "the play flip owns the commit");
     expectU64(playFlip.epoch, startEpoch + 2, "6 update play-flip",
               "play-state flip bumps the generation");
-    expectU64(state.presentationEpoch.load(std::memory_order_relaxed), startEpoch + 2,
+    expectU64(state.getTransportSnapshot().presentationEpoch, startEpoch + 2,
               "6 update play-flip", "generation advanced in the state");
     expectNear(state.timeInSeconds.load(std::memory_order_relaxed), 2.5, "6 update play-flip",
                "play-state flip keeps canonical time");
     expect(!state.isPlaying.load(std::memory_order_relaxed), "6 update play-flip",
            "play-state flip wrote isPlaying");
+
+    // 同一份观测同时给出时间与播放态：tuple 整体提交，代际只 +1。
+    state.commitLocalTransport(1.0, true);
+    const uint64_t replayEpoch = state.getTransportSnapshot().presentationEpoch;
+    const auto both = state.update(OptionalPosition{positionInfo(3.75, false)});
+    expect(both.timeChanged && both.playChanged, "6 update one-commit",
+           "one observation reports both changes");
+    expect(both.committed, "6 update one-commit", "one observation owns one commit");
+    expectU64(both.epoch, replayEpoch + 1, "6 update one-commit",
+              "both changes advance the generation exactly once");
+    const auto committed = state.getTransportSnapshot();
+    expectNear(committed.canonicalSeconds, 3.75, "6 update one-commit",
+               "the committed tuple carries the observation's time");
+    expect(!committed.isPlaying, "6 update one-commit",
+           "the committed tuple carries the observation's play state");
+    expectNear(committed.lastStoppedPositionSeconds, 3.75, "6 update one-commit",
+               "the falling edge records the same observation's stop point");
 }
 
 // 7) reset()：清播放态、bump 代际、旧锚立即失效、规范秒保留。
 void testReset()
 {
     OpenTune::PlayHeadState state;
-    state.timeInSeconds.store(2.0, std::memory_order_relaxed);
-    state.isPlaying.store(true, std::memory_order_relaxed);
+    state.commitLocalTransport(2.0, true);
     state.presentationProjection.publish(2.0, 500.0, 2.5,
-                                         state.presentationEpoch.load(std::memory_order_relaxed));
+                                         state.getTransportSnapshot().presentationEpoch);
     expectNear(state.getPresentedPositionAt(500.2), 2.2, "7 reset", "anchor projects before reset");
 
+    state.commitLocalTransport(2.0, false);
+    expectNear(state.getTransportSnapshot().lastStoppedPositionSeconds, 2.0, "7 reset",
+               "a local stop commits its own stop point");
+
     state.reset();
+    const auto after = state.getTransportSnapshot();
     expect(!state.isPlaying.load(std::memory_order_relaxed), "7 reset", "reset clears isPlaying");
-    expectU64(state.presentationEpoch.load(std::memory_order_relaxed), 1, "7 reset",
+    expectU64(after.presentationEpoch, 3, "7 reset",
               "reset bumps the presentation generation");
+    expect(!after.isPlaying, "7 reset", "the coherent tuple is paused after reset");
+    expectNear(after.canonicalSeconds, 2.0, "7 reset", "the coherent tuple keeps canonical time");
+    expect(after.lastStoppedPositionSeconds < 0.0, "7 reset",
+           "reset drops the previous session's stop baseline");
     expectNear(state.getPresentedPositionAt(500.2), 2.0, "7 reset",
                "reset invalidates the old anchor");
     expectNear(state.timeInSeconds.load(std::memory_order_relaxed), 2.0, "7 reset",
@@ -244,47 +285,57 @@ void testTryPublish()
     expectU64(afterBusy.epoch, before.epoch, "8 tryPublish",
               "rejected tryPublish left anchorEpoch untouched");
 
-    // 旧代际拒绝：锚仍是较新的那一份。
+    // 旧代际拒绝：锚仍是较新的那一份，写者窗口以偶数释放且没有写字段。
     projection.publish(2.0, 20.0, 2.5, 5);
     const bool rejectedStale = projection.tryPublish(3.0, 30.0, 3.5, 4);
     expect(!rejectedStale, "8 tryPublish", "older epoch is rejected");
+    expectU64(projection.sequence.load() & 1u, 0, "8 tryPublish",
+              "a stale tryPublish releases the writer window");
     const auto afterStale = projection.load();
+    expect(afterStale.valid, "8 tryPublish", "the anchor stays readable after a stale rejection");
     expectNear(afterStale.anchorPosition, 2.0, "8 tryPublish",
                "stale writer did not overwrite the anchor position");
     expectU64(afterStale.epoch, 5, "8 tryPublish", "stale writer did not overwrite the epoch");
 
-    // 成功写入 4 字段。
-    const bool accepted = projection.tryPublish(3.0, 30.0, 3.5, 5);
-    expect(accepted, "8 tryPublish", "current epoch is accepted");
+    // 成功写入 4 字段；同一代际的后续 renderer 不得替换这个锚。
+    const bool accepted = projection.tryPublish(3.0, 30.0, 3.5, 6);
+    expect(accepted, "8 tryPublish", "a newer epoch is accepted");
     const auto written = projection.load();
     expect(written.valid, "8 tryPublish", "accepted tryPublish yields a valid snapshot");
     expectNear(written.anchorPosition, 3.0, "8 tryPublish", "accepted tryPublish wrote position");
     expectNear(written.anchorClock, 30.0, "8 tryPublish", "accepted tryPublish wrote clock");
     expectNear(written.horizon, 3.5, "8 tryPublish", "accepted tryPublish wrote horizon");
-    expectU64(written.epoch, 5, "8 tryPublish", "accepted tryPublish wrote epoch");
+    expectU64(written.epoch, 6, "8 tryPublish", "accepted tryPublish wrote epoch");
     expectU64(projection.sequence.load() & 1u, 0, "8 tryPublish", "sequence is even after commit");
 
-    // 同代际的重复观测仍成功，且不改变 anchorEpoch（同值去重由调用方的 timeChanged 完成）。
-    const bool duplicate = projection.tryPublish(3.0, 31.0, 3.5, 5);
-    expect(duplicate, "8 tryPublish", "same-epoch observation is accepted");
-    expectU64(projection.load().epoch, 5, "8 tryPublish",
-              "same-epoch observation keeps anchorEpoch");
-    expectNear(projection.load().anchorClock, 31.0, "8 tryPublish",
-               "same-epoch observation refreshed the anchor clock");
+    const bool duplicate = projection.tryPublish(3.0, 31.0, 3.5, 6);
+    expect(!duplicate, "8 tryPublish", "same-epoch observation cannot replace the anchor");
+    expectU64(projection.sequence.load() & 1u, 0, "8 tryPublish",
+              "same-epoch rejection releases the writer window");
+    const auto afterDuplicate = projection.load();
+    expectU64(afterDuplicate.epoch, 6, "8 tryPublish",
+              "same-epoch rejection keeps anchorEpoch");
+    expectNear(afterDuplicate.anchorClock, 30.0, "8 tryPublish",
+               "same-epoch rejection preserves the first anchor");
 }
 
 // 9) 两个 ARA editor renderer 共享一个 state：旧代际写者被拒，同代际竞争允许。
 void testTwoAraEditorRenderers()
 {
     OpenTune::PlayHeadState shared;
-    shared.presentationEpoch.store(5, std::memory_order_relaxed);
-    shared.timeInSeconds.store(6.0, std::memory_order_relaxed);
-    shared.isPlaying.store(true, std::memory_order_relaxed);
+    shared.commitLocalTransport(6.0, true);
+    const uint64_t epoch = shared.getTransportSnapshot().presentationEpoch;
 
-    const bool writerA = shared.presentationProjection.tryPublish(6.0, 500.0, 6.1, 5);
+    // 两个 renderer 都在首个锚发布前通过快路径；真正的唯一提交由投影写门仲裁。
+    const bool writerAObservedMissing = !shared.hasAnchorForEpoch(epoch);
+    const bool writerBObservedMissing = !shared.hasAnchorForEpoch(epoch);
+    expect(writerAObservedMissing && writerBObservedMissing, "9 two-renderers",
+           "both renderers can observe the missing anchor before either publishes");
+
+    const bool writerA = shared.presentationProjection.tryPublish(6.0, 500.0, 6.1, epoch);
     expect(writerA, "9 two-renderers", "writer A publishes the current generation");
 
-    const bool writerBStale = shared.presentationProjection.tryPublish(5.9, 500.1, 6.0, 4);
+    const bool writerBStale = shared.presentationProjection.tryPublish(5.9, 500.1, 6.0, epoch - 1);
     expect(!writerBStale, "9 two-renderers", "writer B with an older epoch is rejected");
     const auto afterStale = shared.presentationProjection.load();
     expectNear(afterStale.anchorPosition, 6.0, "9 two-renderers",
@@ -292,20 +343,20 @@ void testTwoAraEditorRenderers()
     expectNear(afterStale.anchorClock, 500.0, "9 two-renderers",
                "anchor still carries writer A's clock");
 
-    const bool writerBSameEpoch = shared.presentationProjection.tryPublish(6.0, 500.2, 6.1, 5);
-    expect(writerBSameEpoch, "9 two-renderers",
-           "same-generation competition from writer B is allowed");
+    const bool writerBSameEpoch = shared.presentationProjection.tryPublish(6.0, 500.2, 6.1, epoch);
+    expect(!writerBSameEpoch, "9 two-renderers",
+           "same-generation competition cannot replace the first anchor");
 
     const auto finalSnap = shared.presentationProjection.load();
     expect(finalSnap.valid, "9 two-renderers", "shared snapshot is complete and valid");
     expectNear(finalSnap.anchorPosition, 6.0, "9 two-renderers", "position after writer B");
-    expectNear(finalSnap.anchorClock, 500.2, "9 two-renderers", "clock after writer B");
-    expectNear(finalSnap.horizon, 6.1, "9 two-renderers", "horizon after writer B");
-    expectU64(finalSnap.epoch, 5, "9 two-renderers", "epoch after writer B");
+    expectNear(finalSnap.anchorClock, 500.0, "9 two-renderers", "first writer's clock is preserved");
+    expectNear(finalSnap.horizon, 6.1, "9 two-renderers", "first writer's horizon is preserved");
+    expectU64(finalSnap.epoch, epoch, "9 two-renderers", "epoch after writer B");
     expectU64(shared.presentationProjection.sequence.load() & 1u, 0, "9 two-renderers",
               "sequence is even after both writers");
     expectNear(shared.getPresentedPositionAt(500.3), 6.1, "9 two-renderers",
-               "presented read clamps to the latest shared horizon");
+               "presented read clamps to the committed horizon");
 }
 
 // 10) 读者并发一致性：奇数序号窗口内 load() 不得返回有效快照。
@@ -321,20 +372,17 @@ void testReaderNeverObservesWriterWindow()
     projection.sequence.fetch_add(1, std::memory_order_acq_rel);  // open writer window
 
     std::thread reader([&] {
-        const auto snap = projection.load();  // must block until the window closes
+        const auto snap = projection.load();  // 窗口关闭前一直重试，不返回撕裂快照
         readerPosition = snap.anchorPosition;
         readerValid.store(snap.valid, std::memory_order_relaxed);
         readerDone.store(true, std::memory_order_relaxed);
     });
 
-    // 窗口仍打开时，读者只能原地重试，绝不能带着快照返回。
-    const bool returnedInsideWindow = readerDone.load(std::memory_order_relaxed);
-    expect(!returnedInsideWindow, "10 reader-consistency",
-           "load() does not return a snapshot while the sequence is odd");
-
     projection.sequence.fetch_add(1, std::memory_order_release);  // close writer window
     reader.join();
 
+    expect(readerDone.load(std::memory_order_relaxed), "10 reader-consistency",
+           "load() returns after the writer window closes");
     expect(readerValid.load(std::memory_order_relaxed), "10 reader-consistency",
            "load() returns a valid snapshot after the window closes");
     expectNear(readerPosition, 4.0, "10 reader-consistency",
@@ -368,11 +416,10 @@ void testPendingSeekConfirmationFrame()
     using Policy = OpenTune::PendingSeekPolicy;
 
     OpenTune::PlayHeadState state;
-    state.timeInSeconds.store(3.0, std::memory_order_relaxed);
-    state.isPlaying.store(true, std::memory_order_relaxed);
+    state.commitLocalTransport(3.0, true);
 
     // 手势发起：待确认目标 8.0 s，记录手势时刻的代际。
-    const uint64_t gestureEpoch = state.presentationEpoch.load(std::memory_order_relaxed);
+    const uint64_t gestureEpoch = state.getTransportSnapshot().presentationEpoch;
     Policy::Input in;
     in.pendingTimeSeconds = 8.0;
     in.pendingEpoch = gestureEpoch;
@@ -383,17 +430,17 @@ void testPendingSeekConfirmationFrame()
     in.hostWasPlayingAtGesture = true;
 
     // 宿主跳到 8.0 s 并发布一个仍略微落后于本次观测的投影锚。
-    state.timeInSeconds.store(8.0, std::memory_order_release);
-    state.presentationEpoch.fetch_add(1, std::memory_order_release);
+    state.commitLocalTransport(8.0, true);
     state.presentationProjection.publish(7.9, 100.0, 8.0,
-                                         state.presentationEpoch.load(std::memory_order_relaxed));
+                                         state.getTransportSnapshot().presentationEpoch);
     const double revealedPresented = state.getPresentedPositionAt(100.02);
     expect(revealedPresented > 7.9 && revealedPresented < 8.0, "12 confirm",
            "the presented projection trails the host observation");
 
-    const Observation observed{state.getCanonicalPositionSeconds(),
-                               state.presentationEpoch.load(std::memory_order_acquire),
-                               state.isPlaying.load(std::memory_order_acquire)};
+    const auto observedTransport = state.getTransportSnapshot();
+    const Observation observed{observedTransport.canonicalSeconds,
+                               observedTransport.presentationEpoch,
+                               observedTransport.isPlaying};
     in.host = observed;
     const auto confirmed = Policy::evaluate(in);
     expect(confirmed.clearPending && !confirmed.holdPending, "12 confirm",
@@ -434,23 +481,369 @@ void testPendingSeekConfirmationFrame()
                "the replacement gesture paints its own target");
 }
 
-// 13) 播放头显示不回退：块内后退保持上一帧显示，真实后退立即跟随。
-void testResolvePlayheadDisplaySeconds()
+// 13) 播放保持：块内后退保持上一帧显示，候选早于配对块起点就是真实回退。
+void testResolvePlayingPlayheadSeconds()
 {
     constexpr double kBlock = 1.0 / 32.0;
+    constexpr double kBlockStart = 4.0;
+    constexpr double kNextBlockStart = 4.0 + kBlock;
 
-    expectNear(OpenTune::resolvePlayheadDisplaySeconds(4.125, 4.0, kBlock), 4.125,
-               "13 display-hold", "forward candidate is adopted");
-    expectNear(OpenTune::resolvePlayheadDisplaySeconds(3.96875, 4.0, kBlock), 4.0,
-               "13 display-hold", "backward candidate exactly one block behind holds");
-    expectNear(OpenTune::resolvePlayheadDisplaySeconds(3.9375, 4.0, kBlock), 3.9375,
-               "13 display-hold", "backward candidate beyond one block follows");
-    expectNear(OpenTune::resolvePlayheadDisplaySeconds(4.0, 4.0, kBlock), 4.0,
-               "13 display-hold", "candidate equal to the displayed value is adopted");
-    expectNear(OpenTune::resolvePlayheadDisplaySeconds(3.9, 4.0, 0.0), 3.9,
-               "13 display-hold", "zero block duration follows every backward candidate");
-    expectNear(OpenTune::resolvePlayheadDisplaySeconds(2.0, -1.0, kBlock), 2.0,
-               "13 display-hold", "first frame with no previous display adopts the candidate");
+    expectNear(OpenTune::resolvePlayingPlayheadSeconds(4.125, 4.0, kBlockStart).seconds, 4.125,
+               "13 playing-hold", "forward candidate is adopted");
+
+    const auto atStart = OpenTune::resolvePlayingPlayheadSeconds(kBlockStart, kNextBlockStart, kBlockStart);
+    expectNear(atStart.seconds, kNextBlockStart,
+               "13 playing-hold", "backward candidate at the painted block start holds");
+    expect(atStart.heldBackward, "13 playing-hold", "holding keeps the old frame and its pairing");
+
+    const auto inside = OpenTune::resolvePlayingPlayheadSeconds(kBlockStart + kBlock / 2.0,
+                                                               kNextBlockStart, kBlockStart);
+    expectNear(inside.seconds, kNextBlockStart,
+               "13 playing-hold", "candidate inside the painted block holds");
+    expect(inside.heldBackward, "13 playing-hold", "holding inside the painted block keeps the pairing");
+
+    const auto rewind = OpenTune::resolvePlayingPlayheadSeconds(kBlockStart - kBlock,
+                                                               kNextBlockStart, kBlockStart);
+    expectNear(rewind.seconds, kBlockStart - kBlock,
+               "13 playing-hold", "candidate before the painted block start follows (real rewind)");
+    expect(!rewind.heldBackward, "13 playing-hold", "following a real rewind drops the old pairing");
+
+    expectNear(OpenTune::resolvePlayingPlayheadSeconds(2.0, -1.0, -1.0).seconds, 2.0,
+               "13 playing-hold", "first frame with no previous display adopts the candidate");
+
+    const auto noPairing = OpenTune::resolvePlayingPlayheadSeconds(kBlockStart, kNextBlockStart, -1.0);
+    expectNear(noPairing.seconds, kBlockStart,
+               "13 playing-hold", "no paired block start: a backward candidate is followed");
+    expect(!noPairing.heldBackward, "13 playing-hold", "no pairing means no hold");
+}
+
+// 14) 起播追赶：冻结值保持到投影候选自己走到它为止。
+void testResolveHoldCatchUpSeconds()
+{
+    expectNear(OpenTune::resolveHoldCatchUpSeconds(10.0, 10.02).seconds, 10.02,
+               "14 catch-up", "a candidate behind the frozen value keeps it");
+    expect(!OpenTune::resolveHoldCatchUpSeconds(10.0, 10.02).caughtUp,
+           "14 catch-up", "a candidate behind the frozen value has not caught up");
+
+    const auto reached = OpenTune::resolveHoldCatchUpSeconds(10.02, 10.02);
+    expectNear(reached.seconds, 10.02, "14 catch-up", "candidate at the frozen value keeps it");
+    expect(reached.caughtUp, "14 catch-up", "candidate at the frozen value releases the hold");
+
+    const auto beyond = OpenTune::resolveHoldCatchUpSeconds(10.5, 10.02);
+    expectNear(beyond.seconds, 10.5, "14 catch-up",
+               "a candidate beyond the frozen value is adopted, not the frozen value");
+    expect(beyond.caughtUp, "14 catch-up", "candidate beyond the frozen value releases the hold");
+
+    const auto noFreeze = OpenTune::resolveHoldCatchUpSeconds(3.0, -1.0);
+    expectNear(noFreeze.seconds, 3.0, "14 catch-up", "without a frozen value the candidate is used");
+    expect(noFreeze.caughtUp, "14 catch-up", "no frozen value means nothing to catch up");
+}
+
+// 15) 暂停保持：宿主停点进走带状态，显示值只在宿主另行定位时跟随。
+void testResolvePausedPlayheadSeconds()
+{
+    const auto noFreeze = OpenTune::resolvePausedPlayheadSeconds(10.0, -1.0, -1.0);
+    expectNear(noFreeze.seconds, 10.0, "15 paused-hold", "no frozen value adopts canonical");
+    expect(!noFreeze.relocated, "15 paused-hold", "no frozen value is not a relocation");
+
+    const auto hold = OpenTune::resolvePausedPlayheadSeconds(10.01, 10.02, 10.01);
+    expectNear(hold.seconds, 10.02, "15 paused-hold",
+               "host stop point behind the frozen value keeps the display");
+    expect(!hold.relocated, "15 paused-hold", "unchanged canonical baseline is not a relocation");
+
+    const auto forward = OpenTune::resolvePausedPlayheadSeconds(12.0, 10.02, 10.01);
+    expectNear(forward.seconds, 12.0, "15 paused-hold", "host relocate forward is followed");
+    expect(forward.relocated, "15 paused-hold", "host relocate forward rebases the baseline");
+
+    const auto backward = OpenTune::resolvePausedPlayheadSeconds(8.0, 10.02, 10.01);
+    expectNear(backward.seconds, 8.0, "15 paused-hold", "host relocate backward is followed");
+    expect(backward.relocated, "15 paused-hold", "host relocate backward rebases the baseline");
+
+    const auto ontoHeld = OpenTune::resolvePausedPlayheadSeconds(10.02, 10.02, 10.01);
+    expectNear(ontoHeld.seconds, 10.02, "15 paused-hold", "relocation exactly onto the frozen value");
+    expect(ontoHeld.relocated, "15 paused-hold",
+           "relocation exactly onto the frozen value still rebases");
+}
+
+// 16) 一致提交：一份观测的 tuple 整体生效；停播点随下降沿提交，暂停中的再次定位
+//     不覆盖真实停点。
+void testCoherentTransportCommit()
+{
+    OpenTune::PlayHeadState state;
+
+    const auto playing = state.update(OptionalPosition{positionInfo(5.0, true)});
+    expect(playing.timeChanged && playing.playChanged, "16 coherent-commit",
+           "one observation reports both changes");
+    const auto t1 = state.getTransportSnapshot();
+    expectNear(t1.canonicalSeconds, 5.0, "16 coherent-commit", "committed canonical time");
+    expect(t1.isPlaying, "16 coherent-commit", "committed play state");
+    expectU64(t1.presentationEpoch, 1, "16 coherent-commit", "generation advanced once");
+    expectU64(playing.epoch, 1, "16 coherent-commit", "the caller sees the committed generation");
+    expect(t1.lastStoppedPositionSeconds < 0.0, "16 coherent-commit",
+           "no stop baseline before a real stop");
+
+    state.update(OptionalPosition{positionInfo(5.2, false)});
+    const auto stopped = state.getTransportSnapshot();
+    expect(!stopped.isPlaying, "16 coherent-commit", "stop is committed to the tuple");
+    expectNear(stopped.lastStoppedPositionSeconds, 5.2, "16 coherent-commit",
+               "the falling edge commits its own stop point");
+    expectU64(stopped.presentationEpoch, 2, "16 coherent-commit",
+              "stop advances the generation once");
+
+    // 暂停中的另一次定位：canonical 前进，stop baseline 仍是真实停点。
+    state.update(OptionalPosition{positionInfo(9.0, false)});
+    const auto relocated = state.getTransportSnapshot();
+    expectNear(relocated.canonicalSeconds, 9.0, "16 coherent-commit",
+               "paused relocation advances canonical time");
+    expectNear(relocated.lastStoppedPositionSeconds, 5.2, "16 coherent-commit",
+               "the stop baseline survives a paused relocation");
+    expectU64(relocated.presentationEpoch, 3, "16 coherent-commit",
+              "paused relocation advances the generation once");
+}
+
+// 17) 写者门：竞争失败直接放弃观测，不写字段、不推进代际；门关闭后下一份观测照常提交。
+void testWriterGateContention()
+{
+    OpenTune::PlayHeadState state;
+    state.update(OptionalPosition{positionInfo(3.0, true)});
+    const uint64_t epoch = state.getTransportSnapshot().presentationEpoch;
+
+    // 手工打开写者窗口，模拟另一个 ARA renderer 正在提交。
+    state.transportSequence.fetch_add(1, std::memory_order_acq_rel);
+    const auto yielded = state.update(OptionalPosition{positionInfo(4.0, false)});
+    expect(!yielded.timeChanged && !yielded.playChanged, "17 writer-gate",
+           "a concurrent observation yields instead of spinning");
+    expect(!yielded.committed, "17 writer-gate",
+           "a yielded observation owns no commit and may publish no anchor");
+    expectU64(yielded.epoch, epoch, "17 writer-gate",
+              "the yielded observation reports the committed generation");
+    state.transportSequence.fetch_add(1, std::memory_order_release);  // 提交结束
+
+    const auto held = state.getTransportSnapshot();
+    expectNear(held.canonicalSeconds, 3.0, "17 writer-gate",
+               "the yielded observation did not write canonical time");
+    expect(held.isPlaying, "17 writer-gate",
+           "the yielded observation did not write the play state");
+    expectU64(held.presentationEpoch, epoch, "17 writer-gate",
+              "the yielded observation did not advance the generation");
+
+    const auto next = state.update(OptionalPosition{positionInfo(4.0, false)});
+    expect(next.committed, "17 writer-gate", "the next observation owns the commit");
+    expect(next.timeChanged && next.playChanged, "17 writer-gate",
+           "the next observation commits after the gate closes");
+    expectU64(next.epoch, epoch + 1, "17 writer-gate", "and advances the generation once");
+}
+
+// 18) 双写者并发：两个 renderer 同步起跑各自提交自己的观测，读者只能看到
+//     (canonical, playing, lastStopped, epoch) 中确实一起提交过的组合。
+void testConcurrentTransportSnapshotCoherence()
+{
+    OpenTune::PlayHeadState state;
+    // 预置：先起播，再在 2.0 s 停播，使真实停点基线固定为 2.0。
+    state.update(OptionalPosition{positionInfo(1.0, true)});
+    state.update(OptionalPosition{positionInfo(2.0, false)});
+    const uint64_t startEpoch = state.getTransportSnapshot().presentationEpoch;
+
+    std::atomic<bool> start { false };
+    std::atomic<bool> stop { false };
+    std::atomic<bool> impossible { false };
+    std::atomic<bool> epochRegressed { false };
+    std::atomic<int> writersReady { 0 };
+    std::atomic<uint64_t> commitsA { 0 };
+    std::atomic<uint64_t> commitsB { 0 };
+
+    const auto writerLoop = [&](double seconds, bool playing, std::atomic<uint64_t>& commits) {
+        writersReady.fetch_add(1, std::memory_order_release);
+        while (!start.load(std::memory_order_acquire)) {}
+        while (!stop.load(std::memory_order_relaxed)) {
+            const auto result = state.update(OptionalPosition{positionInfo(seconds, playing)});
+            if (result.committed)
+                commits.fetch_add(1, std::memory_order_relaxed);
+        }
+    };
+    std::thread writerA(writerLoop, 1.0, true, std::ref(commitsA));
+    std::thread writerB(writerLoop, 2.0, false, std::ref(commitsB));
+    while (writersReady.load(std::memory_order_acquire) != 2) {}
+    start.store(true, std::memory_order_release);
+
+    constexpr uint64_t kMinimumCommits = 10000;
+    constexpr int kMinimumReads = 1000;
+    constexpr int kMaximumReads = 1000000;
+    uint64_t lastEpoch = startEpoch;
+    int reads = 0;
+    while ((reads < kMinimumReads
+            || commitsA.load(std::memory_order_relaxed) == 0
+            || commitsB.load(std::memory_order_relaxed) == 0
+            || commitsA.load(std::memory_order_relaxed) + commitsB.load(std::memory_order_relaxed)
+                 < kMinimumCommits)
+           && reads < kMaximumReads) {
+        const auto snap = state.getTransportSnapshot();
+
+        // 已提交组合只有两种：播放中的 1.0 s，或暂停于 2.0 s。停点基线在真实
+        // 停播之后恒为 2.0；代际随每次变化递增，读者永远看不到回退。
+        const bool playingAtOne = snap.isPlaying && snap.canonicalSeconds == 1.0
+            && snap.lastStoppedPositionSeconds == 2.0;
+        const bool stoppedAtTwo = !snap.isPlaying && snap.canonicalSeconds == 2.0
+            && snap.lastStoppedPositionSeconds == 2.0;
+        if (!playingAtOne && !stoppedAtTwo)
+            impossible.store(true, std::memory_order_relaxed);
+        if (snap.presentationEpoch < lastEpoch)
+            epochRegressed.store(true, std::memory_order_relaxed);
+        lastEpoch = snap.presentationEpoch;
+        ++reads;
+        std::this_thread::yield();
+    }
+    stop.store(true, std::memory_order_relaxed);
+    writerA.join();
+    writerB.join();
+
+    expect(commitsA.load(std::memory_order_relaxed) > 0
+               && commitsB.load(std::memory_order_relaxed) > 0,
+           "18 concurrent-reader", "both synchronized writers completed commits");
+    expect(commitsA.load(std::memory_order_relaxed) + commitsB.load(std::memory_order_relaxed)
+               >= kMinimumCommits,
+           "18 concurrent-reader", "the reader sampled while committed writes progressed");
+    expect(!impossible.load(std::memory_order_relaxed), "18 concurrent-reader",
+           "readers never combine fields from two committed tuples");
+    expect(!epochRegressed.load(std::memory_order_relaxed), "18 concurrent-reader",
+           "the observed transport generation never goes backwards");
+}
+
+// 19) 锚探针：新代际默认无锚（epoch 0 不能被当成已锚），发布后才匹配。
+void testHasAnchorForEpoch()
+{
+    OpenTune::PlayHeadState state;
+    state.update(OptionalPosition{positionInfo(5.0, true)});
+    const uint64_t epoch = state.getTransportSnapshot().presentationEpoch;
+    expect(!state.hasAnchorForEpoch(epoch), "19 anchor-probe",
+           "a fresh generation has no anchor");
+    expect(!state.hasAnchorForEpoch(0), "19 anchor-probe",
+           "generation 0 with an unpublished projection is not anchored");
+
+    const bool published = state.presentationProjection.tryPublish(5.0, 100.0, 5.1, epoch);
+    expect(published, "19 anchor-probe", "the writer publishes the anchor");
+    expect(state.hasAnchorForEpoch(epoch), "19 anchor-probe",
+           "the published generation is anchored");
+    expect(!state.hasAnchorForEpoch(epoch + 1), "19 anchor-probe",
+           "a newer generation is not anchored");
+
+    // 起播落在零样本块：边沿代际已提交但无锚。下一块同位置、同播放态，观测没有
+    // 变化，但仍是有效提交票据，调用方据此补上该代际的锚。
+    OpenTune::PlayHeadState delayed;
+    const auto edge = delayed.update(OptionalPosition{positionInfo(2.0, true)});
+    expect(edge.committed && edge.playChanged, "19 anchor-probe",
+           "a zero-sample play edge commits its generation");
+    expect(!delayed.hasAnchorForEpoch(edge.epoch), "19 anchor-probe",
+           "the edge generation starts unanchored");
+
+    const auto firstSamples = delayed.update(OptionalPosition{positionInfo(2.0, true)});
+    expect(firstSamples.committed && !firstSamples.timeChanged && !firstSamples.playChanged,
+           "19 anchor-probe",
+           "the first sample block observes the same state without changes");
+    expect(!delayed.hasAnchorForEpoch(firstSamples.epoch), "19 anchor-probe",
+           "the generation is still unanchored before the catch-up publish");
+    delayed.presentationProjection.tryPublish(2.0, 100.0, 2.1, firstSamples.epoch);
+    expect(delayed.hasAnchorForEpoch(firstSamples.epoch), "19 anchor-probe",
+           "the unanchored generation accepts the catch-up anchor");
+}
+
+// 20) Standalone 本地提交：镜像推进观测版本但不推进代际；命令提交推进代际；
+//     Seek 只改位置，播放态在提交门内沿用当前值。
+void testLocalTransportCommits()
+{
+    OpenTune::PlayHeadState state;
+    std::atomic<uint64_t> controlSequence { 2 };  // 控制写者已完成，偶数稳定快照
+
+    const auto mirror = [&](double seconds, bool playing) {
+        state.mirrorLocalTransport(seconds, playing, controlSequence,
+                                   controlSequence.load(std::memory_order_acquire),
+                                   state.getTransportSnapshot().presentationEpoch);
+    };
+
+    state.commitLocalTransport(4.0, true);
+    auto t = state.getTransportSnapshot();
+    expectNear(t.canonicalSeconds, 4.0, "20 local-commit", "command commit writes the position");
+    expect(t.isPlaying, "20 local-commit", "command commit writes the play state");
+    expectU64(t.presentationEpoch, 1, "20 local-commit", "command commit advances the generation");
+
+    mirror(4.5, true);
+    t = state.getTransportSnapshot();
+    expectNear(t.canonicalSeconds, 4.5, "20 local-commit", "the mirror advances the observed position");
+    expectU64(t.presentationEpoch, 1, "20 local-commit", "the mirror does not advance the generation");
+    expectU64(state.transportSequence.load() & 1u, 0, "20 local-commit",
+              "the observation sequence is even after commits");
+
+    state.commitLocalPosition(6.0);
+    t = state.getTransportSnapshot();
+    expectNear(t.canonicalSeconds, 6.0, "20 local-commit", "a seek writes the position");
+    expect(t.isPlaying, "20 local-commit", "a seek keeps the current play state");
+    expectU64(t.presentationEpoch, 2, "20 local-commit", "a seek advances the generation");
+
+    mirror(6.5, false);
+    t = state.getTransportSnapshot();
+    expect(!t.isPlaying, "20 local-commit", "the mirror commits the falling edge");
+    expectNear(t.lastStoppedPositionSeconds, 6.5, "20 local-commit",
+               "the mirror records its own stop point");
+    expectU64(t.presentationEpoch, 2, "20 local-commit",
+              "the mirror stop does not advance the generation");
+
+    mirror(7.0, false);
+    t = state.getTransportSnapshot();
+    expectNear(t.lastStoppedPositionSeconds, 6.5, "20 local-commit",
+               "a paused mirror keeps the stop baseline");
+}
+
+// 21) 镜像门内复核：块首控制快照或走带代际在块首之后改变时，旧块镜像不得写回旧
+//     位置/播放态；命令进行中（控制序列为奇）同样拒绝。
+void testMirrorRejectsStaleBlockSnapshot()
+{
+    OpenTune::PlayHeadState state;
+    std::atomic<uint64_t> controlSequence { 2 };
+    state.commitLocalTransport(4.0, true);
+    const uint64_t epoch = state.getTransportSnapshot().presentationEpoch;
+    const uint64_t blockSeq = controlSequence.load(std::memory_order_acquire);
+
+    // 块首快照有效：镜像提交。
+    state.mirrorLocalTransport(4.5, true, controlSequence, blockSeq, epoch);
+    auto t = state.getTransportSnapshot();
+    expectNear(t.canonicalSeconds, 4.5, "21 mirror-guard",
+               "a valid block snapshot commits the mirror");
+    expectU64(t.presentationEpoch, epoch, "21 mirror-guard",
+              "the mirror keeps the generation");
+
+    // 命令在块首之后开始并完成：旧块镜像必然被拒绝。
+    const uint64_t staleSeq = controlSequence.load(std::memory_order_acquire);
+    const uint64_t staleEpoch = state.getTransportSnapshot().presentationEpoch;
+    controlSequence.fetch_add(1, std::memory_order_acq_rel);  // 命令进入（奇数）
+    state.commitLocalPosition(6.0);                           // 命令完成走带提交（代际 +1）
+    controlSequence.fetch_add(1, std::memory_order_release);  // 命令完成（偶数）
+    state.mirrorLocalTransport(4.6, true, controlSequence, staleSeq, staleEpoch);
+    t = state.getTransportSnapshot();
+    expectNear(t.canonicalSeconds, 6.0, "21 mirror-guard",
+               "the completed command wins over the stale block mirror");
+    expectU64(t.presentationEpoch, staleEpoch + 1, "21 mirror-guard",
+              "the stale mirror did not reset the committed generation");
+
+    // 仅代际前进（控制序列未变）：旧块镜像同样拒绝。
+    const uint64_t sameSeq = controlSequence.load(std::memory_order_acquire);
+    const uint64_t oldEpoch = state.getTransportSnapshot().presentationEpoch;
+    state.commitLocalPosition(7.0);
+    state.mirrorLocalTransport(4.7, true, controlSequence, sameSeq, oldEpoch);
+    t = state.getTransportSnapshot();
+    expectNear(t.canonicalSeconds, 7.0, "21 mirror-guard",
+               "a generation change alone rejects the stale block mirror");
+
+    // 命令进行中（控制序列为奇）：镜像不写字段。
+    const uint64_t inFlightEpoch = state.getTransportSnapshot().presentationEpoch;
+    controlSequence.fetch_add(1, std::memory_order_acq_rel);
+    state.mirrorLocalTransport(4.8, true, controlSequence,
+                               controlSequence.load(std::memory_order_relaxed), inFlightEpoch);
+    controlSequence.fetch_add(1, std::memory_order_release);
+    t = state.getTransportSnapshot();
+    expectNear(t.canonicalSeconds, 7.0, "21 mirror-guard",
+               "an in-flight command blocks the block mirror");
+    expectU64(state.transportSequence.load() & 1u, 0, "21 mirror-guard",
+              "a rejected mirror leaves the transport sequence even");
 }
 
 }  // namespace
@@ -469,7 +862,15 @@ int main()
     testReaderNeverObservesWriterWindow();
     testEarlyPlaybackRendererObservation();
     testPendingSeekConfirmationFrame();
-    testResolvePlayheadDisplaySeconds();
+    testResolvePlayingPlayheadSeconds();
+    testResolveHoldCatchUpSeconds();
+    testResolvePausedPlayheadSeconds();
+    testCoherentTransportCommit();
+    testWriterGateContention();
+    testConcurrentTransportSnapshotCoherence();
+    testHasAnchorForEpoch();
+    testLocalTransportCommits();
+    testMirrorRejectsStaleBlockSnapshot();
 
     std::printf("PlayHeadStateTests: %d checks, %d failure(s)\n", checks, failures);
     return failures == 0 ? 0 : 1;
