@@ -5505,6 +5505,9 @@ void PianoRollComponent::mouseWheelMove(const juce::MouseEvent& e, const juce::M
             const bool zoomIn = id == KeyShortcutConfig::ShortcutId::ZoomHorizontalIn;
             const float magnitude = std::max(std::abs(wheel.deltaY), std::abs(wheel.deltaX));
             handleHorizontalZoomWheel(e, (zoomIn ? 1.0f : -1.0f) * magnitude);
+            // wheel 不是 mouseMove：缩放后立即按当前工具重算 cursor，避免
+            // Ctrl 缩放期间留下的拖拽手势一直挂到下一次指针移动。
+            toolHandler_->mouseMove(e);
             return;
         }
 
