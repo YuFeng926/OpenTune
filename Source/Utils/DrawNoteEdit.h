@@ -34,7 +34,6 @@ struct DrawNoteEditPlan
     F0FrameRange affectedRange;
     std::vector<PitchCorrectionSegment> segmentsToCommit;
     std::vector<NoteRangeSeconds> noteRanges;
-    std::vector<int> joinAt;
 };
 
 enum class DrawNoteCommitStatus

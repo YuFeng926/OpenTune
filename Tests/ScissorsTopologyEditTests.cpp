@@ -1,13 +1,7 @@
-#include "ContentEditCommandsStub.h"
-#include "Content/ContentKey.h"
 #include "Utils/ScissorsTopologyEdit.h"
-#include "Utils/ScissorsUndoAction.h"
-#include "Utils/UndoManager.h"
 #include <algorithm>
 #include <cmath>
 #include <iostream>
-#include <memory>
-#include <utility>
 #include <vector>
 
 namespace {
@@ -224,87 +218,6 @@ bool checkSplitThenMergeRestoresBoundary()
     return restored.startTime == 0.0 && restored.endTime == 1.0 && restored.dirty;
 }
 
-// ── ScissorsUndoAction：undo/redo 固定 ContentKey ──
-
-class RecordingCommands final : public ContentEditCommandsStub
-{
-public:
-    ContentKey lastKey;
-    std::vector<std::vector<Note>> appliedNotes;
-    size_t replaceCalls = 0;
-    size_t republishCalls = 0;
-    bool nextReplaceResult = true;
-
-    bool replaceContentNotesForFullMutation(ContentKey key, std::vector<Note> notes) override
-    {
-        ++replaceCalls;
-        if (!nextReplaceResult)
-            return false;
-        lastKey = key;
-        appliedNotes.push_back(std::move(notes));
-        return true;
-    }
-    ContentCommitSnapshot commitNoteTopologyPatch(ContentKey, ContentNoteRangePatch) override { return {}; }
-    ContentCommitSnapshot commitNotesAndSegments(
-        ContentKey, std::vector<Note>, std::vector<PitchCorrectionSegment>,
-        ContentEditRangeFrames, std::vector<NoteRangeSeconds>, std::vector<int>) override { return {}; }
-    ContentCommitSnapshot commitNotesAndSegmentsWithOriginalF0(
-        ContentKey, std::vector<Note>, std::vector<PitchCorrectionSegment>, ContentEditRangeFrames,
-        std::vector<NoteRangeSeconds>, std::vector<float>, std::optional<std::vector<F0FrameRange>>,
-        std::vector<int>) override { return {}; }
-    bool setTimeGrid(ContentKey, std::shared_ptr<const TimeGridSnapshot>) override { return false; }
-    bool applyPitchShiftState(ContentKey, const PitchShiftEditState&) override { return false; }
-    void republishPlaybackSource(ContentKey key) override
-    {
-        ++republishCalls;
-        lastKey = key;
-    }
-};
-
-bool checkUndoRedoUsesBoundKey()
-{
-    const ContentKey key{ DomainKind::StandaloneClip, 37, 1 };
-    const ContentKey otherKey{ DomainKind::StandaloneClip, 99, 2 };
-    const std::vector<Note> before = { makeNote(0.0, 1.0, 220.0f) };
-    const std::vector<Note> after = {
-        makeNote(0.0, 0.5, 220.0f),
-        makeNote(0.5, 1.0, 220.0f),
-    };
-
-    auto commands = std::make_shared<RecordingCommands>();
-    ScissorsUndoAction action(commands, key, "Split note", before, after);
-
-    action.undo();
-    if (commands->lastKey != key || commands->appliedNotes.size() != 1
-        || !sameNote(commands->appliedNotes[0].front(), before.front()))
-        return false;
-
-    action.redo();
-    if (commands->lastKey != key || commands->appliedNotes.size() != 2
-        || !sameNote(commands->appliedNotes[1].front(), after.front()))
-        return false;
-
-    // 模拟调用者当前 key 切换后 undo/redo 仍对原 key 操作（绑定 key，不解析当前 key）
-    commands->lastKey = otherKey;
-    action.undo();
-    return commands->lastKey == key && commands->appliedNotes.size() == 3;
-}
-
-bool checkUndoWriteFailureDoesNotRepublish()
-{
-    const ContentKey key{ DomainKind::StandaloneClip, 37, 1 };
-    const std::vector<Note> before = { makeNote(0.0, 1.0, 220.0f) };
-    const std::vector<Note> after = { makeNote(0.0, 0.5, 220.0f) };
-
-    auto commands = std::make_shared<RecordingCommands>();
-    commands->nextReplaceResult = false;
-    ScissorsUndoAction action(commands, key, "Split note", before, after);
-
-    action.undo();
-    action.redo();
-    return commands->republishCalls == 0;
-}
-
 } // namespace
 
 int main()
@@ -339,14 +252,6 @@ int main()
     }
     if (!checkSplitThenMergeRestoresBoundary()) {
         std::cerr << "Scissors split-then-merge restore failed\n";
-        return 1;
-    }
-    if (!checkUndoRedoUsesBoundKey()) {
-        std::cerr << "Scissors undo/redo bound key failed\n";
-        return 1;
-    }
-    if (!checkUndoWriteFailureDoesNotRepublish()) {
-        std::cerr << "Scissors undo write failure republish guard failed\n";
         return 1;
     }
     return 0;

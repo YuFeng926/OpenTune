@@ -64,33 +64,6 @@ std::vector<NoteRangeSeconds> draggedNoteSeconds(PianoRollToolHandler::Context& 
     return ranges;
 }
 
-// 写区时间窗覆盖的旧/新音符记录秒区：按秒区与写区时间窗相交挑选，帧空记录也在内。
-// N 从调用侧按实际存在的记录给出，planner 不按写区反推。
-std::vector<NoteRangeSeconds> noteSecondsInRanges(PianoRollToolHandler::Context& ctx,
-                                                  const std::vector<Note>& notes,
-                                                  const std::vector<F0FrameRange>& ranges)
-{
-    std::vector<NoteRangeSeconds> noteRanges;
-    if (ranges.empty())
-        return noteRanges;
-    const auto& timeline = ctx.getF0Timeline();
-    if (timeline.isEmpty())
-        return noteRanges;
-    std::vector<NoteRangeSeconds> timeWindows;
-    timeWindows.reserve(ranges.size());
-    for (const auto& range : ranges)
-        timeWindows.push_back({timeline.timeAtFrame(range.startFrame),
-                               timeline.timeAtFrame(range.endFrameExclusive)});
-    for (const auto& note : notes)
-        if (std::any_of(timeWindows.begin(), timeWindows.end(),
-                        [&note](const NoteRangeSeconds& window) {
-                            return note.endTime > window.startSeconds
-                                && note.startTime < window.endSeconds;
-                        }))
-            noteRanges.push_back({note.startTime, note.endTime});
-    return noteRanges;
-}
-
 std::shared_ptr<const EditableContentSnapshot> buildNoteBasedCorrectionState(
     PianoRollToolHandler::Context& ctx,
     const std::vector<Note>& notes,
@@ -110,23 +83,8 @@ std::shared_ptr<const EditableContentSnapshot> buildNoteBasedCorrectionState(
 
 bool commitNoteBasedCorrection(PianoRollToolHandler::Context& ctx,
                                const std::vector<Note>& notes,
-                               const std::vector<F0FrameRange>& ranges,
-                               const std::function<bool(const std::vector<PitchCorrectionSegment>&,
-                                                        F0FrameRange)>& commit = {})
+                               const std::vector<F0FrameRange>& ranges)
 {
-    if (commit) {
-        // 单段提交（resize）：规划器逐段写出后仍是单段。
-        std::vector<NoteRangeSeconds> noteRanges =
-            noteSecondsInRanges(ctx, ctx.getCommittedNotes(), ranges);
-        const auto afterNoteRanges = noteSecondsInRanges(ctx, notes, ranges);
-        noteRanges.insert(noteRanges.end(), afterNoteRanges.begin(), afterNoteRanges.end());
-        const auto plan = ctx.planNoteCorrection
-            ? ctx.planNoteCorrection(notes, ranges, std::move(noteRanges))
-            : std::nullopt;
-        return plan && plan->writes.size() == 1
-            && commit(plan->segments, plan->writes.front());
-    }
-
     const auto expectedNotesRevision = ctx.getNoteDraft().expectedNotesRevision;
     return ctx.commitNoteCorrectionDraft(expectedNotesRevision, notes, ranges);
 }
@@ -1108,23 +1066,9 @@ void PianoRollToolHandler::resizeSelectedNoteByKeyboard(bool startEdge, int dire
 
     // Same transaction as a mouse resize (revision check, one undo step).
     const auto expectedRevision = ctx_.getNotesRevision ? ctx_.getNotesRevision() : 0;
-    const auto commitResize = [this, expectedRevision, idx, edge, clampedTime]
-        (const std::vector<PitchCorrectionSegment>& segments, F0FrameRange affectedRange) {
-        return ctx_.commitNoteResize
-            && ctx_.commitNoteResize(expectedRevision, idx, edge, clampedTime, kNoteResizeMinDuration,
-                                     segments, affectedRange, LOC_RAW("Resize note"));
-    };
-    const auto contentSnapshot = ctx_.getEditableContentSnapshot();
-    // 写区 = 受影响音符（旧记录 ∪ 新记录）的帧体；秒包络只用于挑出受影响音符。
-    const auto frameBodies = affectedNoteFrameBodies(
-        beforeNotes, plan.afterNotes, ctx_.getF0Timeline(),
-        plan.dirtyStartTime, plan.dirtyEndTime);
-    const F0FrameRange f0Range = frameBodies.empty()
-        ? F0FrameRange{}
-        : F0FrameRange{frameBodies.front().startFrame, frameBodies.back().endFrameExclusive};
-    const bool committed = (contentSnapshot != nullptr && contentSnapshot->pitchCurve != nullptr && !f0Range.isEmpty())
-                               ? commitNoteBasedCorrection(ctx_, plan.afterNotes, {f0Range}, commitResize)
-                               : commitResize({}, {});
+    const bool committed = ctx_.commitNoteResize
+        && ctx_.commitNoteResize(expectedRevision, idx, edge, clampedTime, kNoteResizeMinDuration,
+                                 LOC_RAW("Resize note"));
     if (!committed) {
         notifyKeyboardNote(KeyboardNoteEvent::EditFailed, committedNotes(ctx_), -1);
         return;
@@ -1917,10 +1861,6 @@ void PianoRollToolHandler::handleDeleteKey()
         return;
     }
 
-    if (result.pitchCurveEdited) {
-        ctx_.notifyPitchCurveEdited(result.affectedRange.startFrame,
-                                    result.affectedRange.endFrameExclusive - 1);
-    }
     if (ctx_.invalidateLiveNotes)
         ctx_.invalidateLiveNotes(result.beforeNotes, result.contentSnapshot->notes);
 
@@ -2562,59 +2502,24 @@ void PianoRollToolHandler::handleSelectUp(const juce::MouseEvent& e)
         notes.end());
 
     if (ctx_.getState().noteResize.isResizing && resizeMoved) {
-        const auto& baseline = draftBaselineNotes(ctx_);
         const auto& resize = ctx_.getState().noteResize;
-        const auto resizePlan = planNoteResizeEdit(baseline,
-                                                   resizeIdx,
-                                                   resize.edge,
-                                                   resize.clampedTime,
-                                                   kNoteResizeMinDuration);
-        const auto contentSnapshot = ctx_.getEditableContentSnapshot();
-        F0FrameRange editRange;
-        if (contentSnapshot != nullptr && contentSnapshot->pitchCurve != nullptr) {
-            // 写区 = 受影响音符（旧记录 ∪ 新记录）的帧体；秒包络只用于挑出受影响音符。
-            const auto frameBodies = affectedNoteFrameBodies(
-                baseline, notes, f0tl, resizePlan.dirtyStartTime, resizePlan.dirtyEndTime);
-            if (!frameBodies.empty())
-                editRange = {frameBodies.front().startFrame, frameBodies.back().endFrameExclusive};
-        }
 
         ctx_.getNoteDraft().workingNotes = notes;
         ctx_.setUndoDescription(LOC_RAW("Resize note"));
         suppressFinalNoteDraftCommit = true;
 
-        const auto expectedNotesRevision = resize.expectedNotesRevision;
-        const auto edge = resize.edge;
-        const auto clampedTime = resize.clampedTime;
-        if (contentSnapshot != nullptr && contentSnapshot->pitchCurve != nullptr && !editRange.isEmpty()) {
-            const auto commitResize = [this, expectedNotesRevision, resizeIdx, edge, clampedTime]
-                (const std::vector<PitchCorrectionSegment>& segments, F0FrameRange affectedRange) {
-                return ctx_.commitNoteResize(expectedNotesRevision,
-                                             resizeIdx,
-                                             edge,
-                                             clampedTime,
-                                             kNoteResizeMinDuration,
-                                             segments,
-                                             affectedRange,
-                                             LOC_RAW("Resize note"));
-            };
-            commitNoteBasedCorrection(ctx_, notes, {editRange}, commitResize);
-        } else {
-            ctx_.commitNoteResize(expectedNotesRevision,
-                                  resizeIdx,
-                                  edge,
-                                  clampedTime,
-                                  kNoteResizeMinDuration,
-                                  {},
-                                  {},
-                                  LOC_RAW("Resize note"));
-        }
+        ctx_.commitNoteResize(resize.expectedNotesRevision,
+                              resizeIdx,
+                              resize.edge,
+                              resize.clampedTime,
+                              kNoteResizeMinDuration,
+                              LOC_RAW("Resize note"));
     }
 
     if (ctx_.getNoteDraft().active && !suppressFinalNoteDraftCommit) {
         ctx_.getNoteDraft().workingNotes = notes;
         ctx_.setUndoDescription(LOC_RAW("Edit note"));
-        ctx_.commitNoteDraft();
+        ctx_.commitNoteCorrectionDraft(ctx_.getNoteDraft().expectedNotesRevision, notes, {});
     }
 
     ctx_.getState().noteResize.clear();
@@ -2969,7 +2874,7 @@ bool PianoRollToolHandler::endNotePitchDrag(const juce::MouseEvent& e)
         ctx_.getNoteDraft().workingNotes = notes;
         ctx_.setUndoDescription(LOC_RAW("Move note"));
 
-        // 音高编辑失败（无 PitchCurve）不允许 note-only 提交。
+        // 音高编辑失败（无 PitchCurve）不提交。
         if (contentSnapshot != nullptr && contentSnapshot->pitchCurve != nullptr) {
             committed = commitNoteBasedCorrection(ctx_, notes, editRanges);
         }
@@ -2985,7 +2890,6 @@ bool PianoRollToolHandler::endNotePitchDrag(const juce::MouseEvent& e)
     }
 
     state.noteDrag.clear();
-    // 始终 true：Select 路径必须禁止落入通用 commitNoteDraft note-only 旁路
     return true;
 }
 
@@ -3494,10 +3398,13 @@ void PianoRollToolHandler::handleDrawCurveUp(const juce::MouseEvent& e)
         if (!ops.empty()) {
             const int editedStartFrame = ops.front().startFrame;
             const int editedEndFrameExclusive = ops.back().endFrameExclusive;
-            ctx_.editManualCorrection(std::move(ops), editedStartFrame, editedEndFrameExclusive - 1,
-                                      LOC_RAW("Hand-drawn curve"));
-            ctx_.notifyPitchCurveEdited(editedStartFrame, editedEndFrameExclusive - 1);
-            selectNotesForEditedFrameRange(ctx_, editedStartFrame, editedEndFrameExclusive);
+            const auto edit = ctx_.editManualCorrection(
+                std::move(ops), editedStartFrame, editedEndFrameExclusive - 1,
+                LOC_RAW("Hand-drawn curve"));
+            if (edit.status == ManualCorrectionEditStatus::Applied) {
+                ctx_.notifyPitchCurveEdited(editedStartFrame, editedEndFrameExclusive - 1);
+                selectNotesForEditedFrameRange(ctx_, editedStartFrame, editedEndFrameExclusive);
+            }
         }
     }
 
@@ -3609,20 +3516,8 @@ void PianoRollToolHandler::handleLineAnchorMouseDown(const juce::MouseEvent& e)
     if (f0tl.isEmpty()) return;
 
     const float midiNote = PitchUtils::freqToMidi(clickFreq);
-    const bool openDyne = AudioEditingScheme::usesNotesPrimaryScheme(scheme);
-    float snappedFreq;
-    if (openDyne && e.mods.isAltDown()) {
-        snappedFreq = clickFreq;  // OpenDyne Alt：旁路量化，直接使用点击频率
-    } else if (openDyne) {
-        // OpenDyne：按活动调式音阶吸附
-        const auto scaleSnap = ctx_.getActiveScaleSnap ? ctx_.getActiveScaleSnap() : std::nullopt;
-        const ScaleSnapConfig snap = scaleSnap.value_or(ScaleSnapConfig{});
-        const int roundedMidi = static_cast<int>(std::lround(snap.quantizeMidiToActiveScale(midiNote)));
-        snappedFreq = PitchUtils::midiToFreq(static_cast<float>(roundedMidi));
-    } else {
-        // OpenTune：允许全部半音（chromatic），不读活动调式
-        snappedFreq = PitchUtils::midiToFreq(static_cast<float>(std::lround(midiNote)));
-    }
+    // LineAnchor 工具只在 OpenTune 暴露：全部半音吸附。
+    const float snappedFreq = PitchUtils::midiToFreq(static_cast<float>(std::lround(midiNote)));
 
     int clickFrame = f0tl.frameAtOrBefore(*clickTime);
 
@@ -3636,21 +3531,11 @@ void PianoRollToolHandler::handleLineAnchorMouseDown(const juce::MouseEvent& e)
     }
 
     if (!ctx_.getState().drawing.isPlacingAnchors) {
-        if (AudioEditingScheme::allowsLineAnchorSegmentSelection(scheme)) {
-            int segmentIdx = ctx_.findLineAnchorSegmentNear(e.x, e.y - ctx_.contentOriginY);
-            if (segmentIdx >= 0) {
-                if (ctx_.invalidateInteractionPreview) ctx_.invalidateInteractionPreview(ctx_.getLineAnchorPreviewBounds());
-                return;
-            }
-        }
-
         ctx_.getState().drawing.isPlacingAnchors = true;
         ctx_.getState().drawing.pendingAnchors.clear();
         LineAnchor firstAnchor;
         firstAnchor.time = *clickTime;
         firstAnchor.freq = snappedFreq;
-        firstAnchor.id = 0;
-        firstAnchor.selected = false;
         ctx_.getState().drawing.pendingAnchors.push_back(firstAnchor);
         ctx_.getState().drawing.currentMousePos = e.position;
         if (ctx_.invalidateInteractionPreview) ctx_.invalidateInteractionPreview(ctx_.getLineAnchorPreviewBounds());
@@ -3691,17 +3576,16 @@ void PianoRollToolHandler::handleLineAnchorMouseDown(const juce::MouseEvent& e)
 
     const int editedStartFrame = ops.front().startFrame;
     const int editedEndFrameExclusive = ops.back().endFrameExclusive;
-    ctx_.editManualCorrection(std::move(ops), editedStartFrame, editedEndFrameExclusive - 1,
-                              LOC_RAW("Anchor correction"));
-    ctx_.notifyPitchCurveEdited(editedStartFrame, editedEndFrameExclusive - 1);
-    selectNotesForEditedFrameRange(ctx_, editedStartFrame, editedEndFrameExclusive);
-
-    LineAnchor newAnchor;
-    newAnchor.time = *clickTime;
-    newAnchor.freq = snappedFreq;
-    newAnchor.id = static_cast<int>(anchors.size());
-    newAnchor.selected = false;
-    anchors.push_back(newAnchor);
+    const auto edit = ctx_.editManualCorrection(
+        std::move(ops), editedStartFrame, editedEndFrameExclusive - 1,
+        LOC_RAW("Anchor correction"));
+    if (edit.status == ManualCorrectionEditStatus::Applied) {
+        ctx_.notifyPitchCurveEdited(editedStartFrame, editedEndFrameExclusive - 1);
+        LineAnchor newAnchor;
+        newAnchor.time = *clickTime;
+        newAnchor.freq = snappedFreq;
+        anchors.push_back(newAnchor);
+    }
     ctx_.getState().drawing.currentMousePos = e.position;
     if (ctx_.invalidateInteractionPreview) ctx_.invalidateInteractionPreview(ctx_.getLineAnchorPreviewBounds());
 }

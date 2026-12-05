@@ -108,10 +108,6 @@ struct ProjectContentEntry {
         int startFrame{0};
         int endFrame{0};
         uint8_t source{0};              // PitchCorrectionSegment::Source 枚举值
-        float retuneSpeed{PitchControlConfig::kDefaultRetuneSpeedNormalized};
-        float pitchDriftScale = 1.0f;
-        float vibratoDepth{PitchControlConfig::kDefaultVibratoDepth};
-        float vibratoRate{PitchControlConfig::kDefaultVibratoRateHz};
         std::vector<float> f0Data;
     };
     std::vector<SegmentEntry> correctionSegments;

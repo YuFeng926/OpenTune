@@ -641,6 +641,22 @@ bool CaptureSession::applyNotes(ContentKey segmentContentKey, std::vector<Note> 
     return true;
 }
 
+bool CaptureSession::applyContent(ContentKey segmentContentKey,
+                                  std::optional<std::vector<Note>> notes,
+                                  std::shared_ptr<PitchCurve> pitchCurve)
+{
+    if (!notes.has_value() && pitchCurve == nullptr)
+        return true;
+
+    std::lock_guard<std::mutex> lock(mutableMutex_);
+    auto* seg = findMutableSegmentByContentKey(mutableSegments_, segmentContentKey);
+    if (seg == nullptr || !seg->content)
+        return false;
+
+    seg->content->applyContent(std::move(notes), std::move(pitchCurve));
+    return true;
+}
+
 bool CaptureSession::applyVolumeEnvelope(ContentKey segmentContentKey, AutomationLane envelope)
 {
     std::lock_guard<std::mutex> lock(mutableMutex_);

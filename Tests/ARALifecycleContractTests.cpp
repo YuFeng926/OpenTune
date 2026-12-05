@@ -1014,7 +1014,7 @@ bool runNoteTopologyRegression(OpenTune::OpenTuneDocumentController& controller,
     preferences.setAudioEditingScheme(Scheme::CorrectedF0Primary);
     controller.applyOriginalF0ToModification(restoredKey, makeF0(220.0f));
     controller.applyOriginalF0ToModification(deletedKey, makeF0(220.0f));
-    controller.applyNotesToModification(deletedKey, {});
+    controller.applyContentToModification(deletedKey, std::vector<OpenTune::Note>{}, nullptr);
     bool passed = check(!controller.readContentSnapshot(restoredKey)->noteTopologyInitialized,
                         "corrected_f0_mode_initialized_topology");
     if (!check(host.storeObjectsToArchive(reinterpret_cast<ARA::ARAArchiveWriterHostRef>(&archive), nullptr),
@@ -1191,7 +1191,6 @@ bool runArchiveRestoreStampRegression(ARA::Host::DocumentController& documentCon
     segment.startFrame = 8;
     segment.endFrame = 16;
     segment.f0Data.assign(8, 440.0f);
-    segment.baseF0Data.assign(8, 220.0f);
     segment.source = OpenTune::PitchCorrectionSegment::Source::HandDraw;
     curve->replaceCorrectionSegments({segment});
     curve->replaceErasedRangesInRange(0, 64, {{32, 40}});
@@ -1442,8 +1441,7 @@ juce::MemoryBlock buildContentArchiveStream(int version,
 }
 
 // Reshape a V10 record into the form a V<10 reader expects: no V9 explicit
-// source end, no V5+ structured EQ, no V10 base F0 / continuation attribute /
-// input stamp.
+// source end, no V5+ structured EQ, no V10 continuation attribute / input stamp.
 bool downgradeContentArchiveRecordXml(juce::XmlElement& root, int version)
 {
     auto* sourceWindow = root.getChildByName("SourceWindow");
@@ -1511,9 +1509,6 @@ bool downgradeContentArchiveRecordXml(juce::XmlElement& root, int version)
         eq->setAttribute("highShelfGainDb", highShelfGainDb);
         eq->setAttribute("highCutFrequencyHz", highCutFrequencyHz);
     }
-
-    for (auto* segment : editable->getChildWithTagNameIterator("PitchCorrectionSegment"))
-        segment->removeAttribute("baseF0Base64");
 
     const bool continuation = analysis->getStringAttribute("analysisContinuationPending") == "1";
     analysis->removeAttribute("analysisContinuationPending");
@@ -1639,14 +1634,11 @@ bool runContentArchiveVersionRegression(ARA::Host::DocumentController& documentC
     const std::vector<float> fixtureF0(64, 220.0f);
     const std::vector<float> fixtureSegmentF0{440.0f, 442.5f, 445.0f, 447.5f,
                                               450.0f, 452.5f, 455.0f, 457.5f};
-    const std::vector<float> fixtureSegmentBaseF0{220.0f, 220.5f, 221.0f, 221.5f,
-                                                  222.0f, 222.5f, 223.0f, 223.5f};
 
     OpenTune::PitchCorrectionSegment fixtureSegment;
     fixtureSegment.startFrame = 8;
     fixtureSegment.endFrame = 16;
     fixtureSegment.f0Data = fixtureSegmentF0;
-    fixtureSegment.baseF0Data = fixtureSegmentBaseF0;
     fixtureSegment.source = OpenTune::PitchCorrectionSegment::Source::HandDraw;
 
     auto fixtureCurve = std::make_shared<OpenTune::PitchCurve>();
@@ -1659,7 +1651,7 @@ bool runContentArchiveVersionRegression(ARA::Host::DocumentController& documentC
     // archived analysis state (written as NotRequested + continuation flag).
     // The ready record archives a Ready F0 with its input stamp. Topology is
     // initialized first so no note generation runs for the ready record.
-    expect(controller.applyNotesToModification(pendingKey, fixtureNotes),
+    expect(controller.applyContentToModification(pendingKey, fixtureNotes, nullptr),
            "content_archive_fixture_notes_failed");
     expect(controller.applyVolumeEnvelopeToModification(pendingKey, fixtureEnvelope),
            "content_archive_fixture_envelope_failed");
@@ -1667,7 +1659,8 @@ bool runContentArchiveVersionRegression(ARA::Host::DocumentController& documentC
            "content_archive_fixture_f0_failed");
     expect(controller.applyOriginalF0StateToModification(pendingKey, OpenTune::OriginalF0State::Extracting),
            "content_archive_fixture_pending_failed");
-    expect(controller.applyNotesToModification(readyKey, {}),
+    expect(controller.applyContentToModification(
+               readyKey, std::vector<OpenTune::Note>{}, nullptr),
            "content_archive_fixture_ready_topology_failed");
     expect(controller.applyOriginalF0ToModification(readyKey, fixtureCurve),
            "content_archive_fixture_ready_f0_failed");
@@ -1727,7 +1720,7 @@ bool runContentArchiveVersionRegression(ARA::Host::DocumentController& documentC
                    && !sourceWindow->hasAttribute("durationSeconds")
                    && eq != nullptr && eq->hasAttribute("active") && eq->getNumChildElements() == 5
                    && !eq->hasAttribute("lowCutFrequencyHz")
-                   && correctionSegment != nullptr && correctionSegment->hasAttribute("baseF0Base64")
+                   && correctionSegment != nullptr
                    && analysis != nullptr
                    && analysis->getIntAttribute("originalF0State")
                        == static_cast<int>(OpenTune::OriginalF0State::NotRequested)
@@ -1843,15 +1836,7 @@ bool runContentArchiveVersionRegression(ARA::Host::DocumentController& documentC
                 && segments[0].startFrame == 8
                 && segments[0].endFrame == 16
                 && segments[0].source == OpenTune::PitchCorrectionSegment::Source::HandDraw
-                && segments[0].f0Data == fixtureSegmentF0
-                && segments[0].parameterSnapshot.retuneSpeed == fixtureSegment.parameterSnapshot.retuneSpeed
-                && segments[0].parameterSnapshot.pitchDriftScale == fixtureSegment.parameterSnapshot.pitchDriftScale
-                && segments[0].parameterSnapshot.vibratoDepth == fixtureSegment.parameterSnapshot.vibratoDepth
-                && segments[0].parameterSnapshot.vibratoRate == fixtureSegment.parameterSnapshot.vibratoRate;
-            if (version >= OpenTune::AraContentArchive::kVersionF0Continuation)
-                correctionOk = correctionOk && segments[0].baseF0Data == fixtureSegmentBaseF0;
-            else
-                correctionOk = correctionOk && segments[0].baseF0Data.empty();
+                && segments[0].f0Data == fixtureSegmentF0;
             expect(correctionOk, "content_archive_restored_correction_layer_mismatch");
 
             expect(restored->analysisContinuationPending
@@ -1953,12 +1938,14 @@ bool runContentArchiveVersionRegression(ARA::Host::DocumentController& documentC
 
     const auto perturbFixture = [&]
     {
-        return expect(controller.applyNotesToModification(pendingKey, {})
-                          && controller.applyVolumeEnvelopeToModification(pendingKey, OpenTune::AutomationLane{})
-                          && controller.applyPitchCurveToModification(pendingKey, nullptr)
+        return expect(controller.applyContentToModification(
+                          pendingKey, std::vector<OpenTune::Note>{}, nullptr)
+                          && controller.applyVolumeEnvelopeToModification(
+                              pendingKey, OpenTune::AutomationLane{})
                           && controller.applyOriginalF0StateToModification(
                               pendingKey, OpenTune::OriginalF0State::NotRequested)
-                          && controller.applyPitchCurveToModification(readyKey, nullptr)
+                          && controller.applyContentToModification(
+                              readyKey, std::vector<OpenTune::Note>{}, nullptr)
                           && controller.applyOriginalF0StateToModification(
                               readyKey, OpenTune::OriginalF0State::NotRequested),
                       "content_archive_fixture_perturb_failed");

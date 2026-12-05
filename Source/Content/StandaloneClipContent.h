@@ -4,6 +4,7 @@
 #include "StandaloneRetiredContentRecord.h"
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <vector>
 #include <cstdint>
 
@@ -47,6 +48,8 @@ public:
     // ── Apply commands（由 PluginProcessor coordinator 调用）─
     /// 新建 owner 的一次性完整内容提交（import/split/merge/copy/restore 构造 payload 后调用）。
     void initializeContent(ContentState payload);
+    // 一次编辑提交：音符/曲线同进同出，contentRevision 只前进一次。
+    void applyContent(std::optional<std::vector<Note>> notes, std::shared_ptr<PitchCurve> curve);
     void applyNotes(std::vector<Note> notes, bool topologyInitialized = true);
     // 恢复持久化存储元数据（source window / native 来源 / canonical 起点）。
     void applyImportedSource(SourceWindow window, NativePcmSource nativeSource,

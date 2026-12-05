@@ -57,11 +57,10 @@ struct AudioModification
     ContentKey contentKey() const noexcept;
 
 public:
-    // 编辑入口：应用命令并推高 revision
-    void applyNotes(const std::vector<Note>& notes);
+    // 编辑入口：一次提交同时应用音符/曲线并推高对应 revision；contentRevision 每次提交只 +1。
+    void applyContent(std::optional<std::vector<Note>> notes, std::shared_ptr<PitchCurve> curve);
     // 替换唯一音量包络，并同步 Note::outputGainDb 派生值。
     void applyVolumeEnvelope(const AutomationLane& envelope);
-    void applyPitchCurve(std::shared_ptr<PitchCurve> curve);
     bool applyTimeGrid(std::shared_ptr<const TimeGridSnapshot> grid);
     bool applyPitchShiftState(const PitchShiftEditState& state);
     void applyDetectedKey(const DetectedKey& key);

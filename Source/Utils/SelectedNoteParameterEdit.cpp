@@ -81,7 +81,6 @@ std::optional<SelectedNoteParameterPatch> planSelectedNoteParameterEdit(
 
     patch.afterSegments = correction->segments;
     patch.affectedRanges = correction->writes;
-    patch.joinAt = correction->joinAt;
     return patch;
 }
 

@@ -152,10 +152,8 @@ private:
 };
 
 struct LineAnchor {
-    int id = 0;             // 锚点ID
     double time = 0.0;      // 时间位置（秒）
     float freq = 0.0f;      // 频率 (Hz)
-    bool selected = false;  // 选中状态
 };
 
 // 标准存储顺序：按 (startTime, endTime) 排序，不截短、不删除记录。

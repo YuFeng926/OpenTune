@@ -8,30 +8,17 @@ namespace OpenTune::TestSupport {
 class ContentEditCommandsStub : public ContentEditCommands
 {
 public:
-    bool replaceContentNotesForFullMutation(ContentKey, std::vector<Note>) override { return false; }
-    ContentCommitSnapshot commitNoteTopologyPatch(ContentKey, ContentNoteRangePatch) override { return {}; }
-    ContentCommitSnapshot commitNotesAndSegments(
-        ContentKey, std::vector<Note>, std::vector<PitchCorrectionSegment>, ContentEditRangeFrames,
-        std::vector<NoteRangeSeconds>, std::vector<int>) override { return {}; }
     ContentCommitSnapshot commitNotesAndSegmentsInRanges(
         ContentKey, std::vector<Note>, std::vector<PitchCorrectionSegment>,
-        const std::vector<ContentEditRangeFrames>&, std::vector<NoteRangeSeconds>,
-        std::vector<int>) override { return {}; }
+        const std::vector<ContentEditRangeFrames>&, std::vector<NoteRangeSeconds>) override { return {}; }
     ContentCommitSnapshot commitNotesAndSegmentsWithOriginalF0(
         ContentKey, std::vector<Note>, std::vector<PitchCorrectionSegment>, ContentEditRangeFrames,
-        std::vector<NoteRangeSeconds>, std::vector<float>, std::optional<std::vector<F0FrameRange>>,
-        std::vector<int>) override { return {}; }
-    ContentEditCommitResult commitNotesAndSegmentsUndoable(
-        ContentKey, std::vector<Note>, std::vector<PitchCorrectionSegment>, ContentEditRangeFrames,
-        std::vector<NoteRangeSeconds>, std::vector<int>, const juce::String&) override { return {}; }
+        std::vector<NoteRangeSeconds>, std::vector<float>,
+        std::optional<std::vector<F0FrameRange>>) override { return {}; }
     ContentEditCommitResult commitNotesAndSegmentsUndoableInRanges(
         ContentKey, std::vector<Note>, std::vector<PitchCorrectionSegment>,
         const std::vector<ContentEditRangeFrames>&, std::vector<NoteRangeSeconds>,
-        const juce::String&, std::vector<int>) override { return {}; }
-    ContentEditCommitResult commitNotesAndSegmentsWithUndoInRanges(
-        ContentKey, std::vector<Note>, std::vector<PitchCorrectionSegment>,
-        const std::vector<ContentEditRangeFrames>&, std::vector<NoteRangeSeconds>,
-        const juce::String&, std::vector<int>) override { return {}; }
+        const juce::String&) override { return {}; }
     std::unique_ptr<PianoRollEditAction> createPianoRollEditAction(
         ContentKey, const std::vector<Note>&, const std::vector<PitchCorrectionSegment>&,
         ContentCommitSnapshot, const std::vector<ContentEditRangeFrames>&,
@@ -56,7 +43,6 @@ public:
     bool commitGeneratedNotesOnly(ContentKey, ContentNoteRangePatch) override { return false; }
     bool ensureTimeToolAnchorSeed(ContentKey) override { return false; }
     ContentCommitSnapshot commitVolumeEnvelope(ContentKey, AutomationLane) override { return {}; }
-    void republishPlaybackSource(ContentKey) override {}
 };
 
 } // namespace OpenTune::TestSupport

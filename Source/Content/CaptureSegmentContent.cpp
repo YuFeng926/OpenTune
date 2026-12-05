@@ -159,6 +159,27 @@ void CaptureSegmentContent::applyDetectedKey(const DetectedKey& key)
     content_.analysis.detectedKey = key;
 }
 
+void CaptureSegmentContent::applyContent(std::optional<std::vector<Note>> notes,
+                                         std::shared_ptr<PitchCurve> curve)
+{
+    bool changed = false;
+    if (notes.has_value()) {
+        content_.notes = std::move(*notes);
+        for (auto& note : content_.notes)
+            note.outputGainDb = content_.volumeEnvelope.evalAt(note.startTime);
+        content_.noteTopologyInitialized = true;
+        ++content_.notesRevision;
+        changed = true;
+    }
+    if (curve != nullptr) {
+        content_.analysis.pitchCurve = curve->deriveCopy();
+        ++content_.pitchRevision;
+        changed = true;
+    }
+    if (changed)
+        ++content_.contentRevision;
+}
+
 void CaptureSegmentContent::applyNotes(std::vector<Note> notes)
 {
     content_.notes = std::move(notes);

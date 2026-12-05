@@ -294,7 +294,6 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
     toolCtx.getDisplayNotes = [this]() -> const std::vector<Note>& { return getDisplayedNotes(); };
     toolCtx.getNoteDraft = [this]() -> NoteInteractionDraft& { return getNoteDraft(); };
     toolCtx.beginNoteDraft = [this]() { beginNoteDraft(); };
-    toolCtx.commitNoteDraft = [this]() { return commitNoteDraft(); };
     toolCtx.clearNoteDraft = [this]() { clearNoteDraft(); };
     toolCtx.commitDrawNote = [this](const DrawNoteEditInput& input,
                                     uint64_t expectedNotesRevision,
@@ -386,6 +385,8 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
         }
 
         requestContentRedraw();
+        if (ranges.empty() && result.status == Status::Applied)
+            listeners_.call([](Listener& listener) { listener.contentEdited(); });
         return result.status == Status::Applied || result.status == Status::NoChange;
     };
     toolCtx.commitNoteResize = [this](uint64_t expectedNotesRevision,
@@ -393,15 +394,13 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
                                       NoteResizeEdge edge,
                                       double clampedTime,
                                       double minDuration,
-                                      const std::vector<PitchCorrectionSegment>& segments,
-                                      F0FrameRange affectedRange,
                                       juce::String description) -> bool {
         if (processor_ == nullptr || !editedContentKey_.isValid())
             return false;
 
         const auto result = processor_->resizePianoRollNote(
             editedContentKey_, noteIndex, edge, clampedTime, minDuration,
-            expectedNotesRevision, segments, affectedRange, std::move(description));
+            expectedNotesRevision, getCurrentAutoTuneParams(), std::move(description));
         pendingUndoDescription_ = {};
         if (result.status == OpenTuneAudioProcessor::NoteResizeCommitStatus::StaleRevision) {
             closeEqPopup();
@@ -453,8 +452,8 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
         handleVolumeEnvelopeRegionEditResult(result);
         return result;
     };
-    // Scissors 事务：Processor 校验 revision + 全量替换 + republish + undo（固定
-    // ContentKey）。失败/StaleRevision 时刷新 notes 缓存/revision，不推 undo。
+    // Scissors 事务：Processor 校验 revision，按实际变动秒区走统一范围提交（W 空、N 非空）。
+    // 失败/StaleRevision 时刷新 notes 缓存/revision，不推 undo。
     toolCtx.commitScissorsNotes = [this](const std::vector<Note>& afterNotes, juce::String undoDescription) {
         if (processor_ == nullptr || !editedContentKey_.isValid()) return false;
         const auto result = processor_->applyScissorsNotes(
@@ -522,7 +521,7 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
         pendingUndoDescription_ = description;
         if (commitEditedContentNotesAndSegments(
                 *snapshot, plan.notes, plan.correction.segments,
-                plan.correction.writes, plan.correction.noteRanges, plan.correction.joinAt))
+                plan.correction.writes, plan.correction.noteRanges))
             return true;
         pendingUndoDescription_ = {};
         return false;
@@ -591,8 +590,7 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
             requestContentRedraw();
             if (result.status == SelectedNoteDeleteStatus::Applied) {
                 pendingUndoDescription_ = {};
-                if (!result.pitchCurveEdited)
-                    listeners_.call([](Listener& listener) { listener.contentEdited(); });
+                listeners_.call([](Listener& listener) { listener.contentEdited(); });
             }
         }
         return result;
@@ -748,7 +746,6 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
     toolCtx.selectNotesOverlappingFrames = [this](int startFrame, int endFrameExclusive) {
         return selectNotesOverlappingFrames(startFrame, endFrameExclusive);
     };
-    toolCtx.findLineAnchorSegmentNear = [this](int x, int y) { return findLineAnchorSegmentNear(x, y); };
     toolCtx.setUndoDescription = [this](juce::String desc) { pendingUndoDescription_ = std::move(desc); };
 
     // ============================================================
@@ -1358,45 +1355,6 @@ void PianoRollComponent::beginNoteDraft()
     interactionState_.noteDraft.workingNotes = cachedNotes_;
 }
 
-bool PianoRollComponent::commitNoteDraft()
-{
-    if (!interactionState_.noteDraft.active) {
-        clearNoteDraft();
-        return true;
-    }
-
-    OpenTuneAudioProcessor::NoteDraftCommitResult result;
-    if (processor_ != nullptr && editedContentKey_.isValid()) {
-        result = processor_->commitNoteDraft(
-            editedContentKey_, interactionState_.noteDraft.expectedNotesRevision,
-            interactionState_.noteDraft.workingNotes,
-            pendingUndoDescription_.isNotEmpty() ? pendingUndoDescription_ : LOC(kEdit));
-    }
-    clearNoteDraft();
-
-    using Status = OpenTuneAudioProcessor::NoteDraftCommitStatus;
-    if (result.status == Status::StaleRevision) {
-        closeEqPopup();
-        parameterTargetWillChange(Listener::ParameterTargetChangePolicy::Cancel);
-    }
-    if (result.contentSnapshot != nullptr) {
-        cachedNotes_ = result.contentSnapshot->notes;
-        lastKnownNotesRevision_ = result.contentSnapshot->notesRevision;
-        lastKnownPitchRevision_ = result.contentSnapshot->pitchRevision;
-        applyEditedContentCurve(result.contentSnapshot->pitchCurve);
-    }
-    if (result.status == Status::StaleRevision || result.status == Status::Failed)
-        interactionState_.noteSelection.clear();
-    else
-        interactionState_.noteSelection.trimToNoteCount(static_cast<int>(cachedNotes_.size()));
-
-    requestContentRedraw();
-    if (result.status == Status::Applied)
-        listeners_.call([](Listener& listener) { listener.contentEdited(); });
-    parameterTargetDidChange();
-    return result.status == Status::Applied || result.status == Status::NoChange;
-}
-
 void PianoRollComponent::clearNoteDraft()
 {
     interactionState_.noteDraft.clear();
@@ -1605,8 +1563,7 @@ ContentCommitSnapshot PianoRollComponent::commitEditedContentNotesAndSegments(co
                                                                const std::vector<Note>& notes,
                                                                const std::vector<PitchCorrectionSegment>& segments,
                                                                const std::vector<F0FrameRange>& affectedRanges,
-                                                               const std::vector<NoteRangeSeconds>& noteRanges,
-                                                               const std::vector<int>& joinAt)
+                                                               const std::vector<NoteRangeSeconds>& noteRanges)
 {
     if (contentCommands_ == nullptr || !editedContentKey_.isValid() || snapshot.pitchCurve == nullptr)
         return {};
@@ -1617,8 +1574,7 @@ ContentCommitSnapshot PianoRollComponent::commitEditedContentNotesAndSegments(co
         writes.push_back({range.startFrame, range.endFrameExclusive});
     auto edit = contentCommands_->commitNotesAndSegmentsUndoableInRanges(
         editedContentKey_, notes, segments, writes, noteRanges,
-        pendingUndoDescription_.isNotEmpty() ? pendingUndoDescription_ : LOC(kEdit),
-        joinAt);
+        pendingUndoDescription_.isNotEmpty() ? pendingUndoDescription_ : LOC(kEdit));
     if (edit.snapshot == nullptr)
         return {};
 
@@ -3585,53 +3541,6 @@ void PianoRollComponent::setCreationDefault(AudioEditingScheme::ParameterId id, 
                 PitchControlConfig::kMaxNoteSplitCents, value);
             break;
     }
-}
-
-int PianoRollComponent::findLineAnchorSegmentNear(int x, int y) const
-{
-    if (currentCurve_ == nullptr) return -1;
-
-    const auto& allSegments = currentCurve_->getCorrectionSegments();
-
-    const auto f0tl = currentF0Timeline();
-    if (f0tl.isEmpty()) return -1;
-    const float tolerancePixels = 15.0f;
-
-    int bestIdx = -1;
-    float bestDist = tolerancePixels;
-
-    for (int i = 0; i < static_cast<int>(allSegments.size()); ++i) {
-        const auto& seg = allSegments[i];
-        if (seg.source != PitchCorrectionSegment::Source::LineAnchor) continue;
-        if (seg.f0Data.empty()) continue;
-
-        const double startTime = f0tl.timeAtFrame(seg.startFrame);
-        const double endTime   = f0tl.timeAtFrame(seg.endFrame);
-
-        const int startX = sourceTimeToX(startTime);
-        const int endX   = sourceTimeToX(endTime);
-
-        if (x < startX - tolerancePixels || x > endX + tolerancePixels) continue;
-
-        const double clickSource = xToSourceTime(x);
-        const double relT = juce::jlimit(0.0, 1.0,
-            (clickSource - startTime) / (endTime - startTime));
-        const int f0Idx = juce::jlimit(0, static_cast<int>(seg.f0Data.size()) - 1,
-                                       static_cast<int>(relT * (seg.f0Data.size() - 1)));
-
-        const float segFreq = seg.f0Data[f0Idx];
-        if (segFreq <= 0.0f) continue;
-
-        const float segY = makeViewMapper().freqToY(segFreq);
-        const float dist = std::abs(segY - static_cast<float>(y));
-
-        if (dist < bestDist) {
-            bestDist = dist;
-            bestIdx = i;
-        }
-    }
-
-    return bestIdx;
 }
 
 void PianoRollComponent::setZoomControlsArea(juce::Rectangle<int> area)
@@ -6069,7 +5978,7 @@ void PianoRollComponent::pasteNotes()
     }
 
     // 拓扑编辑事务：Processor 读一次 snapshot，plan（平移 + 拓扑）在 Processor 内计算，
-    // commitNoteTopologyPatch 处理 revision 推进 + republishPlaybackSource + snapshot 返回。
+    // 统一范围提交处理 revision 推进 + republishPlaybackSource + snapshot 返回。
     const auto result = processor_->pasteNotesAt(
         editedContentKey_,
         notesClipboard_,
@@ -6566,7 +6475,7 @@ PianoRollComponent::AutoTuneApplyResult PianoRollComponent::applyAutoSnapToAllNo
     pendingUndoDescription_ = LOC_RAW("Pitch snap");
     if (!commitEditedContentNotesAndSegments(
             *contentSnapshot, plan.notes, plan.correction.segments,
-            plan.correction.writes, plan.correction.noteRanges, plan.correction.joinAt)) {
+            plan.correction.writes, plan.correction.noteRanges)) {
         pendingUndoDescription_ = {};
         return { AutoTuneApplyStatus::NoContent };
     }

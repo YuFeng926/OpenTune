@@ -86,7 +86,7 @@ std::shared_ptr<PitchCurve> slicePitchCurveToFrameRange(
             continue;
         }
 
-        // 统一走共享切片原语（f0Data 恒裁、baseF0Data 对齐裁切），本地仅做帧坐标重定基。
+        // 统一走共享切片原语（f0Data 按重叠区间裁切），本地仅做帧坐标重定基。
         PitchCorrectionSegment slicedSegment = sliceCorrectionSegment(segment, overlapStart, overlapEnd);
         slicedSegment.startFrame = overlapStart - startFrame;
         slicedSegment.endFrame = overlapEnd - startFrame;

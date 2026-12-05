@@ -977,11 +977,8 @@ bool testTrimmedSegmentSerializeRoundTrip()
     correction.startFrame = 0;
     correction.endFrame = 128;
     correction.f0Data.resize(128);
-    correction.baseF0Data.resize(128);
-    for (int i = 0; i < 128; ++i) {
+    for (int i = 0; i < 128; ++i)
         correction.f0Data[static_cast<size_t>(i)] = 100.0f + static_cast<float>(i);
-        correction.baseF0Data[static_cast<size_t>(i)] = 200.0f + static_cast<float>(i);
-    }
     curve->replaceCorrectionSegments({correction});
 
     auto state = makeContentState(128, 48000.0,
@@ -1016,7 +1013,7 @@ bool testTrimmedSegmentSerializeRoundTrip()
         if (seg->hostSampleCount.load(std::memory_order_acquire) != 64)
             return false;
 
-        // 切片曲线与 baseF0Data 必须随 v14 归档往返一致。
+        // 切片曲线必须随 v14 归档往返一致。
         const auto& restoredCurve = seg->content->content().analysis.pitchCurve;
         if (restoredCurve == nullptr)
             return false;
@@ -1026,13 +1023,10 @@ bool testTrimmedSegmentSerializeRoundTrip()
         const auto& restoredSegment = segments.front();
         if (restoredSegment.startFrame != 0 || restoredSegment.endFrame != 64)
             return false;
-        if (restoredSegment.f0Data.size() != 64 || restoredSegment.baseF0Data.size() != 64)
+        if (restoredSegment.f0Data.size() != 64)
             return false;
-        if (restoredSegment.f0Data.front() != 164.0f
-            || restoredSegment.f0Data.back() != 227.0f)
-            return false;
-        return restoredSegment.baseF0Data.front() == 264.0f
-            && restoredSegment.baseF0Data.back() == 327.0f;
+        return restoredSegment.f0Data.front() == 164.0f
+            && restoredSegment.f0Data.back() == 227.0f;
     }
     return false;
 }
@@ -1084,7 +1078,6 @@ bool testApplyExternalEditCombinesAllOwners()
     correction.startFrame = 0;
     correction.endFrame = numSamples;
     correction.f0Data.assign(static_cast<size_t>(numSamples), 110.0f);
-    correction.baseF0Data.assign(static_cast<size_t>(numSamples), 220.0f);
     curve->replaceCorrectionSegments({correction});
 
     std::vector<OpenTune::Note> notes;

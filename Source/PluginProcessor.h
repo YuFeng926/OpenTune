@@ -829,20 +829,13 @@ public:
     // audio buffer is left in place and the existing renderer is asked to run.
     bool applyReturnedExternalEdit(ContentKey key, const ExternalEditDocument& document);
     // 写区 W（帧域）与音符秒区 N（秒域，可空）显式提交：N 非空按 N 替换音符，
-    // N 为空是纯曲线提交（不动音符域）；joinAt 是写回后需要手工重接的段边界。
-    ContentCommitSnapshot commitContentNotesAndSegments(ContentKey key,
-                                        std::vector<Note> notes,
-                                        std::vector<PitchCorrectionSegment> segments,
-                                        ContentEditRangeFrames write,
-                                        std::vector<NoteRangeSeconds> noteRanges,
-                                        std::vector<int> joinAt = {});
+    // N 为空是纯曲线提交（不动音符域）。
     ContentCommitSnapshot commitContentNotesAndSegmentsInRanges(
         ContentKey key,
         std::vector<Note> notes,
         std::vector<PitchCorrectionSegment> segments,
         const std::vector<ContentEditRangeFrames>& writes,
-        std::vector<NoteRangeSeconds> noteRanges,
-        std::vector<int> joinAt = {});
+        std::vector<NoteRangeSeconds> noteRanges);
     ContentCommitSnapshot commitContentNotesAndSegmentsWithOriginalF0(
         ContentKey key,
         std::vector<Note> notes,
@@ -850,8 +843,7 @@ public:
         ContentEditRangeFrames write,
         std::vector<NoteRangeSeconds> noteRanges,
         std::vector<float> originalF0InRange,
-        std::optional<std::vector<F0FrameRange>> erasedRanges = std::nullopt,
-        std::vector<int> joinAt = {});
+        std::optional<std::vector<F0FrameRange>> erasedRanges = std::nullopt);
     // Message-thread transaction for selected-note Retune/Vibrato parameter edits.
     SelectedNoteParameterEditResult editSelectedNoteParameter(
         ContentKey key,
@@ -907,12 +899,6 @@ public:
         NoteDraftCommitStatus status = NoteDraftCommitStatus::Failed;
         ContentCommitSnapshot contentSnapshot;
     };
-    // Message-thread note-only transaction; patches and undo retain absolute seconds and ContentKey.
-    NoteDraftCommitResult commitNoteDraft(
-        ContentKey key,
-        uint64_t expectedNotesRevision,
-        const std::vector<Note>& workingNotes,
-        juce::String undoDescription);
     NoteDraftCommitResult commitNoteBasedCorrectionDraft(
         ContentKey key,
         uint64_t expectedNotesRevision,
@@ -946,8 +932,7 @@ public:
         double clampedTime,
         double minDuration,
         uint64_t expectedNotesRevision,
-        const std::vector<PitchCorrectionSegment>& segments,
-        F0FrameRange affectedRange,
+        const NoteGeneratorParams& params,
         juce::String undoDescription);
     // Message-thread transaction for Scissors split/merge. The UI resolves the
     // split time and tolerance (pixel-faithful) and computes the pure planner plan;
@@ -970,7 +955,6 @@ public:
         int dirtyStartFrame,
         int dirtyEndFrame,
         juce::String undoDescription);
-    ContentCommitSnapshot commitContentNoteTopologyPatch(ContentKey key, ContentNoteRangePatch patch);
     // 一次替换整个 VolumeEnvelope，推进 notesRevision（owner 的 applyVolumeEnvelope
     // 只 ++notesRevision，不推进 contentRevision——gain 仅 playback 读 late apply，
     // 不使 render cache 失效），只走 republishPlaybackSource()（零 render enqueue）。
@@ -1025,7 +1009,6 @@ private:
         std::vector<PitchCorrectionSegment> segments,
         std::vector<ContentEditRangeFrames> writes,
         std::vector<NoteRangeSeconds> noteRanges,
-        std::vector<int> joinAt,
         std::vector<float> originalF0InRange,
         std::optional<std::vector<F0FrameRange>> erasedRanges);
     // 调式检测唯一入口（F0 提交成功链调用）：origin==Manual 的内容永不自动覆盖
@@ -1219,13 +1202,12 @@ private:
         const std::vector<NoteRangeSeconds>& affectedRanges,
         std::shared_ptr<const EditableContentSnapshot> snapshot);
 
-    // Owner-truth-only write helpers. These update the underlying content stores without triggering
-    // immediate render. They are designed for write-back mutation paths (Correction/Final F0) and are
-    // paired with onContentFullMutationCompleted() to trigger batch rendering.
-    // 两个助手对称：曲线落在 applyPitchCurve，音符落在 applyNotes；提交核心按
-    // 「写曲线 / 写音符」两个布尔组合出纯曲线、纯音符、混合三种提交，通知由核心统一发一次。
-    bool writePitchCurveToOwner(ContentKey key, std::shared_ptr<PitchCurve> curve);
-    bool writeNotesToOwner(ContentKey key, std::vector<Note> notes);
+    // Owner-truth-only write helper. Updates the underlying content store without
+    // triggering immediate render; callers pair it with onContentFullMutationCompleted().
+    // 音符/曲线一次写入：owner 层只收到一次提交、一次发布。
+    bool writeContentToOwner(ContentKey key,
+                             std::optional<std::vector<Note>> notes,
+                             std::shared_ptr<PitchCurve> curve);
     // For OriginalF0 analysis data only — does NOT trigger audio rendering, only updates analysis state.
     bool writeOriginalF0ToOwner(ContentKey key, std::shared_ptr<PitchCurve> curve);
 

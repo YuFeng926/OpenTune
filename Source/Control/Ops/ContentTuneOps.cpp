@@ -698,7 +698,7 @@ Result<JsonValue> runSnapNotes(ControlOpContext& context, const AutoTuneParams& 
         UndoOriginScope originScope(processor.getUndoManager(), UndoOrigin::Control);
         auto edit = commands->commitNotesAndSegmentsUndoableInRanges(
             ref.key, plan.notes, plan.correction.segments, snapWrites,
-            plan.correction.noteRanges, description, plan.correction.joinAt);
+            plan.correction.noteRanges, description);
         if (edit.snapshot == nullptr || edit.undoAction == nullptr)
             return controlOpError("INTERNAL", "", "OpenTune did not commit the snap");
         afterNotes = edit.snapshot->notes;

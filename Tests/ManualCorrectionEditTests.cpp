@@ -94,11 +94,6 @@ bool checkEditableGapsAndOperationMetadata()
     const std::vector<float> drawnF0{ 90.0f, 201.0f, 202.0f, 203.0f, 0.0f,
                                       205.0f, -1.0f, 207.0f, 208.0f, 209.0f, 210.0f };
     std::vector<int> queriedFrames;
-    PitchCorrectionSegment::ParameterSnapshot parameters;
-    parameters.retuneSpeed = 0.25f;
-    parameters.vibratoDepth = 0.4f;
-    parameters.vibratoRate = 6.0f;
-    parameters.pitchDriftScale = 0.7f;
 
     const auto ops = planManualCorrectionOps(
         AudioEditingScheme::Scheme::NotesPrimary,
@@ -108,8 +103,7 @@ bool checkEditableGapsAndOperationMetadata()
             queriedFrames.push_back(frame);
             return drawnF0[static_cast<std::size_t>(frame)];
         },
-        PitchCorrectionSegment::Source::HandDraw,
-        parameters);
+        PitchCorrectionSegment::Source::HandDraw);
 
     if (ops.size() != 3
         || ops[0].startFrame != 1 || ops[0].endFrameExclusive != 3
@@ -125,11 +119,7 @@ bool checkEditableGapsAndOperationMetadata()
         return false;
 
     for (const auto& op : ops) {
-        if (op.source != PitchCorrectionSegment::Source::HandDraw
-            || !near(op.parameterSnapshot.retuneSpeed, parameters.retuneSpeed)
-            || !near(op.parameterSnapshot.vibratoDepth, parameters.vibratoDepth)
-            || !near(op.parameterSnapshot.vibratoRate, parameters.vibratoRate)
-            || !near(op.parameterSnapshot.pitchDriftScale, parameters.pitchDriftScale))
+        if (op.source != PitchCorrectionSegment::Source::HandDraw)
             return false;
     }
     return true;
@@ -238,7 +228,7 @@ bool checkEmptyPlans()
     return emptySource.empty() && emptyRange.empty();
 }
 
-// ── 处理器级事务（纯曲线提交 / 手工段撤销重接）────────────────────────────────
+// ── 处理器级事务（纯曲线提交 / 写区段撤销回写）────────────────────────────────
 
 struct ProcessorFixture
 {
@@ -296,20 +286,16 @@ bool sameF0Data(const std::vector<float>& left, const std::vector<float>& right)
     return true;
 }
 
-bool checkManualCorrectionUndoRestoresSingleSegment()
+bool checkManualCorrectionUndoRestoresWriteRegionF0()
 {
     ProcessorFixture fixture;
     auto& processor = fixture.processor;
     const int frameCount = 100;
     std::vector<float> initialF0(static_cast<std::size_t>(frameCount));
-    std::vector<float> initialBase(static_cast<std::size_t>(frameCount));
-    for (int i = 0; i < frameCount; ++i) {
+    for (int i = 0; i < frameCount; ++i)
         initialF0[static_cast<std::size_t>(i)] = 300.0f + static_cast<float>(i);
-        initialBase[static_cast<std::size_t>(i)] = 200.0f + static_cast<float>(i);
-    }
     PitchCorrectionSegment initial(0, frameCount, initialF0,
                                    PitchCorrectionSegment::Source::HandDraw);
-    initial.baseF0Data = initialBase;
     Note note;
     note.startTime = 0.0;
     note.endTime = 1.0;
@@ -342,14 +328,20 @@ bool checkManualCorrectionUndoRestoresSingleSegment()
         std::cerr << "hand draw must be undoable\n";
         return false;
     }
+    // 撤销只回放写区 [40,60) 内的段：段界保持三段，写区外逐值不变、写区内恢复原值。
     const auto restored = processor.getContentSnapshot(key);
     const auto& segments = restored->pitchCurve->getCorrectionSegments();
-    if (segments.size() != 1
-        || segments[0].startFrame != 0
-        || segments[0].endFrame != frameCount
-        || !sameF0Data(segments[0].f0Data, initialF0)
-        || !sameF0Data(segments[0].baseF0Data, initialBase)) {
-        std::cerr << "undo must rejoin the manual segment value identical\n";
+    if (segments.size() != 3
+        || segments[0].startFrame != 0 || segments[0].endFrame != 40
+        || segments[1].startFrame != 40 || segments[1].endFrame != 60
+        || segments[2].startFrame != 60 || segments[2].endFrame != frameCount
+        || !sameF0Data(segments[0].f0Data,
+                       std::vector<float>(initialF0.begin(), initialF0.begin() + 40))
+        || !sameF0Data(segments[1].f0Data,
+                       std::vector<float>(initialF0.begin() + 40, initialF0.begin() + 60))
+        || !sameF0Data(segments[2].f0Data,
+                       std::vector<float>(initialF0.begin() + 60, initialF0.end()))) {
+        std::cerr << "undo must restore the write region's F0 values\n";
         return false;
     }
     return true;
@@ -411,21 +403,17 @@ bool checkPureCurveCommitKeepsNoteDomain()
         && after.pitchCurve->getCorrectionSegments()[0].endFrame == 30;
 }
 
-// 手绘覆盖 [40,60) 后 undo 回单段，redo 必须回到三段，两向段界与 f0 数据逐值一致。
+// 手绘覆盖 [40,60) 后 undo 回写区原值，redo 必须回到手绘值，两向段界与 f0 数据逐值一致。
 bool testManualCorrectionRedoRestoresThreeSegments()
 {
     ProcessorFixture fixture;
     auto& processor = fixture.processor;
     const int frameCount = 100;
     std::vector<float> initialF0(static_cast<std::size_t>(frameCount));
-    std::vector<float> initialBase(static_cast<std::size_t>(frameCount));
-    for (int i = 0; i < frameCount; ++i) {
+    for (int i = 0; i < frameCount; ++i)
         initialF0[static_cast<std::size_t>(i)] = 300.0f + static_cast<float>(i);
-        initialBase[static_cast<std::size_t>(i)] = 200.0f + static_cast<float>(i);
-    }
     PitchCorrectionSegment initial(0, frameCount, initialF0,
                                    PitchCorrectionSegment::Source::HandDraw);
-    initial.baseF0Data = initialBase;
     Note note;
     note.startTime = 0.0;
     note.endTime = 1.0;
@@ -448,7 +436,8 @@ bool testManualCorrectionRedoRestoresThreeSegments()
         return false;
     }
 
-    const auto checkThreeSegments = [&](const std::shared_ptr<const EditableContentSnapshot>& snapshot) {
+    const auto checkSegments = [&](const std::shared_ptr<const EditableContentSnapshot>& snapshot,
+                                   bool drawnMiddle) {
         if (snapshot == nullptr || snapshot->pitchCurve == nullptr)
             return false;
         const auto& segments = snapshot->pitchCurve->getCorrectionSegments();
@@ -460,17 +449,16 @@ bool testManualCorrectionRedoRestoresThreeSegments()
             return false;
         if (!sameF0Data(segments[0].f0Data,
                         std::vector<float>(initialF0.begin(), initialF0.begin() + 40))
-            || !sameF0Data(segments[1].f0Data, std::vector<float>(20, 500.0f))
             || !sameF0Data(segments[2].f0Data,
-                           std::vector<float>(initialF0.begin() + 60, initialF0.end()))
-            || !sameF0Data(segments[0].baseF0Data,
-                           std::vector<float>(initialBase.begin(), initialBase.begin() + 40))
-            || !sameF0Data(segments[2].baseF0Data,
-                           std::vector<float>(initialBase.begin() + 60, initialBase.end())))
+                           std::vector<float>(initialF0.begin() + 60, initialF0.end())))
             return false;
-        return true;
+        return sameF0Data(segments[1].f0Data,
+                          drawnMiddle
+                              ? std::vector<float>(20, 500.0f)
+                              : std::vector<float>(initialF0.begin() + 40,
+                                                   initialF0.begin() + 60));
     };
-    if (!checkThreeSegments(drawn.contentSnapshot)) {
+    if (!checkSegments(drawn.contentSnapshot, true)) {
         std::cerr << "hand draw must split the manual segment into three pieces\n";
         return false;
     }
@@ -480,14 +468,8 @@ bool testManualCorrectionRedoRestoresThreeSegments()
         std::cerr << "hand draw must be undoable\n";
         return false;
     }
-    const auto restored = processor.getContentSnapshot(key);
-    const auto& joined = restored->pitchCurve->getCorrectionSegments();
-    if (joined.size() != 1
-        || joined[0].startFrame != 0
-        || joined[0].endFrame != frameCount
-        || !sameF0Data(joined[0].f0Data, initialF0)
-        || !sameF0Data(joined[0].baseF0Data, initialBase)) {
-        std::cerr << "undo must rejoin the manual segment value identical\n";
+    if (!checkSegments(processor.getContentSnapshot(key), false)) {
+        std::cerr << "undo must restore the write region's F0 values\n";
         return false;
     }
 
@@ -495,7 +477,7 @@ bool testManualCorrectionRedoRestoresThreeSegments()
         std::cerr << "hand draw must be redoable\n";
         return false;
     }
-    if (!checkThreeSegments(processor.getContentSnapshot(key))) {
+    if (!checkSegments(processor.getContentSnapshot(key), true)) {
         std::cerr << "redo must restore the three hand-drawn pieces\n";
         return false;
     }
@@ -661,8 +643,8 @@ int main()
         std::cerr << "Manual correction empty-plan check failed\n";
         return 1;
     }
-    if (!checkManualCorrectionUndoRestoresSingleSegment()) {
-        std::cerr << "Manual correction undo rejoin check failed\n";
+    if (!checkManualCorrectionUndoRestoresWriteRegionF0()) {
+        std::cerr << "Manual correction undo write-region F0 check failed\n";
         return 1;
     }
     if (!checkPureCurveCommitKeepsNoteDomain()) {

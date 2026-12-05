@@ -716,10 +716,6 @@ juce::ValueTree ProjectPersistence::segmentsToValueTree(
         st.setProperty("startFrame", seg.startFrame, nullptr);
         st.setProperty("endFrame", seg.endFrame, nullptr);
         st.setProperty("source", static_cast<int>(seg.source), nullptr);
-        st.setProperty("retuneSpeed", seg.retuneSpeed, nullptr);
-        st.setProperty("pitchDriftScale", seg.pitchDriftScale, nullptr);
-        st.setProperty("vibratoDepth", seg.vibratoDepth, nullptr);
-        st.setProperty("vibratoRate", seg.vibratoRate, nullptr);
         if (!seg.f0Data.empty()) {
             juce::MemoryBlock block(seg.f0Data.data(), seg.f0Data.size() * sizeof(float));
             st.setProperty("f0Data", block.toBase64Encoding(), nullptr);
@@ -741,10 +737,6 @@ std::vector<ProjectContentEntry::SegmentEntry> ProjectPersistence::segmentsFromV
         seg.startFrame = static_cast<int>(child.getProperty("startFrame", 0));
         seg.endFrame = static_cast<int>(child.getProperty("endFrame", 0));
         seg.source = static_cast<uint8_t>(static_cast<int>(child.getProperty("source", 0)));
-        seg.retuneSpeed = child.getProperty("retuneSpeed", PitchControlConfig::kDefaultRetuneSpeedNormalized);
-        seg.pitchDriftScale = child.getProperty("pitchDriftScale", 1.0f);
-        seg.vibratoDepth = child.getProperty("vibratoDepth", PitchControlConfig::kDefaultVibratoDepth);
-        seg.vibratoRate = child.getProperty("vibratoRate", PitchControlConfig::kDefaultVibratoRateHz);
         // Deserialize f0Data
         auto f0DataBase64 = child.getProperty("f0Data", juce::String{}).toString();
         if (f0DataBase64.isNotEmpty()) {

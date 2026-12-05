@@ -220,29 +220,21 @@ std::optional<ContentCorrectionRangesPlan> ContentEditCommands::planNoteCorrecti
     const float pitchRatio = static_cast<float>(before.pitchShiftSettings.getPitchRatio());
     ContentCorrectionRangesPlan plan;
     plan.noteRanges = std::move(noteRanges);
-    std::vector<F0FrameRange> writes;
     for (const auto& range : mergeable) {
-        // 计算区由 applyCorrectionToRange 内部扩 ±context 帧；写区 W 只覆盖请求段
-        // 与相交手工段，两者都在这里各自只做一层，不再叠加扩区。
-        const auto write = expandRangeToCoverWholeManualSegments(curve.getCorrectionSegments(), range);
-        if (write.isEmpty())
-            continue;
+        // 写区 W 就是请求段本身；计算区由 applyCorrectionToRange 内部扩 ±context 帧，
+        // 只用于取段，不进入快照。
         scratch->applyCorrectionToRange(notes, range.startFrame, range.endFrameExclusive, pitchRatio,
                                         params.retuneSpeed, params.vibratoDepth, params.vibratoRate);
-        writes.push_back(write);
     }
-    if (writes.empty())
-        return std::nullopt;
-    plan.writes = mergeFrameRanges(std::move(writes));
-    // 段与重接边界按合并后的写区各取一次，同一段不会被重复写入。
+    plan.writes = mergeable;
+    // 段按写区各取一次，同一段不会被重复写入。
     for (const auto& write : plan.writes)
         for (auto piece : clipSegmentsToFrameRange(scratch->copyCorrectionSegments(),
                                                    write.startFrame, write.endFrameExclusive))
             plan.segments.push_back(std::move(piece));
-    plan.joinAt = collectManualJoinBoundaries(curve.getCorrectionSegments(), plan.writes);
 
     // 发布视图 = 提交后曲线：以提交前曲线为基底，对每个写区替换为 scratch 落在这里的
-    // 新段，再按登记边界重接。scratch 的 ±context 计算扩区只用于取段，不进入快照。
+    // 新段。scratch 的 ±context 计算扩区只用于取段，不进入快照。
     auto committed = PitchCurve::fromSnapshot(before.pitchCurve);
     auto committedSegments = curve.getCorrectionSegments();
     for (const auto& write : plan.writes) {
@@ -252,8 +244,7 @@ std::optional<ContentCorrectionRangesPlan> ContentEditCommands::planNoteCorrecti
             write.startFrame,
             write.endFrameExclusive);
     }
-    committed->replaceCorrectionSegments(
-        joinCorrectionSegmentsAtBoundaries(std::move(committedSegments), plan.joinAt));
+    committed->replaceCorrectionSegments(std::move(committedSegments));
     plan.curve = committed->getSnapshot();
     return plan;
 }
@@ -296,23 +287,19 @@ ContentFrameParameterBakeResult ContentEditCommands::commitFrameParameterBake(
 
     const auto& allSegments = snap->getCorrectionSegments();
     const auto& displayedSegments = displayedCurve->getCorrectionSegments();
-    // 写区 = 选区并集逐段扩展到完整覆盖相交手工段，再取并集：手工段整体穿过提交/撤销
-    // 机器，不被范围边界切分成多段；重叠的扩展只产生一个写区，选区之外一帧不写。
-    std::vector<F0FrameRange> expandedWrites;
-    for (const auto& range : mergeFrameRanges(clipFrameRanges(ranges, static_cast<int>(displayedCurve->size()))))
-        expandedWrites.push_back(expandRangeToCoverWholeManualSegments(displayedSegments, range));
-    const auto writes = mergeFrameRanges(std::move(expandedWrites));
+    // 写区 = 选区并集，选区之外一帧不写。
+    const auto writes =
+        mergeFrameRanges(clipFrameRanges(ranges, static_cast<int>(displayedCurve->size())));
     if (writes.empty())
         return result;
 
-    // 对并集各切一次段、各采一次重接边界：同一帧不会再被第二个写区重复插入。
+    // 对并集各切一次段：同一帧不会再被第二个写区重复插入。
     std::vector<PitchCorrectionSegment> writeSegments;
     for (const auto& write : writes)
         for (auto piece : clipSegmentsToFrameRange(allSegments, write.startFrame, write.endFrameExclusive))
             writeSegments.push_back(std::move(piece));
-    const auto joinAt = collectManualJoinBoundaries(displayedSegments, writes);
 
-    // 无实际变化短路（如纯手工段选区重算后逐值相同）：不产生空撤销条目与 dirty。
+    // 无实际变化短路：不产生空撤销条目与 dirty。
     // notes 在本操作不变，段内容逐值相等即整次提交无变化。
     const bool segmentsChanged = allSegments.size() != displayedSegments.size()
         || !std::equal(allSegments.begin(), allSegments.end(), displayedSegments.begin(),
@@ -320,12 +307,7 @@ ContentFrameParameterBakeResult ContentEditCommands::commitFrameParameterBake(
                 return left.startFrame == right.startFrame
                     && left.endFrame == right.endFrame
                     && left.source == right.source
-                    && left.f0Data == right.f0Data
-                    && left.baseF0Data == right.baseF0Data
-                    && left.parameterSnapshot.retuneSpeed == right.parameterSnapshot.retuneSpeed
-                    && left.parameterSnapshot.vibratoDepth == right.parameterSnapshot.vibratoDepth
-                    && left.parameterSnapshot.vibratoRate == right.parameterSnapshot.vibratoRate
-                    && left.parameterSnapshot.pitchDriftScale == right.parameterSnapshot.pitchDriftScale;
+                    && left.f0Data == right.f0Data;
             });
     if (!segmentsChanged) {
         result.status = ContentFrameParameterBakeResult::Status::NoChange;
@@ -342,7 +324,7 @@ ContentFrameParameterBakeResult ContentEditCommands::commitFrameParameterBake(
     for (const auto& write : writes)
         writeRanges.push_back({write.startFrame, write.endFrameExclusive});
     result.commit = commands->commitNotesAndSegmentsUndoableInRanges(
-        key, {}, std::move(writeSegments), writeRanges, {}, description, joinAt);
+        key, {}, std::move(writeSegments), writeRanges, {}, description);
     if (result.commit.snapshot != nullptr)
         result.status = ContentFrameParameterBakeResult::Status::Committed;
     return result;
@@ -397,14 +379,13 @@ std::optional<ContentAutoTuneRangesPlan> ContentEditCommands::planAutoTuneRanges
         if (normalized.empty())
             continue;
 
-        // 替换判定与 N 用最终写区（请求段扩到完整手绘段后的 W），与提交用的 W 是同一批；
-        // 判定用帧体半开：帧体非空且与写区相交的旧音符被替换，帧空短音永不替换。
-        const auto write = expandRangeToCoverWholeManualSegments(curve.getCorrectionSegments(), request);
+        // 替换判定用请求段本身作为写区，与提交用的 W 是同一批；判定用帧体半开：
+        // 帧体非空且与写区相交的旧音符被替换，帧空短音永不替换。
         std::vector<Note> kept;
         std::vector<Note> replaced;
         kept.reserve(notes.size());
         for (const auto& note : notes) {
-            if (noteBodyIntersectsWrites(note, timeline, std::vector<F0FrameRange>{write}))
+            if (noteBodyIntersectsWrites(note, timeline, std::vector<F0FrameRange>{request}))
                 replaced.push_back(note);
             else
                 kept.push_back(note);
@@ -438,7 +419,7 @@ std::optional<ContentAutoTuneRangesPlan> ContentEditCommands::planAutoTuneRanges
             plan.noteRanges.push_back({note.startTime, note.endTime});
         for (const auto& note : normalized)
             plan.noteRanges.push_back({note.startTime, note.endTime});
-        // 提交请求用请求帧界：planner 内部按同一规则扩成最终写区。
+        // 提交请求用请求帧界：写区就是请求段本身。
         plan.generatedRanges.push_back(request);
     }
     if (plan.generatedRanges.empty())
@@ -452,7 +433,6 @@ std::optional<ContentAutoTuneRangesPlan> ContentEditCommands::planAutoTuneRanges
     plan.notes = std::move(notes);
     plan.segments = correction->segments;
     plan.writes = correction->writes;
-    plan.joinAt = correction->joinAt;
     plan.noteRanges = mergeNoteSecondRanges(std::move(plan.noteRanges));
     return plan;
 }

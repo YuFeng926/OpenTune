@@ -129,14 +129,12 @@ public:
         std::function<const std::vector<Note>&()> getDisplayNotes;
         std::function<NoteInteractionDraft&()> getNoteDraft;
         std::function<void()> beginNoteDraft;
-        std::function<bool()> commitNoteDraft;
         std::function<void()> clearNoteDraft;
         std::function<DrawNoteCommitResult(const DrawNoteEditInput&, uint64_t, juce::String)> commitDrawNote;
         std::function<void(const DrawNoteCommitResult&, const std::vector<Note>&, int)> applyDrawNoteResult;
         // Uses the revision captured by beginNoteDraft for note-based correction edits.
         std::function<bool(uint64_t, const std::vector<Note>&, const std::vector<F0FrameRange>&)> commitNoteCorrectionDraft;
-        std::function<bool(uint64_t, int, NoteResizeEdge, double, double,
-                           const std::vector<PitchCorrectionSegment>&, F0FrameRange, juce::String)>
+        std::function<bool(uint64_t, int, NoteResizeEdge, double, double, juce::String)>
             commitNoteResize;
         // === OpenDyne（NotesPrimary）提交与配置回调 ===
         // Volume Envelope 事务：Processor 消息线程读 snapshot → planner 校验
@@ -146,8 +144,8 @@ public:
             editVolumeEnvelopeRegions;
         std::function<VolumeEnvelopeRegionEditResult(int, uint64_t, juce::String)>
             resetVolumeEnvelopeRegion;
-        // Scissors 事务：Processor 读一次 snapshot 校验 revision → 全量替换 notes →
-        // republish + 记录 undo（固定 ContentKey）。失败/StaleRevision 返回 false（由 UI 刷新）。
+        // Scissors 事务：Processor 读一次 snapshot 校验 revision → 按实际变动秒区走统一
+        // 范围提交（W 空、N 非空）。失败/StaleRevision 返回 false（由 UI 刷新）。
         std::function<bool(const std::vector<Note>& afterNotes, juce::String undoDescription)> commitScissorsNotes;
         // Pitch Tool 拖拽吸附配置；nullopt = 无配置（默认 Chromatic，即 round 半音）。
         std::function<std::optional<ScaleSnapConfig>()> getActiveScaleSnap;
@@ -248,8 +246,6 @@ public:
         std::function<bool(int, int)> selectNotesOverlappingFrames;
         std::function<std::vector<float>()> getOriginalF0;
         std::function<F0Timeline()> getF0Timeline;
-
-        std::function<int(int, int)> findLineAnchorSegmentNear;
 
         std::function<void(juce::String)> setUndoDescription;
 

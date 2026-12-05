@@ -106,15 +106,32 @@ std::shared_ptr<const EditableContentSnapshot> AudioModification::snapshotConten
     return std::make_shared<EditableContentSnapshot>(makeContentSnapshot(*content));
 }
 
-void AudioModification::applyNotes(const std::vector<Note>& notes)
+void AudioModification::applyContent(std::optional<std::vector<Note>> notes,
+                                     std::shared_ptr<PitchCurve> curve)
 {
-    content->notes = notes;
-    for (auto& note : content->notes)
-        note.outputGainDb = content->volumeEnvelope.evalAt(note.startTime);
-    content->noteTopologyInitialized = true;
-    noteTopologyInitPending = false;
-    ++content->notesRevision;
-    ++content->contentRevision;
+    if (!content.has_value())
+        return;
+
+    bool changed = false;
+    if (notes.has_value()) {
+        content->notes = std::move(*notes);
+        for (auto& note : content->notes)
+            note.outputGainDb = content->volumeEnvelope.evalAt(note.startTime);
+        content->noteTopologyInitialized = true;
+        noteTopologyInitPending = false;
+        ++content->notesRevision;
+        changed = true;
+    }
+
+    if (curve != nullptr) {
+        // 发布边界转交独立对象：提交后经调用方保留句柄改写不影响 owner 内容。
+        content->analysis.pitchCurve = curve->deriveCopy();
+        ++content->pitchRevision;
+        changed = true;
+    }
+
+    if (changed)
+        ++content->contentRevision;
 }
 
 void AudioModification::applyVolumeEnvelope(const AutomationLane& envelope)
@@ -123,14 +140,6 @@ void AudioModification::applyVolumeEnvelope(const AutomationLane& envelope)
     for (auto& note : content->notes)
         note.outputGainDb = content->volumeEnvelope.evalAt(note.startTime);
     ++content->notesRevision;
-}
-
-void AudioModification::applyPitchCurve(std::shared_ptr<PitchCurve> curve)
-{
-    // 发布边界转交独立对象：提交后经调用方保留句柄改写不影响 owner 内容。
-    content->analysis.pitchCurve = curve ? curve->deriveCopy() : nullptr;
-    ++content->pitchRevision;
-    ++content->contentRevision;
 }
 
 bool AudioModification::applyTimeGrid(std::shared_ptr<const TimeGridSnapshot> grid)

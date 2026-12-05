@@ -1059,21 +1059,19 @@ public:
     std::vector<OpenTune::NoteRangeSeconds> noteRangesSeen;
     std::vector<OpenTune::ContentEditRangeFrames> writesSeen;
     std::vector<OpenTune::PitchCorrectionSegment> segmentsSeen;
-    std::vector<int> joinAtSeen;
 
     OpenTune::ContentEditCommitResult commitNotesAndSegmentsUndoableInRanges(
         OpenTune::ContentKey, std::vector<OpenTune::Note> notes,
         std::vector<OpenTune::PitchCorrectionSegment> segments,
         const std::vector<OpenTune::ContentEditRangeFrames>& writes,
         std::vector<OpenTune::NoteRangeSeconds> noteRanges,
-        const juce::String&, std::vector<int> joinAt) override
+        const juce::String&) override
     {
         ++commitCount;
         notesSeen = std::move(notes);
         noteRangesSeen = std::move(noteRanges);
         writesSeen = writes;
         segmentsSeen = std::move(segments);
-        joinAtSeen = std::move(joinAt);
         return {published, nullptr};
     }
 };
@@ -1113,7 +1111,7 @@ bool testFrameParameterBakeKeepsNoteDomain()
         && published->noteTopologyInitialized == presented.noteTopologyInitialized;
 }
 
-// 两个不相交帧选区各自扩到同一手绘段后先取并集：写区只提交一次，
+// 三个不相交帧选区各自成为写区：写区就是选区并集，同一帧只写一次，
 // 撤销补丁与重放后的曲线里都不存在 startFrame 相同的重复段。
 bool testBakeMultiRangeNoDuplicateSegments()
 {
@@ -1129,7 +1127,7 @@ bool testBakeMultiRangeNoDuplicateSegments()
         20, 30, std::vector<float>(10, 320.0f), OpenTune::PitchCorrectionSegment::Source::HandDraw);
     curve->replaceCorrectionSegments({manualA, autoSeg, manualB});
 
-    // 覆盖帧 15 的音符让 [15,16) 的烘焙真的产生变化（手绘帧只被扩展、不被重算）。
+    // 覆盖帧 15 的音符让 [15,16) 的烘焙真的产生变化。
     OpenTune::Note note;
     note.startTime = 15.0 * 256.0 / 16000.0;
     note.endTime = 17.0 * 256.0 / 16000.0;
@@ -1145,14 +1143,16 @@ bool testBakeMultiRangeNoDuplicateSegments()
         &commands, OpenTune::ContentKey{OpenTune::DomainKind::StandaloneClip, 91, 0},
         presented.pitchCurve, presented.notes, {{2, 3}, {8, 9}, {15, 16}}, presented,
         0.5f, 0.0f, 7.5f, "Bake");
-    // 前两个选区都扩到整条手绘段 [0,10)：并集后只剩 [0,10) 与 [15,16) 两个写区。
+    // 写区 = 选区并集，选区之外一帧不写。
     if (result.status != OpenTune::ContentFrameParameterBakeResult::Status::Committed
         || commands.commitCount != 1
-        || commands.writesSeen.size() != 2
-        || commands.writesSeen[0].startFrame != 0
-        || commands.writesSeen[0].endFrameExclusive != 10
-        || commands.writesSeen[1].startFrame != 15
-        || commands.writesSeen[1].endFrameExclusive != 16)
+        || commands.writesSeen.size() != 3
+        || commands.writesSeen[0].startFrame != 2
+        || commands.writesSeen[0].endFrameExclusive != 3
+        || commands.writesSeen[1].startFrame != 8
+        || commands.writesSeen[1].endFrameExclusive != 9
+        || commands.writesSeen[2].startFrame != 15
+        || commands.writesSeen[2].endFrameExclusive != 16)
         return false;
 
     // 撤销补丁按写区各切一次：同一段不会被两个写区重复收入。
@@ -1167,7 +1167,7 @@ bool testBakeMultiRangeNoDuplicateSegments()
     if (std::adjacent_find(patchStarts.begin(), patchStarts.end()) != patchStarts.end())
         return false;
 
-    // 提交核心的合并原语重放：按写区并集逐个替换，再按登记边界重接。
+    // 提交核心的合并原语重放：按写区逐个替换。
     auto merged = presented.pitchCurve->getCorrectionSegments();
     for (const auto& write : commands.writesSeen) {
         merged = OpenTune::replaceSegmentsInFrameRange(
@@ -1177,7 +1177,6 @@ bool testBakeMultiRangeNoDuplicateSegments()
             write.startFrame,
             write.endFrameExclusive);
     }
-    merged = OpenTune::joinCorrectionSegmentsAtBoundaries(std::move(merged), commands.joinAtSeen);
 
     std::vector<int> starts;
     starts.reserve(merged.size());

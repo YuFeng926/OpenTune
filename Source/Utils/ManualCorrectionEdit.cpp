@@ -11,8 +11,7 @@ std::vector<ManualCorrectionOp> planManualCorrectionOps(
     const std::vector<float>& originalF0,
     AudioEditingScheme::FrameRange requestedRange,
     const ManualCorrectionFrameQuery& valueForFrame,
-    PitchCorrectionSegment::Source source,
-    PitchCorrectionSegment::ParameterSnapshot parameterSnapshot)
+    PitchCorrectionSegment::Source source)
 {
     std::vector<ManualCorrectionOp> ops;
     const auto trimmedRange = AudioEditingScheme::trimFrameRangeToEditableBounds(
@@ -35,7 +34,6 @@ std::vector<ManualCorrectionOp> planManualCorrectionOps(
         op.endFrameExclusive = endFrameExclusive;
         op.f0Data = std::move(currentOpData);
         op.source = source;
-        op.parameterSnapshot = parameterSnapshot;
         ops.push_back(std::move(op));
 
         currentOpStart = -1;
@@ -68,8 +66,7 @@ ManualCorrectionStrokePlan planManualCorrectionStroke(
     const std::vector<float>& originalF0,
     ManualCorrectionStrokePoint first,
     ManualCorrectionStrokePoint second,
-    PitchCorrectionSegment::Source source,
-    PitchCorrectionSegment::ParameterSnapshot parameterSnapshot)
+    PitchCorrectionSegment::Source source)
 {
     ManualCorrectionStrokePlan plan;
     if (originalF0.empty())
@@ -101,8 +98,7 @@ ManualCorrectionStrokePlan planManualCorrectionStroke(
             const float t = static_cast<float>(frameOffset / frameSpan);
             return interpolateLogF0(leftF0, rightF0, t);
         },
-        source,
-        parameterSnapshot);
+        source);
 
     if (!plan.ops.empty()) {
         plan.actualRange = { plan.ops.front().startFrame, plan.ops.back().endFrameExclusive };

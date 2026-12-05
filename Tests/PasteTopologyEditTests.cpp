@@ -1,17 +1,13 @@
-#include "ContentEditCommandsStub.h"
 #include "Content/EditableContentSnapshot.h"
 #include "Utils/PasteTopologyEdit.h"
-#include "Utils/PianoRollNotePatchAction.h"
 #include <algorithm>
 #include <iostream>
-#include <memory>
 #include <utility>
 #include <vector>
 
 namespace {
 
 using namespace OpenTune;
-using namespace OpenTune::TestSupport;
 
 Note makeNote(double start, double end, float pitch)
 {
@@ -53,13 +49,6 @@ bool sameNotes(const std::vector<Note>& left, const std::vector<Note>& right)
             return false;
     }
     return true;
-}
-
-bool samePatch(const ContentNoteRangePatch& left, const ContentNoteRangePatch& right)
-{
-    return left.affectedRange.startSeconds == right.affectedRange.startSeconds
-        && left.affectedRange.endSeconds == right.affectedRange.endSeconds
-        && sameNotes(left.afterNotesInRange, right.afterNotesInRange);
 }
 
 EditableContentSnapshot makeSnapshot()
@@ -149,52 +138,6 @@ bool checkTopologyOverlapTrim()
         && merged[1].startTime == 5.0 && merged[1].endTime == 8.0;
 }
 
-class RecordingCommands final : public ContentEditCommandsStub
-{
-public:
-    ContentKey lastKey;
-    std::vector<ContentNoteRangePatch> notePatches;
-
-    bool replaceContentNotesForFullMutation(ContentKey, std::vector<Note>) override { return false; }
-    ContentCommitSnapshot commitNoteTopologyPatch(ContentKey key, ContentNoteRangePatch patch) override
-    {
-        lastKey = key;
-        notePatches.push_back(std::move(patch));
-        return {};
-    }
-    ContentCommitSnapshot commitNotesAndSegments(
-        ContentKey, std::vector<Note>, std::vector<PitchCorrectionSegment>,
-        ContentEditRangeFrames, std::vector<NoteRangeSeconds>, std::vector<int>) override { return {}; }
-    ContentCommitSnapshot commitNotesAndSegmentsWithOriginalF0(
-        ContentKey, std::vector<Note>, std::vector<PitchCorrectionSegment>, ContentEditRangeFrames,
-        std::vector<NoteRangeSeconds>, std::vector<float>, std::optional<std::vector<F0FrameRange>>,
-        std::vector<int>) override { return {}; }
-    bool setTimeGrid(ContentKey, std::shared_ptr<const TimeGridSnapshot>) override { return false; }
-    bool applyPitchShiftState(ContentKey, const PitchShiftEditState&) override { return false; }
-};
-
-bool checkUndoRedoUsesBoundKey()
-{
-    const ContentKey key{ DomainKind::StandaloneClip, 37, 1 };
-    const auto snapshot = makeSnapshot();
-    std::vector<Note> clipboard = { makeNote(5.0, 8.0, 261.63f) };
-    const auto plan = planPasteNotesEdit(snapshot, clipboard, 5.0, snapshot.notesRevision);
-    if (plan.status != PasteNotesStatus::Ready)
-        return false;
-
-    auto commands = std::make_shared<RecordingCommands>();
-    PianoRollNotePatchAction action(
-        commands, key, "Paste", plan.beforePatch, plan.afterPatch);
-
-    action.undo();
-    if (commands->lastKey != key || commands->notePatches.size() != 1
-        || !samePatch(commands->notePatches.back(), plan.beforePatch))
-        return false;
-    action.redo();
-    return commands->lastKey == key && commands->notePatches.size() == 2
-        && samePatch(commands->notePatches.back(), plan.afterPatch);
-}
-
 } // namespace
 
 int main()
@@ -209,10 +152,6 @@ int main()
     }
     if (!checkTopologyOverlapTrim()) {
         std::cerr << "Paste topology overlap trim failed\n";
-        return 1;
-    }
-    if (!checkUndoRedoUsesBoundKey()) {
-        std::cerr << "Paste undo/redo bound key failed\n";
         return 1;
     }
     return 0;

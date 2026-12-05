@@ -20,7 +20,7 @@ namespace OpenTune::Capture {
 
 namespace {
     // CAPz v14: per-segment fixed bytes + embedded PCM audio + unified VolumeEnvelope
-    // + erased F0 ranges + correction-segment baseF0Data.
+    // + erased F0 ranges.
     // Audio travels with CaptureSegmentContent.
     constexpr uint32_t kCaptureMagic    = 0x4341507A;  // 'CAPz' little-endian
     constexpr uint32_t kCaptureEndMagic = 0x78434150;  // 'xCAP' little-endian
@@ -62,12 +62,7 @@ namespace {
             stream.writeInt(segment.startFrame);
             stream.writeInt(segment.endFrame);
             writeFloatVector(stream, segment.f0Data);
-            writeFloatVector(stream, segment.baseF0Data);
             stream.writeInt(static_cast<int>(segment.source));
-            stream.writeFloat(segment.parameterSnapshot.retuneSpeed);
-            stream.writeFloat(segment.parameterSnapshot.pitchDriftScale);
-            stream.writeFloat(segment.parameterSnapshot.vibratoDepth);
-            stream.writeFloat(segment.parameterSnapshot.vibratoRate);
         }
         const auto& erasedRanges = snapshot->getErasedRanges();
         stream.writeInt(static_cast<int>(erasedRanges.size()));
@@ -77,11 +72,7 @@ namespace {
         }
     }
 
-    std::shared_ptr<PitchCurve> readPitchCurve(juce::MemoryInputStream& stream,
-                                               bool hasPitchDriftScale,
-                                               bool hasErasedRanges,
-                                               bool hasBaseF0Data,
-                                               bool hasOriginSeconds)
+    std::shared_ptr<PitchCurve> readPitchCurve(juce::MemoryInputStream& stream)
     {
         if (stream.readInt() == 0)
             return nullptr;
@@ -89,7 +80,7 @@ namespace {
         auto curve = std::make_shared<PitchCurve>();
         curve->setHopSize(stream.readInt());
         curve->setSampleRate(stream.readDouble());
-        const double originSeconds = hasOriginSeconds ? stream.readDouble() : 0.0;
+        const double originSeconds = stream.readDouble();
         curve->setOriginalF0(readFloatVector(stream));
         curve->setOriginalEnergy(readFloatVector(stream));
 
@@ -101,23 +92,14 @@ namespace {
             segment.startFrame = stream.readInt();
             segment.endFrame = stream.readInt();
             segment.f0Data = readFloatVector(stream);
-            if (hasBaseF0Data)
-                segment.baseF0Data = readFloatVector(stream);
             segment.source = static_cast<PitchCorrectionSegment::Source>(stream.readInt());
-            segment.parameterSnapshot.retuneSpeed = stream.readFloat();
-            if (hasPitchDriftScale)
-                segment.parameterSnapshot.pitchDriftScale = stream.readFloat();
-            segment.parameterSnapshot.vibratoDepth = stream.readFloat();
-            segment.parameterSnapshot.vibratoRate = stream.readFloat();
             segments.push_back(std::move(segment));
         }
         std::vector<F0FrameRange> erasedRanges;
-        if (hasErasedRanges) {
-            const int erasedRangeCount = stream.readInt();
-            erasedRanges.reserve(static_cast<size_t>(juce::jmax(0, erasedRangeCount)));
-            for (int i = 0; i < erasedRangeCount; ++i)
-                erasedRanges.push_back({stream.readInt(), stream.readInt()});
-        }
+        const int erasedRangeCount = stream.readInt();
+        erasedRanges.reserve(static_cast<size_t>(juce::jmax(0, erasedRangeCount)));
+        for (int i = 0; i < erasedRangeCount; ++i)
+            erasedRanges.push_back({stream.readInt(), stream.readInt()});
         // 加载边界的一次性归一：恢复 f0Data 与帧跨度的不变量。原轨无声但修正
         // 有声的段数据原样保留，由声码器掩码的来源前置判断路由到声码器。
         normalizeLoadedCorrectionSegmentLengths(segments);
@@ -183,10 +165,10 @@ juce::MemoryBlock CapturePersistence::serialize(const CaptureSession& session)
             stream.writeDouble(seg->captureSampleRate);
             stream.writeInt(seg->captureChannels);
             stream.writeInt(static_cast<int>(s));
-            // v12+: authoritative absolute sample range (sole recovery truth for playback position).
+            // Authoritative absolute sample range (sole recovery truth for playback position).
             stream.writeInt64(seg->hostStartSample.load(std::memory_order_acquire));
             stream.writeInt64(seg->hostSampleCount.load(std::memory_order_acquire));
-            // v15: take 原点，来源窗口按 (hostStartSample - takeOrigin) 还原。
+            // Take 原点：来源窗口按 (hostStartSample - takeOrigin) 还原。
             stream.writeInt64(static_cast<juce::int64>(seg->takeOriginHostSample));
 
             int numSamples = 0;
@@ -284,8 +266,7 @@ bool CapturePersistence::deserialize(CaptureSession& session, const juce::Memory
         ChannelLayoutLog::logPersistenceDeserializeReject(magic);
         return false;
     }
-    const int fileVersion = stream.readInt();
-    if (fileVersion < 12 || fileVersion > CapturePersistence::kArchiveVersion)
+    if (stream.readInt() != CapturePersistence::kArchiveVersion)
         return false;
 
     // ── 1. Read metadata XML and parse ValueTree ────────────────────────
@@ -350,11 +331,9 @@ bool CapturePersistence::deserialize(CaptureSession& session, const juce::Memory
         p.captureSampleRate = stream.readDouble();
         p.captureChannels   = stream.readInt();
         p.segmentState      = static_cast<SegmentState>(stream.readInt());
-        // v12+: authoritative absolute sample range.
         p.hostStartSample   = stream.readInt64();
         p.hostSampleCount   = stream.readInt64();
-        // v15+: take 原点；v12–v14 视为根段（窗口从 0 开始）。
-        p.takeOriginHostSample = fileVersion >= 15 ? stream.readInt64() : p.hostStartSample;
+        p.takeOriginHostSample = stream.readInt64();
 
         const int numAudioSamples  = stream.readInt();
         const int numAudioChannels = stream.readInt();
@@ -370,10 +349,7 @@ bool CapturePersistence::deserialize(CaptureSession& session, const juce::Memory
         p.detectedKey.scale = static_cast<Scale>(stream.readInt());
         p.detectedKey.confidence = stream.readFloat();
         p.detectedKey.origin = static_cast<Origin>(stream.readInt());
-        p.pitchCurve = readPitchCurve(stream, /*hasPitchDriftScale=*/true,
-                                      /*hasErasedRanges=*/fileVersion >= 13,
-                                      /*hasBaseF0Data=*/fileVersion >= 14,
-                                      /*hasOriginSeconds=*/fileVersion >= 16);
+        p.pitchCurve = readPitchCurve(stream);
 
         const int noteCount = stream.readInt();
         if (noteCount < 0)
@@ -489,7 +465,7 @@ bool CapturePersistence::deserialize(CaptureSession& session, const juce::Memory
         seg->creationOrder = p.creationOrder;
         seg->captureSampleRate = p.captureSampleRate;
         seg->captureChannels = p.captureChannels;
-        // v12+: restore authoritative absolute sample range directly from persisted values.
+        // Restore authoritative absolute sample range directly from persisted values.
         seg->hostStartSample.store(p.hostStartSample, std::memory_order_release);
         seg->hostSampleCount.store(p.hostSampleCount, std::memory_order_release);
         // T_start/durationSeconds: UI/presentation only; also restored from persisted values.

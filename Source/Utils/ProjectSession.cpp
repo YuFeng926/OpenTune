@@ -143,10 +143,6 @@ ProjectSnapshot ProjectSession::captureSnapshot(SaveTask::Mode mode) const
                 segEntry.startFrame = seg.startFrame;
                 segEntry.endFrame = seg.endFrame;
                 segEntry.source = static_cast<uint8_t>(seg.source);
-                segEntry.retuneSpeed = seg.parameterSnapshot.retuneSpeed;
-                segEntry.pitchDriftScale = seg.parameterSnapshot.pitchDriftScale;
-                segEntry.vibratoDepth = seg.parameterSnapshot.vibratoDepth;
-                segEntry.vibratoRate = seg.parameterSnapshot.vibratoRate;
                 // Always serialize f0Data —HandDraw/LineAnchor segments rely on it
                 segEntry.f0Data = seg.f0Data;
                 entry.correctionSegments.push_back(segEntry);
@@ -536,15 +532,9 @@ Result<ProjectSession::OpenedProjectFacts> ProjectSession::commitPreparedOpen(Pr
             if (!seg.f0Data.empty()) {
                 // 此时原始音高尚未重新提取。修音段先按保存的 f0 保留，
                 // 提取完成后再按新的有声帧切开。
-                PitchCorrectionSegment::ParameterSnapshot parameters;
-                parameters.retuneSpeed = seg.retuneSpeed;
-                parameters.pitchDriftScale = seg.pitchDriftScale;
-                parameters.vibratoDepth = seg.vibratoDepth;
-                parameters.vibratoRate = seg.vibratoRate;
                 pitchCurve->setManualCorrectionRange(
                     seg.startFrame, seg.endFrame, seg.f0Data,
-                    static_cast<PitchCorrectionSegment::Source>(seg.source),
-                    parameters);
+                    static_cast<PitchCorrectionSegment::Source>(seg.source));
             }
         }
         if (!contentEntry.erasedRanges.empty()) {

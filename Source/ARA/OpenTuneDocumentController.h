@@ -293,13 +293,15 @@ public:
     PlayHeadState& getSharedPlayHeadStateForAudio() noexcept { return sharedPlayHeadState_; }
 
     // ARA mutation API — Processor delegates ARA writes here
-    bool applyNotesToModification(const ContentKey& key, std::vector<Note> notes);
+    // 音符/曲线一次提交：应用两侧、一次 notify、一次 publish。
+    bool applyContentToModification(const ContentKey& key,
+                                    std::optional<std::vector<Note>> notes,
+                                    std::shared_ptr<PitchCurve> curve);
     // Volume envelope 编辑不触发神经渲染。
     bool applyVolumeEnvelopeToModification(const ContentKey& key, AutomationLane envelope);
     // 无渲染 republish：从最新 owner snapshot 原子发布播放源。
     // 不 enqueue render、不失效 RenderCache。
     void republishPlaybackSourceForModification(ContentKey key);
-    bool applyPitchCurveToModification(const ContentKey& key, std::shared_ptr<PitchCurve> curve);
     bool applyOriginalF0ToModification(const ContentKey& key, std::shared_ptr<PitchCurve> curve);
     bool applyTimeGridToModification(const ContentKey& key, std::shared_ptr<const TimeGridSnapshot> grid);
     bool applyPitchShiftStateToModification(const ContentKey& key, const PitchShiftEditState& state);

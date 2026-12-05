@@ -160,12 +160,7 @@ bool writeCurve(const juce::File& file, const PitchCurveSnapshot& snapshot)
             return false;
         if (!stream.writeInt(static_cast<int>(segment.source)))
             return false;
-        if (!stream.writeFloat(segment.parameterSnapshot.retuneSpeed)
-            || !stream.writeFloat(segment.parameterSnapshot.pitchDriftScale)
-            || !stream.writeFloat(segment.parameterSnapshot.vibratoDepth)
-            || !stream.writeFloat(segment.parameterSnapshot.vibratoRate))
-            return false;
-        if (!writeFloats(stream, segment.f0Data) || !writeFloats(stream, segment.baseF0Data))
+        if (!writeFloats(stream, segment.f0Data))
             return false;
     }
     return stream.getStatus().wasOk();
@@ -208,21 +203,17 @@ std::shared_ptr<PitchCurve> readCurve(const juce::File& file)
         return nullptr;
     const int segmentCount = stream.readInt();
     if (segmentCount < 0
-        || static_cast<juce::int64>(segmentCount) * 36 > stream.getNumBytesRemaining())
+        || static_cast<juce::int64>(segmentCount) * 16 > stream.getNumBytesRemaining())
         return nullptr;
     std::vector<PitchCorrectionSegment> segments(static_cast<size_t>(segmentCount));
     for (int i = 0; i < segmentCount; ++i) {
         auto& segment = segments[static_cast<size_t>(i)];
-        if (stream.getNumBytesRemaining() < 28)
+        if (stream.getNumBytesRemaining() < 12)
             return nullptr;
         segment.startFrame = stream.readInt();
         segment.endFrame = stream.readInt();
         segment.source = static_cast<PitchCorrectionSegment::Source>(stream.readInt());
-        segment.parameterSnapshot.retuneSpeed = stream.readFloat();
-        segment.parameterSnapshot.pitchDriftScale = stream.readFloat();
-        segment.parameterSnapshot.vibratoDepth = stream.readFloat();
-        segment.parameterSnapshot.vibratoRate = stream.readFloat();
-        if (!readFloats(stream, segment.f0Data) || !readFloats(stream, segment.baseF0Data))
+        if (!readFloats(stream, segment.f0Data))
             return nullptr;
     }
     if (stream.getNumBytesRemaining() != 0 || originalF0.size() != energy.size())

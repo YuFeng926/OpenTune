@@ -288,8 +288,6 @@ public:
         params.vibratoRate = currentVibratoRate_;
         return params;
     }
-    int findLineAnchorSegmentNear(int x, int y) const;
-
     double getContentDurationSeconds() const;
 
     /** 设置单内容投影；返回投影是否有变化。 */
@@ -583,14 +581,12 @@ private:
     NoteInteractionDraft& getNoteDraft();
     const NoteInteractionDraft& getNoteDraft() const;
     void beginNoteDraft();
-    bool commitNoteDraft();
     void clearNoteDraft();
     ContentCommitSnapshot commitEditedContentNotesAndSegments(const EditableContentSnapshot& snapshot,
                                              const std::vector<Note>& notes,
                                              const std::vector<PitchCorrectionSegment>& segments,
                                              const std::vector<F0FrameRange>& affectedRanges,
-                                             const std::vector<NoteRangeSeconds>& noteRanges,
-                                             const std::vector<int>& joinAt);
+                                             const std::vector<NoteRangeSeconds>& noteRanges);
     // 提交成功后的唯一 UI 缓存同步段：notes 缓存、选区 trim、曲线、undo 描述、
     // revision、redraw 与参数目标通知，顺序固定。
     void applyCommittedContentEditSync(const ContentCommitSnapshot& committed);

@@ -107,6 +107,29 @@ void StandaloneClipContent::initializeContent(ContentState payload)
     bumpSnapshotToken();
 }
 
+void StandaloneClipContent::applyContent(std::optional<std::vector<Note>> notes,
+                                          std::shared_ptr<PitchCurve> curve)
+{
+    bool changed = false;
+    if (notes.has_value()) {
+        content_.notes = std::move(*notes);
+        for (auto& note : content_.notes)
+            note.outputGainDb = content_.volumeEnvelope.evalAt(note.startTime);
+        content_.noteTopologyInitialized = true;
+        ++content_.notesRevision;
+        changed = true;
+    }
+    if (curve != nullptr) {
+        content_.analysis.pitchCurve = curve->deriveCopy();
+        ++content_.pitchRevision;
+        changed = true;
+    }
+    if (changed) {
+        bumpContentRevision();
+        bumpSnapshotToken();
+    }
+}
+
 void StandaloneClipContent::applyNotes(std::vector<Note> notes, bool topologyInitialized)
 {
     content_.notes = std::move(notes);

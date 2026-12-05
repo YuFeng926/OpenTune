@@ -13,7 +13,6 @@ struct ManualCorrectionOp
     int endFrameExclusive = 0;
     std::vector<float> f0Data;
     PitchCorrectionSegment::Source source = PitchCorrectionSegment::Source::HandDraw;
-    PitchCorrectionSegment::ParameterSnapshot parameterSnapshot;
 };
 
 struct ManualCorrectionStrokePoint
@@ -53,16 +52,14 @@ std::vector<ManualCorrectionOp> planManualCorrectionOps(
     const std::vector<float>& originalF0,
     AudioEditingScheme::FrameRange requestedRange,
     const ManualCorrectionFrameQuery& valueForFrame,
-    PitchCorrectionSegment::Source source,
-    PitchCorrectionSegment::ParameterSnapshot parameterSnapshot = {});
+    PitchCorrectionSegment::Source source);
 
 ManualCorrectionStrokePlan planManualCorrectionStroke(
     AudioEditingScheme::Scheme scheme,
     const std::vector<float>& originalF0,
     ManualCorrectionStrokePoint first,
     ManualCorrectionStrokePoint second,
-    PitchCorrectionSegment::Source source = PitchCorrectionSegment::Source::HandDraw,
-    PitchCorrectionSegment::ParameterSnapshot parameterSnapshot = {});
+    PitchCorrectionSegment::Source source = PitchCorrectionSegment::Source::HandDraw);
 
 float interpolateLogF0(float leftF0, float rightF0, float t);
 

@@ -1,10 +1,8 @@
 #include "UndoActionNames.h"
 
 #include "PianoRollEditAction.h"
-#include "PianoRollNotePatchAction.h"
 #include "PitchShiftEditAction.h"
 #include "PlacementActions.h"
-#include "ScissorsUndoAction.h"
 #include "TimeGridEditAction.h"
 #include "VolumeEnvelopeEditAction.h"
 
@@ -14,14 +12,10 @@ std::string undoActionName(const UndoAction& action)
 {
     if (dynamic_cast<const PianoRollEditAction*>(&action) != nullptr)
         return "PianoRollEditAction";
-    if (dynamic_cast<const PianoRollNotePatchAction*>(&action) != nullptr)
-        return "PianoRollNotePatchAction";
     if (dynamic_cast<const PitchShiftEditAction*>(&action) != nullptr)
         return "PitchShiftEditAction";
     if (dynamic_cast<const TimeGridEditAction*>(&action) != nullptr)
         return "TimeGridEditAction";
-    if (dynamic_cast<const ScissorsUndoAction*>(&action) != nullptr)
-        return "ScissorsUndoAction";
     if (dynamic_cast<const VolumeEnvelopeEditAction*>(&action) != nullptr)
         return "VolumeEnvelopeEditAction";
     if (dynamic_cast<const SplitPlacementAction*>(&action) != nullptr)

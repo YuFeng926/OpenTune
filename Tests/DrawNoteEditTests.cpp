@@ -218,29 +218,45 @@ bool checkPitchRangePlanAndEmptyCurveNotePatch()
     const auto correction = ContentEditCommands::planNoteCorrectionInRanges(
         snapshot, plan.afterNotes, { timeline.rangeForTimes(10.0, 12.0) }, plan.noteRanges, params);
     if (!plan.pitchCurveEdited
-        || plan.affectedRange.startFrame != 0
-        // 范围扩展到完整覆盖相交的手工段：HandDraw [0,40) 整体穿过提交机器。
-        || plan.affectedRange.endFrameExclusive != 40
+        // 写区 = 新音符帧体 [10,12)：不再扩展到相交的完整手工段。
+        || plan.affectedRange.startFrame != 10
+        || plan.affectedRange.endFrameExclusive != 12
         || !correction
         || correction->segments.size() != 1
-        || correction->segments[0].startFrame != 0
-        || correction->segments[0].endFrame != 40
-        || correction->segments[0].f0Data.size() != 40
+        || correction->segments[0].startFrame != 10
+        || correction->segments[0].endFrame != 12
+        || correction->segments[0].f0Data.size() != 2
+        || correction->segments[0].source != PitchCorrectionSegment::Source::NoteBased
         || plan.segmentsToCommit.size() != 1
-        || plan.segmentsToCommit[0].startFrame != 0
-        || plan.segmentsToCommit[0].endFrame != 40
-        || plan.segmentsToCommit[0].f0Data.size() != 40
-        || plan.segmentsToCommit[0].source != PitchCorrectionSegment::Source::HandDraw)
+        || plan.segmentsToCommit[0].startFrame != 10
+        || plan.segmentsToCommit[0].endFrame != 12
+        || plan.segmentsToCommit[0].f0Data.size() != 2
+        || plan.segmentsToCommit[0].source != PitchCorrectionSegment::Source::NoteBased)
         return false;
 
     auto emptyCurveSnapshot = makeSnapshot();
     emptyCurveSnapshot.pitchCurve = std::make_shared<const PitchCurveSnapshot>(
         std::vector<float>{}, std::vector<float>{}, std::vector<PitchCorrectionSegment>{}, 1, 1.0);
     const auto noteOnly = planDrawNoteEdit(emptyCurveSnapshot, makeInput(10.0, 12.0), 12);
-    return !noteOnly.pitchCurveEdited
+    if (!(!noteOnly.pitchCurveEdited
         && noteOnly.beforePatch.affectedRange.startSeconds == 10.0
         && noteOnly.beforePatch.affectedRange.endSeconds == 12.0
-        && noteOnly.afterPatch.afterNotesInRange.size() == 1;
+        && noteOnly.afterPatch.afterNotesInRange.size() == 1))
+        return false;
+
+    // 音符字段完全相同的重画仍必须重算 F0：锚点/手绘改过曲线后，重画不能 NoChange。
+    auto sameNoteSnapshot = makeSnapshot({ makeDrawnNote(2.0, 3.0, 440.0f) });
+    sameNoteSnapshot.pitchCurve = std::make_shared<const PitchCurveSnapshot>(
+        std::vector<float>(100, 440.0f), std::vector<float>(100, 0.0f),
+        std::vector<PitchCorrectionSegment>{
+            PitchCorrectionSegment(0, 100, std::vector<float>(100, 440.0f),
+                                   PitchCorrectionSegment::Source::LineAnchor) },
+        10, 1000.0);
+    const auto sameNote = planDrawNoteEdit(sameNoteSnapshot, makeInput(2.0, 3.0), 12);
+    return sameNote.status == DrawNotePlanStatus::Ready
+        && sameNote.pitchCurveEdited
+        && sameNote.noteRanges.empty()
+        && !sameNote.segmentsToCommit.empty();
 }
 
 bool checkStaleRevision()

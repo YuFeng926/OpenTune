@@ -13,6 +13,7 @@
 
 #include <atomic>
 #include <functional>
+#include <optional>
 #include <memory>
 #include <string>
 #include <mutex>
@@ -201,6 +202,10 @@ public:
                                OriginalF0State state,
                                std::string failureReason = {});
     bool applyNotes(ContentKey segmentContentKey, std::vector<Note> notes);
+    // 一次编辑提交：音符/曲线同进同出。
+    bool applyContent(ContentKey segmentContentKey,
+                      std::optional<std::vector<Note>> notes,
+                      std::shared_ptr<PitchCurve> pitchCurve);
     // Volume envelope 编辑不触发神经渲染。
     bool applyVolumeEnvelope(ContentKey segmentContentKey, AutomationLane envelope);
     bool applyPitchCurve(ContentKey segmentContentKey, std::shared_ptr<PitchCurve> pitchCurve);

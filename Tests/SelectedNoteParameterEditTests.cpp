@@ -1,5 +1,4 @@
 #include "ContentEditCommandsStub.h"
-#include "Content/ContentPatchGeometry.h"
 #include "Content/EditableContentSnapshot.h"
 #include "Utils/PianoRollEditAction.h"
 #include "Utils/SelectedNoteParameterEdit.h"
@@ -47,11 +46,6 @@ bool sameSegment(const PitchCorrectionSegment& left, const PitchCorrectionSegmen
     return left.startFrame == right.startFrame
         && left.endFrame == right.endFrame
         && left.f0Data == right.f0Data
-        && left.baseF0Data == right.baseF0Data
-        && left.parameterSnapshot.retuneSpeed == right.parameterSnapshot.retuneSpeed
-        && left.parameterSnapshot.vibratoDepth == right.parameterSnapshot.vibratoDepth
-        && left.parameterSnapshot.vibratoRate == right.parameterSnapshot.vibratoRate
-        && left.parameterSnapshot.pitchDriftScale == right.parameterSnapshot.pitchDriftScale
         && left.source == right.source;
 }
 
@@ -101,8 +95,6 @@ EditableContentSnapshot makeSnapshot()
                                     {220.0f, 221.0f, 222.0f, 223.0f, 224.0f,
                                      225.0f, 226.0f, 227.0f, 228.0f, 229.0f},
                                     PitchCorrectionSegment::Source::HandDraw);
-    crossing.baseF0Data = {210.0f, 211.0f, 212.0f, 213.0f, 214.0f,
-                           215.0f, 216.0f, 217.0f, 218.0f, 219.0f};
     snapshot.pitchCurve = std::make_shared<const PitchCurveSnapshot>(
         std::move(originalF0), std::move(originalEnergy),
         std::vector<PitchCorrectionSegment>{std::move(crossing)}, 10, 1000.0);
@@ -138,6 +130,7 @@ bool checkPurePlanForParameter(AudioEditingScheme::ParameterId id, float value,
     if (!sameNotes(patch->afterNotes, expectedAfterNotes))
         return false;
 
+    // 写区只覆盖被编辑音符的帧体，不扩到相交手工段，也不按上下文扩区。
     const auto curveSnapshot = snapshot.pitchCurve;
     const auto noteRanges = ContentEditCommands::noteFrameRanges(*curveSnapshot, expectedAfterNotes, {0, 2});
     if (noteRanges.size() != 2 || patch->affectedRanges.size() != 2)
@@ -145,16 +138,10 @@ bool checkPurePlanForParameter(AudioEditingScheme::ParameterId id, float value,
     if (noteRanges[0].startFrame != 20 || noteRanges[0].endFrameExclusive != 50
         || noteRanges[1].startFrame != 200 || noteRanges[1].endFrameExclusive != 230)
         return false;
-
-    // 写区只覆盖被编辑音符的帧体与相交手工段，不再按上下文扩区。
-    const auto expectedFirst = expandRangeToCoverWholeManualSegments(
-        curveSnapshot->getCorrectionSegments(), noteRanges[0]);
-    const auto expectedSecond = expandRangeToCoverWholeManualSegments(
-        curveSnapshot->getCorrectionSegments(), noteRanges[1]);
-    if (patch->affectedRanges[0].startFrame != expectedFirst.startFrame
-        || patch->affectedRanges[0].endFrameExclusive != expectedFirst.endFrameExclusive
-        || patch->affectedRanges[1].startFrame != expectedSecond.startFrame
-        || patch->affectedRanges[1].endFrameExclusive != expectedSecond.endFrameExclusive)
+    if (patch->affectedRanges[0].startFrame != noteRanges[0].startFrame
+        || patch->affectedRanges[0].endFrameExclusive != noteRanges[0].endFrameExclusive
+        || patch->affectedRanges[1].startFrame != noteRanges[1].startFrame
+        || patch->affectedRanges[1].endFrameExclusive != noteRanges[1].endFrameExclusive)
         return false;
 
     // N = 被编辑音符的旧秒区 ∪ 新秒区。
@@ -261,58 +248,36 @@ public:
     ContentKey lastKey;
     std::vector<Note> lastNotes;
     std::vector<PitchCorrectionSegment> lastSegments;
-    ContentEditRangeFrames lastRange;
     std::vector<ContentEditRangeFrames> lastWrites;
     std::vector<NoteRangeSeconds> lastNoteRanges;
-    std::vector<int> lastJoinAt;
     int commits = 0;
 
-    bool replaceContentNotesForFullMutation(ContentKey, std::vector<Note>) override { return false; }
-    ContentCommitSnapshot commitNoteTopologyPatch(ContentKey, ContentNoteRangePatch) override { return {}; }
     ContentEditCommitResult commitNotesAndSegmentsUndoableInRanges(
         ContentKey key, std::vector<Note> notes, std::vector<PitchCorrectionSegment> segments,
         const std::vector<ContentEditRangeFrames>& writes, std::vector<NoteRangeSeconds> noteRanges,
-        const juce::String&, std::vector<int> joinAt) override
+        const juce::String&) override
     {
         lastKey = key;
         lastNotes = std::move(notes);
         lastSegments = std::move(segments);
         lastWrites = writes;
         lastNoteRanges = std::move(noteRanges);
-        lastJoinAt = std::move(joinAt);
-        ++commits;
-        return {};
-    }
-    ContentCommitSnapshot commitNotesAndSegments(
-        ContentKey key, std::vector<Note> notes, std::vector<PitchCorrectionSegment> segments,
-        ContentEditRangeFrames write, std::vector<NoteRangeSeconds> noteRanges,
-        std::vector<int> joinAt) override
-    {
-        lastKey = key;
-        lastNotes = std::move(notes);
-        lastSegments = std::move(segments);
-        lastRange = write;
-        lastNoteRanges = std::move(noteRanges);
-        lastJoinAt = std::move(joinAt);
         ++commits;
         return {};
     }
     ContentCommitSnapshot commitNotesAndSegmentsInRanges(
         ContentKey key, std::vector<Note> notes, std::vector<PitchCorrectionSegment> segments,
-        const std::vector<ContentEditRangeFrames>& writes, std::vector<NoteRangeSeconds> noteRanges,
-        std::vector<int> joinAt) override
+        const std::vector<ContentEditRangeFrames>& writes,
+        std::vector<NoteRangeSeconds> noteRanges) override
     {
-        if (writes.size() != 1)
-            return {};
-        return commitNotesAndSegments(key, std::move(notes), std::move(segments), writes.front(),
-                                      std::move(noteRanges), std::move(joinAt));
+        lastKey = key;
+        lastNotes = std::move(notes);
+        lastSegments = std::move(segments);
+        lastWrites = writes;
+        lastNoteRanges = std::move(noteRanges);
+        ++commits;
+        return {};
     }
-    ContentCommitSnapshot commitNotesAndSegmentsWithOriginalF0(
-        ContentKey, std::vector<Note>, std::vector<PitchCorrectionSegment>, ContentEditRangeFrames,
-        std::vector<NoteRangeSeconds>, std::vector<float>, std::optional<std::vector<F0FrameRange>>,
-        std::vector<int>) override { return {}; }
-    bool setTimeGrid(ContentKey, std::shared_ptr<const TimeGridSnapshot>) override { return false; }
-    bool applyPitchShiftState(ContentKey, const PitchShiftEditState&) override { return false; }
 };
 
 bool checkEditActionUsesBoundContentKey()
@@ -333,8 +298,7 @@ bool checkEditActionUsesBoundContentKey()
     PianoRollEditAction action(
         commands, key, "Edit note", {before}, {after}, {beforeSegment}, {afterSegment},
         std::vector<ContentEditRangeFrames>{{12, 14}},
-        std::vector<NoteRangeSeconds>{{0.2, 0.4}}, std::vector<NoteRangeSeconds>{{0.2, 0.4}},
-        std::vector<int>{}, std::vector<int>{});
+        std::vector<NoteRangeSeconds>{{0.2, 0.4}}, std::vector<NoteRangeSeconds>{{0.2, 0.4}});
     action.undo();
     if (commands->commits != 1 || commands->lastKey != key
         || !sameNotes(commands->lastNotes, {before})
@@ -391,7 +355,7 @@ bool testFrameEmptyShortNoteParameterEditCommits()
         writes.push_back({range.startFrame, range.endFrameExclusive});
     commands->commitNotesAndSegmentsUndoableInRanges(
         patch->contentKey, patch->afterNotes, patch->afterSegments, writes,
-        patch->noteRanges, "Edit note", patch->joinAt);
+        patch->noteRanges, "Edit note");
     return commands->commits == 1 && commands->lastWrites.empty()
         && commands->lastNoteRanges.size() == 1
         && commands->lastNoteRanges[0].startSeconds == 0.201

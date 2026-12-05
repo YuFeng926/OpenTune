@@ -122,12 +122,7 @@ void serializeAudioModificationContent(const ContentState& content,
             s->setAttribute("startFrame", seg.startFrame);
             s->setAttribute("endFrame", seg.endFrame);
             s->setAttribute("source", static_cast<int>(seg.source));
-            s->setAttribute("retuneSpeed", seg.parameterSnapshot.retuneSpeed);
-            s->setAttribute("pitchDriftScale", seg.parameterSnapshot.pitchDriftScale);
-            s->setAttribute("vibratoDepth", seg.parameterSnapshot.vibratoDepth);
-            s->setAttribute("vibratoRate", seg.parameterSnapshot.vibratoRate);
             s->setAttribute("f0Base64", encodeArchiveFloats(seg.f0Data));
-            s->setAttribute("baseF0Base64", encodeArchiveFloats(seg.baseF0Data));
             editable->addChildElement(s);
         }
     }
@@ -469,21 +464,9 @@ std::optional<RestoredModificationContent> restoreAudioModificationContent(
             if (seg.source < PitchCorrectionSegment::Source::None || seg.source > PitchCorrectionSegment::Source::LineAnchor)
                 return std::nullopt;
 
-            seg.parameterSnapshot.retuneSpeed = static_cast<float>(s->getDoubleAttribute("retuneSpeed"));
-            seg.parameterSnapshot.pitchDriftScale = static_cast<float>(s->getDoubleAttribute("pitchDriftScale", 1.0));
-            seg.parameterSnapshot.vibratoDepth = static_cast<float>(s->getDoubleAttribute("vibratoDepth"));
-            seg.parameterSnapshot.vibratoRate = static_cast<float>(s->getDoubleAttribute("vibratoRate"));
-
-            // 再次验证浮点值的有效性
-            if (!std::isfinite(seg.parameterSnapshot.retuneSpeed) || !std::isfinite(seg.parameterSnapshot.vibratoDepth) || !std::isfinite(seg.parameterSnapshot.vibratoRate) || !std::isfinite(seg.parameterSnapshot.pitchDriftScale))
-                return std::nullopt;
-
             const auto frameCount = static_cast<size_t>(seg.endFrame - seg.startFrame);
             if (!decodeArchiveFloats(s->getStringAttribute("f0Base64"), seg.f0Data)
                 || seg.f0Data.size() != frameCount)
-                return std::nullopt;
-            if (archiveVersion >= kVersionF0Continuation
-                && !decodeArchiveFloats(s->getStringAttribute("baseF0Base64"), seg.baseF0Data))
                 return std::nullopt;
 
             restoredCorrectionSegments.push_back(std::move(seg));
@@ -784,8 +767,7 @@ std::optional<RestoredModificationContent> restoreAudioModificationContent(
         }
 
         // ARA 严格校验已覆盖 startFrame >= 0、区间有序与 f0Data 长度（违规整
-        // 文档拒绝），baseF0Data 对齐未校验：与其他加载边界一致做一次归一，
-        // 错位 base 按前缀截断或置空。
+        // 文档拒绝），与其他加载边界一致做一次归一。
         normalizeLoadedCorrectionSegmentLengths(restoredCorrectionSegments);
         auto next = content.analysis.pitchCurve->deriveCopy();
         next->replaceCorrectionSegments(restoredCorrectionSegments);

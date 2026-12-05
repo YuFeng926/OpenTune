@@ -324,7 +324,6 @@ Result<JsonValue> runEditNotes(ControlOpContext& context, const EditNotesParams&
     std::size_t plannedOps = 0;
     std::vector<F0FrameRange> correctionRanges;
     std::vector<NoteRangeSeconds> noteRanges;
-    std::vector<int> joinAt;
     for (std::size_t i = 0; i < params.ops.size(); ++i) {
         const auto& op = params.ops[i];
         const auto previous = working;
@@ -398,7 +397,6 @@ Result<JsonValue> runEditNotes(ControlOpContext& context, const EditNotesParams&
             affected = correction->writes;
             noteRanges.insert(noteRanges.end(),
                               correction->noteRanges.begin(), correction->noteRanges.end());
-            joinAt.insert(joinAt.end(), correction->joinAt.begin(), correction->joinAt.end());
         }
         if (plannedOps == 0)
             description = descriptionOf(op);
@@ -428,7 +426,7 @@ Result<JsonValue> runEditNotes(ControlOpContext& context, const EditNotesParams&
             // The commit's entries are the API's, not the user's.
             UndoOriginScope originScope(processor.getUndoManager(), UndoOrigin::Control);
             auto edit = commands->commitNotesAndSegmentsUndoableInRanges(
-                ref.key, after, segments, affectedRanges, noteRanges, description, joinAt);
+                ref.key, after, segments, affectedRanges, noteRanges, description);
             if (edit.snapshot == nullptr || edit.undoAction == nullptr)
                 return controlOpError("INTERNAL", "", "OpenTune did not commit the note edit");
 

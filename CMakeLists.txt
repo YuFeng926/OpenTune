@@ -927,8 +927,6 @@ set(OPENTUNE_COMMON_SOURCES
         Source/Utils/ScissorsTopologyEdit.h
         Source/Utils/ManualCorrectionEdit.cpp
         Source/Utils/ManualCorrectionEdit.h
-        Source/Utils/PianoRollNotePatchAction.cpp
-        Source/Utils/PianoRollNotePatchAction.h
         Source/Utils/DrawNoteEdit.cpp
         Source/Utils/DrawNoteEdit.h
         Source/Utils/NoteDraftEdit.cpp
@@ -943,8 +941,6 @@ set(OPENTUNE_COMMON_SOURCES
         Source/Utils/VolumeEnvelopeRegionEdit.h
         Source/Utils/EraserStrokeEdit.cpp
         Source/Utils/EraserStrokeEdit.h
-        Source/Utils/ScissorsUndoAction.cpp
-        Source/Utils/ScissorsUndoAction.h
         Source/Utils/PitchShiftSettings.h
         Source/Utils/PitchShiftEditAction.cpp
         Source/Utils/PitchShiftEditAction.h
@@ -1929,7 +1925,6 @@ if(OPENTUNE_BUILD_TESTS)
     add_executable(OpenTuneSelectedNoteEqEditTests
         Tests/SelectedNoteEqEditTests.cpp
         Source/Utils/SelectedNoteEqEdit.cpp
-        Source/Utils/PianoRollNotePatchAction.cpp
         Source/Utils/TimeGrid.cpp
         Source/Utils/AppLogger.cpp
     )

@@ -112,14 +112,12 @@ DrawNoteEditPlan planDrawNoteEdit(const EditableContentSnapshot& snapshot,
     finalSequence.insertNoteSorted(newNote);
     plan.afterNotes = finalSequence.getNotes();
     auto noteDraftPlan = planNoteDraftEdit(snapshot.notes, plan.afterNotes);
-    if (noteDraftPlan.status == NoteDraftEditStatus::NoChange) {
-        plan.status = DrawNotePlanStatus::NoChange;
-        return plan;
+    if (noteDraftPlan.status == NoteDraftEditStatus::Ready) {
+        plan.beforePatch = std::move(noteDraftPlan.beforePatch);
+        plan.afterPatch = std::move(noteDraftPlan.afterPatch);
+        // N = 被替换音符旧秒区 ∪ 新音符秒区：draft patch 的秒区（旧记录 ∪ 新记录）。
+        plan.noteRanges = {plan.beforePatch.affectedRange, plan.afterPatch.affectedRange};
     }
-    plan.beforePatch = std::move(noteDraftPlan.beforePatch);
-    plan.afterPatch = std::move(noteDraftPlan.afterPatch);
-    // N = 被替换音符旧秒区 ∪ 新音符秒区：draft patch 的秒区（旧记录 ∪ 新记录）。
-    plan.noteRanges = {plan.beforePatch.affectedRange, plan.afterPatch.affectedRange};
 
     if (snapshot.pitchCurve != nullptr) {
         const auto& curveSnapshot = snapshot.pitchCurve;
@@ -132,18 +130,22 @@ DrawNoteEditPlan planDrawNoteEdit(const EditableContentSnapshot& snapshot,
             params.retuneSpeed = input.retuneSpeed;
             params.vibratoDepth = input.vibratoDepth;
             params.vibratoRate = input.vibratoRate;
-            // 唯一修正规划：noteRange 扩张、完整手工段覆盖与烘焙共用共享 planner。
+            // 唯一修正规划：音符帧体直接作为写区，与烘焙共用共享 planner。
             const auto correction = ContentEditCommands::planNoteCorrectionInRanges(
                 snapshot, plan.afterNotes, {noteRange}, plan.noteRanges, params);
             if (correction) {
                 plan.pitchCurveEdited = true;
                 plan.affectedRange = correction->writes.front();
                 plan.segmentsToCommit = correction->segments;
-                plan.joinAt = correction->joinAt;
             }
         }
     }
 
+    // 音符字段未变时仍可能重画 F0：只有曲线也没有可写区才是真正的 NoChange。
+    if (!plan.pitchCurveEdited && plan.noteRanges.empty()) {
+        plan.status = DrawNotePlanStatus::NoChange;
+        return plan;
+    }
     plan.status = DrawNotePlanStatus::Ready;
     return plan;
 }

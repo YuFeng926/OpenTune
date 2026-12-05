@@ -35,8 +35,7 @@ class CaptureSession;
  *           [i32 hopSize][f64 sampleRate][f32[] originalF0][f32[] originalEnergy]
  *           [i32 segmentCount][per segment:
  *               [i32 startFrame][i32 endFrame][f32[] f0Data]
- *               [f32[] baseF0Data]   (v14+)
- *               [i32 source][f32 retuneSpeed][f32 pitchDriftScale][f32 vibratoDepth][f32 vibratoRate]
+ *               [i32 source]
  *           ]
  *           [i32 erasedRangeCount][per range: [i32 startFrame][i32 endFrameExclusive]]
  *       ]
@@ -46,14 +45,12 @@ class CaptureSession;
  * CaptureSegmentContent is the persisted content owner. ContentRenderService is
  * republished from the restored owner snapshot; it is not persistence state.
  *
- * v13 adds erased F0 ranges to the pitch curve payload. v14 adds each correction
- * segment's baseF0Data. v12/v13 archives remain readable; their baseF0Data stays
- * empty.
+ * The archive carries only the current payload layout; every other version is rejected.
  */
 class CapturePersistence
 {
 public:
-    static constexpr int kArchiveVersion = 16;
+    static constexpr int kArchiveVersion = 17;
 
     static juce::MemoryBlock serialize(const CaptureSession& session);
     static bool deserialize(CaptureSession& session, const juce::MemoryBlock& block);

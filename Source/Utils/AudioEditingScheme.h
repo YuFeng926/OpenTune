@@ -137,11 +137,6 @@ inline bool shouldSelectNotesForEditedFrameRange(Scheme scheme) noexcept
     return usesNotesPrimaryScheme(scheme);
 }
 
-inline bool allowsLineAnchorSegmentSelection(Scheme scheme) noexcept
-{
-    return !usesNotesPrimaryScheme(scheme);
-}
-
 inline ParameterTarget resolveParameterTarget(const ParameterTargetContext& context) noexcept
 {
     if (context.hasSelectedNotes) {
