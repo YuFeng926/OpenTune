@@ -37,7 +37,7 @@ struct PlaybackPreparedDry
  * canonicalBuffer/canonicalSampleRate are derived editing inputs; the first
  * element is firstCanonicalSample on the source's canonical grid.
  * preparedDry represents the active playback sample rate dry buffer.
- * contentSnapshot carries the only editable truth (notes/timeGrid/envelope/revisions).
+ * contentSnapshot carries the only editable truth (pitchCurve/notes/timeGrid/envelope/revisions).
  *
  * lifecycle:
  * lifetimeToken is declared FIRST → destroyed LAST. It anchors the publisher map
@@ -53,7 +53,7 @@ struct PlaybackReadSource
 
     ContentKey contentKey;
 
-    // 唯一 editable 数据真相：notes / timeGrid / volumeEnvelope / contentRevision
+    // 唯一 editable 数据真相：pitchCurve / notes / timeGrid / volumeEnvelope / revisions
     // 等全部从 snapshot 读取。调用方保证发布时 contentSnapshot 非空且
     // contentSnapshot->timeGrid 非空（identity 用非空 identity grid 表达，
     // 不用 nullptr 语义）。
