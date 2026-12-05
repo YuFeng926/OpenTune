@@ -5004,11 +5004,6 @@ void PianoRollComponent::parameterTargetDidChange()
 }
 
 void PianoRollComponent::mouseMove(const juce::MouseEvent& e) {
-    // 全局手势：Cmd+Alt 缩放 → 仅设 cursor，early return（不交 ToolHandler）
-    if (isOpenDyne() && e.mods.isCommandDown() && e.mods.isAltDown() && e.x >= getTimelineContentStartX()) {
-        setMouseCursor(juce::MouseCursor::CrosshairCursor);
-        return;
-    }
     // 缩放/平移事务中，cursor 已由 mouseDown/mouseDrag 设置
     if (openDyneZoomPanActive_ || interactionState_.isPanning)
         return;
@@ -5547,6 +5542,7 @@ void PianoRollComponent::mouseMagnify(const juce::MouseEvent& e, float scaleFact
     beginZoomPreviewAt(e.x - getTimelineContentStartX(), zoom.factor);
     handleVerticalZoomAt(static_cast<float>(zoom.factor),
                          static_cast<float>(e.y - rulerHeight_));
+    toolHandler_->mouseMove(e);
 }
 
 void PianoRollComponent::beginOpenDyneZoomPan(const juce::MouseEvent& e) {

@@ -2075,13 +2075,6 @@ void ArrangementViewComponent::mouseMove(const juce::MouseEvent& e)
 {
     auto hit = hitTestPlacement(e.getPosition());
 
-    // Ctrl+drag cursor preview 鈥?only on empty area, consistent with mouseDown
-    if (e.mods.isCtrlDown() && hit.trackId < 0)
-    {
-        setMouseCursor(juce::MouseCursor::DraggingHandCursor);
-        return;
-    }
-
     if (e.y <= rulerHeight_)
     {
         setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
@@ -2741,6 +2734,9 @@ void ArrangementViewComponent::mouseWheelMove(const juce::MouseEvent& e, const j
             handleHorizontalZoomWheel((zoomIn ? 1.0f : -1.0f) * magnitude,
                                       anchorTime,
                                       anchorViewportX);
+            // wheel 不会触发 mouseMove：缩放后立即恢复当前命中的 cursor，
+            // 避免 Ctrl 缩放后拖拽手形一直挂到下一次指针移动。
+            mouseMove(e);
             return;
         }
 
@@ -2783,6 +2779,7 @@ void ArrangementViewComponent::mouseMagnify(const juce::MouseEvent& e, float sca
     const double anchorX = static_cast<double>(e.x - kArrangementContentStartX);
     const double anchorTime = camera_.visibleStartSeconds + anchorX / camera_.pixelsPerSecond;
     applyHorizontalZoom(zoom.factor, anchorTime, anchorX);
+    mouseMove(e);
 }
 
 void ArrangementViewComponent::handleVerticalZoomWheel(float deltaY, bool keepViewportCentre)
