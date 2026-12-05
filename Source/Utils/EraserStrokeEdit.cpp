@@ -1,5 +1,4 @@
 #include "EraserStrokeEdit.h"
-#include "Content/ContentPatchGeometry.h"
 #include "Content/EditableContentSnapshot.h"
 #include "PitchCurve.h"
 #include <algorithm>
@@ -8,16 +7,11 @@ namespace OpenTune {
 
 EraserStrokeEditPlan planEraserStrokeEdit(
     const EditableContentSnapshot& snapshot,
-    const F0Timeline& timeline,
     F0FrameRange brushRange,
     const std::vector<int>& noteIndices,
     uint64_t expectedNotesRevision)
 {
     EraserStrokeEditPlan plan;
-    if (snapshot.notesRevision != expectedNotesRevision) {
-        plan.status = EraserStrokeEditStatus::StaleRevision;
-        return plan;
-    }
     if (snapshot.pitchCurve == nullptr) {
         plan.status = EraserStrokeEditStatus::Failed;
         return plan;
@@ -34,9 +28,15 @@ EraserStrokeEditPlan planEraserStrokeEdit(
     plan.beforeNotes = snapshot.notes;
     std::vector<uint8_t> eraseNote(snapshot.notes.size(), 0);
     for (const int noteIndex : noteIndices) {
-        if (noteIndex < 0 || noteIndex >= static_cast<int>(snapshot.notes.size()))
-            continue;
-        eraseNote[static_cast<size_t>(noteIndex)] = 1;
+        if (noteIndex >= 0 && noteIndex < static_cast<int>(snapshot.notes.size()))
+            eraseNote[static_cast<size_t>(noteIndex)] = 1;
+    }
+    const bool hasNotesToErase =
+        std::any_of(eraseNote.begin(), eraseNote.end(), [](uint8_t value) { return value != 0; });
+    // 音符只是视觉标记：没有实际删除音符时，notesRevision 不参与 F0 擦除门控。
+    if (hasNotesToErase && snapshot.notesRevision != expectedNotesRevision) {
+        plan.status = EraserStrokeEditStatus::StaleRevision;
+        return plan;
     }
 
     plan.afterNotes.reserve(snapshot.notes.size());
@@ -52,19 +52,6 @@ EraserStrokeEditPlan planEraserStrokeEdit(
 
     int commitStartFrame = startFrame;
     int commitEndFrameExclusive = endFrameExclusive;
-    if (!timeline.isEmpty()) {
-        for (const int noteIndex : noteIndices) {
-            if (noteIndex < 0 || noteIndex >= static_cast<int>(snapshot.notes.size()))
-                continue;
-            // 写区 = 被擦除音符的帧体（两端 exclusiveFrameAt）：帧空短音没有帧体，
-            // 不扩任何帧，提交区仍只有笔刷本身。
-            const auto body = noteFrameBody(snapshot.notes[static_cast<size_t>(noteIndex)], timeline);
-            if (!body.isEmpty()) {
-                commitStartFrame = std::min(commitStartFrame, body.startFrame);
-                commitEndFrameExclusive = std::max(commitEndFrameExclusive, body.endFrameExclusive);
-            }
-        }
-    }
     plan.affectedRange = { commitStartFrame, commitEndFrameExclusive };
 
     auto scratchCurve = PitchCurve::fromSnapshot(snapshot.pitchCurve);

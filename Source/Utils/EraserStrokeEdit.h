@@ -43,7 +43,6 @@ struct EraserStrokeEditResult
 
 EraserStrokeEditPlan planEraserStrokeEdit(
     const EditableContentSnapshot& snapshot,
-    const F0Timeline& timeline,
     F0FrameRange brushRange,
     const std::vector<int>& noteIndices,
     uint64_t expectedNotesRevision);

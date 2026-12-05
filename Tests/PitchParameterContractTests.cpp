@@ -84,7 +84,9 @@ static void testResolveParameterTarget()
     using namespace OpenTune::AudioEditingScheme;
 
     check(resolveParameterTarget({true, true}) == ParameterTarget::SelectedNotes,
-          "hasSelectedNotes takes priority over hasFrameSelection");
+          "NotesPrimary keeps selected notes ahead of frame selection");
+    check(resolveParameterTarget({true, true}, Scheme::CorrectedF0Primary) == ParameterTarget::FrameSelection,
+          "CorrectedF0Primary gives explicit frame selection priority over visual notes");
     check(resolveParameterTarget({false, true}) == ParameterTarget::FrameSelection,
           "frame selection alone resolves to FrameSelection");
     check(resolveParameterTarget({false, false}) == ParameterTarget::None,

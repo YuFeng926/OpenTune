@@ -1839,7 +1839,7 @@ void PianoRollToolHandler::cancelActiveMouseGesture()
 }
 
 void PianoRollToolHandler::handleDeleteKey()
-// 删除键处理：只删除选中的音符并清除对应音高修正；无选中则不删除
+// 删除键处理：只删除选中的音符，F0 曲线与修正段原样保留；无选中则不删除
 {
     const auto& notes = committedNotes(ctx_);
     const auto selectedIndices = collectSelectedNoteIndices(notes);

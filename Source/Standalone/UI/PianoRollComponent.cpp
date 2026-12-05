@@ -3344,15 +3344,12 @@ AudioEditingScheme::ParameterEditResult PianoRollComponent::editParameter(AudioE
     }
 
     const bool hasSelectedNotes = !interactionState_.noteSelection.empty();
-    // SelectedNotes 目标短路优先（resolveParameterTarget）：有音符选区时无需帧选区
-    // 参与目标解析，跳过快照读取与选区扫描；无选区时显式帧选区直接读现有归并状态
+    // OpenTune 显式 F0 帧选区优先于视觉音符选区；OpenDyne 保持 notes-first。
     AudioEditingScheme::ParameterTargetContext context;
     context.hasSelectedNotes = hasSelectedNotes;
-    context.hasFrameSelection = hasSelectedNotes
-        ? false
-        : !interactionState_.frameSelection.ranges.empty();
+    context.hasFrameSelection = !interactionState_.frameSelection.ranges.empty();
 
-    const auto target = AudioEditingScheme::resolveParameterTarget(context);
+    const auto target = AudioEditingScheme::resolveParameterTarget(context, audioEditingScheme_);
 
     if (target == AudioEditingScheme::ParameterTarget::None) {
         // 无目标：契约内回落为创建默认值更新（编辑器无需再补偿）

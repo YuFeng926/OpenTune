@@ -137,8 +137,15 @@ inline bool shouldSelectNotesForEditedFrameRange(Scheme scheme) noexcept
     return usesNotesPrimaryScheme(scheme);
 }
 
-inline ParameterTarget resolveParameterTarget(const ParameterTargetContext& context) noexcept
+inline ParameterTarget resolveParameterTarget(
+    const ParameterTargetContext& context,
+    Scheme scheme = Scheme::NotesPrimary) noexcept
 {
+    // OpenTune 的显式 F0 帧选区是音高编辑目标；音符选区只是视觉标记。
+    if (scheme == Scheme::CorrectedF0Primary && context.hasFrameSelection) {
+        return ParameterTarget::FrameSelection;
+    }
+
     if (context.hasSelectedNotes) {
         return ParameterTarget::SelectedNotes;
     }

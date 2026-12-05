@@ -5431,11 +5431,8 @@ EraserStrokeEditResult OpenTuneAudioProcessor::editEraserStroke(
     if (snapshot == nullptr || contentCommands_ == nullptr)
         return result;
 
-    const F0Timeline timeline = snapshot->pitchCurve != nullptr
-        ? F0Timeline::forCurve(*snapshot->pitchCurve)
-        : F0Timeline{};
     auto plan = planEraserStrokeEdit(
-        *snapshot, timeline, brushRange, noteIndices, expectedNotesRevision);
+        *snapshot, brushRange, noteIndices, expectedNotesRevision);
     result.status = plan.status;
     if (plan.status == EraserStrokeEditStatus::StaleRevision) {
         result.contentSnapshot = snapshot;
