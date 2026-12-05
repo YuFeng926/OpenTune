@@ -1113,6 +1113,57 @@ bool testFrameParameterBakeKeepsNoteDomain()
 
 // 三个不相交帧选区各自成为写区：写区就是选区并集，同一帧只写一次，
 // 撤销补丁与重放后的曲线里都不存在 startFrame 相同的重复段。
+bool testFrameParameterBakeWithoutNotesWritesCurve()
+{
+    auto curve = std::make_shared<OpenTune::PitchCurve>();
+    curve->setHopSize(256);
+    curve->setSampleRate(16000.0);
+    curve->setOriginalF0(std::vector<float>(100, 440.0f));
+
+    OpenTune::EditableContentSnapshot presented;
+    presented.pitchCurve = curve->getSnapshot();
+    presented.notes.clear();
+
+    auto published = std::make_shared<const OpenTune::EditableContentSnapshot>(presented);
+    RecordingBakeCommands commands;
+    commands.published = published;
+    const auto result = OpenTune::ContentEditCommands::commitFrameParameterBake(
+        &commands, OpenTune::ContentKey{OpenTune::DomainKind::StandaloneClip, 91, 0},
+        presented.pitchCurve, presented.notes, {{0, 100}}, presented, 0.5f, 50.0f, 5.0f, "Bake");
+
+    return result.status == OpenTune::ContentFrameParameterBakeResult::Status::Committed
+        && commands.commitCount == 1
+        && commands.notesSeen.empty()
+        && commands.noteRangesSeen.empty()
+        && commands.writesSeen.size() == 1
+        && commands.segmentsSeen.size() == 1
+        && commands.segmentsSeen[0].source == OpenTune::PitchCorrectionSegment::Source::NoteBased
+        && commands.segmentsSeen[0].f0Data.size() == 100
+        && commands.segmentsSeen[0].f0Data[10] != 440.0f;
+}
+
+bool testAutoTuneWithoutNotesWritesCurve()
+{
+    auto curve = std::make_shared<OpenTune::PitchCurve>();
+    curve->setHopSize(256);
+    curve->setSampleRate(16000.0);
+    curve->setOriginalF0(std::vector<float>(100, 440.0f));
+
+    OpenTune::EditableContentSnapshot snapshot;
+    snapshot.pitchCurve = curve->getSnapshot();
+    OpenTune::NoteGeneratorParams params;
+    params.policy.minDurationMs = 1000.0f;
+    const auto plan = OpenTune::ContentEditCommands::planAutoTuneRanges(
+        snapshot, {{0, 10}}, params, std::nullopt);
+    return plan.has_value()
+        && plan->segments.size() == 1
+        && plan->writes.size() == 1
+        && plan->writes[0].startFrame == 0
+        && plan->writes[0].endFrameExclusive == 10
+        && plan->noteRanges.empty()
+        && plan->notes.size() == snapshot.notes.size();
+}
+
 bool testBakeMultiRangeNoDuplicateSegments()
 {
     auto curve = std::make_shared<OpenTune::PitchCurve>();
@@ -1398,6 +1449,18 @@ int main()
     if (!testFrameParameterBakeKeepsNoteDomain())
     {
         std::fputs("FAIL: frame parameter bake keeps the note domain\n", stderr);
+        return 1;
+    }
+
+    if (!testFrameParameterBakeWithoutNotesWritesCurve())
+    {
+        std::fputs("FAIL: frame parameter bake writes F0 without notes\n", stderr);
+        return 1;
+    }
+
+    if (!testAutoTuneWithoutNotesWritesCurve())
+    {
+        std::fputs("FAIL: AUTO writes F0 without generated notes\n", stderr);
         return 1;
     }
 

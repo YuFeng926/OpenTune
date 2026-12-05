@@ -3,6 +3,7 @@
 #include <juce_core/juce_core.h>
 #include <cstdint>
 #include <algorithm>
+#include <optional>
 #include <vector>
 #include <memory>
 #include <atomic>
@@ -410,9 +411,10 @@ public:
         int endFrame,
         float sourcePitchRatio,
         float retuneSpeed,
-        float vibratoDepth = 0.0f,
-        float vibratoRate = 7.5f,
-        float pitchDriftScale = 1.0f);
+        std::optional<float> vibratoDepth = std::nullopt,
+        std::optional<float> vibratoRate = std::nullopt,
+        float pitchDriftScale = 1.0f,
+        std::optional<float> retuneSpeedOverride = std::nullopt);
 
     static constexpr int getCorrectedF0BoundaryContextFrames() noexcept { return 8; }
     static F0FrameRange expandNoteBasedCorrectionRange(int startFrame, int endFrameExclusive, int frameCount) noexcept;

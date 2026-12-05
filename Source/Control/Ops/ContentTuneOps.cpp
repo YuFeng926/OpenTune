@@ -506,7 +506,7 @@ Result<JsonValue> runRegenerate(ControlOpContext& context, const AutoTuneParams&
         // dryRun 只预测：planner 恰好一次，零 commit/undo/dirty。
         const auto plan = ContentEditCommands::planAutoTuneRanges(*ref.snapshot, ranges, generator, scaleSnap);
         if (plan) {
-            committed = plan->generatedRanges;
+            committed = plan->writes;
             afterNotes = plan->notes;
         }
     } else {
@@ -517,7 +517,7 @@ Result<JsonValue> runRegenerate(ControlOpContext& context, const AutoTuneParams&
             return controlOpError("INTERNAL", "", "OpenTune did not commit the generated notes");
         if (edit.status == ContentAutoTuneRangesCommitResult::Status::Committed) {
             // 同一次提交实际使用的规划范围。
-            committed = edit.plan->generatedRanges;
+            committed = edit.plan->writes;
             afterNotes = edit.commit.snapshot->notes;
             const auto undoId =
                 controlUndoId(context.instanceShort(), processor.getUndoManager().entryIdOf(edit.commit.undoAction));

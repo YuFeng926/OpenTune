@@ -253,10 +253,15 @@ bool checkPitchRangePlanAndEmptyCurveNotePatch()
                                    PitchCorrectionSegment::Source::LineAnchor) },
         10, 1000.0);
     const auto sameNote = planDrawNoteEdit(sameNoteSnapshot, makeInput(2.0, 3.0), 12);
+    const auto sameNoteStale = planDrawNoteEdit(sameNoteSnapshot, makeInput(2.0, 3.0), 13);
     return sameNote.status == DrawNotePlanStatus::Ready
         && sameNote.pitchCurveEdited
         && sameNote.noteRanges.empty()
-        && !sameNote.segmentsToCommit.empty();
+        && !sameNote.segmentsToCommit.empty()
+        && sameNoteStale.status == DrawNotePlanStatus::Ready
+        && sameNoteStale.pitchCurveEdited
+        && sameNoteStale.noteRanges.empty()
+        && !sameNoteStale.segmentsToCommit.empty();
 }
 
 bool checkStaleRevision()

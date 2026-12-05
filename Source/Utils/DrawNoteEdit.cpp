@@ -48,11 +48,6 @@ DrawNoteEditPlan planDrawNoteEdit(const EditableContentSnapshot& snapshot,
                                   uint64_t expectedNotesRevision)
 {
     DrawNoteEditPlan plan;
-    if (snapshot.notesRevision != expectedNotesRevision) {
-        plan.status = DrawNotePlanStatus::StaleRevision;
-        return plan;
-    }
-
     plan.afterNotes = snapshot.notes;
     if (input.pitch <= 0.0f)
         return plan;
@@ -144,6 +139,11 @@ DrawNoteEditPlan planDrawNoteEdit(const EditableContentSnapshot& snapshot,
     // 音符字段未变时仍可能重画 F0：只有曲线也没有可写区才是真正的 NoChange。
     if (!plan.pitchCurveEdited && plan.noteRanges.empty()) {
         plan.status = DrawNotePlanStatus::NoChange;
+        return plan;
+    }
+    // 纯视觉音符版本变化不阻断同位置 F0 重画；真正改音符拓扑时才要求版本一致。
+    if (snapshot.notesRevision != expectedNotesRevision && !plan.noteRanges.empty()) {
+        plan.status = DrawNotePlanStatus::StaleRevision;
         return plan;
     }
     plan.status = DrawNotePlanStatus::Ready;

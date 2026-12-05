@@ -248,9 +248,10 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToRange(
     int endFrame,
     float sourcePitchRatio,
     float retuneSpeed,
-    float vibratoDepth,
-    float vibratoRate,
-    float pitchDriftScale)
+    std::optional<float> vibratoDepth,
+    std::optional<float> vibratoRate,
+    float pitchDriftScale,
+    std::optional<float> retuneSpeedOverride)
 {
     auto oldSnapshot = getSnapshot();
     const auto& originalF0 = oldSnapshot->getOriginalF0();
@@ -310,8 +311,10 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToRange(
         info.anchorMidi = PitchUtils::freqToMidi(anchorPitch);
         info.targetMidi = PitchUtils::freqToMidi(note.getAdjustedPitch());
         // 负值 = 跟随全局旋钮：进入 NoteBased 重建计算前解析为本次重算传入的全局 retuneSpeed。
-        info.retuneSpeed = juce::jlimit(0.0f, 1.0f,
+        // 帧参数烘焙用 retuneSpeedOverride 把选区请求值直接作用到目标音符。
+        const float effectiveRetuneSpeed = retuneSpeedOverride.value_or(
             note.retuneSpeed >= 0.0f ? note.retuneSpeed : retuneSpeed);
+        info.retuneSpeed = juce::jlimit(0.0f, 1.0f, effectiveRetuneSpeed);
         info.timeCenterSeconds = (note.startTime + note.endTime) * 0.5;
 
         if (info.anchorMidi > 0.0f && noteStartFrame < noteEndFrame) {
@@ -577,8 +580,8 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToRange(
             }
 
             float vibratoOffsetSemitones = 0.0f;
-            float noteVibratoDepth = activeNote->vibratoDepth;
-            float noteVibratoRate = activeNote->vibratoRate;
+            float noteVibratoDepth = vibratoDepth.value_or(activeNote->vibratoDepth);
+            float noteVibratoRate = vibratoRate.value_or(activeNote->vibratoRate);
             if (noteVibratoDepth > 0.0f) {
                 const double timeInNote = timeSeconds - activeNote->startTime;
                 const float depthSemitones = (noteVibratoDepth / 100.0f) * 1.0f;

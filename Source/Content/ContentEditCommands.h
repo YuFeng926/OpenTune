@@ -97,8 +97,8 @@ struct ContentFrameParameterBakeResult {
 };
 
 // 逐段 AUTO 规划的完整结果：notes 是规划后的全量音符，segments 是写区 W 内的
-// 曲线段，generatedRanges 是真正生成出音符的请求段，writes 是提交的写区，
-// noteRanges 是被替换音符的秒区 N。
+// 曲线段，generatedRanges 是真正生成出音符的请求段，writes 是提交的写区（含
+// 无音符目标时的纯曲线回退），noteRanges 是被替换音符的秒区 N。
 struct ContentAutoTuneRangesPlan {
     std::vector<Note> notes;
     std::vector<PitchCorrectionSegment> segments;
