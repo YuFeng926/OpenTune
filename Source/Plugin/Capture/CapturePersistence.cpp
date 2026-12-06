@@ -19,8 +19,8 @@
 namespace OpenTune::Capture {
 
 namespace {
-    // CAPz v14: per-segment fixed bytes + embedded PCM audio + unified VolumeEnvelope
-    // + erased F0 ranges.
+    // CAPz v18: per-segment fixed bytes + embedded PCM audio + unified VolumeEnvelope
+    // + erased F0 ranges + correction base/parameter snapshot.
     // Audio travels with CaptureSegmentContent.
     constexpr uint32_t kCaptureMagic    = 0x4341507A;  // 'CAPz' little-endian
     constexpr uint32_t kCaptureEndMagic = 0x78434150;  // 'xCAP' little-endian
@@ -63,6 +63,11 @@ namespace {
             stream.writeInt(segment.endFrame);
             writeFloatVector(stream, segment.f0Data);
             stream.writeInt(static_cast<int>(segment.source));
+            writeFloatVector(stream, segment.baseF0Data);
+            stream.writeFloat(segment.parameterSnapshot.retuneSpeed);
+            stream.writeFloat(segment.parameterSnapshot.vibratoDepth);
+            stream.writeFloat(segment.parameterSnapshot.vibratoRate);
+            stream.writeFloat(segment.parameterSnapshot.pitchDriftScale);
         }
         const auto& erasedRanges = snapshot->getErasedRanges();
         stream.writeInt(static_cast<int>(erasedRanges.size()));
@@ -93,6 +98,11 @@ namespace {
             segment.endFrame = stream.readInt();
             segment.f0Data = readFloatVector(stream);
             segment.source = static_cast<PitchCorrectionSegment::Source>(stream.readInt());
+            segment.baseF0Data = readFloatVector(stream);
+            segment.parameterSnapshot.retuneSpeed = stream.readFloat();
+            segment.parameterSnapshot.vibratoDepth = stream.readFloat();
+            segment.parameterSnapshot.vibratoRate = stream.readFloat();
+            segment.parameterSnapshot.pitchDriftScale = stream.readFloat();
             segments.push_back(std::move(segment));
         }
         std::vector<F0FrameRange> erasedRanges;

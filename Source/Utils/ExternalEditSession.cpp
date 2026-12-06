@@ -160,7 +160,13 @@ bool writeCurve(const juce::File& file, const PitchCurveSnapshot& snapshot)
             return false;
         if (!stream.writeInt(static_cast<int>(segment.source)))
             return false;
-        if (!writeFloats(stream, segment.f0Data))
+        if (!writeFloats(stream, segment.f0Data)
+            || !writeFloats(stream, segment.baseF0Data))
+            return false;
+        if (!stream.writeFloat(segment.parameterSnapshot.retuneSpeed)
+            || !stream.writeFloat(segment.parameterSnapshot.vibratoDepth)
+            || !stream.writeFloat(segment.parameterSnapshot.vibratoRate)
+            || !stream.writeFloat(segment.parameterSnapshot.pitchDriftScale))
             return false;
     }
     return stream.getStatus().wasOk();
@@ -213,8 +219,13 @@ std::shared_ptr<PitchCurve> readCurve(const juce::File& file)
         segment.startFrame = stream.readInt();
         segment.endFrame = stream.readInt();
         segment.source = static_cast<PitchCorrectionSegment::Source>(stream.readInt());
-        if (!readFloats(stream, segment.f0Data))
+        if (!readFloats(stream, segment.f0Data)
+            || !readFloats(stream, segment.baseF0Data))
             return nullptr;
+        segment.parameterSnapshot.retuneSpeed = stream.readFloat();
+        segment.parameterSnapshot.vibratoDepth = stream.readFloat();
+        segment.parameterSnapshot.vibratoRate = stream.readFloat();
+        segment.parameterSnapshot.pitchDriftScale = stream.readFloat();
     }
     if (stream.getNumBytesRemaining() != 0 || originalF0.size() != energy.size())
         return nullptr;

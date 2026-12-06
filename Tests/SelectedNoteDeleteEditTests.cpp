@@ -107,6 +107,115 @@ bool checkTopologyDelete()
     return sameNotes(finalNotes, { snapshot.notes[1], snapshot.notes[3] });
 }
 
+bool checkOrphanedCorrectionIsPruned()
+{
+    EditableContentSnapshot snapshot;
+    snapshot.notesRevision = 3;
+    const F0Timeline timeline(10, 1000.0, 100);
+    auto keep = makeNote(timeline, 40, 50, 220.0f);
+    auto remove = makeNote(timeline, 10, 20, 246.94f);
+    snapshot.notes = { remove, keep };
+
+    std::vector<float> originalF0(100, 220.0f);
+    std::vector<float> originalEnergy(100, 1.0f);
+    PitchCorrectionSegment segment(
+        10, 20, std::vector<float>(10, 300.0f),
+        PitchCorrectionSegment::Source::NoteBased);
+    snapshot.pitchCurve = std::make_shared<const PitchCurveSnapshot>(
+        std::move(originalF0), std::move(originalEnergy),
+        std::vector<PitchCorrectionSegment>{segment}, 10, 1000.0);
+
+    const auto plan = planSelectedNoteDelete(snapshot, {0}, snapshot.notesRevision);
+    return plan.status == SelectedNoteDeleteStatus::Ready
+        && plan.pitchCurveEdited
+        && plan.writes.size() == 1
+        && plan.writes[0].startFrame == 0
+        && plan.writes[0].endFrameExclusive == 36
+        && plan.afterSegments.empty();
+}
+
+bool checkNotesPrimaryDeleteClearsCorrection()
+{
+    EditableContentSnapshot snapshot;
+    snapshot.notesRevision = 5;
+    const F0Timeline timeline(10, 1000.0, 100);
+    auto remove = makeNote(timeline, 10, 20, 220.0f);
+    auto keep = makeNote(timeline, 40, 50, 246.94f);
+    snapshot.notes = { remove, keep };
+
+    std::vector<float> originalF0(100, 220.0f);
+    std::vector<float> originalEnergy(100, 1.0f);
+    PitchCorrectionSegment segment(
+        10, 20, std::vector<float>(10, 300.0f),
+        PitchCorrectionSegment::Source::NoteBased);
+    snapshot.pitchCurve = std::make_shared<const PitchCurveSnapshot>(
+        std::move(originalF0), std::move(originalEnergy),
+        std::vector<PitchCorrectionSegment>{segment}, 10, 1000.0);
+
+    const auto plan = planSelectedNoteDelete(snapshot, {0}, snapshot.notesRevision, true);
+    return plan.status == SelectedNoteDeleteStatus::Ready
+        && plan.pitchCurveEdited
+        && plan.writes.size() == 1
+        && plan.afterSegments.empty();
+}
+
+bool checkNotesPrimaryKeepsNeighbourBlobF0()
+{
+    EditableContentSnapshot snapshot;
+    snapshot.notesRevision = 6;
+    const F0Timeline timeline(10, 1000.0, 100);
+    auto remove = makeNote(timeline, 10, 20, 220.0f);
+    auto neighbour = makeNote(timeline, 22, 30, 246.94f);
+    snapshot.notes = { remove, neighbour };
+
+    std::vector<float> originalF0(100, 220.0f);
+    std::vector<float> originalEnergy(100, 1.0f);
+    PitchCorrectionSegment removedSegment(
+        10, 20, std::vector<float>(10, 300.0f),
+        PitchCorrectionSegment::Source::NoteBased);
+    PitchCorrectionSegment neighbourSegment(
+        22, 30, std::vector<float>(8, 320.0f),
+        PitchCorrectionSegment::Source::NoteBased);
+    snapshot.pitchCurve = std::make_shared<const PitchCurveSnapshot>(
+        std::move(originalF0), std::move(originalEnergy),
+        std::vector<PitchCorrectionSegment>{removedSegment, neighbourSegment}, 10, 1000.0);
+
+    const auto plan = planSelectedNoteDelete(snapshot, {0}, snapshot.notesRevision, true);
+    return plan.status == SelectedNoteDeleteStatus::Ready
+        && plan.pitchCurveEdited
+        && plan.writes.size() == 1
+        && plan.writes[0].startFrame == 0
+        && plan.writes[0].endFrameExclusive == 36
+        && plan.afterSegments.size() == 1
+        && plan.afterSegments[0].startFrame == 22
+        && plan.afterSegments[0].endFrame == 30
+        && plan.afterSegments[0].source == PitchCorrectionSegment::Source::NoteBased;
+}
+
+bool checkNearbyRemainingNoteKeepsConnection()
+{
+    EditableContentSnapshot snapshot;
+    snapshot.notesRevision = 4;
+    const F0Timeline timeline(10, 1000.0, 100);
+    auto remove = makeNote(timeline, 10, 20, 220.0f);
+    auto near = makeNote(timeline, 22, 30, 246.94f);
+    snapshot.notes = { remove, near };
+
+    std::vector<float> originalF0(100, 220.0f);
+    std::vector<float> originalEnergy(100, 1.0f);
+    PitchCorrectionSegment segment(
+        10, 20, std::vector<float>(10, 300.0f),
+        PitchCorrectionSegment::Source::NoteBased);
+    snapshot.pitchCurve = std::make_shared<const PitchCurveSnapshot>(
+        std::move(originalF0), std::move(originalEnergy),
+        std::vector<PitchCorrectionSegment>{segment}, 10, 1000.0);
+
+    const auto plan = planSelectedNoteDelete(snapshot, {0}, snapshot.notesRevision);
+    return plan.status == SelectedNoteDeleteStatus::Ready
+        && !plan.pitchCurveEdited
+        && plan.writes.empty();
+}
+
 bool checkNoTargetAndInvalidInput()
 {
     const auto snapshot = makeSnapshot(false);
@@ -189,6 +298,22 @@ int main()
 {
     if (!checkTopologyDelete()) {
         std::cerr << "Selected-note topology delete failed\n";
+        return 1;
+    }
+    if (!checkOrphanedCorrectionIsPruned()) {
+        std::cerr << "Selected-note delete orphaned correction pruning failed\n";
+        return 1;
+    }
+    if (!checkNotesPrimaryDeleteClearsCorrection()) {
+        std::cerr << "Selected-note delete notes-primary correction clearing failed\n";
+        return 1;
+    }
+    if (!checkNotesPrimaryKeepsNeighbourBlobF0()) {
+        std::cerr << "Selected-note delete notes-primary neighbour blob lost F0\n";
+        return 1;
+    }
+    if (!checkNearbyRemainingNoteKeepsConnection()) {
+        std::cerr << "Selected-note delete nearby-note support failed\n";
         return 1;
     }
     if (!checkNoTargetAndInvalidInput()) {

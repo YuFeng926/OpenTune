@@ -569,7 +569,9 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
             return SelectedNoteDeleteResult{};
 
         auto result = processor_->deleteSelectedPianoRollNotes(
-            editedContentKey_, selectedIndices, expectedNotesRevision, std::move(description));
+            editedContentKey_, selectedIndices, expectedNotesRevision,
+            audioEditingScheme_ == AudioEditingScheme::Scheme::NotesPrimary,
+            std::move(description));
         if (result.status == SelectedNoteDeleteStatus::Applied
             || result.status == SelectedNoteDeleteStatus::StaleRevision) {
             if (result.status == SelectedNoteDeleteStatus::StaleRevision)
@@ -590,6 +592,12 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
             requestContentRedraw();
             if (result.status == SelectedNoteDeleteStatus::Applied) {
                 pendingUndoDescription_ = {};
+                if (result.pitchCurveEdited && result.contentSnapshot->pitchCurve != nullptr) {
+                    const int endFrame = static_cast<int>(result.contentSnapshot->pitchCurve->size());
+                    listeners_.call([endFrame](Listener& listener) {
+                        listener.pitchCurveEdited(0, endFrame - 1);
+                    });
+                }
                 listeners_.call([](Listener& listener) { listener.contentEdited(); });
             }
         }
@@ -3283,25 +3291,55 @@ int PianoRollComponent::getTimelineContentStartX() const noexcept
 
 bool PianoRollComponent::getSingleSelectedNoteParameters(float& retuneSpeedPercent, float& vibratoDepth, float& vibratoRate) const
 {
+    const auto readFrameSelectionParameters = [&]() -> bool {
+        if (interactionState_.frameSelection.empty() || currentCurve_ == nullptr)
+            return false;
+        std::optional<PitchCorrectionSegment::ParameterSnapshot> snapshot;
+        for (const auto& segment : currentCurve_->getCorrectionSegments()) {
+            const bool hit = std::any_of(
+                interactionState_.frameSelection.ranges.begin(),
+                interactionState_.frameSelection.ranges.end(),
+                [&segment](const std::pair<int, int>& range) {
+                    return segment.endFrame > range.first && segment.startFrame < range.second;
+                });
+            if (!hit)
+                continue;
+            if (!snapshot.has_value()) {
+                snapshot = segment.parameterSnapshot;
+            } else if (snapshot->retuneSpeed != segment.parameterSnapshot.retuneSpeed
+                       || snapshot->vibratoDepth != segment.parameterSnapshot.vibratoDepth
+                       || snapshot->vibratoRate != segment.parameterSnapshot.vibratoRate
+                       || snapshot->pitchDriftScale != segment.parameterSnapshot.pitchDriftScale) {
+                return false;
+            }
+        }
+        if (!snapshot.has_value())
+            return false;
+        retuneSpeedPercent = juce::jlimit(0.0f, 100.0f, snapshot->retuneSpeed * 100.0f);
+        vibratoDepth = juce::jlimit(0.0f, 100.0f, snapshot->vibratoDepth);
+        vibratoRate = juce::jlimit(3.0f, 12.0f, snapshot->vibratoRate);
+        return true;
+    };
+
+    // OpenTune 以 F0 为主编辑对象：F0 选区命中段时，参数面板读取段快照。
+    if (audioEditingScheme_ != AudioEditingScheme::Scheme::NotesPrimary
+        && readFrameSelectionParameters()) {
+        return true;
+    }
+
     const auto notes = getEditedContentNotesCopy();
-    if (interactionState_.noteSelection.selectedIndices.size() != 1) {
-        return false;
+    if (interactionState_.noteSelection.selectedIndices.size() == 1) {
+        const int noteIndex = interactionState_.noteSelection.selectedIndices.front();
+        if (noteIndex >= 0 && noteIndex < static_cast<int>(notes.size())) {
+            const auto& selectedNote = notes[static_cast<size_t>(noteIndex)];
+            retuneSpeedPercent = juce::jlimit(0.0f, 100.0f, selectedNote.retuneSpeed * 100.0f);
+            vibratoDepth = juce::jlimit(0.0f, 100.0f, selectedNote.vibratoDepth);
+            vibratoRate = juce::jlimit(3.0f, 12.0f, selectedNote.vibratoRate);
+            return true;
+        }
     }
 
-    const int noteIndex = interactionState_.noteSelection.selectedIndices.front();
-    if (noteIndex < 0 || noteIndex >= static_cast<int>(notes.size())) {
-        return false;
-    }
-
-    const auto* selectedNote = &notes[static_cast<size_t>(noteIndex)];
-    const float resolvedRetuneSpeed = selectedNote->retuneSpeed;
-    const float resolvedVibratoDepth = selectedNote->vibratoDepth;
-    const float resolvedVibratoRate = selectedNote->vibratoRate;
-
-    retuneSpeedPercent = juce::jlimit(0.0f, 100.0f, resolvedRetuneSpeed * 100.0f);
-    vibratoDepth = juce::jlimit(0.0f, 100.0f, resolvedVibratoDepth);
-    vibratoRate = juce::jlimit(3.0f, 12.0f, resolvedVibratoRate);
-    return true;
+    return readFrameSelectionParameters();
 }
 
 juce::String PianoRollComponent::describeParameterEdit(AudioEditingScheme::ParameterId id,
@@ -3476,14 +3514,6 @@ AudioEditingScheme::ParameterEditResult PianoRollComponent::editParameter(AudioE
     }
 
     if (target == AudioEditingScheme::ParameterTarget::FrameSelection) {
-        float effectiveRetuneSpeed = currentRetuneSpeed_;
-        float effectiveVibratoDepth = currentVibratoDepth_;
-        float effectiveVibratoRate = currentVibratoRate_;
-        switch (id) {
-            case AudioEditingScheme::ParameterId::RetuneSpeed: effectiveRetuneSpeed = value; break;
-            case AudioEditingScheme::ParameterId::VibratoDepth: effectiveVibratoDepth = value; break;
-            case AudioEditingScheme::ParameterId::VibratoRate: effectiveVibratoRate = value; break;
-        }
         std::vector<F0FrameRange> frameRanges;
         frameRanges.reserve(frameSel.ranges.size());
         for (const auto& [startFrame, endFrameExclusive] : frameSel.ranges)
@@ -3492,14 +3522,15 @@ AudioEditingScheme::ParameterEditResult PianoRollComponent::editParameter(AudioE
         // 提交前后 UI 的 pending undo 描述契约由调用侧持有，命令只接收字符串。
         const auto savedUndoDescription = pendingUndoDescription_;
         pendingUndoDescription_ = LOC_RAW("Edit note");
-        const auto bake = ContentEditCommands::commitFrameParameterBake(
+        const auto bake = ContentEditCommands::commitSegmentParameterEdit(
             contentCommands_.get(), editedContentKey_, currentCurve_, notes, frameRanges,
-            *contentSnapshot, effectiveRetuneSpeed, effectiveVibratoDepth,
-            effectiveVibratoRate, pendingUndoDescription_);
+            id, value,
+            static_cast<float>(contentSnapshot->pitchShiftSettings.getPitchRatio()),
+            pendingUndoDescription_);
         switch (bake.status) {
             case ContentFrameParameterBakeResult::Status::NoCorrection:
                 pendingUndoDescription_ = savedUndoDescription;
-                result.status = AudioEditingScheme::ParameterEditStatus::Failed;
+                result.status = AudioEditingScheme::ParameterEditStatus::NoTarget;
                 return result;
             case ContentFrameParameterBakeResult::Status::NoChange:
                 pendingUndoDescription_ = savedUndoDescription;

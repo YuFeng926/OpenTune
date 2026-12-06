@@ -7,7 +7,6 @@
 namespace {
 
 using namespace OpenTune;
-using namespace OpenTune::TestSupport;
 
 Note makeNote(double start, double end, float pitch)
 {

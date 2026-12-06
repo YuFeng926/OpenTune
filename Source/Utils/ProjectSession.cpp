@@ -145,6 +145,11 @@ ProjectSnapshot ProjectSession::captureSnapshot(SaveTask::Mode mode) const
                 segEntry.source = static_cast<uint8_t>(seg.source);
                 // Always serialize f0Data —HandDraw/LineAnchor segments rely on it
                 segEntry.f0Data = seg.f0Data;
+                segEntry.baseF0Data = seg.baseF0Data;
+                segEntry.retuneSpeed = seg.parameterSnapshot.retuneSpeed;
+                segEntry.vibratoDepth = seg.parameterSnapshot.vibratoDepth;
+                segEntry.vibratoRate = seg.parameterSnapshot.vibratoRate;
+                segEntry.pitchDriftScale = seg.parameterSnapshot.pitchDriftScale;
                 entry.correctionSegments.push_back(segEntry);
             }
             entry.erasedRanges = pcSnap->getErasedRanges();
@@ -532,9 +537,24 @@ Result<ProjectSession::OpenedProjectFacts> ProjectSession::commitPreparedOpen(Pr
             if (!seg.f0Data.empty()) {
                 // 此时原始音高尚未重新提取。修音段先按保存的 f0 保留，
                 // 提取完成后再按新的有声帧切开。
+                PitchCorrectionSegment::ParameterSnapshot snapshot;
+                snapshot.retuneSpeed = seg.retuneSpeed;
+                snapshot.vibratoDepth = seg.vibratoDepth;
+                snapshot.vibratoRate = seg.vibratoRate;
+                snapshot.pitchDriftScale = seg.pitchDriftScale;
                 pitchCurve->setManualCorrectionRange(
                     seg.startFrame, seg.endFrame, seg.f0Data,
-                    static_cast<PitchCorrectionSegment::Source>(seg.source));
+                    static_cast<PitchCorrectionSegment::Source>(seg.source), snapshot);
+                if (!seg.baseF0Data.empty()) {
+                    auto segments = pitchCurve->copyCorrectionSegments();
+                    for (auto& restored : segments) {
+                        if (restored.startFrame == seg.startFrame
+                            && restored.source == static_cast<PitchCorrectionSegment::Source>(seg.source)) {
+                            restored.baseF0Data = seg.baseF0Data;
+                        }
+                    }
+                    pitchCurve->replaceCorrectionSegments(segments);
+                }
             }
         }
         if (!contentEntry.erasedRanges.empty()) {

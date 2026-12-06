@@ -682,16 +682,20 @@ bool PianoRollToolHandler::keyPressed(const juce::KeyPress& key,
             return true;
         }
 
-        if (hasNotes) {
-            const auto before = beginParameterTargetChange();
+        const auto before = beginParameterTargetChange();
+        if (hasNotes)
             selectAllNotes(notes);
-            finishParameterTargetChange(before);
+        if (hasCurve && !isOpenDyne) {
+            const int frameCount = static_cast<int>(contentSnapshot->pitchCurve->size());
+            ctx_.getState().frameSelection.clear();
+            ctx_.getState().frameSelection.addRange(0, frameCount);
         }
+        finishParameterTargetChange(before);
 
-        // F0 范围从 noteSelection 按需派生，无需同步。
         if (ctx_.invalidateSelectionFeedback) ctx_.invalidateSelectionFeedback();
         // Accessibility: without this, selecting all from the keyboard gives no feedback.
-        notifyKeyboardNote(hasNotes ? KeyboardNoteEvent::AllSelected : KeyboardNoteEvent::NoNotes, notes, -1);
+        notifyKeyboardNote((hasNotes || hasCurve) ? KeyboardNoteEvent::AllSelected
+                                                  : KeyboardNoteEvent::NoNotes, notes, -1);
         return true;
     }
 
@@ -1839,7 +1843,7 @@ void PianoRollToolHandler::cancelActiveMouseGesture()
 }
 
 void PianoRollToolHandler::handleDeleteKey()
-// 删除键处理：只删除选中的音符，F0 曲线与修正段原样保留；无选中则不删除
+// 删除键处理：删除选中的音符，并回收失去载体的修正段；无选中则不删除
 {
     const auto& notes = committedNotes(ctx_);
     const auto selectedIndices = collectSelectedNoteIndices(notes);
@@ -3412,6 +3416,10 @@ void PianoRollToolHandler::handleDrawCurveUp(const juce::MouseEvent& e)
         && drawing.handDrawEndFrameExclusive > drawing.handDrawStartFrame
         && !handDrawBuffer.empty()) {
         const auto& originalF0 = ctx_.getOriginalF0();
+        PitchCorrectionSegment::ParameterSnapshot snapshot;
+        snapshot.retuneSpeed = ctx_.getRetuneSpeed();
+        snapshot.vibratoDepth = ctx_.getVibratoDepth();
+        snapshot.vibratoRate = ctx_.getVibratoRate();
         auto ops = planManualCorrectionOps(
             ctx_.getAudioEditingScheme(),
             originalF0,
@@ -3421,7 +3429,8 @@ void PianoRollToolHandler::handleDrawCurveUp(const juce::MouseEvent& e)
                     ? handDrawBuffer[static_cast<std::size_t>(frame)]
                     : -1.0f;
             },
-            PitchCorrectionSegment::Source::HandDraw);
+            PitchCorrectionSegment::Source::HandDraw,
+            snapshot);
 
         if (!ops.empty()) {
             const int editedStartFrame = ops.front().startFrame;
@@ -3581,6 +3590,10 @@ void PianoRollToolHandler::handleLineAnchorMouseDown(const juce::MouseEvent& e)
     const float rightTargetF0 = previousAnchorIsLeft ? snappedFreq : prev.freq;
     const float retuneSpeed = ctx_.getRetuneSpeed();
     const auto sourceTrend = fitOriginalF0LogTrend(originalF0, startFrame, endFrameExclusive);
+    PitchCorrectionSegment::ParameterSnapshot snapshot;
+    snapshot.retuneSpeed = retuneSpeed;
+    snapshot.vibratoDepth = ctx_.getVibratoDepth();
+    snapshot.vibratoRate = ctx_.getVibratoRate();
 
     auto ops = planManualCorrectionOps(
         scheme,
@@ -3596,7 +3609,8 @@ void PianoRollToolHandler::handleLineAnchorMouseDown(const juce::MouseEvent& e)
                                                retuneSpeed,
                                                sourceTrend);
         },
-        PitchCorrectionSegment::Source::LineAnchor);
+        PitchCorrectionSegment::Source::LineAnchor,
+        snapshot);
 
     if (ops.empty()) {
         return;

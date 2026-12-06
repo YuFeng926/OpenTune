@@ -823,7 +823,7 @@ bool testShortNoteDeleteKeepsNeighborFrames()
     const auto beforeFrames = correctionValues(*before->pitchCurve, 20, 40);
 
     const auto result = processor.deleteSelectedPianoRollNotes(
-        key, {0}, before->notesRevision, "Delete note");
+        key, {0}, before->notesRevision, false, "Delete note");
     if (!expect(result.status == OpenTune::SelectedNoteDeleteStatus::Applied
                     && result.contentSnapshot != nullptr,
                 "deleting the frame-empty short note must apply"))

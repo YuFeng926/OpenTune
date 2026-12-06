@@ -5096,6 +5096,7 @@ SelectedNoteDeleteResult OpenTuneAudioProcessor::deleteSelectedPianoRollNotes(
     ContentKey key,
     const std::vector<int>& selectedNoteIndices,
     uint64_t expectedNotesRevision,
+    bool notesPrimary,
     juce::String undoDescription)
 {
     SelectedNoteDeleteResult result;
@@ -5108,7 +5109,8 @@ SelectedNoteDeleteResult OpenTuneAudioProcessor::deleteSelectedPianoRollNotes(
     if (snapshot == nullptr || contentCommands_ == nullptr)
         return result;
 
-    auto plan = planSelectedNoteDelete(*snapshot, selectedNoteIndices, expectedNotesRevision);
+    auto plan = planSelectedNoteDelete(
+        *snapshot, selectedNoteIndices, expectedNotesRevision, notesPrimary);
     result.status = plan.status;
     if (plan.status == SelectedNoteDeleteStatus::StaleRevision) {
         result.contentSnapshot = snapshot;
@@ -5118,10 +5120,16 @@ SelectedNoteDeleteResult OpenTuneAudioProcessor::deleteSelectedPianoRollNotes(
         return result;
 
     result.beforeNotes = snapshot->notes;
-    // 删除只作用于音符拓扑：纯音符提交，N = 被删音符秒区，曲线写区 W 为空。
+    result.pitchCurveEdited = plan.pitchCurveEdited;
+
+    std::vector<ContentEditRangeFrames> writes;
+    writes.reserve(plan.writes.size());
+    for (const auto& write : plan.writes)
+        writes.push_back({write.startFrame, write.endFrameExclusive});
+
     const auto committed = contentCommands_->commitNotesAndSegmentsUndoableInRanges(
         key, std::move(plan.edit.afterPatch.afterNotesInRange),
-        std::vector<PitchCorrectionSegment>{}, std::vector<ContentEditRangeFrames>{},
+        std::move(plan.afterSegments), writes,
         {plan.edit.afterPatch.affectedRange}, std::move(undoDescription));
     if (committed.snapshot == nullptr || committed.undoAction == nullptr) {
         result.status = SelectedNoteDeleteStatus::Failed;
@@ -5510,7 +5518,8 @@ ManualCorrectionEditResult OpenTuneAudioProcessor::applyManualCorrection(
             op.startFrame,
             op.endFrameExclusive,
             op.f0Data,
-            op.source);
+            op.source,
+            op.parameterSnapshot);
     }
 
     const ContentEditRangeFrames write{ dirtyStartFrame, dirtyEndFrame + 1 };

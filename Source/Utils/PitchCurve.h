@@ -20,6 +20,16 @@ struct PitchCorrectionSegment {
     int startFrame;
     int endFrame;
     std::vector<float> f0Data;
+    // 手工段重算所需的原始绘制基线；NoteBased 段不需要。
+    std::vector<float> baseF0Data;
+
+    struct ParameterSnapshot {
+        float retuneSpeed = PitchControlConfig::kDefaultRetuneSpeedNormalized;
+        float vibratoDepth = PitchControlConfig::kDefaultVibratoDepth;
+        float vibratoRate = PitchControlConfig::kDefaultVibratoRateHz;
+        float pitchDriftScale = 1.0f;
+    };
+    ParameterSnapshot parameterSnapshot;
 
     enum class Source : uint8_t {
         None = 0,
@@ -41,10 +51,9 @@ inline bool isManualCorrectionSource(PitchCorrectionSegment::Source source) noex
         || source == PitchCorrectionSegment::Source::LineAnchor;
 }
 
-// 持久化加载边界的一次性归一：恢复 f0Data 与帧跨度的不变量。
-// 负 startFrame、f0Data 为空或区间倒置的段丢弃（丢弃后 span 计算两端非负，
-// 无溢出，掩码帧下标非负）；f0Data 不足时收缩 endFrame（saved 数据权威），
-// 超出时截断尾部。
+// 持久化加载边界的一次性归一：恢复 f0Data/baseF0Data 与帧跨度的不变量。
+// 负 startFrame、f0Data 为空或区间倒置的段丢弃；f0Data 不足时收缩 endFrame，
+// 超出时截断尾部；baseF0Data 与 f0Data 对齐，错位时丢弃。
 inline void normalizeLoadedCorrectionSegmentLengths(std::vector<PitchCorrectionSegment>& segments)
 {
     std::vector<PitchCorrectionSegment> normalized;
@@ -58,6 +67,10 @@ inline void normalizeLoadedCorrectionSegmentLengths(std::vector<PitchCorrectionS
             segment.endFrame = segment.startFrame + static_cast<int>(segment.f0Data.size());
         else if (segment.f0Data.size() > declaredSpan)
             segment.f0Data.resize(declaredSpan);
+        if (segment.baseF0Data.size() > segment.f0Data.size())
+            segment.baseF0Data.resize(segment.f0Data.size());
+        else if (!segment.baseF0Data.empty() && segment.baseF0Data.size() < segment.f0Data.size())
+            segment.baseF0Data.clear();
         normalized.push_back(std::move(segment));
     }
     segments.swap(normalized);
@@ -423,7 +436,8 @@ public:
         int startFrame,
         int endFrame,
         const std::vector<float>& f0Data,
-        PitchCorrectionSegment::Source source);
+        PitchCorrectionSegment::Source source,
+        const PitchCorrectionSegment::ParameterSnapshot& parameterSnapshot = {});
 
     std::shared_ptr<const PitchCurveSnapshot> clearCorrectionRange(int startFrame, int endFrame);
 

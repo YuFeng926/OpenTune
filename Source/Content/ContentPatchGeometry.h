@@ -33,18 +33,21 @@ inline std::vector<Note> filterNotesToRange(const std::vector<Note>& notes,
     return filtered;
 }
 
-// 唯一段切片原语：f0Data 恒按 [startFrame, endFrame) 裁切（调用方传入的帧区间
-// 必须落在段自身的有效数据范围内）。
+// 唯一段切片原语：f0Data 恒按 [startFrame, endFrame) 裁切；baseF0Data 在覆盖到
+// 切片末帧时按同偏移裁切，参数快照随段复制。
 inline PitchCorrectionSegment sliceCorrectionSegment(const PitchCorrectionSegment& segment,
                                                      int startFrame, int endFrame)
 {
     PitchCorrectionSegment piece;
     piece.startFrame = startFrame;
     piece.endFrame = endFrame;
+    piece.parameterSnapshot = segment.parameterSnapshot;
     piece.source = segment.source;
     const int offset = startFrame - segment.startFrame;
     const int end = endFrame - segment.startFrame;
     piece.f0Data.assign(segment.f0Data.begin() + offset, segment.f0Data.begin() + end);
+    if (static_cast<size_t>(end) <= segment.baseF0Data.size())
+        piece.baseF0Data.assign(segment.baseF0Data.begin() + offset, segment.baseF0Data.begin() + end);
     return piece;
 }
 
@@ -70,6 +73,22 @@ inline std::vector<PitchCorrectionSegment> clipSegmentsToFrameRange(
         filtered.push_back(sliceCorrectionSegment(seg, clipStart, clipEnd));
     }
     return filtered;
+}
+
+// 扩展帧区间使其完整覆盖相交的手工段：范围提交和撤销以整段替换，
+// 手工段不被写区边界切分。
+inline F0FrameRange expandRangeToCoverWholeManualSegments(
+    const std::vector<PitchCorrectionSegment>& segments, F0FrameRange range)
+{
+    for (const auto& segment : segments) {
+        if (segment.endFrame <= range.startFrame || segment.startFrame >= range.endFrameExclusive)
+            continue;
+        if (isManualCorrectionSource(segment.source)) {
+            range.startFrame = std::min(range.startFrame, segment.startFrame);
+            range.endFrameExclusive = std::max(range.endFrameExclusive, segment.endFrame);
+        }
+    }
+    return range;
 }
 
 // 音符帧体半开区间：两端都用 exclusiveFrameAt。帧空短音（两端相等）没有帧体，

@@ -720,6 +720,14 @@ juce::ValueTree ProjectPersistence::segmentsToValueTree(
             juce::MemoryBlock block(seg.f0Data.data(), seg.f0Data.size() * sizeof(float));
             st.setProperty("f0Data", block.toBase64Encoding(), nullptr);
         }
+        if (!seg.baseF0Data.empty()) {
+            juce::MemoryBlock block(seg.baseF0Data.data(), seg.baseF0Data.size() * sizeof(float));
+            st.setProperty("baseF0Data", block.toBase64Encoding(), nullptr);
+        }
+        st.setProperty("retuneSpeed", seg.retuneSpeed, nullptr);
+        st.setProperty("vibratoDepth", seg.vibratoDepth, nullptr);
+        st.setProperty("vibratoRate", seg.vibratoRate, nullptr);
+        st.setProperty("pitchDriftScale", seg.pitchDriftScale, nullptr);
         tree.addChild(st, -1, nullptr);
     }
     return tree;
@@ -747,6 +755,19 @@ std::vector<ProjectContentEntry::SegmentEntry> ProjectPersistence::segmentsFromV
                 std::memcpy(seg.f0Data.data(), block.getData(), block.getSize());
             }
         }
+        auto baseF0DataBase64 = child.getProperty("baseF0Data", juce::String{}).toString();
+        if (baseF0DataBase64.isNotEmpty()) {
+            juce::MemoryBlock block;
+            if (block.fromBase64Encoding(baseF0DataBase64)) {
+                const size_t numFloats = block.getSize() / sizeof(float);
+                seg.baseF0Data.resize(numFloats);
+                std::memcpy(seg.baseF0Data.data(), block.getData(), block.getSize());
+            }
+        }
+        seg.retuneSpeed = static_cast<float>(child.getProperty("retuneSpeed", 0.5));
+        seg.vibratoDepth = static_cast<float>(child.getProperty("vibratoDepth", 0.0));
+        seg.vibratoRate = static_cast<float>(child.getProperty("vibratoRate", 5.5));
+        seg.pitchDriftScale = static_cast<float>(child.getProperty("pitchDriftScale", 1.0));
         segments.push_back(seg);
     }
     return segments;

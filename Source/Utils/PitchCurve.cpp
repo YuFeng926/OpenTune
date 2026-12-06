@@ -89,9 +89,9 @@ void insertVoicedSegmentPieces(std::vector<PitchCorrectionSegment>& segments,
 }
 
 // 清除 [startFrame, endFrame) 内命中的段并保留跨界段的段外部分。
-// 所有来源一视同仁：范围内命中的段全部清除，历史段不能与新段重叠
-// （forEachCorrectionF0Span 依赖按 endFrame 二分的有序前提）。
-void clearSegmentsInRange(std::vector<PitchCorrectionSegment>& segments, int startFrame, int endFrame)
+// preserveManualSegments 为 true 时手工段原样保留；显式橡皮擦传 false 全清。
+void clearSegmentsInRange(std::vector<PitchCorrectionSegment>& segments, int startFrame, int endFrame,
+                          bool preserveManualSegments = false)
 {
     if (startFrame >= endFrame) {
         return;
@@ -101,7 +101,8 @@ void clearSegmentsInRange(std::vector<PitchCorrectionSegment>& segments, int sta
     kept.reserve(segments.size() + 1);
 
     for (const auto& seg : segments) {
-        if (seg.endFrame <= startFrame || seg.startFrame >= endFrame) {
+        if (seg.endFrame <= startFrame || seg.startFrame >= endFrame
+            || (preserveManualSegments && isManualCorrectionSource(seg.source))) {
             kept.push_back(seg);
             continue;
         }
@@ -279,7 +280,19 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToRange(
     const int calculationEndFrame = calculationRange.endFrameExclusive;
 
     auto correctionSegments = oldSnapshot->getCorrectionSegments();
-    clearSegmentsInRange(correctionSegments, calculationStartFrame, calculationEndFrame);
+    // 自动重算无权清除手工段：NoteBased 让位于手绘/锚点段。
+    clearSegmentsInRange(correctionSegments, calculationStartFrame, calculationEndFrame, true);
+
+    std::vector<bool> manualCovered(
+        static_cast<size_t>(calculationEndFrame - calculationStartFrame), false);
+    for (const auto& seg : correctionSegments) {
+        if (!isManualCorrectionSource(seg.source))
+            continue;
+        const int overlapStart = std::max(seg.startFrame, calculationStartFrame);
+        const int overlapEnd = std::min(seg.endFrame, calculationEndFrame);
+        for (int f = overlapStart; f < overlapEnd; ++f)
+            manualCovered[static_cast<size_t>(f - calculationStartFrame)] = true;
+    }
 
     std::vector<NoteCorrectionInfo> noteInfos(notes.size());
 
@@ -510,6 +523,10 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToRange(
             correctedF0Buffer[i - calculationStartFrame] = 0.0f;
             continue;
         }
+        if (manualCovered[static_cast<size_t>(i - calculationStartFrame)]) {
+            correctedF0Buffer[i - calculationStartFrame] = 0.0f;
+            continue;
+        }
 
         const double timeSeconds = f0tl.timeAtFrame(i);
 
@@ -687,6 +704,10 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToRange(
     }
 
     PitchCorrectionSegment newSeg(calculationStartFrame, calculationEndFrame, correctedF0Buffer, PitchCorrectionSegment::Source::NoteBased);
+    newSeg.parameterSnapshot.retuneSpeed = retuneSpeed;
+    newSeg.parameterSnapshot.vibratoDepth = vibratoDepth.value_or(PitchControlConfig::kDefaultVibratoDepth);
+    newSeg.parameterSnapshot.vibratoRate = vibratoRate.value_or(PitchControlConfig::kDefaultVibratoRateHz);
+    newSeg.parameterSnapshot.pitchDriftScale = pitchDriftScale;
 
     insertVoicedSegmentPieces(correctionSegments, newSeg, originalF0);
 
@@ -730,7 +751,8 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::setManualCorrectionRange(
     int startFrame,
     int endFrame,
     const std::vector<float>& f0Data,
-    PitchCorrectionSegment::Source source) {
+    PitchCorrectionSegment::Source source,
+    const PitchCorrectionSegment::ParameterSnapshot& parameterSnapshot) {
     if (startFrame >= endFrame || f0Data.empty()) {
         return getSnapshot();
     }
@@ -739,6 +761,8 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::setManualCorrectionRange(
     auto correctionSegments = oldSnapshot->getCorrectionSegments();
     
     PitchCorrectionSegment newSeg(startFrame, endFrame, f0Data, source);
+    newSeg.baseF0Data = f0Data;
+    newSeg.parameterSnapshot = parameterSnapshot;
     clearSegmentsInRange(correctionSegments, startFrame, endFrame);
     insertVoicedSegmentPieces(correctionSegments, newSeg, oldSnapshot->getOriginalF0());
 

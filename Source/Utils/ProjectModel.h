@@ -109,6 +109,11 @@ struct ProjectContentEntry {
         int endFrame{0};
         uint8_t source{0};              // PitchCorrectionSegment::Source 枚举值
         std::vector<float> f0Data;
+        std::vector<float> baseF0Data;
+        float retuneSpeed{0.5f};
+        float vibratoDepth{0.0f};
+        float vibratoRate{5.5f};
+        float pitchDriftScale{1.0f};
     };
     std::vector<SegmentEntry> correctionSegments;
     std::vector<F0FrameRange> erasedRanges;

@@ -3,6 +3,7 @@
 #include "ContentKey.h"
 #include "../Utils/F0Timeline.h"
 #include "../Utils/Note.h"
+#include "../Utils/AudioEditingScheme.h"
 #include "../Utils/AutomationLane.h"
 #include "../Utils/PitchCurve.h"
 #include "../Utils/TimeGrid.h"
@@ -97,8 +98,8 @@ struct ContentFrameParameterBakeResult {
 };
 
 // 逐段 AUTO 规划的完整结果：notes 是规划后的全量音符，segments 是写区 W 内的
-// 曲线段，generatedRanges 是真正生成出音符的请求段，writes 是提交的写区（含
-// 无音符目标时的纯曲线回退），noteRanges 是被替换音符的秒区 N。
+// 曲线段，generatedRanges 是真正生成出音符的请求段，writes 是提交的写区，
+// noteRanges 是被替换音符的秒区 N。没有生成音符的请求段不产生曲线写入。
 struct ContentAutoTuneRangesPlan {
     std::vector<Note> notes;
     std::vector<PitchCorrectionSegment> segments;
@@ -178,19 +179,17 @@ public:
         std::vector<NoteRangeSeconds> noteRanges,
         const NoteGeneratorParams& params);
 
-    // 帧选区参数烘焙的完整操作：按选择顺序在同一个 scratch 上逐段重算，
-    // 只烘焙 displayedCurve 上原有修正的段，无变化不提交，需要时一次性撤销提交。
-    // displayedCurve/displayedNotes/presentedSnapshot 由调用方各取一次，命令内不再重读。
-    static ContentFrameParameterBakeResult commitFrameParameterBake(
+    // F0 选区参数编辑：只命中已有修正段，更新段参数快照后从段自身重算。
+    // 无段命中返回 NoCorrection，不创建任何修正段。
+    static ContentFrameParameterBakeResult commitSegmentParameterEdit(
         ContentEditCommands* commands,
         ContentKey key,
         std::shared_ptr<const PitchCurveSnapshot> displayedCurve,
         const std::vector<Note>& displayedNotes,
         const std::vector<F0FrameRange>& ranges,
-        const EditableContentSnapshot& presentedSnapshot,
-        float retuneSpeed,
-        float vibratoDepth,
-        float vibratoRate,
+        AudioEditingScheme::ParameterId parameterId,
+        float value,
+        float pitchRatio,
         const juce::String& description);
 
     virtual ContentAutoSnapPlan planAutoSnap(

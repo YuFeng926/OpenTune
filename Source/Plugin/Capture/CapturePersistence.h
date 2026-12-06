@@ -35,7 +35,8 @@ class CaptureSession;
  *           [i32 hopSize][f64 sampleRate][f32[] originalF0][f32[] originalEnergy]
  *           [i32 segmentCount][per segment:
  *               [i32 startFrame][i32 endFrame][f32[] f0Data]
- *               [i32 source]
+ *               [i32 source][f32[] baseF0Data]
+ *               [f32 retuneSpeed][f32 vibratoDepth][f32 vibratoRate][f32 pitchDriftScale]
  *           ]
  *           [i32 erasedRangeCount][per range: [i32 startFrame][i32 endFrameExclusive]]
  *       ]
@@ -50,7 +51,7 @@ class CaptureSession;
 class CapturePersistence
 {
 public:
-    static constexpr int kArchiveVersion = 17;
+    static constexpr int kArchiveVersion = 18;
 
     static juce::MemoryBlock serialize(const CaptureSession& session);
     static bool deserialize(CaptureSession& session, const juce::MemoryBlock& block);

@@ -204,11 +204,9 @@ bool checkPitchRangePlanAndEmptyCurveNotePatch()
 {
     auto snapshot = makeSnapshot({ makeNote(1.0, 2.0, 220.0f) });
     std::vector<float> originalF0(40, 440.0f);
-    PitchCorrectionSegment existing(0, 40, std::vector<float>(40, 440.0f),
-                                    PitchCorrectionSegment::Source::HandDraw);
     snapshot.pitchCurve = std::make_shared<const PitchCurveSnapshot>(
         originalF0, std::vector<float>(40, 0.0f),
-        std::vector<PitchCorrectionSegment>{ existing }, 1, 1.0);
+        std::vector<PitchCorrectionSegment>{}, 1, 1.0);
     const auto plan = planDrawNoteEdit(snapshot, makeInput(10.0, 12.0, 493.88f), 12);
     const F0Timeline timeline(1, 1.0, 40);
     NoteGeneratorParams params;
@@ -218,7 +216,6 @@ bool checkPitchRangePlanAndEmptyCurveNotePatch()
     const auto correction = ContentEditCommands::planNoteCorrectionInRanges(
         snapshot, plan.afterNotes, { timeline.rangeForTimes(10.0, 12.0) }, plan.noteRanges, params);
     if (!plan.pitchCurveEdited
-        // 写区 = 新音符帧体 [10,12)：不再扩展到相交的完整手工段。
         || plan.affectedRange.startFrame != 10
         || plan.affectedRange.endFrameExclusive != 12
         || !correction
@@ -234,6 +231,23 @@ bool checkPitchRangePlanAndEmptyCurveNotePatch()
         || plan.segmentsToCommit[0].source != PitchCorrectionSegment::Source::NoteBased)
         return false;
 
+    // 手工段整体跨过音符帧体：写区扩到整段，段不被切开。
+    auto manualSnapshot = snapshot;
+    PitchCorrectionSegment manual(
+        0, 40, std::vector<float>(40, 440.0f), PitchCorrectionSegment::Source::HandDraw);
+    manualSnapshot.pitchCurve = std::make_shared<const PitchCurveSnapshot>(
+        originalF0, std::vector<float>(40, 0.0f),
+        std::vector<PitchCorrectionSegment>{ manual }, 1, 1.0);
+    const auto manualPlan = planDrawNoteEdit(
+        manualSnapshot, makeInput(10.0, 12.0, 493.88f), 12);
+    if (manualPlan.affectedRange.startFrame != 0
+        || manualPlan.affectedRange.endFrameExclusive != 40
+        || manualPlan.segmentsToCommit.size() != 1
+        || manualPlan.segmentsToCommit[0].startFrame != 0
+        || manualPlan.segmentsToCommit[0].endFrame != 40
+        || manualPlan.segmentsToCommit[0].source != PitchCorrectionSegment::Source::HandDraw)
+        return false;
+
     auto emptyCurveSnapshot = makeSnapshot();
     emptyCurveSnapshot.pitchCurve = std::make_shared<const PitchCurveSnapshot>(
         std::vector<float>{}, std::vector<float>{}, std::vector<PitchCorrectionSegment>{}, 1, 1.0);
@@ -247,9 +261,9 @@ bool checkPitchRangePlanAndEmptyCurveNotePatch()
     // 音符字段完全相同的重画仍必须重算 F0：锚点/手绘改过曲线后，重画不能 NoChange。
     auto sameNoteSnapshot = makeSnapshot({ makeDrawnNote(2.0, 3.0, 440.0f) });
     sameNoteSnapshot.pitchCurve = std::make_shared<const PitchCurveSnapshot>(
-        std::vector<float>(100, 440.0f), std::vector<float>(100, 0.0f),
+        std::vector<float>(400, 440.0f), std::vector<float>(400, 0.0f),
         std::vector<PitchCorrectionSegment>{
-            PitchCorrectionSegment(0, 100, std::vector<float>(100, 440.0f),
+            PitchCorrectionSegment(0, 400, std::vector<float>(400, 440.0f),
                                    PitchCorrectionSegment::Source::LineAnchor) },
         10, 1000.0);
     const auto sameNote = planDrawNoteEdit(sameNoteSnapshot, makeInput(2.0, 3.0), 12);

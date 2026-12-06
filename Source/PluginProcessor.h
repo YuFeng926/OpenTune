@@ -871,6 +871,7 @@ public:
         ContentKey key,
         const std::vector<int>& selectedNoteIndices,
         uint64_t expectedNotesRevision,
+        bool notesPrimary,
         juce::String undoDescription);
     // Message-thread transaction for Piano Roll note paste. The UI resolves the
     // paste start (source seconds) and passes the clipboard verbatim; the plan

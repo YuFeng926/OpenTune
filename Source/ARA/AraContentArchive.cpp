@@ -123,6 +123,12 @@ void serializeAudioModificationContent(const ContentState& content,
             s->setAttribute("endFrame", seg.endFrame);
             s->setAttribute("source", static_cast<int>(seg.source));
             s->setAttribute("f0Base64", encodeArchiveFloats(seg.f0Data));
+            if (!seg.baseF0Data.empty())
+                s->setAttribute("baseF0Base64", encodeArchiveFloats(seg.baseF0Data));
+            s->setAttribute("retuneSpeed", seg.parameterSnapshot.retuneSpeed);
+            s->setAttribute("vibratoDepth", seg.parameterSnapshot.vibratoDepth);
+            s->setAttribute("vibratoRate", seg.parameterSnapshot.vibratoRate);
+            s->setAttribute("pitchDriftScale", seg.parameterSnapshot.pitchDriftScale);
             editable->addChildElement(s);
         }
     }
@@ -468,6 +474,16 @@ std::optional<RestoredModificationContent> restoreAudioModificationContent(
             if (!decodeArchiveFloats(s->getStringAttribute("f0Base64"), seg.f0Data)
                 || seg.f0Data.size() != frameCount)
                 return std::nullopt;
+
+            const auto baseText = s->getStringAttribute("baseF0Base64");
+            if (baseText.isNotEmpty()
+                && (!decodeArchiveFloats(baseText, seg.baseF0Data)
+                    || seg.baseF0Data.size() != frameCount))
+                return std::nullopt;
+            seg.parameterSnapshot.retuneSpeed = static_cast<float>(s->getDoubleAttribute("retuneSpeed", 0.5));
+            seg.parameterSnapshot.vibratoDepth = static_cast<float>(s->getDoubleAttribute("vibratoDepth", 0.0));
+            seg.parameterSnapshot.vibratoRate = static_cast<float>(s->getDoubleAttribute("vibratoRate", 5.5));
+            seg.parameterSnapshot.pitchDriftScale = static_cast<float>(s->getDoubleAttribute("pitchDriftScale", 1.0));
 
             restoredCorrectionSegments.push_back(std::move(seg));
         }

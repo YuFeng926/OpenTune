@@ -76,6 +76,14 @@ std::optional<SelectedNoteParameterPatch> planSelectedNoteParameterEdit(
     params.retuneSpeed = retuneSpeedDefault;
     params.vibratoDepth = vibratoDepthDefault;
     params.vibratoRate = vibratoRateDefault;
+    // NoteBased 段的参数快照镜像目标音符存储值。
+    if (!targetPositions.empty() && targetPositions.front() < patch.afterNotes.size()) {
+        const auto& target = patch.afterNotes[targetPositions.front()];
+        params.retuneSpeed = target.retuneSpeed;
+        params.vibratoDepth = target.vibratoDepth;
+        params.vibratoRate = target.vibratoRate;
+        params.pitchDriftScale = target.pitchDriftScale;
+    }
     const auto correction = ContentEditCommands::planNoteCorrectionInRanges(
         snapshot, patch.afterNotes, ranges, patch.noteRanges, params);
     if (!correction)
