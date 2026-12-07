@@ -84,6 +84,8 @@ void testNeverPublished()
     expect(!initial.isPlaying, "1 never-published", "the coherent tuple starts paused");
     expectU64(initial.presentationEpoch, 0, "1 never-published",
               "the coherent tuple starts at generation 0");
+    expect(initial.lastStoppedPositionSeconds < 0.0, "1 never-published",
+           "no stop baseline before the first real stop");
 
     state.commitLocalTransport(3.25, false);
     expectNear(state.getPresentedPositionAt(100.0), 3.25, "1 never-published",
@@ -225,6 +227,8 @@ void testUpdate()
                "the committed tuple carries the observation's time");
     expect(!committed.isPlaying, "6 update one-commit",
            "the committed tuple carries the observation's play state");
+    expectNear(committed.lastStoppedPositionSeconds, 3.75, "6 update one-commit",
+               "the falling edge records the same observation's stop point");
 }
 
 // 7) reset()：清播放态、bump 代际、旧锚立即失效、规范秒保留。
@@ -237,6 +241,8 @@ void testReset()
     expectNear(state.getPresentedPositionAt(500.2), 2.2, "7 reset", "anchor projects before reset");
 
     state.commitLocalTransport(2.0, false);
+    expectNear(state.getTransportSnapshot().lastStoppedPositionSeconds, 2.0, "7 reset",
+               "a local stop commits its own stop point");
 
     state.reset();
     const auto after = state.getTransportSnapshot();
@@ -245,6 +251,8 @@ void testReset()
               "reset bumps the presentation generation");
     expect(!after.isPlaying, "7 reset", "the coherent tuple is paused after reset");
     expectNear(after.canonicalSeconds, 2.0, "7 reset", "the coherent tuple keeps canonical time");
+    expect(after.lastStoppedPositionSeconds < 0.0, "7 reset",
+           "reset drops the previous session's stop baseline");
     expectNear(state.getPresentedPositionAt(500.2), 2.0, "7 reset",
                "reset invalidates the old anchor");
     expectNear(state.timeInSeconds.load(std::memory_order_relaxed), 2.0, "7 reset",
@@ -435,6 +443,44 @@ void testResolvePlayingPlayheadSeconds()
     expect(!noPairing.heldBackward, "13 playing-hold", "no pairing means no hold");
 }
 
+// 15) 暂停保持：宿主停点进走带状态，显示值只在宿主另行定位时跟随。
+void testResolvePausedPlayheadSeconds()
+{
+    const auto noFreeze = OpenTune::resolvePausedPlayheadSeconds(10.0, -1.0, -1.0);
+    expectNear(noFreeze.seconds, 10.0, "15 paused-hold", "no frozen value adopts canonical");
+    expect(!noFreeze.relocated, "15 paused-hold", "no frozen value is not a relocation");
+
+    const auto hold = OpenTune::resolvePausedPlayheadSeconds(10.01, 10.02, 10.01);
+    expectNear(hold.seconds, 10.02, "15 paused-hold",
+               "host stop point behind the frozen value keeps the display");
+    expect(!hold.relocated, "15 paused-hold", "unchanged canonical baseline is not a relocation");
+
+    const auto forward = OpenTune::resolvePausedPlayheadSeconds(12.0, 10.02, 10.01);
+    expectNear(forward.seconds, 12.0, "15 paused-hold", "host relocate forward is followed");
+    expect(forward.relocated, "15 paused-hold", "host relocate forward rebases the baseline");
+
+    const auto backward = OpenTune::resolvePausedPlayheadSeconds(8.0, 10.02, 10.01);
+    expectNear(backward.seconds, 8.0, "15 paused-hold", "host relocate backward is followed");
+    expect(backward.relocated, "15 paused-hold", "host relocate backward rebases the baseline");
+
+    const auto ontoHeld = OpenTune::resolvePausedPlayheadSeconds(10.02, 10.02, 10.01);
+    expectNear(ontoHeld.seconds, 10.02, "15 paused-hold", "relocation exactly onto the frozen value");
+    expect(ontoHeld.relocated, "15 paused-hold",
+           "relocation exactly onto the frozen value still rebases");
+
+    // 同一块内的真实定位：停点身份变化就当帧跟随，不用范围判据吞掉。
+    const auto sameBlock = OpenTune::resolvePausedPlayheadSeconds(10.005, 10.02, 10.01);
+    expectNear(sameBlock.seconds, 10.005, "15 paused-hold",
+               "a relocate inside the held block still follows");
+    expect(sameBlock.relocated, "15 paused-hold", "a relocate inside the held block rebases");
+
+    // 停点已经跑到画面之前：前向对齐，不向后保持。
+    const auto ahead = OpenTune::resolvePausedPlayheadSeconds(10.03, 10.02, 10.03);
+    expectNear(ahead.seconds, 10.03, "15 paused-hold",
+               "a stop point ahead of the painted frame is adopted");
+    expect(!ahead.relocated, "15 paused-hold", "an unchanged stop point is not a relocation");
+}
+
 // 16) 一致提交：一份观测的 tuple 整体生效，播放态与位置来自同一次提交。
 void testCoherentTransportCommit()
 {
@@ -448,18 +494,24 @@ void testCoherentTransportCommit()
     expect(t1.isPlaying, "16 coherent-commit", "committed play state");
     expectU64(t1.presentationEpoch, 1, "16 coherent-commit", "generation advanced once");
     expectU64(playing.epoch, 1, "16 coherent-commit", "the caller sees the committed generation");
+    expect(t1.lastStoppedPositionSeconds < 0.0, "16 coherent-commit",
+           "no stop baseline before a real stop");
 
     state.update(OptionalPosition{positionInfo(5.2, false)});
     const auto stopped = state.getTransportSnapshot();
     expect(!stopped.isPlaying, "16 coherent-commit", "stop is committed to the tuple");
+    expectNear(stopped.lastStoppedPositionSeconds, 5.2, "16 coherent-commit",
+               "the falling edge commits its own stop point");
     expectU64(stopped.presentationEpoch, 2, "16 coherent-commit",
               "stop advances the generation once");
 
-    // 暂停中的另一次定位：canonical 前进，播放态保持停播。
+    // 暂停中的另一次定位：canonical 前进，播放态保持停播，stop baseline 仍是真实停点。
     state.update(OptionalPosition{positionInfo(9.0, false)});
     const auto relocated = state.getTransportSnapshot();
     expectNear(relocated.canonicalSeconds, 9.0, "16 coherent-commit",
                "paused relocation advances canonical time");
+    expectNear(relocated.lastStoppedPositionSeconds, 5.2, "16 coherent-commit",
+               "the stop baseline survives a paused relocation");
     expect(!relocated.isPlaying, "16 coherent-commit",
            "paused relocation keeps the play state");
     expectU64(relocated.presentationEpoch, 3, "16 coherent-commit",
@@ -500,7 +552,7 @@ void testWriterGateContention()
 }
 
 // 18) 双写者并发：两个 renderer 同步起跑各自提交自己的观测，读者只能看到
-//     (canonical, playing, lastStopped, epoch) 中确实一起提交过的组合。
+//     (canonical, lastStopped, epoch, playing) 中确实一起提交过的组合。
 void testConcurrentTransportSnapshotCoherence()
 {
     OpenTune::PlayHeadState state;
@@ -544,10 +596,12 @@ void testConcurrentTransportSnapshotCoherence()
            && reads < kMaximumReads) {
         const auto snap = state.getTransportSnapshot();
 
-        // 已提交组合只有两种：播放中的 1.0 s，或暂停于 2.0 s。代际随每次变化
-        // 递增，读者永远看不到回退。
-        const bool playingAtOne = snap.isPlaying && snap.canonicalSeconds == 1.0;
-        const bool stoppedAtTwo = !snap.isPlaying && snap.canonicalSeconds == 2.0;
+        // 已提交组合只有两种：播放中的 1.0 s，或暂停于 2.0 s。停点基线在真实
+        // 停播之后恒为 2.0；代际随每次变化递增，读者永远看不到回退。
+        const bool playingAtOne = snap.isPlaying && snap.canonicalSeconds == 1.0
+            && snap.lastStoppedPositionSeconds == 2.0;
+        const bool stoppedAtTwo = !snap.isPlaying && snap.canonicalSeconds == 2.0
+            && snap.lastStoppedPositionSeconds == 2.0;
         if (!playingAtOne && !stoppedAtTwo)
             impossible.store(true, std::memory_order_relaxed);
         if (snap.presentationEpoch < lastEpoch)
@@ -645,11 +699,15 @@ void testLocalTransportCommits()
     mirror(6.5, false);
     t = state.getTransportSnapshot();
     expect(!t.isPlaying, "20 local-commit", "the mirror commits the falling edge");
+    expectNear(t.lastStoppedPositionSeconds, 6.5, "20 local-commit",
+               "the mirror records its own stop point");
     expectU64(t.presentationEpoch, 2, "20 local-commit",
               "the mirror stop does not advance the generation");
 
     mirror(7.0, false);
     t = state.getTransportSnapshot();
+    expectNear(t.lastStoppedPositionSeconds, 6.5, "20 local-commit",
+               "a paused mirror keeps the stop baseline");
     expectNear(t.canonicalSeconds, 7.0, "20 local-commit",
                "a paused mirror advances the observed position");
 }
@@ -723,6 +781,7 @@ int main()
     testReaderNeverObservesWriterWindow();
     testEarlyPlaybackRendererObservation();
     testResolvePlayingPlayheadSeconds();
+    testResolvePausedPlayheadSeconds();
     testCoherentTransportCommit();
     testWriterGateContention();
     testConcurrentTransportSnapshotCoherence();

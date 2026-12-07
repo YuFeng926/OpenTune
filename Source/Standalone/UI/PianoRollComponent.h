@@ -851,6 +851,8 @@ private:
     double paintedBlockStartSeconds_ = -1.0;  // 产出当前显示值那份投影的块起点
     double pendingSeekTime_ = -1.0;  // -1.0 sentinel：无本地编辑光标落点
     double pendingSeekHostTimeAtGesture_ = 0.0;  // 手势时宿主 canonical，宿主一动即交还
+    bool pauseHoldArmed_ = false;                  // 停播边沿的保持是否在途
+    double pauseStoppedPositionSeconds_ = -1.0;    // 本次停播事件的停点（重基准后为最近一次定位）
     bool transportControlsEnabled_ = true;
     bool trackCaptureTint_ = false;
 

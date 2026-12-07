@@ -181,6 +181,27 @@ inline PlayheadDisplayStep resolvePlayingPlayheadSeconds(double candidateSeconds
     return { lastDisplayedSeconds, true };
 }
 
+// 暂停保持：停播边沿把画面留在最后一帧真正画出的值，宿主停点只进走带状态。
+// 停播观测的 canonical 仍等于这次停播的停点时，落后量是块量化余量，画面保持；
+// canonical 已经跑到画面之前（UI 错过帧）或与停点不同（宿主另行定位），当帧跟随。
+// relocated 表示停点身份已变，调用方据此重基准停点。
+struct PlayheadHoldStep
+{
+    double seconds = 0.0;
+    bool relocated = false;
+};
+
+inline PlayheadHoldStep resolvePausedPlayheadSeconds(double canonicalSeconds,
+                                                     double heldSeconds,
+                                                     double stoppedPositionSeconds) noexcept
+{
+    if (heldSeconds < 0.0)
+        return { canonicalSeconds, false };
+    if (canonicalSeconds == stoppedPositionSeconds && canonicalSeconds < heldSeconds)
+        return { heldSeconds, false };
+    return { canonicalSeconds, canonicalSeconds != stoppedPositionSeconds };
+}
+
 // ============================================================================
 // PlayHeadState — processor-owned or DC-shared canonical transport truth
 // ============================================================================
@@ -238,6 +259,10 @@ struct PlayHeadState
     std::atomic<bool>    isPlaying { false };
     std::atomic<bool>    isLooping { false };
     std::atomic<double>  timeInSeconds { 0.0 };
+    // 宿主当前停播事件的停点：真实播放→暂停那一次观测的 canonical 秒，
+    // -1 = reset 之后尚未停播过。停播中 canonical 会继续变化（宿主另行定位），
+    // 停点只在下降沿更新，UI 用它区分「同一个停播事件的块量化余量」与「新定位」。
+    std::atomic<double> lastStoppedPositionSeconds { -1.0 };
     std::atomic<uint64_t> presentationEpoch { 0 };
     // Coherent tuple gate + version: even = stable, odd = commit in progress.
     std::atomic<uint64_t> transportSequence { 0 };
@@ -250,6 +275,7 @@ struct PlayHeadState
     struct TransportSnapshot
     {
         double   canonicalSeconds = 0.0;
+        double   lastStoppedPositionSeconds = -1.0;
         uint64_t presentationEpoch = 0;
         bool     isPlaying = false;
     };
@@ -264,6 +290,7 @@ struct PlayHeadState
 
             TransportSnapshot snap;
             snap.canonicalSeconds = timeInSeconds.load(std::memory_order_relaxed);
+            snap.lastStoppedPositionSeconds = lastStoppedPositionSeconds.load(std::memory_order_relaxed);
             snap.presentationEpoch = presentationEpoch.load(std::memory_order_relaxed);
             snap.isPlaying = isPlaying.load(std::memory_order_relaxed);
 
@@ -402,12 +429,18 @@ struct PlayHeadState
         result.timeChanged = (canonical != previousCanonical);
         result.playChanged = (playing != previousPlaying);
 
+        // 真实停播点随产生它的那次观测一起提交：UI 之后即使先看到暂停中的
+        // 另一次定位，也能从快照里取回真正的停播点作为保持基线。
+        const double lastStopped = stopBaselineForCommit(
+            previousPlaying, playing, canonical,
+            lastStoppedPositionSeconds.load(std::memory_order_relaxed));
+
         uint64_t epoch = presentationEpoch.load(std::memory_order_relaxed);
         if (result.timeChanged || result.playChanged)
             ++epoch;
 
         isLooping.store(positionInfo.getIsLooping(), std::memory_order_relaxed);
-        writeTransportFields(canonical, playing, epoch);
+        writeTransportFields(canonical, playing, epoch, lastStopped);
         result.committed = true;
         result.epoch = epoch;
         return result;
@@ -435,7 +468,11 @@ struct PlayHeadState
             return;
         }
 
-        writeTransportFields(canonicalSeconds, playing, expectedEpoch);
+        const bool previousPlaying = isPlaying.load(std::memory_order_relaxed);
+        const double lastStopped = stopBaselineForCommit(
+            previousPlaying, playing, canonicalSeconds,
+            lastStoppedPositionSeconds.load(std::memory_order_relaxed));
+        writeTransportFields(canonicalSeconds, playing, expectedEpoch, lastStopped);
     }
 
     // Standalone 命令回显（控制线程）：提交命令的呈现真相并推进代际。命令本体已在
@@ -452,7 +489,8 @@ struct PlayHeadState
     }
 
     // reset() is only called from prepareToPlay/releaseResources for
-    // per-processor local state. Clears play state, keeps the last time and bumps
+    // per-processor local state. Clears play state, keeps the last time, drops the
+    // previous stop baseline (-1: no real stop in this new session), and bumps
     // presentationEpoch so that any stale projection anchor is invalidated.
     void reset()
     {
@@ -461,7 +499,7 @@ struct PlayHeadState
         const double canonical = timeInSeconds.load(std::memory_order_relaxed);
         const uint64_t epoch = presentationEpoch.load(std::memory_order_relaxed) + 1;
         isLooping.store(false, std::memory_order_relaxed);
-        writeTransportFields(canonical, false, epoch);
+        writeTransportFields(canonical, false, epoch, -1.0);
     }
 
 private:
@@ -493,21 +531,33 @@ private:
         transportSequence.fetch_add(1, std::memory_order_release);
     }
 
+    // 停播下降沿的唯一判定：真实播放→暂停才记录本次停点，其余提交沿用旧基线。
+    static double stopBaselineForCommit(bool previousPlaying, bool playing,
+                                        double canonicalSeconds, double previousStopped) noexcept
+    {
+        return (previousPlaying && !playing) ? canonicalSeconds : previousStopped;
+    }
+
     void commitLocalTransportImpl(double canonicalSeconds, bool playing, bool setPlaying)
     {
         acquireTransportWrite();
 
         const bool previousPlaying = isPlaying.load(std::memory_order_relaxed);
         const bool committedPlaying = setPlaying ? playing : previousPlaying;
+        const double lastStopped = stopBaselineForCommit(
+            previousPlaying, committedPlaying, canonicalSeconds,
+            lastStoppedPositionSeconds.load(std::memory_order_relaxed));
         const uint64_t epoch = presentationEpoch.load(std::memory_order_relaxed) + 1;
-        writeTransportFields(canonicalSeconds, committedPlaying, epoch);
+        writeTransportFields(canonicalSeconds, committedPlaying, epoch, lastStopped);
     }
 
-    void writeTransportFields(double canonicalSeconds, bool playing, uint64_t epoch) noexcept
+    void writeTransportFields(double canonicalSeconds, bool playing, uint64_t epoch,
+                              double lastStoppedSeconds) noexcept
     {
         // odd 写者窗口对读者可见之后才写 payload：读者不会把本次字段与上一提交混读。
         std::atomic_thread_fence(std::memory_order_release);
         timeInSeconds.store(canonicalSeconds, std::memory_order_relaxed);
+        lastStoppedPositionSeconds.store(lastStoppedSeconds, std::memory_order_relaxed);
         isPlaying.store(playing, std::memory_order_release);
         presentationEpoch.store(epoch, std::memory_order_release);
         transportSequence.fetch_add(1, std::memory_order_release);  // commit (even)

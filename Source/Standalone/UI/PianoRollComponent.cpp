@@ -4457,6 +4457,13 @@ void PianoRollComponent::onScrollVBlankCallback(double timestampSec)
     }
     trackReaperTransport();
 
+    // 停播边沿：画面留在最后一帧真正画出的值，宿主停点只进走带状态。停点随产出
+    // 这次停播的走带提交携带，UI 错过下降沿也能取回真实停点。
+    if (playStateChanged && !playingNow) {
+        pauseHoldArmed_ = true;
+        pauseStoppedPositionSeconds_ = transport.lastStoppedPositionSeconds;
+    }
+
     // 落点归属：停播态的画面是插件自己的编辑光标；宿主已在播或已在停播中自己移动，
     // 当帧交回宿主绝对秒。判据与绘制同源，两者都不从呈现投影回填。
     double playheadTime = presented.positionSeconds;
@@ -4475,7 +4482,34 @@ void PianoRollComponent::onScrollVBlankCallback(double timestampSec)
             // 手势落点不来自投影，不参与块内保持。
             paintedBlockStartSeconds_ = -1.0;
         }
-    } else if (playingNow) {
+        // 显式落点取消停播保持。
+        pauseHoldArmed_ = false;
+    } else if (!playingNow) {
+        // 停播：同一个停播事件的块量化余量保持最后一帧画面；宿主另行定位当帧跟随。
+        if (pauseHoldArmed_) {
+            const auto held = resolvePausedPlayheadSeconds(
+                hostObservation.canonicalTimeSeconds, playheadTimeForPaint_,
+                pauseStoppedPositionSeconds_);
+            playheadTime = held.seconds;
+            if (held.relocated) {
+                pauseStoppedPositionSeconds_ = hostObservation.canonicalTimeSeconds;
+                paintedBlockStartSeconds_ = -1.0;
+            }
+        } else {
+            paintedBlockStartSeconds_ = -1.0;
+        }
+    } else if (pauseHoldArmed_) {
+        // 起播交还：候选仍在停点之后、还没追上冻结画面，就是同一段走带的块量化
+        // 余量，继续画冻结帧；候选退到停点之前（宿主另行起播）或投影追上冻结值，
+        // 当帧交还。
+        if (playheadTime >= playheadTimeForPaint_
+            || playheadTime < pauseStoppedPositionSeconds_) {
+            pauseHoldArmed_ = false;
+            paintedBlockStartSeconds_ = presented.fromProjection ? presented.blockStartSeconds : -1.0;
+        } else {
+            playheadTime = playheadTimeForPaint_;
+        }
+    } else {
         if (!presented.fromProjection) {
             // 本代没有投影锚：候选是 canonical 真值，不参与块内保持。
             paintedBlockStartSeconds_ = -1.0;
@@ -4487,9 +4521,6 @@ void PianoRollComponent::onScrollVBlankCallback(double timestampSec)
             if (!step.heldBackward)
                 paintedBlockStartSeconds_ = presented.blockStartSeconds;
         }
-    } else {
-        // 停播：宿主停点就是画面，不做任何保持。
-        paintedBlockStartSeconds_ = -1.0;
     }
     lastDisplayedPlayheadSeconds_ = playheadTime;
 
@@ -6175,6 +6206,9 @@ void PianoRollComponent::visibilityChanged()
     if (isShowing() && isVisible())
     {
         tryConsumeInitialF0View(editedContentKey_);
+        // 观察恢复的第一帧不构成播放边沿：隐藏期间的播放态变化不是 UI 观测到的边沿，
+        // 否则后续第一帧会用陈旧画面起一次停播保持。
+        lastObservedPlayHeadPlaying_ = playHeadState_.getTransportSnapshot().isPlaying;
         // 进入卷帘视图：可见采样范围在显示层级的波形区块预热（事件置欠债，心跳清偿）。
         requestWaveformPreheatForVisible();
         // Use callAfterDelay to ensure focus grab after message loop processing
