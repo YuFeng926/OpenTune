@@ -1637,9 +1637,8 @@ bool OpenTuneAudioProcessorEditor::playheadPositionChangeRequested(double timeSe
     if (auto* docController = processorRef_.getDocumentController())
         return docController->requestCommitPlaybackPosition(timeSeconds);
 #endif
-    // Hosts without a playback controller keep the in-plugin edit cursor.
-    // Do not call setPosition() and do not surface a status warning: the
-    // DAW playhead stays where the user left it.
+    // 没有 playback controller 的宿主：停播态由插件自己的编辑光标承载这次定位；
+    // 播放态的画面只跟随宿主的实际走带。不调 setPosition()、不弹状态提示。
     juce::ignoreUnused(timeSeconds);
     return false;
 }

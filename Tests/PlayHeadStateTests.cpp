@@ -9,7 +9,6 @@
 // 读者一致性，以及「提前运行的 playback renderer」以 CAS 覆盖旧时间的现状。
 
 #include "Utils/PlayHeadState.h"
-#include "Utils/PendingSeekPolicy.h"
 
 #include <atomic>
 #include <cmath>
@@ -85,8 +84,6 @@ void testNeverPublished()
     expect(!initial.isPlaying, "1 never-published", "the coherent tuple starts paused");
     expectU64(initial.presentationEpoch, 0, "1 never-published",
               "the coherent tuple starts at generation 0");
-    expect(initial.lastStoppedPositionSeconds < 0.0, "1 never-published",
-           "no stop baseline before the first real stop");
 
     state.commitLocalTransport(3.25, false);
     expectNear(state.getPresentedPositionAt(100.0), 3.25, "1 never-published",
@@ -228,8 +225,6 @@ void testUpdate()
                "the committed tuple carries the observation's time");
     expect(!committed.isPlaying, "6 update one-commit",
            "the committed tuple carries the observation's play state");
-    expectNear(committed.lastStoppedPositionSeconds, 3.75, "6 update one-commit",
-               "the falling edge records the same observation's stop point");
 }
 
 // 7) reset()：清播放态、bump 代际、旧锚立即失效、规范秒保留。
@@ -242,8 +237,6 @@ void testReset()
     expectNear(state.getPresentedPositionAt(500.2), 2.2, "7 reset", "anchor projects before reset");
 
     state.commitLocalTransport(2.0, false);
-    expectNear(state.getTransportSnapshot().lastStoppedPositionSeconds, 2.0, "7 reset",
-               "a local stop commits its own stop point");
 
     state.reset();
     const auto after = state.getTransportSnapshot();
@@ -252,8 +245,6 @@ void testReset()
               "reset bumps the presentation generation");
     expect(!after.isPlaying, "7 reset", "the coherent tuple is paused after reset");
     expectNear(after.canonicalSeconds, 2.0, "7 reset", "the coherent tuple keeps canonical time");
-    expect(after.lastStoppedPositionSeconds < 0.0, "7 reset",
-           "reset drops the previous session's stop baseline");
     expectNear(state.getPresentedPositionAt(500.2), 2.0, "7 reset",
                "reset invalidates the old anchor");
     expectNear(state.timeInSeconds.load(std::memory_order_relaxed), 2.0, "7 reset",
@@ -408,79 +399,6 @@ void testEarlyPlaybackRendererObservation()
            "early observation leaves the play state as observed");
 }
 
-// 12) 播放头同帧确认：判据与绘制共用一次读齐的宿主观测（canonical / epoch /
-//     isPlaying），确认帧绘制该观测的 canonical，而不是判据之前预读的呈现投影。
-void testPendingSeekConfirmationFrame()
-{
-    using Observation = OpenTune::PendingSeekPolicy::HostObservation;
-    using Policy = OpenTune::PendingSeekPolicy;
-
-    OpenTune::PlayHeadState state;
-    state.commitLocalTransport(3.0, true);
-
-    // 手势发起：待确认目标 8.0 s，记录手势时刻的代际。
-    const uint64_t gestureEpoch = state.getTransportSnapshot().presentationEpoch;
-    Policy::Input in;
-    in.pendingTimeSeconds = 8.0;
-    in.pendingEpoch = gestureEpoch;
-    in.hostTimeAtGestureSeconds = 3.0;
-    in.issuedAtSeconds = 10.0;
-    in.nowSeconds = 10.02;
-    in.hostBound = true;
-    in.hostWasPlayingAtGesture = true;
-
-    // 宿主跳到 8.0 s 并发布一个仍略微落后于本次观测的投影锚。
-    state.commitLocalTransport(8.0, true);
-    state.presentationProjection.publish(7.9, 100.0, 8.0,
-                                         state.getTransportSnapshot().presentationEpoch);
-    const double revealedPresented = state.getPresentedPositionAt(100.02);
-    expect(revealedPresented > 7.9 && revealedPresented < 8.0, "12 confirm",
-           "the presented projection trails the host observation");
-
-    const auto observedTransport = state.getTransportSnapshot();
-    const Observation observed{observedTransport.canonicalSeconds,
-                               observedTransport.presentationEpoch,
-                               observedTransport.isPlaying};
-    in.host = observed;
-    const auto confirmed = Policy::evaluate(in);
-    expect(confirmed.clearPending && !confirmed.holdPending, "12 confirm",
-           "a host observation at the gesture target confirms the seek");
-    expectNear(confirmed.paintSeconds, observed.canonicalTimeSeconds, "12 confirm",
-               "the confirmation frame paints the observation's canonical seconds");
-    expect(std::abs(confirmed.paintSeconds - revealedPresented) > 1e-9, "12 confirm",
-           "the confirmation frame does not paint the pre-read presented projection");
-
-    // 宿主早起 0.04 s（±0.05 s 契约内）同样按确认接受，绘制值仍是观测值。
-    in.pendingTimeSeconds = 4.0;
-    in.host.canonicalTimeSeconds = 3.96;
-    const auto early = Policy::evaluate(in);
-    expect(early.clearPending, "12 early", "a host arriving early inside the tolerance confirms");
-    expectNear(early.paintSeconds, 3.96, "12 early",
-               "the early confirmation paints the observation, not the target");
-
-    // 宿主忽略请求：既有策略在截止后保持待确认并脱离宿主重基准。
-    in.pendingTimeSeconds = 8.0;
-    in.host.canonicalTimeSeconds = 3.0;
-    in.nowSeconds = 10.0 + Policy::holdDeadlineSeconds + 1.0;
-    const auto ignored = Policy::evaluate(in);
-    expect(ignored.holdPending && ignored.detachFromHost && !ignored.clearPending,
-           "12 ignored", "an ignored host seek keeps holding the edit cursor");
-    expectNear(ignored.paintSeconds, 8.0, "12 ignored",
-               "a held pending seek paints the gesture target");
-
-    // 手势替换：新目标整条替换旧目标，旧目标上的观测不再确认新请求。
-    in.pendingTimeSeconds = 12.0;
-    in.pendingEpoch = in.host.presentationEpoch;
-    in.host.presentationEpoch = in.pendingEpoch + 1;
-    in.host.canonicalTimeSeconds = 8.0;
-    in.nowSeconds = 10.5;
-    const auto replaced = Policy::evaluate(in);
-    expect(replaced.holdPending && !replaced.clearPending, "12 replaced",
-           "an observation at the replaced target does not confirm the new gesture");
-    expectNear(replaced.paintSeconds, 12.0, "12 replaced",
-               "the replacement gesture paints its own target");
-}
-
 // 13) 播放保持：块内后退保持上一帧显示，候选早于配对块起点就是真实回退。
 void testResolvePlayingPlayheadSeconds()
 {
@@ -517,56 +435,7 @@ void testResolvePlayingPlayheadSeconds()
     expect(!noPairing.heldBackward, "13 playing-hold", "no pairing means no hold");
 }
 
-// 14) 起播追赶：冻结值保持到投影候选自己走到它为止。
-void testResolveHoldCatchUpSeconds()
-{
-    expectNear(OpenTune::resolveHoldCatchUpSeconds(10.0, 10.02).seconds, 10.02,
-               "14 catch-up", "a candidate behind the frozen value keeps it");
-    expect(!OpenTune::resolveHoldCatchUpSeconds(10.0, 10.02).caughtUp,
-           "14 catch-up", "a candidate behind the frozen value has not caught up");
-
-    const auto reached = OpenTune::resolveHoldCatchUpSeconds(10.02, 10.02);
-    expectNear(reached.seconds, 10.02, "14 catch-up", "candidate at the frozen value keeps it");
-    expect(reached.caughtUp, "14 catch-up", "candidate at the frozen value releases the hold");
-
-    const auto beyond = OpenTune::resolveHoldCatchUpSeconds(10.5, 10.02);
-    expectNear(beyond.seconds, 10.5, "14 catch-up",
-               "a candidate beyond the frozen value is adopted, not the frozen value");
-    expect(beyond.caughtUp, "14 catch-up", "candidate beyond the frozen value releases the hold");
-
-    const auto noFreeze = OpenTune::resolveHoldCatchUpSeconds(3.0, -1.0);
-    expectNear(noFreeze.seconds, 3.0, "14 catch-up", "without a frozen value the candidate is used");
-    expect(noFreeze.caughtUp, "14 catch-up", "no frozen value means nothing to catch up");
-}
-
-// 15) 暂停保持：宿主停点进走带状态，显示值只在宿主另行定位时跟随。
-void testResolvePausedPlayheadSeconds()
-{
-    const auto noFreeze = OpenTune::resolvePausedPlayheadSeconds(10.0, -1.0, -1.0);
-    expectNear(noFreeze.seconds, 10.0, "15 paused-hold", "no frozen value adopts canonical");
-    expect(!noFreeze.relocated, "15 paused-hold", "no frozen value is not a relocation");
-
-    const auto hold = OpenTune::resolvePausedPlayheadSeconds(10.01, 10.02, 10.01);
-    expectNear(hold.seconds, 10.02, "15 paused-hold",
-               "host stop point behind the frozen value keeps the display");
-    expect(!hold.relocated, "15 paused-hold", "unchanged canonical baseline is not a relocation");
-
-    const auto forward = OpenTune::resolvePausedPlayheadSeconds(12.0, 10.02, 10.01);
-    expectNear(forward.seconds, 12.0, "15 paused-hold", "host relocate forward is followed");
-    expect(forward.relocated, "15 paused-hold", "host relocate forward rebases the baseline");
-
-    const auto backward = OpenTune::resolvePausedPlayheadSeconds(8.0, 10.02, 10.01);
-    expectNear(backward.seconds, 8.0, "15 paused-hold", "host relocate backward is followed");
-    expect(backward.relocated, "15 paused-hold", "host relocate backward rebases the baseline");
-
-    const auto ontoHeld = OpenTune::resolvePausedPlayheadSeconds(10.02, 10.02, 10.01);
-    expectNear(ontoHeld.seconds, 10.02, "15 paused-hold", "relocation exactly onto the frozen value");
-    expect(ontoHeld.relocated, "15 paused-hold",
-           "relocation exactly onto the frozen value still rebases");
-}
-
-// 16) 一致提交：一份观测的 tuple 整体生效；停播点随下降沿提交，暂停中的再次定位
-//     不覆盖真实停点。
+// 16) 一致提交：一份观测的 tuple 整体生效，播放态与位置来自同一次提交。
 void testCoherentTransportCommit()
 {
     OpenTune::PlayHeadState state;
@@ -579,24 +448,20 @@ void testCoherentTransportCommit()
     expect(t1.isPlaying, "16 coherent-commit", "committed play state");
     expectU64(t1.presentationEpoch, 1, "16 coherent-commit", "generation advanced once");
     expectU64(playing.epoch, 1, "16 coherent-commit", "the caller sees the committed generation");
-    expect(t1.lastStoppedPositionSeconds < 0.0, "16 coherent-commit",
-           "no stop baseline before a real stop");
 
     state.update(OptionalPosition{positionInfo(5.2, false)});
     const auto stopped = state.getTransportSnapshot();
     expect(!stopped.isPlaying, "16 coherent-commit", "stop is committed to the tuple");
-    expectNear(stopped.lastStoppedPositionSeconds, 5.2, "16 coherent-commit",
-               "the falling edge commits its own stop point");
     expectU64(stopped.presentationEpoch, 2, "16 coherent-commit",
               "stop advances the generation once");
 
-    // 暂停中的另一次定位：canonical 前进，stop baseline 仍是真实停点。
+    // 暂停中的另一次定位：canonical 前进，播放态保持停播。
     state.update(OptionalPosition{positionInfo(9.0, false)});
     const auto relocated = state.getTransportSnapshot();
     expectNear(relocated.canonicalSeconds, 9.0, "16 coherent-commit",
                "paused relocation advances canonical time");
-    expectNear(relocated.lastStoppedPositionSeconds, 5.2, "16 coherent-commit",
-               "the stop baseline survives a paused relocation");
+    expect(!relocated.isPlaying, "16 coherent-commit",
+           "paused relocation keeps the play state");
     expectU64(relocated.presentationEpoch, 3, "16 coherent-commit",
               "paused relocation advances the generation once");
 }
@@ -679,12 +544,10 @@ void testConcurrentTransportSnapshotCoherence()
            && reads < kMaximumReads) {
         const auto snap = state.getTransportSnapshot();
 
-        // 已提交组合只有两种：播放中的 1.0 s，或暂停于 2.0 s。停点基线在真实
-        // 停播之后恒为 2.0；代际随每次变化递增，读者永远看不到回退。
-        const bool playingAtOne = snap.isPlaying && snap.canonicalSeconds == 1.0
-            && snap.lastStoppedPositionSeconds == 2.0;
-        const bool stoppedAtTwo = !snap.isPlaying && snap.canonicalSeconds == 2.0
-            && snap.lastStoppedPositionSeconds == 2.0;
+        // 已提交组合只有两种：播放中的 1.0 s，或暂停于 2.0 s。代际随每次变化
+        // 递增，读者永远看不到回退。
+        const bool playingAtOne = snap.isPlaying && snap.canonicalSeconds == 1.0;
+        const bool stoppedAtTwo = !snap.isPlaying && snap.canonicalSeconds == 2.0;
         if (!playingAtOne && !stoppedAtTwo)
             impossible.store(true, std::memory_order_relaxed);
         if (snap.presentationEpoch < lastEpoch)
@@ -782,15 +645,13 @@ void testLocalTransportCommits()
     mirror(6.5, false);
     t = state.getTransportSnapshot();
     expect(!t.isPlaying, "20 local-commit", "the mirror commits the falling edge");
-    expectNear(t.lastStoppedPositionSeconds, 6.5, "20 local-commit",
-               "the mirror records its own stop point");
     expectU64(t.presentationEpoch, 2, "20 local-commit",
               "the mirror stop does not advance the generation");
 
     mirror(7.0, false);
     t = state.getTransportSnapshot();
-    expectNear(t.lastStoppedPositionSeconds, 6.5, "20 local-commit",
-               "a paused mirror keeps the stop baseline");
+    expectNear(t.canonicalSeconds, 7.0, "20 local-commit",
+               "a paused mirror advances the observed position");
 }
 
 // 21) 镜像门内复核：块首控制快照或走带代际在块首之后改变时，旧块镜像不得写回旧
@@ -861,10 +722,7 @@ int main()
     testTwoAraEditorRenderers();
     testReaderNeverObservesWriterWindow();
     testEarlyPlaybackRendererObservation();
-    testPendingSeekConfirmationFrame();
     testResolvePlayingPlayheadSeconds();
-    testResolveHoldCatchUpSeconds();
-    testResolvePausedPlayheadSeconds();
     testCoherentTransportCommit();
     testWriterGateContention();
     testConcurrentTransportSnapshotCoherence();

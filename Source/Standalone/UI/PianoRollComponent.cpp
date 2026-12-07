@@ -705,28 +705,20 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
     toolCtx.grabKeyboardFocus = [this]() { grabKeyboardFocus(); };
     toolCtx.getAudioEditingScheme = [this]() { return audioEditingScheme_; };
     toolCtx.notifyPlayheadChange = [this](double time, bool commit) {
-        // 手势基准在发出宿主调用之前一次读齐：监听器可能同步改变播放态/位置。
+        // 手势基准在发出宿主调用之前读一次：监听器可能同步改变播放态/位置。
         const auto transport = playHeadState_.getTransportSnapshot();
-        const uint64_t seekEpoch = transport.presentationEpoch;
-        const double hostTime = transport.canonicalSeconds;
-        const bool hostWasPlaying = transport.isPlaying;
-        bool hostAccepted = false;
-        listeners_.call([&hostAccepted, time, commit](Listener& l) {
-            const bool ok = commit ? l.playheadPositionChangeRequested(time)
-                                   : l.playheadPositionPreviewRequested(time);
-            if (ok)
-                hostAccepted = true;
+        // 停播态落点是插件自己的编辑光标：记下来，由呈现侧画到落点。播放态的画面
+        // 只归宿主走带，这里只发请求。呈现提交的唯一入口是 VBlank。
+        if (!transport.isPlaying) {
+            pendingSeekTime_ = time;
+            pendingSeekHostTimeAtGesture_ = transport.canonicalSeconds;
+        }
+        listeners_.call([time, commit](Listener& l) {
+            if (commit)
+                l.playheadPositionChangeRequested(time);
+            else
+                l.playheadPositionPreviewRequested(time);
         });
-        // The edit cursor always moves. Host transport is optional.
-        pendingSeekTime_ = time;
-        pendingSeekEpoch_ = seekEpoch;
-        pendingSeekIssuedAtSeconds_ = TimeCoordinate::monotonicSeconds();
-        pendingSeekHostBound_ = hostAccepted;
-        pendingSeekHostTimeAtGesture_ = hostTime;
-        pendingSeekHostWasPlaying_ = hostWasPlaying;
-        commitPlayheadPresentation(time, transport.isPlaying, getLocalBounds());
-        if (!hostAccepted)
-            userScrollHold_ = true;
     };
     toolCtx.notifyPitchCurveEdited = [this](int s, int e) {
         listeners_.call([s, e](Listener& l) { l.pitchCurveEdited(s, e); });
@@ -3848,10 +3840,8 @@ void PianoRollComponent::applyEditedContent(ContentKey contentKey,
         parameterTargetWillChange(Listener::ParameterTargetChangePolicy::Cancel);
 
     if (activePlacementChanged) {
-        // Pending seeks belong to the active placement, not just its content.
+        // Pending seek 属于活动 placement，切换编辑目标即失效。
         pendingSeekTime_ = -1.0;
-        pendingSeekEpoch_ = 0;
-        pendingSeekHostWasPlaying_ = false;
     }
 
     if (contentChanged) {
@@ -4343,13 +4333,11 @@ void PianoRollComponent::onScrollVBlankCallback(double timestampSec)
     lastVBlankMs_ = OpenTune::TimeCoordinate::monotonicMilliseconds();
     juce::ignoreUnused(timestampSec);
 
-    // 一次读齐的宿主观测：pending seek 判据、停播边沿与当帧投影共用同一份 tuple。
-    // 显示值与块起点也来自这次读数，两读之间不能再夹进一次起播/停播。
+    // 一次读齐的宿主观测：pending seek 判据与当帧投影共用同一份读数。
     const auto presented = playHeadState_.getPresentedSnapshot(TimeCoordinate::monotonicSeconds());
     const auto& transport = presented.transport;
     const PendingSeekPolicy::HostObservation hostObservation{
         transport.canonicalSeconds,
-        transport.presentationEpoch,
         transport.isPlaying};
     const bool playingNow = hostObservation.isPlaying;
     bool playStateChanged = (playingNow != lastObservedPlayHeadPlaying_);
@@ -4469,85 +4457,39 @@ void PianoRollComponent::onScrollVBlankCallback(double timestampSec)
     }
     trackReaperTransport();
 
+    // 落点归属：停播态的画面是插件自己的编辑光标；宿主已在播或已在停播中自己移动，
+    // 当帧交回宿主绝对秒。判据与绘制同源，两者都不从呈现投影回填。
     double playheadTime = presented.positionSeconds;
-    bool playheadFromPending = false;
     if (pendingSeekTime_ >= 0.0) {
         PendingSeekPolicy::Input pendingSeekInput;
         pendingSeekInput.host = hostObservation;
         pendingSeekInput.pendingTimeSeconds = pendingSeekTime_;
         pendingSeekInput.hostTimeAtGestureSeconds = pendingSeekHostTimeAtGesture_;
-        pendingSeekInput.issuedAtSeconds = pendingSeekIssuedAtSeconds_;
-        pendingSeekInput.nowSeconds = TimeCoordinate::monotonicSeconds();
-        pendingSeekInput.pendingEpoch = pendingSeekEpoch_;
-        pendingSeekInput.hostBound = pendingSeekHostBound_;
-        pendingSeekInput.hostWasPlayingAtGesture = pendingSeekHostWasPlaying_;
         const PendingSeekPolicy::Decision decision = PendingSeekPolicy::evaluate(pendingSeekInput);
+        playheadTime = decision.paintSeconds;
         if (decision.clearPending) {
             pendingSeekTime_ = -1.0;
-            pendingSeekEpoch_ = 0;
-            pendingSeekHostBound_ = false;
-            pendingSeekHostWasPlaying_ = false;
-            userScrollHold_ = false;
+            // 交还宿主的那一帧与本次观测的块同源配对，下一帧的块内保持沿用同一窗口。
+            paintedBlockStartSeconds_ = presented.blockStartSeconds;
         } else {
-            if (decision.detachFromHost) {
-                pendingSeekHostBound_ = false;
-                pendingSeekHostTimeAtGesture_ = hostObservation.canonicalTimeSeconds;
-            }
+            // 手势落点不来自投影，不参与块内保持。
+            paintedBlockStartSeconds_ = -1.0;
         }
-        // 判据与绘制同源：确认帧绘制本次观测的 canonical，保持帧绘制手势目标；
-        // 两者都是绝对秒，不从呈现投影回填。
-        playheadTime = decision.paintSeconds;
-        playheadFromPending = true;
-    }
-
-#if !JucePlugin_Build_Standalone
-    // 宿主驱动的走带：停播下降沿冻结最后一帧真正提交的显示值。暂停基线是本次观测
-    // 提交的真实停播点，而不是当前 canonical——暂停中可能先发生另一次定位。
-    if (playStateChanged && !playingNow) {
-        pauseHeldSeconds_ = playheadTimeForPaint_;
-        pauseBaselineCanonicalSeconds_ = transport.lastStoppedPositionSeconds;
-    }
-#endif
-
-    if (playheadFromPending) {
-#if !JucePlugin_Build_Standalone
-        // 明确定位取消旧追赶冻结，否则下一帧旧冻结会覆盖这次落点。
-        pauseHeldSeconds_ = -1.0;
-#endif
-        paintedBlockStartSeconds_ = -1.0;
-    } else if (!playingNow) {
-#if !JucePlugin_Build_Standalone
-        const auto paused = resolvePausedPlayheadSeconds(
-            transport.canonicalSeconds, pauseHeldSeconds_, pauseBaselineCanonicalSeconds_);
-        playheadTime = paused.seconds;
-        if (paused.relocated) {
-            pauseHeldSeconds_ = playheadTime;
-            pauseBaselineCanonicalSeconds_ = transport.canonicalSeconds;
-        }
-#endif
-        paintedBlockStartSeconds_ = -1.0;
-    } else if (pauseHeldSeconds_ >= 0.0) {
-        // 起播追赶：只由来自投影的候选结算；无有效投影继续冻结在停播画面。
-        paintedBlockStartSeconds_ = -1.0;
-        if (presented.fromProjection) {
-            const auto catchUp = resolveHoldCatchUpSeconds(playheadTime, pauseHeldSeconds_);
-            playheadTime = catchUp.seconds;
-            if (catchUp.caughtUp) {
-                pauseHeldSeconds_ = -1.0;
-                // 追上/越过时采用的是投影候选本身，与当前块起点同源配对；
-                // 下一帧的块内回退仍由这同一个块窗口判定保持。
+    } else if (playingNow) {
+        if (!presented.fromProjection) {
+            // 本代没有投影锚：候选是 canonical 真值，不参与块内保持。
+            paintedBlockStartSeconds_ = -1.0;
+        } else {
+            const auto step = resolvePlayingPlayheadSeconds(
+                playheadTime, lastDisplayedPlayheadSeconds_, paintedBlockStartSeconds_);
+            playheadTime = step.seconds;
+            // 块起点随画面走：只有采用这一帧的候选才换配对，保持帧沿用原窗口。
+            if (!step.heldBackward)
                 paintedBlockStartSeconds_ = presented.blockStartSeconds;
-            }
-        } else {
-            playheadTime = pauseHeldSeconds_;
         }
     } else {
-        const auto step = resolvePlayingPlayheadSeconds(
-            playheadTime, lastDisplayedPlayheadSeconds_, paintedBlockStartSeconds_);
-        playheadTime = step.seconds;
-        // 块起点随画面走：只有采用这一帧的候选才换配对，保持帧沿用原窗口。
-        if (!step.heldBackward)
-            paintedBlockStartSeconds_ = presented.blockStartSeconds;
+        // 停播：宿主停点就是画面，不做任何保持。
+        paintedBlockStartSeconds_ = -1.0;
     }
     lastDisplayedPlayheadSeconds_ = playheadTime;
 

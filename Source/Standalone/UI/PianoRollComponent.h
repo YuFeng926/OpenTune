@@ -849,14 +849,8 @@ private:
     bool playheadIsPlayingForPaint_ = false;  // 与 playheadTimeForPaint_ 同帧提交的播放态
     double lastDisplayedPlayheadSeconds_ = -1.0;
     double paintedBlockStartSeconds_ = -1.0;  // 产出当前显示值那份投影的块起点
-    double pauseHeldSeconds_ = -1.0;  // 宿主停播冻结值
-    double pauseBaselineCanonicalSeconds_ = -1.0;  // 冻结时的 canonical 基线
-    double pendingSeekTime_ = -1.0;  // -1.0 sentinel: no pending seek
-    double pendingSeekIssuedAtSeconds_ = 0.0;
-    double pendingSeekHostTimeAtGesture_ = 0.0;
-    uint64_t pendingSeekEpoch_ = 0;
-    bool pendingSeekHostBound_ = false;
-    bool pendingSeekHostWasPlaying_ = false;
+    double pendingSeekTime_ = -1.0;  // -1.0 sentinel：无本地编辑光标落点
+    double pendingSeekHostTimeAtGesture_ = 0.0;  // 手势时宿主 canonical，宿主一动即交还
     bool transportControlsEnabled_ = true;
     bool trackCaptureTint_ = false;
 
