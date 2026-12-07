@@ -1,0 +1,380 @@
+#include "Standalone/UI/PianoRoll/PianoRollToolHandler.h"
+#include "Utils/F0Timeline.h"
+#include "Utils/PitchCurve.h"
+#include "Utils/TimeGrid.h"
+
+#include <juce_gui_basics/juce_gui_basics.h>
+
+#include <cmath>
+#include <iostream>
+#include <memory>
+#include <utility>
+#include <vector>
+
+namespace {
+
+using namespace OpenTune;
+
+constexpr int kContentStartX = 60;
+constexpr int kRulerHeight = 30;
+
+bool nearDouble(double actual, double expected, double tolerance = 1.0e-9)
+{
+    return std::abs(actual - expected) <= tolerance;
+}
+
+// 直接驱动 PianoRollToolHandler 的 Context：真实 InteractionState / ViewMapper，
+// 只把内容快照、编辑提交和通知换成记录器。
+struct InteractionHarness
+{
+    InteractionState state;
+    std::vector<Note> notes;
+    std::vector<float> originalF0{ 100.0f, 100.0f, 0.0f, 0.0f, 200.0f, 200.0f };
+    std::shared_ptr<const PitchCurveSnapshot> pitchCurve;
+    std::shared_ptr<const EditableContentSnapshot> contentSnapshot;
+    std::shared_ptr<const TimeGridSnapshot> timeGrid;
+
+    std::vector<std::pair<double, bool>> playheadChanges;
+    int pitchCurveEditedCount = 0;
+    int invalidateCount = 0;
+    int cursorSetCount = 0;
+    juce::MouseCursor lastCursor;
+    int editManualCorrectionCount = 0;
+    std::vector<ManualCorrectionOp> lastOps;
+    ManualCorrectionEditStatus editStatus = ManualCorrectionEditStatus::Applied;
+
+    InteractionHarness()
+    {
+        pitchCurve = std::make_shared<const PitchCurveSnapshot>(
+            originalF0,
+            std::vector<float>(originalF0.size(), 1.0f),
+            std::vector<PitchCorrectionSegment>{},
+            160,
+            16000.0);
+        // 3 秒 identity 网格：测试要把 x 映射到不同帧。bootstrapIdentity 只有
+        // 0.001 秒，会把所有像素夹到同一个源时间。
+        timeGrid = TimeGridSnapshot::makeIdentity(3.0);
+        auto snapshot = std::make_shared<EditableContentSnapshot>();
+        snapshot->notes = notes;
+        snapshot->pitchCurve = pitchCurve;
+        snapshot->timeGrid = timeGrid;
+        contentSnapshot = snapshot;
+    }
+
+    PianoRollToolHandler::Context makeContext()
+    {
+        PianoRollToolHandler::Context ctx;
+        ctx.getState = [this]() -> InteractionState& { return state; };
+        ctx.getViewMapper = []() {
+            ViewMapper mapper;
+            mapper.visibleStartSeconds = 0.0;
+            mapper.pixelsPerSecond = 100.0;
+            mapper.contentStartX = kContentStartX;
+            mapper.contentWidth = 600;
+            mapper.contentHeight = 600;
+            mapper.pixelsPerSemitone = 10.0f;
+            mapper.verticalScrollOffset = 0.0f;
+            mapper.maxMidi = 127.0f;
+            return mapper;
+        };
+        ctx.contentOriginY = kRulerHeight;
+        ctx.getCommittedNotes = [this]() -> const std::vector<Note>& { return notes; };
+        ctx.getDisplayNotes = [this]() -> const std::vector<Note>& { return notes; };
+        ctx.clearNoteDraft = []() {};
+        ctx.parameterTargetWillChange = []() {};
+        ctx.getEditableContentSnapshot = [this]() { return contentSnapshot; };
+        ctx.getPianoKeyWidth = []() { return kContentStartX; };
+        ctx.getContentProjection = []() {
+            return ContentTimelineProjection{ 0.0, 3.0, 0.0, 3.0 };
+        };
+        ctx.getLineAnchorPreviewBounds = []() { return juce::Rectangle<int>(0, 0, 10, 10); };
+        ctx.getRetuneSpeed = []() { return 0.73f; };
+        ctx.getVibratoDepth = []() { return 0.2f; };
+        ctx.getVibratoRate = []() { return 5.5f; };
+        ctx.getAudioEditingScheme = []() {
+            return AudioEditingScheme::Scheme::CorrectedF0Primary;
+        };
+        ctx.invalidateInteractionPreview = [this](const juce::Rectangle<int>&) { ++invalidateCount; };
+        ctx.setMouseCursor = [this](const juce::MouseCursor& cursor) {
+            lastCursor = cursor;
+            ++cursorSetCount;
+        };
+        ctx.grabKeyboardFocus = []() {};
+        ctx.notifyPlayheadChange = [this](double time, bool commit) {
+            playheadChanges.emplace_back(time, commit);
+        };
+        ctx.notifyPitchCurveEdited = [this](int, int) { ++pitchCurveEditedCount; };
+        ctx.editManualCorrection = [this](std::vector<ManualCorrectionOp> ops,
+                                          int, int, juce::String) {
+            ++editManualCorrectionCount;
+            lastOps = std::move(ops);
+            return ManualCorrectionEditResult{ editStatus, {} };
+        };
+        ctx.getOriginalF0 = [this]() { return originalF0; };
+        ctx.getF0Timeline = [this]() { return F0Timeline::forCurve(*pitchCurve); };
+        ctx.getActiveContentTimeGrid = [this]() { return timeGrid; };
+        return ctx;
+    }
+};
+
+juce::MouseEvent makeMouseEvent(juce::Component& component, int x, int y, int numberOfClicks = 1)
+{
+    const auto source = juce::Desktop::getInstance().getMainMouseSource();
+    const juce::Point<float> position(static_cast<float>(x), static_cast<float>(y));
+    const juce::Time now = juce::Time::getCurrentTime();
+    return juce::MouseEvent(source, position, juce::ModifierKeys::leftButtonModifier, 1.0f,
+                            0.0f, 0.0f, 0.0f, 0.0f, &component, &component, now, position, now,
+                            numberOfClicks, false);
+}
+
+bool checkSeekBelowRuler(juce::Component& component)
+{
+    InteractionHarness harness;
+    PianoRollToolHandler handler(harness.makeContext());
+    handler.setTool(ToolId::LineAnchor);
+    const juce::Point<float> mousePosBefore = harness.state.drawing.currentMousePos;
+
+    handler.mouseDown(makeMouseEvent(component, 200, 45));
+    if (harness.playheadChanges.size() != 1
+        || harness.playheadChanges[0].second
+        || !nearDouble(harness.playheadChanges[0].first, 1.4)) {
+        std::cerr << "extended seek band mouseDown must preview the playhead once at x->time\n";
+        return false;
+    }
+    if (harness.state.drawing.isPlacingAnchors
+        || !harness.state.drawing.pendingAnchors.empty()) {
+        std::cerr << "extended seek band mouseDown must not place an anchor\n";
+        return false;
+    }
+    if (harness.state.drawing.currentMousePos != mousePosBefore) {
+        std::cerr << "seek mouseDown must not move the anchor preview cursor\n";
+        return false;
+    }
+
+    handler.mouseUp(makeMouseEvent(component, 200, 45));
+    if (harness.playheadChanges.size() != 2
+        || !harness.playheadChanges[1].second
+        || !nearDouble(harness.playheadChanges[1].first, 1.4)) {
+        std::cerr << "extended seek band mouseUp must commit the playhead once\n";
+        return false;
+    }
+
+    // 带内的锚点工具 hover 是普通光标，不是编辑十字。
+    handler.mouseMove(makeMouseEvent(component, 200, 45));
+    if (harness.lastCursor != juce::MouseCursor::NormalCursor
+        || harness.cursorSetCount != 1) {
+        std::cerr << "line-anchor hover inside the seek band must use NormalCursor\n";
+        return false;
+    }
+    return true;
+}
+
+bool checkSeekInsideRuler(juce::Component& component)
+{
+    InteractionHarness harness;
+    PianoRollToolHandler handler(harness.makeContext());
+    handler.setTool(ToolId::LineAnchor);
+
+    handler.mouseDown(makeMouseEvent(component, 200, 10));
+    handler.mouseUp(makeMouseEvent(component, 200, 10));
+    if (harness.playheadChanges.size() != 2
+        || harness.playheadChanges[0].second
+        || !harness.playheadChanges[1].second
+        || !nearDouble(harness.playheadChanges[0].first, 1.4)
+        || !nearDouble(harness.playheadChanges[1].first, 1.4)) {
+        std::cerr << "ruler click must preview then commit the playhead\n";
+        return false;
+    }
+    return !harness.state.drawing.isPlacingAnchors
+        && harness.state.drawing.pendingAnchors.empty();
+}
+
+bool checkVoicedFramePlacesFirstAnchor(juce::Component& component)
+{
+    InteractionHarness harness;
+    PianoRollToolHandler handler(harness.makeContext());
+    handler.setTool(ToolId::LineAnchor);
+
+    // y=50 恰好超出 ruler + 20px 的 seek 带 1px；x=64 -> 0.04s，落在 voiced 帧 4（200Hz）。
+    handler.mouseDown(makeMouseEvent(component, 64, 50));
+    if (!harness.state.drawing.isPlacingAnchors
+        || harness.state.drawing.pendingAnchors.size() != 1) {
+        std::cerr << "click just below the seek band must start the anchor chain\n";
+        return false;
+    }
+    if (harness.editManualCorrectionCount != 0) {
+        std::cerr << "first anchor must not submit a correction\n";
+        return false;
+    }
+    if (harness.invalidateCount < 1) {
+        std::cerr << "first anchor must invalidate the preview\n";
+        return false;
+    }
+
+    handler.mouseMove(makeMouseEvent(component, 64, 50));
+    if (harness.lastCursor != juce::MouseCursor::CrosshairCursor) {
+        std::cerr << "line-anchor hover outside the seek band must use CrosshairCursor\n";
+        return false;
+    }
+    return harness.state.drawing.pendingAnchors.size() == 1;
+}
+
+bool checkUvFramePlacesFirstAnchor(juce::Component& component)
+{
+    InteractionHarness harness;
+    PianoRollToolHandler handler(harness.makeContext());
+    handler.setTool(ToolId::LineAnchor);
+
+    // x=62 -> t=0.02s -> 帧 2，originalF0 中该帧是 UV。
+    handler.mouseDown(makeMouseEvent(component, 62, 200));
+    if (!harness.state.drawing.isPlacingAnchors
+        || harness.state.drawing.pendingAnchors.size() != 1) {
+        std::cerr << "UV frame click must still start the anchor chain\n";
+        return false;
+    }
+    if (harness.editManualCorrectionCount != 0) {
+        std::cerr << "UV frame first anchor must not submit a correction\n";
+        return false;
+    }
+    return harness.invalidateCount >= 1;
+}
+
+bool checkUvToVoicedSpanCommitsOnlyVoicedFrames(juce::Component& component)
+{
+    InteractionHarness harness;
+    PianoRollToolHandler handler(harness.makeContext());
+    handler.setTool(ToolId::LineAnchor);
+
+    handler.mouseDown(makeMouseEvent(component, 62, 200));   // 帧 2（UV）
+    // x=66 -> 0.06s 是六帧曲线的尾端帧 6 边界；区间 [2,6) 只提交 voiced 帧 4..5。
+    handler.mouseDown(makeMouseEvent(component, 66, 200));
+
+    if (harness.editManualCorrectionCount != 1) {
+        std::cerr << "UV-to-voiced span must submit the voiced sub-span once\n";
+        return false;
+    }
+    if (harness.lastOps.size() != 1
+        || harness.lastOps[0].startFrame != 4
+        || harness.lastOps[0].endFrameExclusive != 6
+        || harness.lastOps[0].f0Data.size() != 2) {
+        std::cerr << "submitted op must cover exactly the voiced frames 4..5\n";
+        return false;
+    }
+    if (harness.lastOps[0].source != PitchCorrectionSegment::Source::LineAnchor
+        || harness.lastOps[0].parameterSnapshot.retuneSpeed != 0.73f
+        || harness.lastOps[0].parameterSnapshot.vibratoDepth != 0.2f
+        || harness.lastOps[0].parameterSnapshot.vibratoRate != 5.5f) {
+        std::cerr << "submitted op must carry the anchor source and editor parameters\n";
+        return false;
+    }
+    if (harness.pitchCurveEditedCount != 1) {
+        std::cerr << "applied anchor correction must notify the pitch curve once\n";
+        return false;
+    }
+    return harness.state.drawing.pendingAnchors.size() == 2;
+}
+
+bool checkAllUvSpanOnlyAdvancesChain(juce::Component& component)
+{
+    InteractionHarness harness;
+    PianoRollToolHandler handler(harness.makeContext());
+    handler.setTool(ToolId::LineAnchor);
+
+    handler.mouseDown(makeMouseEvent(component, 62, 200));   // 帧 2（UV）
+    handler.mouseDown(makeMouseEvent(component, 63, 200));   // 帧 3（UV），区间 [2,3)
+
+    if (harness.editManualCorrectionCount != 0) {
+        std::cerr << "all-UV span must not submit a correction\n";
+        return false;
+    }
+    return harness.state.drawing.pendingAnchors.size() == 2;
+}
+
+bool checkDoubleClickInBandKeepsChain(juce::Component& component)
+{
+    InteractionHarness harness;
+    PianoRollToolHandler handler(harness.makeContext());
+    handler.setTool(ToolId::LineAnchor);
+
+    handler.mouseDown(makeMouseEvent(component, 62, 200));   // 起链
+    if (harness.state.drawing.pendingAnchors.size() != 1) {
+        std::cerr << "fixture must start with one pending anchor\n";
+        return false;
+    }
+
+    handler.mouseDown(makeMouseEvent(component, 200, 45, 2));
+    if (harness.playheadChanges.size() != 1 || harness.playheadChanges[0].second) {
+        std::cerr << "double click inside the seek band must seek only\n";
+        return false;
+    }
+    return harness.state.drawing.isPlacingAnchors
+        && harness.state.drawing.pendingAnchors.size() == 1;
+}
+
+bool checkFailedCommitDoesNotAdvanceChain(juce::Component& component)
+{
+    InteractionHarness harness;
+    PianoRollToolHandler handler(harness.makeContext());
+    handler.setTool(ToolId::LineAnchor);
+
+    handler.mouseDown(makeMouseEvent(component, 62, 200));   // 帧 2（UV）起锚
+    harness.editStatus = ManualCorrectionEditStatus::Failed;
+    const int invalidateBefore = harness.invalidateCount;
+
+    handler.mouseDown(makeMouseEvent(component, 66, 200));   // 段提交失败
+
+    if (harness.editManualCorrectionCount != 1
+        || harness.pitchCurveEditedCount != 0
+        || harness.state.drawing.pendingAnchors.size() != 1) {
+        std::cerr << "failed anchor commit must not advance the chain or notify the curve\n";
+        return false;
+    }
+    if (harness.invalidateCount != invalidateBefore) {
+        std::cerr << "failed anchor commit must not refresh the preview\n";
+        return false;
+    }
+    return harness.state.drawing.isPlacingAnchors;
+}
+
+} // namespace
+
+int main()
+{
+    juce::ScopedJuceInitialiser_GUI juceInitialiser;
+    juce::Component component;
+
+    struct TestCase
+    {
+        const char* name;
+        bool (*run)(juce::Component&);
+        const char* failure;
+    };
+    const TestCase cases[] = {
+        { "seek below ruler", checkSeekBelowRuler,
+          "line-anchor seek below ruler check failed" },
+        { "seek inside ruler", checkSeekInsideRuler,
+          "line-anchor seek inside ruler check failed" },
+        { "voiced first anchor", checkVoicedFramePlacesFirstAnchor,
+          "line-anchor voiced first anchor check failed" },
+        { "UV first anchor", checkUvFramePlacesFirstAnchor,
+          "line-anchor UV first anchor check failed" },
+        { "UV to voiced span", checkUvToVoicedSpanCommitsOnlyVoicedFrames,
+          "line-anchor UV to voiced span check failed" },
+        { "all-UV span", checkAllUvSpanOnlyAdvancesChain,
+          "line-anchor all-UV span check failed" },
+        { "double click in band", checkDoubleClickInBandKeepsChain,
+          "line-anchor double click in seek band check failed" },
+        { "failed commit", checkFailedCommitDoesNotAdvanceChain,
+          "line-anchor failed commit check failed" },
+    };
+
+    for (const auto& testCase : cases) {
+        if (!testCase.run(component)) {
+            std::cerr << testCase.failure << "\n";
+            return 1;
+        }
+    }
+
+    std::cout << "PianoRoll line-anchor interaction tests passed\n";
+    return 0;
+}

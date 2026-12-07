@@ -49,5 +49,10 @@ inline float midiToFreq(float midi) {
     return midiToFreq(midi, TuningConfig::currentTuningHz());
 }
 
+// 落点与预览端点共用的半音吸附：锚点是几何点，吸附口径只能有一份。
+inline float snapToNearestSemitoneHz(float freq) {
+    return midiToFreq(static_cast<float>(std::lround(freqToMidi(freq))));
+}
+
 } // namespace PitchUtils
 } // namespace OpenTune

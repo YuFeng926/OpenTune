@@ -63,6 +63,40 @@ std::vector<ManualCorrectionOp> planManualCorrectionOps(
     return ops;
 }
 
+std::vector<ManualCorrectionOp> planLineAnchorOps(
+    AudioEditingScheme::Scheme scheme,
+    const std::vector<float>& originalF0,
+    const F0Timeline& timeline,
+    const LineAnchor& first,
+    const LineAnchor& second,
+    float retuneSpeed,
+    PitchCorrectionSegment::ParameterSnapshot parameterSnapshot)
+{
+    if (timeline.isEmpty())
+        return {};
+
+    const auto anchorRange = timeline.nonEmptyRangeForTimes(first.time, second.time);
+
+    const int startFrame = anchorRange.startFrame;
+    const int endFrameExclusive = anchorRange.endFrameExclusive;
+    const bool firstIsLeft = first.time <= second.time;
+    const float leftTargetF0 = firstIsLeft ? first.freq : second.freq;
+    const float rightTargetF0 = firstIsLeft ? second.freq : first.freq;
+    const auto sourceTrend = fitOriginalF0LogTrend(originalF0, startFrame, endFrameExclusive);
+    parameterSnapshot.retuneSpeed = retuneSpeed;
+
+    return planManualCorrectionOps(
+        scheme,
+        originalF0,
+        { startFrame, endFrameExclusive },
+        [&](int frame) {
+            return lineAnchorF0WithSourceShape(originalF0, frame, startFrame, endFrameExclusive,
+                                               leftTargetF0, rightTargetF0, retuneSpeed, sourceTrend);
+        },
+        PitchCorrectionSegment::Source::LineAnchor,
+        parameterSnapshot);
+}
+
 ManualCorrectionStrokePlan planManualCorrectionStroke(
     AudioEditingScheme::Scheme scheme,
     const std::vector<float>& originalF0,

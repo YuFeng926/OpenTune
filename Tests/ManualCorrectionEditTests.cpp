@@ -1,4 +1,5 @@
 #include "Utils/ManualCorrectionEdit.h"
+#include "Utils/PitchCurve.h"
 #include "PluginProcessor.h"
 #include "Utils/NoteDraftEdit.h"
 #include "Utils/UndoManager.h"
@@ -226,6 +227,95 @@ bool checkEmptyPlans()
         AudioEditingScheme::Scheme::CorrectedF0Primary, { 100.0f, 110.0f }, { 1, 1 },
         [](int) { return 100.0f; }, PitchCorrectionSegment::Source::HandDraw);
     return emptySource.empty() && emptyRange.empty();
+}
+
+// 锚点是几何点：跨 UV 的段只提交 voiced 子段，UV 帧永远不写 corrected F0。
+bool checkLineAnchorOpsSkipUvFrames()
+{
+    const std::vector<float> originalF0{ 100.0f, 100.0f, 0.0f, 0.0f, 200.0f, 200.0f };
+    const auto curve = std::make_shared<const PitchCurveSnapshot>(
+        originalF0,
+        std::vector<float>(originalF0.size(), 1.0f),
+        std::vector<PitchCorrectionSegment>{},
+        160,
+        16000.0);
+    const auto timeline = F0Timeline::forCurve(*curve);
+    const float retuneSpeed = 0.73f;
+
+    // t=0.05 恰是帧 5 的边界：区间按 exclusiveFrameAt 取 [4,5)，帧 2/3 不出现。
+    const auto ops = planLineAnchorOps(
+        AudioEditingScheme::Scheme::CorrectedF0Primary,
+        originalF0,
+        timeline,
+        LineAnchor{ 0.0, 100.0f },
+        LineAnchor{ 0.05, 400.0f },
+        retuneSpeed);
+
+    if (ops.size() != 2)
+        return false;
+    if (ops[0].startFrame != 0 || ops[0].endFrameExclusive != 2
+        || ops[0].f0Data.size() != 2)
+        return false;
+    if (ops[1].startFrame != 4 || ops[1].endFrameExclusive != 5
+        || ops[1].f0Data.size() != 1)
+        return false;
+    for (const auto& op : ops) {
+        if (op.source != PitchCorrectionSegment::Source::LineAnchor)
+            return false;
+        if (op.parameterSnapshot.retuneSpeed != retuneSpeed)
+            return false;
+        for (int frame = op.startFrame; frame < op.endFrameExclusive; ++frame) {
+            if (frame == 2 || frame == 3)
+                return false;  // 帧 2/3 是 UV，不得写入
+        }
+    }
+    return true;
+}
+
+// 整段 UV：ops 为空，几何链由调用方继续推进。
+bool checkLineAnchorOpsAllUvIsEmpty()
+{
+    const std::vector<float> originalF0{ 100.0f, 100.0f, 0.0f, 0.0f, 200.0f, 200.0f };
+    const auto curve = std::make_shared<const PitchCurveSnapshot>(
+        originalF0,
+        std::vector<float>(originalF0.size(), 1.0f),
+        std::vector<PitchCorrectionSegment>{},
+        160,
+        16000.0);
+    const auto timeline = F0Timeline::forCurve(*curve);
+
+    const auto ops = planLineAnchorOps(
+        AudioEditingScheme::Scheme::CorrectedF0Primary,
+        originalF0,
+        timeline,
+        LineAnchor{ 0.025, 100.0f },
+        LineAnchor{ 0.035, 400.0f },
+        1.0f);
+    return ops.empty();
+}
+
+// 同一帧的两个锚点仍产生一段单帧 ops（nonEmptyRangeForTimes 的保底单帧语义）。
+bool checkLineAnchorOpsSameFrameIsSingleFrame()
+{
+    const std::vector<float> originalF0{ 100.0f, 100.0f, 0.0f, 0.0f, 200.0f, 200.0f };
+    const auto curve = std::make_shared<const PitchCurveSnapshot>(
+        originalF0,
+        std::vector<float>(originalF0.size(), 1.0f),
+        std::vector<PitchCorrectionSegment>{},
+        160,
+        16000.0);
+    const auto timeline = F0Timeline::forCurve(*curve);
+
+    const auto ops = planLineAnchorOps(
+        AudioEditingScheme::Scheme::CorrectedF0Primary,
+        originalF0,
+        timeline,
+        LineAnchor{ 0.0, 100.0f },
+        LineAnchor{ 0.0, 400.0f },
+        1.0f);
+    return ops.size() == 1
+        && ops[0].startFrame == 0 && ops[0].endFrameExclusive == 1
+        && ops[0].f0Data.size() == 1;
 }
 
 // ── 处理器级事务（纯曲线提交 / 写区段撤销回写）────────────────────────────────
@@ -641,6 +731,18 @@ int main()
     }
     if (!checkEmptyPlans()) {
         std::cerr << "Manual correction empty-plan check failed\n";
+        return 1;
+    }
+    if (!checkLineAnchorOpsSkipUvFrames()) {
+        std::cerr << "Line-anchor ops must skip unvoiced frames\n";
+        return 1;
+    }
+    if (!checkLineAnchorOpsAllUvIsEmpty()) {
+        std::cerr << "Line-anchor ops over an all-unvoiced span must be empty\n";
+        return 1;
+    }
+    if (!checkLineAnchorOpsSameFrameIsSingleFrame()) {
+        std::cerr << "Line-anchor ops for two same-frame anchors must be one single-frame op\n";
         return 1;
     }
     if (!checkManualCorrectionUndoRestoresWriteRegionF0()) {

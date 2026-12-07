@@ -2451,6 +2451,24 @@ if(OPENTUNE_BUILD_TESTS)
         juce::juce_gui_basics)
     target_compile_definitions(OpenTunePianoRollZoomRenderTests PRIVATE JucePlugin_Build_Standalone=1)
 
+    add_executable(OpenTunePianoRollLineAnchorInteractionTests
+        Tests/PianoRollLineAnchorInteractionTests.cpp
+    )
+    target_include_directories(OpenTunePianoRollLineAnchorInteractionTests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/Source
+        ${CMAKE_CURRENT_SOURCE_DIR}/Source/Standalone
+        ${ONNXRUNTIME_INCLUDE_DIR})
+    target_link_libraries(OpenTunePianoRollLineAnchorInteractionTests PRIVATE
+        OpenTuneStandalone
+        OpenTuneResources
+        juce::juce_audio_basics
+        juce::juce_gui_basics)
+    target_compile_definitions(OpenTunePianoRollLineAnchorInteractionTests PRIVATE JucePlugin_Build_Standalone=1)
+    if(MSVC)
+        target_compile_options(OpenTunePianoRollLineAnchorInteractionTests PRIVATE /utf-8 /EHsc)
+    endif()
+    add_test(NAME PianoRollLineAnchorInteractionTests COMMAND OpenTunePianoRollLineAnchorInteractionTests)
+
     add_executable(OpenTuneF0VisualCacheTests
         Tests/F0VisualCacheTests.cpp
     )

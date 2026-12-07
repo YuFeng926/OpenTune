@@ -1,6 +1,7 @@
 #pragma once
 
 #include "AudioEditingScheme.h"
+#include "F0Timeline.h"
 #include "Content/ContentEditCommands.h"
 #include <functional>
 #include <vector>
@@ -66,6 +67,19 @@ inline std::vector<ManualCorrectionOp> planManualCorrectionOps(
     return planManualCorrectionOps(
         scheme, originalF0, requestedRange, valueForFrame, source, {});
 }
+
+// 两个锚点 → 该段的 correction ops：提交与预览的唯一实现。
+// 锚点是时间—频率几何点，帧只决定 ops 落在何处；UV 帧不写 corrected F0，
+// 因此跨 UV 的段只产生 voiced 子段，整段 UV 时返回空（调用方仍应推进几何链）。
+// 契约：timeline 必须由同一份 originalF0 的曲线构造（F0Timeline::forCurve）。
+std::vector<ManualCorrectionOp> planLineAnchorOps(
+    AudioEditingScheme::Scheme scheme,
+    const std::vector<float>& originalF0,
+    const F0Timeline& timeline,
+    const LineAnchor& first,
+    const LineAnchor& second,
+    float retuneSpeed,
+    PitchCorrectionSegment::ParameterSnapshot parameterSnapshot = {});
 
 ManualCorrectionStrokePlan planManualCorrectionStroke(
     AudioEditingScheme::Scheme scheme,

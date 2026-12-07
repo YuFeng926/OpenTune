@@ -36,6 +36,7 @@
 #include "TimelineViewportPolicy.h"
 #include "TimelineLayerComposer.h"
 #include "PianoRoll/PianoRollTimeMap.h"
+#include "PianoRoll/PianoRollInteractionPolicy.h"
 #include "PianoRoll/WaveformPreheatPlanner.h"
 #include "../../PluginProcessor.h"
 namespace OpenTune {
@@ -1752,19 +1753,26 @@ juce::Rectangle<int> PianoRollComponent::getLineAnchorPreviewBounds() const
         return {};
 
     const int mousePixelX = juce::roundToInt(interactionState_.drawing.currentMousePos.x);
-    double spanX0 = static_cast<double>(mousePixelX);
-    double spanX1 = spanX0;
+    const int mousePixelY = juce::roundToInt(interactionState_.drawing.currentMousePos.y);
+    const bool mouseInSeekZone = PianoRollInteractionPolicy::isTimelineSeekZone(
+        mousePixelX, mousePixelY, rulerHeight_, getTimelineContentStartX());
+    // 带外脏区覆盖鼠标端点：橡皮筋右端跟随鼠标；带内只包锚点圆点。
+    double spanX0 = mouseInSeekZone ? std::numeric_limits<double>::max()
+                                    : static_cast<double>(mousePixelX);
+    double spanX1 = mouseInSeekZone ? std::numeric_limits<double>::lowest()
+                                    : static_cast<double>(mousePixelX);
     for (const auto& anchor : interactionState_.drawing.pendingAnchors) {
         const double dotX = map.sourceToXExact(anchor.time);
         spanX0 = std::min(spanX0, dotX);
         spanX1 = std::max(spanX1, dotX);
     }
-    // 橡皮筋与绘制同一取帧：首帧时间的精确投影可早于取整的锚点 X。
-    const double mouseTime = map.xToSource(mousePixelX);
-    const auto& last = interactionState_.drawing.pendingAnchors.back();
-    const auto anchorRange = f0tl.nonEmptyRangeForTimes(last.time, mouseTime);
-    if (!anchorRange.isEmpty())
+    if (!mouseInSeekZone) {
+        // 橡皮筋与绘制同一取帧：首帧时间的精确投影可早于取整的锚点 X。
+        const double mouseTime = map.xToSource(mousePixelX);
+        const auto anchorRange = f0tl.nonEmptyRangeForTimes(
+            interactionState_.drawing.pendingAnchors.back().time, mouseTime);
         spanX0 = std::min(spanX0, map.sourceToXExact(f0tl.timeAtFrame(anchorRange.startFrame)));
+    }
 
     const auto viewport = getTimelineViewportBounds();
     const int minX = static_cast<int>(std::floor(spanX0)) - 2;
@@ -2352,10 +2360,9 @@ void PianoRollComponent::drawLineAnchorPreview(juce::Graphics& g, const PianoRol
     if (!interactionState_.drawing.isPlacingAnchors || currentTool_ != ToolId::LineAnchor || interactionState_.drawing.pendingAnchors.empty()) return;
     if (currentCurve_ == nullptr) return;
 
-    // 预览只画未提交的橡皮筋段与锚点圆点；已提交边交正式渲染。橡皮筋与落锚提交
-    // （PianoRollToolHandler::handleLineAnchorMouseDown）共用同一几何：逐帧
-    // lineAnchorF0WithSourceShape 经 planManualCorrectionOps 求值，画出的折线
-    // 即下一次落锚会提交的段数据。
+    // 预览只画未提交的橡皮筋段与锚点圆点；已提交边交正式渲染。预览与落锚共用
+    // planLineAnchorOps：锚点是几何点，UV 帧不写 correction 所以不画；seek 带内
+    // 不画橡皮筋，该区域的按下只重定位播放头。
     const auto& originalF0 = currentCurve_->getOriginalF0();
     const auto f0tl = currentF0Timeline();
     if (originalF0.empty() || f0tl.isEmpty()) return;
@@ -2375,39 +2382,15 @@ void PianoRollComponent::drawLineAnchorPreview(juce::Graphics& g, const PianoRol
     // 下与提交逐帧一致。
     const int mousePixelX = juce::roundToInt(interactionState_.drawing.currentMousePos.x);
     const int mousePixelY = juce::roundToInt(interactionState_.drawing.currentMousePos.y);
-    const float mouseContentY = static_cast<float>(mousePixelY - rulerHeight_);
-    const float clickFreq = std::max(20.0f, view.yToFreq(mouseContentY));
+    if (PianoRollInteractionPolicy::isTimelineSeekZone(
+            mousePixelX, mousePixelY, rulerHeight_, getTimelineContentStartX())) return;
+
     const double mouseTime = map.xToSource(mousePixelX);
-    const int mouseFrame = f0tl.frameAtOrBefore(mouseTime);
-    // 鼠标帧不可编辑时提交会在 canEditFrame 处拒绝，预览同样不画该段。
-    if (!AudioEditingScheme::canEditFrame(audioEditingScheme_, originalF0, mouseFrame)) return;
-
-    const auto& last = interactionState_.drawing.pendingAnchors.back();
-    const auto anchorRange = f0tl.nonEmptyRangeForTimes(last.time, mouseTime);
-    if (anchorRange.isEmpty()) return;
-
-    // 橡皮筋段按落锚提交的同款半音吸附求值，预览即提交。
-    const float mouseFreq = PitchUtils::midiToFreq(
-        static_cast<float>(std::lround(PitchUtils::freqToMidi(clickFreq))));
-    const bool anchorIsLeft = last.time <= mouseTime;
-    const float leftTargetF0 = anchorIsLeft ? last.freq : mouseFreq;
-    const float rightTargetF0 = anchorIsLeft ? mouseFreq : last.freq;
-    const auto sourceTrend = fitOriginalF0LogTrend(originalF0, anchorRange.startFrame, anchorRange.endFrameExclusive);
-    const auto ops = planManualCorrectionOps(
-        audioEditingScheme_,
-        originalF0,
-        { anchorRange.startFrame, anchorRange.endFrameExclusive },
-        [&](int frame) {
-            return lineAnchorF0WithSourceShape(originalF0,
-                                               frame,
-                                               anchorRange.startFrame,
-                                               anchorRange.endFrameExclusive,
-                                               leftTargetF0,
-                                               rightTargetF0,
-                                               currentRetuneSpeed_,
-                                               sourceTrend);
-        },
-        PitchCorrectionSegment::Source::LineAnchor);
+    const float clickFreq = std::max(20.0f, view.yToFreq(static_cast<float>(mousePixelY - rulerHeight_)));
+    const LineAnchor mouseAnchor{ mouseTime, PitchUtils::snapToNearestSemitoneHz(clickFreq) };
+    const auto ops = planLineAnchorOps(audioEditingScheme_, originalF0, f0tl,
+                                       interactionState_.drawing.pendingAnchors.back(), mouseAnchor,
+                                       currentRetuneSpeed_);
 
     // 折线 X 用正式渲染的连续投影（sourceToXExact），与 PianoRollRenderer 同一映射。
     const auto frameToX = [&](int frame) {

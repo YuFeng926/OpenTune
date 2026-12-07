@@ -1,5 +1,6 @@
 #include "PianoRollToolHandler.h"
 #include "PianoRollTimeMap.h"
+#include "PianoRollInteractionPolicy.h"
 #include "../../../Content/ContentPatchGeometry.h"
 #include "../../../Utils/AudioEditingScheme.h"
 #include "../../../Utils/AppLogger.h"
@@ -240,11 +241,17 @@ PianoRollToolHandler::NoteHitResult PianoRollToolHandler::hitTestNoteAt(
 void PianoRollToolHandler::mouseMove(const juce::MouseEvent& e)
 // 鼠标移动处理：更新光标形状（音符边缘调整、线锚点预览）
 {
-    if (currentTool_ == ToolId::LineAnchor && ctx_.getState().drawing.isPlacingAnchors) {
-        const auto dirtyBefore = ctx_.getLineAnchorPreviewBounds();
-        ctx_.getState().drawing.currentMousePos = e.position;
-        if (ctx_.invalidateInteractionPreview) ctx_.invalidateInteractionPreview(dirtyBefore.getUnion(ctx_.getLineAnchorPreviewBounds()));
-        ctx_.setMouseCursor(juce::MouseCursor::CrosshairCursor);
+    if (currentTool_ == ToolId::LineAnchor) {
+        if (ctx_.getState().drawing.isPlacingAnchors) {
+            const auto dirtyBefore = ctx_.getLineAnchorPreviewBounds();
+            ctx_.getState().drawing.currentMousePos = e.position;
+            if (ctx_.invalidateInteractionPreview)
+                ctx_.invalidateInteractionPreview(dirtyBefore.getUnion(ctx_.getLineAnchorPreviewBounds()));
+        }
+        const bool inSeekZone = PianoRollInteractionPolicy::isTimelineSeekZone(
+            e.x, e.y, ctx_.contentOriginY, ctx_.getPianoKeyWidth());
+        ctx_.setMouseCursor(inSeekZone ? juce::MouseCursor::NormalCursor
+                                       : juce::MouseCursor::CrosshairCursor);
         return;
     }
 
@@ -336,10 +343,8 @@ void PianoRollToolHandler::mouseDown(const juce::MouseEvent& e)
         return;
     }
 
-    const int rulerHeight = ctx_.contentOriginY;
-    constexpr int timelineExtendedHitArea = 20;
-    const int timelineBottomExtended = rulerHeight + timelineExtendedHitArea;
-    if (e.y < timelineBottomExtended && e.x >= ctx_.getPianoKeyWidth()) {
+    if (PianoRollInteractionPolicy::isTimelineSeekZone(
+            e.x, e.y, ctx_.contentOriginY, ctx_.getPianoKeyWidth())) {
         timelineSeekActive_ = true;
         timelineSeekTime_ = -1.0;
         armTimelineSeek(e, false);
@@ -3530,10 +3535,12 @@ void PianoRollToolHandler::showToolContextMenu(const juce::MouseEvent& e)
 }
 
 void PianoRollToolHandler::handleLineAnchorMouseDown(const juce::MouseEvent& e)
-// 线锚点工具鼠标按下处理：放置锚点，在锚点间生成线性插值的F0曲线
+// 线锚点工具鼠标按下处理：锚点是"时间—频率"几何点，UV 帧也可落锚。
+// 两锚点间的段只对 voiced 帧写 correction：跨 UV 的段只提交 voiced 子段，
+// 整段 UV 时只推进几何链、不提交。
 {
     const auto editRange = sourceEditRange();
-    // 搂8.5 鈥?LineAnchor places anchors at SOURCE time (PitchCurve indexing).
+    // LineAnchor places anchors at SOURCE time (PitchCurve indexing).
     const auto clickTime = pixelXToSourceTime(e.x);
     if (!clickTime)
         return;
@@ -3541,9 +3548,9 @@ void PianoRollToolHandler::handleLineAnchorMouseDown(const juce::MouseEvent& e)
     if (!editRange.contains(*clickTime))
         return;
 
-    float clickFreq = ctx_.getViewMapper().yToFreq(static_cast<float>(e.y - ctx_.contentOriginY));
-    clickFreq = std::max(20.0f, clickFreq);
-    const auto scheme = ctx_.getAudioEditingScheme();
+    const float clickFreq = std::max(
+        20.0f,
+        static_cast<float>(ctx_.getViewMapper().yToFreq(static_cast<float>(e.y - ctx_.contentOriginY))));
 
     const auto contentSnapshot = ctx_.getEditableContentSnapshot();
     if (contentSnapshot == nullptr || contentSnapshot->pitchCurve == nullptr) return;
@@ -3552,82 +3559,42 @@ void PianoRollToolHandler::handleLineAnchorMouseDown(const juce::MouseEvent& e)
     const auto f0tl = ctx_.getF0Timeline();
     if (f0tl.isEmpty()) return;
 
-    const float midiNote = PitchUtils::freqToMidi(clickFreq);
     // LineAnchor 工具只在 OpenTune 暴露：全部半音吸附。
-    const float snappedFreq = PitchUtils::midiToFreq(static_cast<float>(std::lround(midiNote)));
-
-    int clickFrame = f0tl.frameAtOrBefore(*clickTime);
+    const LineAnchor nextAnchor{ *clickTime, PitchUtils::snapToNearestSemitoneHz(clickFreq) };
 
     if (e.getNumberOfClicks() >= 2 && ctx_.getState().drawing.isPlacingAnchors) {
         clearLineAnchorPreview();
         return;
     }
 
-    if (!AudioEditingScheme::canEditFrame(scheme, originalF0, clickFrame)) {
-        return;
-    }
-
     if (!ctx_.getState().drawing.isPlacingAnchors) {
         ctx_.getState().drawing.isPlacingAnchors = true;
         ctx_.getState().drawing.pendingAnchors.clear();
-        LineAnchor firstAnchor;
-        firstAnchor.time = *clickTime;
-        firstAnchor.freq = snappedFreq;
-        ctx_.getState().drawing.pendingAnchors.push_back(firstAnchor);
+        ctx_.getState().drawing.pendingAnchors.push_back(nextAnchor);
         ctx_.getState().drawing.currentMousePos = e.position;
         if (ctx_.invalidateInteractionPreview) ctx_.invalidateInteractionPreview(ctx_.getLineAnchorPreviewBounds());
         return;
     }
 
     auto& anchors = ctx_.getState().drawing.pendingAnchors;
-    const auto& prev = anchors.back();
-
-    auto anchorRange = f0tl.nonEmptyRangeForTimes(prev.time, *clickTime);
-    const int startFrame = anchorRange.startFrame;
-    const int endFrameExclusive = anchorRange.endFrameExclusive;
-    const bool previousAnchorIsLeft = prev.time <= *clickTime;
-    const float leftTargetF0 = previousAnchorIsLeft ? prev.freq : snappedFreq;
-    const float rightTargetF0 = previousAnchorIsLeft ? snappedFreq : prev.freq;
-    const float retuneSpeed = ctx_.getRetuneSpeed();
-    const auto sourceTrend = fitOriginalF0LogTrend(originalF0, startFrame, endFrameExclusive);
     PitchCorrectionSegment::ParameterSnapshot snapshot;
-    snapshot.retuneSpeed = retuneSpeed;
     snapshot.vibratoDepth = ctx_.getVibratoDepth();
     snapshot.vibratoRate = ctx_.getVibratoRate();
 
-    auto ops = planManualCorrectionOps(
-        scheme,
-        originalF0,
-        { startFrame, endFrameExclusive },
-        [&](int frame) {
-            return lineAnchorF0WithSourceShape(originalF0,
-                                               frame,
-                                               startFrame,
-                                               endFrameExclusive,
-                                               leftTargetF0,
-                                               rightTargetF0,
-                                               retuneSpeed,
-                                               sourceTrend);
-        },
-        PitchCorrectionSegment::Source::LineAnchor,
-        snapshot);
-
-    if (ops.empty()) {
-        return;
-    }
-
-    const int editedStartFrame = ops.front().startFrame;
-    const int editedEndFrameExclusive = ops.back().endFrameExclusive;
-    const auto edit = ctx_.editManualCorrection(
-        std::move(ops), editedStartFrame, editedEndFrameExclusive - 1,
-        LOC_RAW("Anchor correction"));
-    if (edit.status == ManualCorrectionEditStatus::Applied) {
+    auto ops = planLineAnchorOps(ctx_.getAudioEditingScheme(), originalF0, f0tl,
+                                 anchors.back(), nextAnchor, ctx_.getRetuneSpeed(), snapshot);
+    if (!ops.empty()) {
+        const int editedStartFrame = ops.front().startFrame;
+        const int editedEndFrameExclusive = ops.back().endFrameExclusive;
+        const auto edit = ctx_.editManualCorrection(
+            std::move(ops), editedStartFrame, editedEndFrameExclusive - 1,
+            LOC_RAW("Anchor correction"));
+        // 未提交的段不伪装成已接受：不推进链条，也不刷新预览。
+        if (edit.status != ManualCorrectionEditStatus::Applied)
+            return;
         ctx_.notifyPitchCurveEdited(editedStartFrame, editedEndFrameExclusive - 1);
-        LineAnchor newAnchor;
-        newAnchor.time = *clickTime;
-        newAnchor.freq = snappedFreq;
-        anchors.push_back(newAnchor);
     }
+    anchors.push_back(nextAnchor);
     ctx_.getState().drawing.currentMousePos = e.position;
     if (ctx_.invalidateInteractionPreview) ctx_.invalidateInteractionPreview(ctx_.getLineAnchorPreviewBounds());
 }
