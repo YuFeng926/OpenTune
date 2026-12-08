@@ -402,6 +402,9 @@ private:
         Subscription subscribe(RenderTerminalCallback next);
         void unsubscribe(Subscription subscription);
         void clear();
+        /// Drops the Completed claim for one content: its key is gone, so a later
+        /// content reusing the key must claim its own render generation.
+        void forgetContent(ContentKey key);
         // renderGeneration only feeds the Completed claim; it is not part of the
         // subscription payload.
         void invoke(ContentKey key, RenderSignal signal, uint64_t renderGeneration = 0);

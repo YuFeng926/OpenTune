@@ -391,6 +391,13 @@ void OpenTuneDocumentController::RenderTerminalRelay::clear()
 {
     JUCE_ASSERT_MESSAGE_THREAD
     callbacks.clear();
+    lastCompletedRenderGeneration.clear();
+}
+
+void OpenTuneDocumentController::RenderTerminalRelay::forgetContent(ContentKey key)
+{
+    JUCE_ASSERT_MESSAGE_THREAD
+    lastCompletedRenderGeneration.erase(key);
 }
 
 void OpenTuneDocumentController::RenderTerminalRelay::invoke(
@@ -588,6 +595,8 @@ void OpenTuneDocumentController::willDestroyAudioModification(juce::ARAAudioModi
         + modification.persistentId.quoted() + " reason=Orphaned");
     revokeF0Reception(modification);
     removeCRSArtifactsForModification(modification);
+    if (renderTerminalRelay_ != nullptr)
+        renderTerminalRelay_->forgetContent(modification.contentKey());
 
     // The host has already destroyed the associated playback regions.
     // Keep the persistent ID to ContentKey mapping for a future wrapper.

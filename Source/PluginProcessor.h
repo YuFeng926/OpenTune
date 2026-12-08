@@ -783,6 +783,10 @@ public:
     // ⚡️ vocal-time-stretch §3.6 — TimeGrid accessors per content
     bool ensureTimeToolAnchorSeed(ContentKey key);
 
+    /// 丢弃以 ContentKey 为键的消息线程瞬态状态（分析种子等待、渲染终态去重）。
+    /// 项目打开复用文件里的 content key，必须与各 store 一起清空。
+    void clearContentTransientState();
+
 private:
     void enqueueStage2WhenCanonicalSettled(
         ContentKey key,
@@ -793,6 +797,8 @@ private:
     // 捕获的不可变 snapshot）。
     static ReferenceFeatureSet buildStandardAutoReferenceFeatureSet(
         const EditableContentSnapshot& snapshot);
+    void forgetContentTransientState(ContentKey key);
+
 public:
 
     std::shared_ptr<ContentEditCommands> getContentCommands() const { return contentCommands_; }

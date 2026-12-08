@@ -423,6 +423,7 @@ Result<ProjectSession::OpenedProjectFacts> ProjectSession::commitPreparedOpen(Pr
     // time stretch cache) to prevent cross-project key collisions.
     if (auto* crs = processorRef_.getContentRenderService())
         crs->clearAll();
+    processorRef_.clearContentTransientState();
 
     // 1. 重建 Sources（SourceStore 始终保存原率原始 PCM 与实际采样率）
     for (auto& preparedSource : preparedOpen.sources) {

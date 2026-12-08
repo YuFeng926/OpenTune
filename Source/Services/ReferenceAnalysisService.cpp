@@ -7,52 +7,9 @@
 
 namespace OpenTune {
 
-void ReferenceAnalysisService::SharedState::DispatcherFailureMailbox::enqueue(
-    std::function<void()> task)
-{
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        queue_.push_back(std::move(task));
-    }
-    triggerAsyncUpdate();
-}
-
-void ReferenceAnalysisService::SharedState::DispatcherFailureMailbox::cancelAndClear()
-{
-    cancelPendingUpdate();
-    std::lock_guard<std::mutex> lock(mutex_);
-    queue_.clear();
-}
-
-void ReferenceAnalysisService::SharedState::DispatcherFailureMailbox::handleAsyncUpdate()
-{
-    std::deque<std::function<void()>> tasks;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        tasks.swap(queue_);
-    }
-    for (auto& task : tasks)
-    {
-        try
-        {
-            task();
-        }
-        catch (const std::exception& e)
-        {
-            AppLogger::error("[ReferenceAnalysisService] mailbox completion threw: "
-                + juce::String(e.what()));
-        }
-        catch (...)
-        {
-            AppLogger::error("[ReferenceAnalysisService] mailbox completion threw: unknown exception");
-        }
-    }
-}
-
 ReferenceAnalysisService::ReferenceAnalysisService()
 {
     state_ = std::make_shared<SharedState>();
-    state_->dispatcherFailureMailbox = std::make_shared<SharedState::DispatcherFailureMailbox>();
     // worker 捕获 shared state 而非 service this，由 shutdown() 负责 join。
     worker_ = std::thread([state = state_]() { workerLoop(state); });
 }
@@ -85,13 +42,6 @@ void ReferenceAnalysisService::shutdown()
     if (worker_.joinable()) {
         worker_.join();
     }
-    state_->dispatcherFailureMailbox->cancelAndClear();
-}
-
-void ReferenceAnalysisService::setNotificationDispatcher(NotificationDispatcher dispatcher)
-{
-    std::lock_guard<std::mutex> lock(state_->mutex);
-    state_->notificationDispatcher = std::move(dispatcher);
 }
 
 void ReferenceAnalysisService::submitAnalysis(ContentKey key,
@@ -178,9 +128,7 @@ void ReferenceAnalysisService::workerLoop(std::shared_ptr<SharedState> state)
             result.status = ReferenceFeatureStatus::Failed;
         }
 
-        NotificationDispatcher dispatcher;
         std::optional<ReferenceJob> releasedActiveJob;
-        bool shouldNotify = false;
         {
             std::lock_guard<std::mutex> lock(state->mutex);
             if (state->activeJob.has_value() && state->activeJob->key == job.key) {
@@ -190,8 +138,6 @@ void ReferenceAnalysisService::workerLoop(std::shared_ptr<SharedState> state)
             if (!state->running.load(std::memory_order_acquire)) {
                 continue;
             }
-            dispatcher = state->notificationDispatcher;
-            shouldNotify = true;
         }
 
         const AnalysisJobKey key = job.key;
@@ -200,17 +146,9 @@ void ReferenceAnalysisService::workerLoop(std::shared_ptr<SharedState> state)
             completion(key, result);
         };
 
-        if (shouldNotify) {
-            if (dispatcher) {
-                dispatcher(std::move(notify));
-            } else {
-                const bool posted = juce::MessageManager::callAsync(notify);
-                if (!posted)
-                {
-                    AppLogger::error("[ReferenceAnalysisService] completion dispatcher rejected; mailbox fallback");
-                    state->dispatcherFailureMailbox->enqueue(std::move(notify));
-                }
-            }
+        // Completion 只经消息线程执行；owner 关闭后 gate 关闭，投递失败即丢弃。
+        if (!juce::MessageManager::callAsync(std::move(notify))) {
+            AppLogger::error("[ReferenceAnalysisService] completion could not be posted to the message thread");
         }
     }
 }

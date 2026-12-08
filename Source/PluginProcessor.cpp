@@ -3297,6 +3297,7 @@ void OpenTuneAudioProcessor::runReclaimSweepOnMessageThread()
             contentRenderService_->getTimeStretchCache().invalidate(key);
         }
 
+        forgetContentTransientState(key);
         standaloneContentRepository_->releaseClip(key);
 
         if (sourceId != 0
@@ -4821,6 +4822,19 @@ OpenTuneAudioProcessor::preheatReferenceFeatures(ContentKey key)
     referenceAnalysisService_->submitAnalysis(key, inputFingerprint,
                                               std::move(analysis), std::move(completion));
     return ReferenceAnalysisPreheatStatus::Queued;
+}
+
+void OpenTuneAudioProcessor::forgetContentTransientState(ContentKey key)
+{
+    pendingTimeToolSeedKeys_.erase(key);
+    lastCompletedRenderGeneration_.erase(key);
+}
+
+void OpenTuneAudioProcessor::clearContentTransientState()
+{
+    JUCE_ASSERT_MESSAGE_THREAD
+    pendingTimeToolSeedKeys_.clear();
+    lastCompletedRenderGeneration_.clear();
 }
 
 bool OpenTuneAudioProcessor::replaceContentNotesForFullMutation(ContentKey key, std::vector<Note> notes)
