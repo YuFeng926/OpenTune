@@ -27,7 +27,7 @@
 #include "Utils/DemoTourGate.h"
 #include "Utils/TouchInput.h"
 #include "Utils/PitchCurve.h"
-#include "Utils/LegacyNoteGenerator.h"
+#include "Utils/NoteGenerator.h"
 #include "Utils/PitchControlConfig.h"
 #include "Utils/AppLogger.h"
 #include "Utils/LocalizationManager.h"
@@ -290,19 +290,15 @@ static bool runDebugSelfTests(OpenTuneAudioProcessor& processor, juce::AudioProc
         curve.setHopSize(160);
         curve.setSampleRate(16000);
         std::vector<float> f0(200, 440.0f);
-        std::vector<float> energy(200, 1.0f);
         curve.setOriginalF0(f0);
-        curve.setOriginalEnergy(energy);
         constexpr int kHopSize = 160;
         constexpr double kF0SampleRate = 16000.0;
         NoteGeneratorParams params;
         params.policy.transitionThresholdCents = 512.0f;
         params.policy.minDurationMs = 100.0f;
-        auto notes = LegacyNoteGenerator::generate(
-            f0.data(), static_cast<int>(f0.size()),
-            energy.size() == f0.size() ? energy.data() : nullptr,
-            0, static_cast<int>(f0.size()),
-            kHopSize, kF0SampleRate, params);
+        auto notes = NoteGenerator::generate(
+            makeNoteGeneratorInput(*curve.getSnapshot(), 0, static_cast<int>(f0.size())),
+            params);
         if (notes.empty()) {
             return false;
         }
@@ -311,9 +307,6 @@ static bool runDebugSelfTests(OpenTuneAudioProcessor& processor, juce::AudioProc
         const double baseEndSeconds =
             TimeCoordinate::framesToSeconds(static_cast<int>(f0.size()), kHopSize, kF0SampleRate);
         const double expectedEndSeconds = baseEndSeconds + kExpectedTailSeconds;
-        if (LegacyNoteGenerator::tailExtendSeconds(params.policy.tailExtendMs) != kExpectedTailSeconds) {
-            return false;
-        }
         if (std::abs(notes[0].endTime - expectedEndSeconds) > TimeCoordinate::kSecondsPerRenderSample) {
             return false;
         }

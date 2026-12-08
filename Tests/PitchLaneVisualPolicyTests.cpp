@@ -1,5 +1,5 @@
 #include "../Source/Utils/PianoRollVisualPreferences.h"
-#include "../Source/Utils/NoteGeneratorTypes.h"
+#include "../Source/Utils/ScaleSnap.h"
 #include <cstdio>
 
 using namespace OpenTune;

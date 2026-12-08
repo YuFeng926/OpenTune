@@ -5,7 +5,7 @@
 
 #include "Content/EditableContentSnapshot.h"
 #include "PluginProcessor.h"
-#include "Utils/LegacyNoteGenerator.h"
+#include "Utils/NoteGenerator.h"
 #include "Utils/PitchControlConfig.h"
 #include "Utils/PitchUtils.h"
 #include "Utils/TimeCoordinate.h"
@@ -428,11 +428,10 @@ Result<JsonValue> runSegmentNotes(ControlOpContext& context, const SegmentParams
         const auto& f0 = curve.getOriginalF0();
         NoteGeneratorParams generator;
         generator.policy.transitionThresholdCents = static_cast<float>(params.noteSplitCents);
-        // LegacyNoteGenerator::generate() over the whole original F0, with no energy weights: the call
-        // OpenTune makes for AUTO and for note generation (generateNotesFromOriginalF0).
-        const auto notes = LegacyNoteGenerator::generate(f0.data(), static_cast<int>(f0.size()), nullptr, 0,
-                                                         static_cast<int>(f0.size()), curve.getHopSize(),
-                                                         curve.getSampleRate(), generator);
+        // NoteGenerator::generate() over the whole original F0: the same segmentation
+        // OpenTune makes for AUTO and for initial note generation.
+        const auto notes = NoteGenerator::generate(
+            makeNoteGeneratorInput(curve, 0, static_cast<int>(f0.size())), generator);
         for (const auto& note : notes) {
             if (params.range && !(note.endTime > params.range->start && note.startTime < params.range->end))
                 continue;

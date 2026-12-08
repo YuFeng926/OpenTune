@@ -2109,6 +2109,171 @@ bool runContentArchiveVersionRegression(ARA::Host::DocumentController& documentC
     documentController.destroyAudioModification(readyModification);
     documentController.destroyAudioSource(source);
     documentController.endEditing();
+
+    // ReferenceFeatures producer vocabulary contract:
+    // - version stays kVersion (10)
+    // - producer == 1 (StandardAuto) round-trips normally
+    // - retired/unknown producer (e.g. 2 or 77) discards the ReferenceFeatures block to defaults
+    //   without failing restore or inspecting/validating fields inside the skipped block
+    {
+        expect(OpenTune::AraContentArchive::kVersion == 10,
+               "content_archive_version_must_stay_10");
+
+        OpenTune::ContentState standardContent;
+        standardContent.notesRevision = 1;
+        standardContent.pitchRevision = 2;
+        standardContent.timeGridRevision = 3;
+
+        OpenTune::Note editableNote;
+        editableNote.startTime = 0.25;
+        editableNote.endTime = 0.75;
+        editableNote.pitch = 64.0f;
+        editableNote.originalPitch = 64.0f;
+        editableNote.pitchOffset = 1.5f;
+        standardContent.notes.push_back(editableNote);
+
+        standardContent.analysis.analysisRevision = 9;
+        standardContent.analysis.originalF0State = OpenTune::OriginalF0State::Ready;
+        auto pitchCurve = std::make_shared<OpenTune::PitchCurve>();
+        pitchCurve->replaceOriginalAnalysis(
+            {440.0f, 442.0f}, {0.5f, 0.6f}, 512, 16000.0);
+        standardContent.analysis.pitchCurve = std::move(pitchCurve);
+
+        standardContent.analysis.referenceFeatures.analysisRevision = 4;
+        standardContent.analysis.referenceFeatures.status = OpenTune::ReferenceFeatureStatus::Ready;
+        standardContent.analysis.referenceFeatures.producer = OpenTune::ReferenceFeatureProducer::StandardAuto;
+        standardContent.analysis.referenceFeatures.inputFingerprint = 123456789;
+        standardContent.analysis.referenceFeatures.sourceDurationSeconds = 2.5;
+        OpenTune::Note refNote;
+        refNote.startTime = 0.1;
+        refNote.endTime = 0.4;
+        refNote.pitch = 60.0f;
+        refNote.originalPitch = 60.0f;
+        standardContent.analysis.referenceFeatures.pitch.notes.push_back(refNote);
+        OpenTune::ReferenceTimingAnchor refAnchor;
+        refAnchor.anchorId = 42;
+        refAnchor.sourceSeconds = 0.25;
+        refAnchor.strength = 0.8f;
+        refAnchor.kind = OpenTune::ReferenceTimingAnchorKind::Onset;
+        refAnchor.confidence = 0.9f;
+        standardContent.analysis.referenceFeatures.timing.anchors.push_back(refAnchor);
+
+        const OpenTune::SourceWindow restoreWindow{0, juce::String(sourceId), 0.0, 2.5};
+
+        // Archive restore requires an identity TimeGrid whose total duration matches the
+        // source window within 1e-6 (see restoreAudioModificationContent).
+        {
+            OpenTune::TimeHandle clipStart;
+            clipStart.id = 1;
+            clipStart.kind = OpenTune::HandleKind::ClipStart;
+            OpenTune::TimeHandle clipEnd;
+            clipEnd.id = 2;
+            clipEnd.kind = OpenTune::HandleKind::ClipEnd;
+            clipEnd.source_seconds = restoreWindow.durationSeconds();
+            clipEnd.output_seconds = restoreWindow.durationSeconds();
+            standardContent.timeGrid =
+                OpenTune::TimeGridSnapshot::makeFromHandles({clipStart, clipEnd});
+        }
+        if (!expect(standardContent.timeGrid != nullptr,
+                    "reference_features_time_grid_setup_failed"))
+            return false;
+
+        juce::XmlElement standardXml("AudioModificationContent");
+        OpenTune::AraContentArchive::serializeAudioModificationContent(
+            standardContent, false, std::nullopt, standardXml);
+
+        const auto restoredStandard = OpenTune::AraContentArchive::restoreAudioModificationContent(
+            standardXml, restoreWindow, OpenTune::AraContentArchive::kVersion);
+        if (!expect(restoredStandard.has_value(), "reference_features_standard_auto_restore_failed"))
+            return false;
+        expect(restoredStandard->content.analysis.referenceFeatures.analysisRevision == 4
+                   && restoredStandard->content.analysis.referenceFeatures.status
+                       == OpenTune::ReferenceFeatureStatus::Ready
+                   && restoredStandard->content.analysis.referenceFeatures.producer
+                       == OpenTune::ReferenceFeatureProducer::StandardAuto
+                   && restoredStandard->content.analysis.referenceFeatures.pitch.notes.size() == 1
+                   && restoredStandard->content.analysis.referenceFeatures.timing.anchors.size() == 1,
+               "reference_features_standard_auto_roundtrip_mismatch");
+
+        juce::XmlElement retiredProducerXml(standardXml);
+        auto* retiredAnalysis = retiredProducerXml.getChildByName("AnalysisState");
+        auto* retiredRf = retiredAnalysis != nullptr ? retiredAnalysis->getChildByName("ReferenceFeatures") : nullptr;
+        if (!expect(retiredRf != nullptr, "reference_features_unknown_producer_test_setup_failed"))
+            return false;
+        retiredRf->setAttribute("producer", 2);
+
+        const auto restoredRetired = OpenTune::AraContentArchive::restoreAudioModificationContent(
+            retiredProducerXml, restoreWindow, OpenTune::AraContentArchive::kVersion);
+        if (!expect(restoredRetired.has_value(), "unknown_producer_2_should_not_fail_restore"))
+            return false;
+        const auto& discardedRetired = restoredRetired->content.analysis.referenceFeatures;
+        expect(discardedRetired.analysisRevision == 0
+                   && discardedRetired.status == OpenTune::ReferenceFeatureStatus::NotRequested
+                   && discardedRetired.producer == OpenTune::ReferenceFeatureProducer::Unknown
+                   && discardedRetired.inputFingerprint == 0
+                   && discardedRetired.sourceDurationSeconds == 0.0
+                   && discardedRetired.errorMessage.isEmpty()
+                   && discardedRetired.pitch.notes.empty()
+                   && discardedRetired.timing.anchors.empty(),
+               "unknown_producer_2_must_discard_to_default");
+
+        juce::XmlElement unknownProducerInvalidStatusXml(standardXml);
+        auto* unknownAnalysis = unknownProducerInvalidStatusXml.getChildByName("AnalysisState");
+        auto* unknownRf = unknownAnalysis != nullptr ? unknownAnalysis->getChildByName("ReferenceFeatures") : nullptr;
+        if (!expect(unknownRf != nullptr, "unknown_producer_invalid_status_setup_failed"))
+            return false;
+        unknownRf->setAttribute("producer", 77);
+        unknownRf->setAttribute("status", 99);
+
+        const auto restoredUnknown = OpenTune::AraContentArchive::restoreAudioModificationContent(
+            unknownProducerInvalidStatusXml, restoreWindow, OpenTune::AraContentArchive::kVersion);
+        if (!expect(restoredUnknown.has_value(),
+                    "unknown_producer_77_with_out_of_range_status_should_not_fail_restore"))
+            return false;
+
+        const auto& discardedUnknown = restoredUnknown->content.analysis.referenceFeatures;
+        expect(discardedUnknown.analysisRevision == 0
+                   && discardedUnknown.status == OpenTune::ReferenceFeatureStatus::NotRequested
+                   && discardedUnknown.producer == OpenTune::ReferenceFeatureProducer::Unknown
+                   && discardedUnknown.inputFingerprint == 0
+                   && discardedUnknown.sourceDurationSeconds == 0.0
+                   && discardedUnknown.errorMessage.isEmpty()
+                   && discardedUnknown.pitch.notes.empty()
+                   && discardedUnknown.timing.anchors.empty(),
+               "unknown_producer_77_must_discard_to_default");
+
+        const auto& stdContent = restoredStandard->content;
+        const auto& unkContent = restoredUnknown->content;
+        const bool notesMatch = unkContent.notes.size() == stdContent.notes.size()
+            && !unkContent.notes.empty()
+            && unkContent.notes[0].startTime == stdContent.notes[0].startTime
+            && unkContent.notes[0].endTime == stdContent.notes[0].endTime
+            && unkContent.notes[0].pitch == stdContent.notes[0].pitch
+            && unkContent.notes[0].originalPitch == stdContent.notes[0].originalPitch
+            && unkContent.notes[0].pitchOffset == stdContent.notes[0].pitchOffset;
+        const bool timeGridMatches = unkContent.timeGrid != nullptr
+            && stdContent.timeGrid != nullptr
+            && unkContent.timeGrid->totalDurationSeconds() == stdContent.timeGrid->totalDurationSeconds()
+            && unkContent.timeGrid->isIdentity() == stdContent.timeGrid->isIdentity();
+        const bool pitchCurveMatches = unkContent.analysis.pitchCurve != nullptr
+            && stdContent.analysis.pitchCurve != nullptr
+            && unkContent.analysis.pitchCurve->getHopSize() == stdContent.analysis.pitchCurve->getHopSize()
+            && unkContent.analysis.pitchCurve->getSampleRate() == stdContent.analysis.pitchCurve->getSampleRate()
+            && unkContent.analysis.pitchCurve->getSnapshot()->getOriginalF0()
+                == stdContent.analysis.pitchCurve->getSnapshot()->getOriginalF0()
+            && unkContent.analysis.pitchCurve->getSnapshot()->getOriginalEnergy()
+                == stdContent.analysis.pitchCurve->getSnapshot()->getOriginalEnergy();
+        expect(unkContent.notesRevision == stdContent.notesRevision
+                   && unkContent.pitchRevision == stdContent.pitchRevision
+                   && unkContent.timeGridRevision == stdContent.timeGridRevision
+                   && unkContent.analysis.analysisRevision == stdContent.analysis.analysisRevision
+                   && unkContent.analysis.originalF0State == stdContent.analysis.originalF0State
+                   && notesMatch
+                   && timeGridMatches
+                   && pitchCurveMatches,
+               "unknown_producer_must_preserve_other_archive_fields");
+    }
+
     return passed;
 }
 }

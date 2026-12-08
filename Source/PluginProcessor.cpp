@@ -29,7 +29,7 @@
 #include "Utils/CaptureContentSlice.h"
 #include "Utils/LocalizationManager.h"
 #include "Utils/PlacementFade.h"
-#include "Utils/LegacyNoteGenerator.h"
+#include "Utils/NoteGenerator.h"
 #include "Utils/PitchControlConfig.h"
 #include "Utils/ScaleUiMapping.h"
 #include "Utils/PianoRollEditAction.h"
@@ -372,7 +372,6 @@ ReferenceFeatureSet OpenTuneAudioProcessor::buildStandardAutoReferenceFeatureSet
 
     const auto pitchSnapshot = snapshot.pitchCurve;
     const auto& originalF0 = pitchSnapshot->getOriginalF0();
-    const auto& originalEnergy = pitchSnapshot->getOriginalEnergy();
     const int hopSize = pitchSnapshot->getHopSize();
     const double sampleRate = pitchSnapshot->getSampleRate();
     if (originalF0.empty() || hopSize <= 0 || sampleRate <= 0.0) {
@@ -381,16 +380,9 @@ ReferenceFeatureSet OpenTuneAudioProcessor::buildStandardAutoReferenceFeatureSet
     }
 
     NoteGeneratorParams params;
-    auto notes = LegacyNoteGenerator::generate(
-        originalF0.data(),
-        static_cast<int>(originalF0.size()),
-        originalEnergy.size() == originalF0.size() ? originalEnergy.data() : nullptr,
-        0,
-        static_cast<int>(originalF0.size()),
-        hopSize,
-        sampleRate,
+    auto notes = NoteGenerator::generate(
+        makeNoteGeneratorInput(*pitchSnapshot, 0, static_cast<int>(originalF0.size())),
         params);
-    LegacyNoteGenerator::validate(notes);
 
     const double sourceDurationSeconds = TimeCoordinate::framesToSeconds(
         static_cast<int>(originalF0.size()), hopSize, sampleRate);

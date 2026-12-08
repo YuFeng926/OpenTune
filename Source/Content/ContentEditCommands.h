@@ -9,6 +9,7 @@
 #include "../Utils/TimeGrid.h"
 #include "../Utils/PitchShiftSettings.h"
 #include "../Utils/NoteGeneratorTypes.h"
+#include "../Utils/ScaleSnap.h"
 #include "../Utils/DetectedKey.h"
 #include "../DSP/ReferenceFeatures.h"
 #include <juce_audio_basics/juce_audio_basics.h>

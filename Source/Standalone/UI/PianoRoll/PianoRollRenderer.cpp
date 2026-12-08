@@ -4,7 +4,6 @@
 #include "../UiAssets.h"
 #include "../UIColors.h"
 #include "../../../Utils/AppLogger.h"
-#include "../../../Utils/NoteGeneratorTypes.h"
 #include <algorithm>
 #include <array>
 #include <cmath>

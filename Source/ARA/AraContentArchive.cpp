@@ -644,84 +644,82 @@ std::optional<RestoredModificationContent> restoreAudioModificationContent(
             content.analysis.silentGaps.push_back(gap);
         }
 
-        // ReferenceFeatures: 可选，absence 保持默认
+        // ReferenceFeatures: 可选，absence 或未知 producer 保持默认
         if (auto* rf = analysis->getChildByName("ReferenceFeatures"))
         {
-            // 字段读写
-            content.analysis.referenceFeatures.analysisRevision = rf->getIntAttribute("analysisRevision");
-
-            const int rfStatus = rf->getIntAttribute("status");
             const int rfProducer = rf->getIntAttribute("producer");
-            if (rfStatus < static_cast<int>(ReferenceFeatureStatus::NotRequested) ||
-                rfStatus > static_cast<int>(ReferenceFeatureStatus::Failed))
-                return std::nullopt;
-            if (rfProducer != static_cast<int>(ReferenceFeatureProducer::Unknown) &&
-                rfProducer != static_cast<int>(ReferenceFeatureProducer::StandardAuto) &&
-                rfProducer != 2 /* legacy GAME producer: tolerated on read */)
-                return std::nullopt;
-            content.analysis.referenceFeatures.status = static_cast<ReferenceFeatureStatus>(rfStatus);
-            content.analysis.referenceFeatures.producer = static_cast<ReferenceFeatureProducer>(rfProducer);
-            content.analysis.referenceFeatures.inputFingerprint = rf->getStringAttribute("inputFingerprint").getLargeIntValue();
-
-            const double sourceDurationSeconds = rf->getDoubleAttribute("sourceDurationSeconds");
-
-            // 有效性检查
-            if (!std::isfinite(sourceDurationSeconds) || sourceDurationSeconds <= 0)
-                return std::nullopt;
-
-            content.analysis.referenceFeatures.sourceDurationSeconds = sourceDurationSeconds;
-            content.analysis.referenceFeatures.errorMessage = rf->getStringAttribute("errorMessage");
-
-            // Pitch notes
-            for (auto* n : rf->getChildWithTagNameIterator("PitchNote"))
+            if (isKnownReferenceFeatureProducer(rfProducer))
             {
-                Note note;
-                note.startTime = n->getDoubleAttribute("start");
-                note.endTime = n->getDoubleAttribute("end");
-                note.pitch = static_cast<float>(n->getDoubleAttribute("pitch"));
-                note.originalPitch = static_cast<float>(n->getDoubleAttribute("originalPitch"));
-                note.pitchOffset = static_cast<float>(n->getDoubleAttribute("pitchOffset"));
-                note.retuneSpeed = static_cast<float>(n->getDoubleAttribute("retuneSpeed"));
-                note.pitchDriftScale = static_cast<float>(n->getDoubleAttribute("pitchDriftScale", 1.0));
-                note.vibratoDepth = static_cast<float>(n->getDoubleAttribute(
-                    "vibratoDepth", PitchControlConfig::kDefaultVibratoDepth));
-                note.vibratoRate = static_cast<float>(n->getDoubleAttribute(
-                    "vibratoRate", PitchControlConfig::kDefaultVibratoRateHz));
-                note.outputGainDb = static_cast<float>(n->getDoubleAttribute("outputGainDb"));
-
-                if (!std::isfinite(note.startTime) || !std::isfinite(note.endTime) ||
-                    !std::isfinite(note.pitch) || !std::isfinite(note.originalPitch) ||
-                    !std::isfinite(note.pitchOffset) || !std::isfinite(note.retuneSpeed) ||
-                    !std::isfinite(note.vibratoDepth) || !std::isfinite(note.vibratoRate) ||
-                    !std::isfinite(note.pitchDriftScale) || !std::isfinite(note.outputGainDb) ||
-                    note.endTime <= note.startTime)
+                const int rfStatus = rf->getIntAttribute("status");
+                if (rfStatus < static_cast<int>(ReferenceFeatureStatus::NotRequested) ||
+                    rfStatus > static_cast<int>(ReferenceFeatureStatus::Failed))
                     return std::nullopt;
 
-                content.analysis.referenceFeatures.pitch.notes.push_back(note);
-            }
+                content.analysis.referenceFeatures.analysisRevision = rf->getIntAttribute("analysisRevision");
+                content.analysis.referenceFeatures.status = static_cast<ReferenceFeatureStatus>(rfStatus);
+                content.analysis.referenceFeatures.producer = static_cast<ReferenceFeatureProducer>(rfProducer);
+                content.analysis.referenceFeatures.inputFingerprint = rf->getStringAttribute("inputFingerprint").getLargeIntValue();
 
-            // Timing anchors
-            for (auto* a : rf->getChildWithTagNameIterator("TimingAnchor"))
-            {
-                const int anchorKind = a->getIntAttribute("kind");
-                ReferenceTimingAnchor anchor;
-                anchor.anchorId = static_cast<uint64_t>(a->getStringAttribute("anchorId").getLargeIntValue());
-                anchor.sourceSeconds = a->getDoubleAttribute("sourceSeconds");
-                anchor.strength = static_cast<float>(a->getDoubleAttribute("strength"));
-                anchor.kind = static_cast<ReferenceTimingAnchorKind>(anchorKind);
-                anchor.confidence = static_cast<float>(a->getDoubleAttribute("confidence"));
+                const double sourceDurationSeconds = rf->getDoubleAttribute("sourceDurationSeconds");
 
                 // 有效性检查
-                if (anchor.anchorId == 0)
+                if (!std::isfinite(sourceDurationSeconds) || sourceDurationSeconds <= 0)
                     return std::nullopt;
-                if (anchorKind < static_cast<int>(ReferenceTimingAnchorKind::Onset) ||
-                    anchorKind > static_cast<int>(ReferenceTimingAnchorKind::PitchTransition))
-                    return std::nullopt;
-                if (!std::isfinite(anchor.sourceSeconds) || !std::isfinite(anchor.strength) ||
-                    !std::isfinite(anchor.confidence) || anchor.sourceSeconds < 0.0
-                    || anchor.sourceSeconds > sourceDurationSeconds)
-                    return std::nullopt;
-                content.analysis.referenceFeatures.timing.anchors.push_back(anchor);
+
+                content.analysis.referenceFeatures.sourceDurationSeconds = sourceDurationSeconds;
+                content.analysis.referenceFeatures.errorMessage = rf->getStringAttribute("errorMessage");
+
+                // Pitch notes
+                for (auto* n : rf->getChildWithTagNameIterator("PitchNote"))
+                {
+                    Note note;
+                    note.startTime = n->getDoubleAttribute("start");
+                    note.endTime = n->getDoubleAttribute("end");
+                    note.pitch = static_cast<float>(n->getDoubleAttribute("pitch"));
+                    note.originalPitch = static_cast<float>(n->getDoubleAttribute("originalPitch"));
+                    note.pitchOffset = static_cast<float>(n->getDoubleAttribute("pitchOffset"));
+                    note.retuneSpeed = static_cast<float>(n->getDoubleAttribute("retuneSpeed"));
+                    note.pitchDriftScale = static_cast<float>(n->getDoubleAttribute("pitchDriftScale", 1.0));
+                    note.vibratoDepth = static_cast<float>(n->getDoubleAttribute(
+                        "vibratoDepth", PitchControlConfig::kDefaultVibratoDepth));
+                    note.vibratoRate = static_cast<float>(n->getDoubleAttribute(
+                        "vibratoRate", PitchControlConfig::kDefaultVibratoRateHz));
+                    note.outputGainDb = static_cast<float>(n->getDoubleAttribute("outputGainDb"));
+
+                    if (!std::isfinite(note.startTime) || !std::isfinite(note.endTime) ||
+                        !std::isfinite(note.pitch) || !std::isfinite(note.originalPitch) ||
+                        !std::isfinite(note.pitchOffset) || !std::isfinite(note.retuneSpeed) ||
+                        !std::isfinite(note.vibratoDepth) || !std::isfinite(note.vibratoRate) ||
+                        !std::isfinite(note.pitchDriftScale) || !std::isfinite(note.outputGainDb) ||
+                        note.endTime <= note.startTime)
+                        return std::nullopt;
+
+                    content.analysis.referenceFeatures.pitch.notes.push_back(note);
+                }
+
+                // Timing anchors
+                for (auto* a : rf->getChildWithTagNameIterator("TimingAnchor"))
+                {
+                    const int anchorKind = a->getIntAttribute("kind");
+                    ReferenceTimingAnchor anchor;
+                    anchor.anchorId = static_cast<uint64_t>(a->getStringAttribute("anchorId").getLargeIntValue());
+                    anchor.sourceSeconds = a->getDoubleAttribute("sourceSeconds");
+                    anchor.strength = static_cast<float>(a->getDoubleAttribute("strength"));
+                    anchor.kind = static_cast<ReferenceTimingAnchorKind>(anchorKind);
+                    anchor.confidence = static_cast<float>(a->getDoubleAttribute("confidence"));
+
+                    // 有效性检查
+                    if (anchor.anchorId == 0)
+                        return std::nullopt;
+                    if (anchorKind < static_cast<int>(ReferenceTimingAnchorKind::Onset) ||
+                        anchorKind > static_cast<int>(ReferenceTimingAnchorKind::PitchTransition))
+                        return std::nullopt;
+                    if (!std::isfinite(anchor.sourceSeconds) || !std::isfinite(anchor.strength) ||
+                        !std::isfinite(anchor.confidence) || anchor.sourceSeconds < 0.0
+                        || anchor.sourceSeconds > sourceDurationSeconds)
+                        return std::nullopt;
+                    content.analysis.referenceFeatures.timing.anchors.push_back(anchor);
+                }
             }
         }
 

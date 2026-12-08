@@ -1,7 +1,8 @@
 #include "ContentEditCommands.h"
 #include "ContentPatchGeometry.h"
 #include "EditableContentSnapshot.h"
-#include "../Utils/LegacyNoteGenerator.h"
+#include "../Utils/NoteGenerator.h"
+#include "../Utils/ScaleSnap.h"
 #include "../Utils/PitchUtils.h"
 #include "../Utils/TuningConfig.h"
 #include <algorithm>
@@ -74,13 +75,7 @@ std::optional<ContentNoteRangePatch> ContentEditCommands::planGenerateNotesOnly(
     const auto& curve = *snapshot.pitchCurve;
     const auto& f0 = curve.getOriginalF0();
     const int count = static_cast<int>(f0.size());
-    auto generated = LegacyNoteGenerator::generate(
-        f0.data(), count, nullptr, 0, count, curve.getHopSize(), curve.getSampleRate(), params);
-    if (!LegacyNoteGenerator::validate(generated))
-        return std::nullopt;
-    for (auto& note : generated)
-        if (note.originalPitch > 0.0f)
-            note.pitch = note.originalPitch;
+    auto generated = NoteGenerator::generate(makeNoteGeneratorInput(curve, 0, count), params);
 
     const F0Timeline timeline = F0Timeline::forCurve(curve);
     ContentNoteRangePatch patch;
@@ -450,6 +445,7 @@ std::optional<ContentAutoTuneRangesPlan> ContentEditCommands::planAutoTuneRanges
         return std::nullopt;
 
     const F0Timeline timeline = F0Timeline::forCurve(curve);
+    const float tuningHz = TuningConfig::currentTuningHz();
     auto notes = snapshot.notes;
     ContentAutoTuneRangesPlan plan;
 
@@ -462,11 +458,9 @@ std::optional<ContentAutoTuneRangesPlan> ContentEditCommands::planAutoTuneRanges
         if (request.isEmpty())
             continue;
         // 生成器请求段用请求帧界。
-        auto generated = LegacyNoteGenerator::generate(
-            f0.data(), count, nullptr, request.startFrame, request.endFrameExclusive,
-            curve.getHopSize(), curve.getSampleRate(), params);
-        if (!LegacyNoteGenerator::validate(generated))
-            continue;
+        auto generated = NoteGenerator::generate(
+            makeNoteGeneratorInput(curve, request.startFrame, request.endFrameExclusive),
+            params);
 
         // 生成音端点裁到请求段秒区：生成器末音 tailExtend 会越过段尾。
         const double requestEndSeconds = timeline.timeAtFrame(request.endFrameExclusive);
@@ -479,8 +473,8 @@ std::optional<ContentAutoTuneRangesPlan> ContentEditCommands::planAutoTuneRanges
         }
         if (bounded.empty())
             continue;
-        if (scaleSnap)
-            scaleSnap->applyToNotes(bounded);
+        auto quantize = scaleSnap.value_or(ScaleSnapConfig{});
+        quantize.applyToNotes(bounded, tuningHz);
         auto normalized = normalizeStoredNotes(std::move(bounded));
         if (normalized.empty())
             continue;

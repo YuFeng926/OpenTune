@@ -1,5 +1,7 @@
 #include "ProjectPersistence.h"
 
+#include "../DSP/ReferenceFeatures.h"
+
 #include <juce_core/juce_core.h>
 #include <juce_data_structures/juce_data_structures.h>
 #include <functional>
@@ -995,9 +997,14 @@ ProjectContentEntry::ReferenceFeatureEntry ProjectPersistence::referenceFeatures
     ProjectContentEntry::ReferenceFeatureEntry rf;
     if (!tree.isValid()) { return rf; }
 
+    const int producerValue = static_cast<int>(tree.getProperty("producer", 0));
+    if (!isKnownReferenceFeatureProducer(producerValue)) {
+        return rf;
+    }
+
     rf.analysisRevision = static_cast<int>(tree.getProperty("analysisRevision", 0));
     rf.status = static_cast<uint8_t>(static_cast<int>(tree.getProperty("status", 0)));
-    rf.producer = static_cast<uint8_t>(static_cast<int>(tree.getProperty("producer", 0)));
+    rf.producer = static_cast<uint8_t>(producerValue);
     rf.inputFingerprint = static_cast<int64_t>(tree.getProperty("inputFingerprint", 0));
     rf.sourceDurationSeconds = tree.getProperty("sourceDurationSeconds", 0.0);
     rf.errorMessage = getOptionalProperty(tree, "errorMessage", "");

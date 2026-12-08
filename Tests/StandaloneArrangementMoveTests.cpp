@@ -1,6 +1,8 @@
 #include "../Source/StandaloneArrangement.h"
 #include "../Source/PluginProcessor.h"
+#include "../Source/DSP/ReferenceFeatures.h"
 #include "../Source/Utils/PlacementActions.h"
+#include "../Source/Utils/ProjectPersistence.h"
 #include "../Source/Utils/UndoManager.h"
 
 #include <algorithm>
@@ -1059,6 +1061,142 @@ bool testNoteBasedCorrectionDraftTransaction()
                   "correction redo must restore the committed draft");
 }
 
+bool testProjectPersistenceReferenceFeaturesProducerVocabulary()
+{
+    if (!expect(OpenTune::ProjectPersistence::kCurrentProjectFormatVersion == 8,
+                "project format version must stay 8"))
+        return false;
+
+    OpenTune::ProjectSnapshot snapshot;
+    snapshot.header.projectFormatVersion = OpenTune::ProjectPersistence::kCurrentProjectFormatVersion;
+    snapshot.header.projectName = "RefFeatureProducerTest";
+    snapshot.settings.timeSignatureNumerator = 4;
+    snapshot.settings.timeSignatureDenominator = 4;
+
+    OpenTune::ProjectContentEntry entry;
+    entry.contentKey = {DomainKind::StandaloneClip, 1, 0};
+    entry.sourceId = 1;
+    entry.sourceWindow = OpenTune::SourceWindow{1, {}, 0.0, 2.0};
+    OpenTune::Note contentNote;
+    contentNote.startTime = 0.2;
+    contentNote.endTime = 0.8;
+    contentNote.pitch = 64.0f;
+    contentNote.originalPitch = 64.0f;
+    contentNote.pitchOffset = 1.5f;
+    entry.notes.push_back(contentNote);
+    entry.noteTopologyInitialized = true;
+    entry.timeGrid.handles.push_back({1, static_cast<uint8_t>(OpenTune::HandleKind::ClipStart), 0.0, 0.0, 0});
+    entry.timeGrid.handles.push_back({2, static_cast<uint8_t>(OpenTune::HandleKind::ClipEnd), 2.0, 2.0, 0});
+    entry.pitchShiftSettings.semitone = 2;
+    entry.pitchShiftSettings.cents = -15;
+    entry.originalF0State = static_cast<uint8_t>(OpenTune::OriginalF0State::Ready);
+
+    entry.referenceFeatures.analysisRevision = 5;
+    entry.referenceFeatures.status = static_cast<uint8_t>(OpenTune::ReferenceFeatureStatus::Ready);
+    entry.referenceFeatures.producer = static_cast<uint8_t>(OpenTune::ReferenceFeatureProducer::StandardAuto);
+    entry.referenceFeatures.inputFingerprint = 987654321;
+    entry.referenceFeatures.sourceDurationSeconds = 2.0;
+
+    OpenTune::Note refNote;
+    refNote.startTime = 0.1;
+    refNote.endTime = 0.5;
+    refNote.pitch = 62.0f;
+    refNote.originalPitch = 62.0f;
+    entry.referenceFeatures.pitchNotes.push_back(refNote);
+
+    OpenTune::ProjectContentEntry::ReferenceFeatureEntry::TimingAnchorEntry anchor;
+    anchor.anchorId = 7;
+    anchor.sourceSeconds = 0.25;
+    anchor.strength = 0.75f;
+    anchor.kind = static_cast<uint8_t>(OpenTune::ReferenceTimingAnchorKind::Onset);
+    anchor.confidence = 0.9f;
+    entry.referenceFeatures.timingAnchors.push_back(anchor);
+
+    snapshot.contents.push_back(entry);
+
+    OpenTune::ProjectPersistence persistence;
+    juce::ValueTree tree = persistence.toValueTree(snapshot);
+
+    const auto roundTripped = persistence.fromValueTree(tree);
+    if (!expect(roundTripped.ok() && roundTripped.value().contents.size() == 1,
+                "StandardAuto project ValueTree must load cleanly"))
+        return false;
+
+    const auto& loadedStandard = roundTripped.value().contents[0].referenceFeatures;
+    if (!expect(loadedStandard.analysisRevision == 5
+                    && loadedStandard.status == static_cast<uint8_t>(OpenTune::ReferenceFeatureStatus::Ready)
+                    && loadedStandard.producer == static_cast<uint8_t>(OpenTune::ReferenceFeatureProducer::StandardAuto)
+                    && loadedStandard.pitchNotes.size() == 1
+                    && loadedStandard.timingAnchors.size() == 1,
+                "StandardAuto referenceFeatures must round-trip normally"))
+        return false;
+
+    auto contentsNode = tree.getChildWithName("Contents");
+    auto contentNode = contentsNode.getChildWithName("Content");
+    auto rfNode = contentNode.getChildWithName("ReferenceFeatures");
+    if (!expect(rfNode.isValid(), "ReferenceFeatures ValueTree node must exist"))
+        return false;
+
+    rfNode.setProperty("producer", 2, nullptr);
+
+    const auto retiredLoaded = persistence.fromValueTree(tree);
+    if (!expect(retiredLoaded.ok() && retiredLoaded.value().contents.size() == 1,
+                "retired producer==2 project ValueTree must load without failure"))
+        return false;
+
+    const auto& discardedRetired = retiredLoaded.value().contents[0].referenceFeatures;
+    if (!expect(discardedRetired.analysisRevision == 0
+                    && discardedRetired.status == static_cast<uint8_t>(OpenTune::ReferenceFeatureStatus::NotRequested)
+                    && discardedRetired.producer == static_cast<uint8_t>(OpenTune::ReferenceFeatureProducer::Unknown)
+                    && discardedRetired.inputFingerprint == 0
+                    && discardedRetired.sourceDurationSeconds == 0.0
+                    && discardedRetired.errorMessage.isEmpty()
+                    && discardedRetired.pitchNotes.empty()
+                    && discardedRetired.timingAnchors.empty(),
+                "retired producer==2 referenceFeatures must discard to default"))
+        return false;
+
+    rfNode.setProperty("producer", 77, nullptr);
+    rfNode.setProperty("status", 99, nullptr);
+
+    const auto unknownLoaded = persistence.fromValueTree(tree);
+    if (!expect(unknownLoaded.ok() && unknownLoaded.value().contents.size() == 1,
+                "unknown producer==77 with out-of-range status must load without failure"))
+        return false;
+
+    const auto& loadedEntry = unknownLoaded.value().contents[0];
+    const auto& discardedUnknown = loadedEntry.referenceFeatures;
+    const bool referenceFeaturesReset = discardedUnknown.analysisRevision == 0
+        && discardedUnknown.status == static_cast<uint8_t>(OpenTune::ReferenceFeatureStatus::NotRequested)
+        && discardedUnknown.producer == static_cast<uint8_t>(OpenTune::ReferenceFeatureProducer::Unknown)
+        && discardedUnknown.inputFingerprint == 0
+        && discardedUnknown.sourceDurationSeconds == 0.0
+        && discardedUnknown.errorMessage.isEmpty()
+        && discardedUnknown.pitchNotes.empty()
+        && discardedUnknown.timingAnchors.empty();
+    const bool otherFieldsPreserved = loadedEntry.notes.size() == 1
+        && loadedEntry.notes[0].startTime == contentNote.startTime
+        && loadedEntry.notes[0].endTime == contentNote.endTime
+        && loadedEntry.notes[0].pitch == contentNote.pitch
+        && loadedEntry.notes[0].originalPitch == contentNote.originalPitch
+        && loadedEntry.notes[0].pitchOffset == contentNote.pitchOffset
+        && loadedEntry.noteTopologyInitialized
+        && loadedEntry.timeGrid.handles.size() == 2
+        && loadedEntry.timeGrid.handles[0].id == 1
+        && loadedEntry.timeGrid.handles[1].id == 2
+        && loadedEntry.timeGrid.handles[1].sourceSeconds == 2.0
+        && loadedEntry.timeGrid.handles[1].outputSeconds == 2.0
+        && loadedEntry.sourceWindow.sourceId == entry.sourceWindow.sourceId
+        && loadedEntry.sourceWindow.sourceStartSeconds == entry.sourceWindow.sourceStartSeconds
+        && loadedEntry.sourceWindow.sourceEndSeconds == entry.sourceWindow.sourceEndSeconds
+        && loadedEntry.pitchShiftSettings.semitone == 2
+        && loadedEntry.pitchShiftSettings.cents == -15
+        && loadedEntry.originalF0State == static_cast<uint8_t>(OpenTune::OriginalF0State::Ready);
+
+    return expect(referenceFeaturesReset && otherFieldsPreserved,
+                  "unknown producer==77 must reset referenceFeatures while preserving other content fields");
+}
+
 } // namespace
 
 int main()
@@ -1082,7 +1220,8 @@ int main()
         && testSnapAppliesExplicitParametersToStoredFields()
         && testSnapKeepsSentinelFields()
         && testSnapRecomputesEvenWhenStoredFieldsMatch()
-        && testNoteBasedCorrectionDraftTransaction();
+        && testNoteBasedCorrectionDraftTransaction()
+        && testProjectPersistenceReferenceFeaturesProducerVocabulary();
     if (!passed)
         std::cerr << "StandaloneArrangementMoveTests failed\n";
     return passed ? 0 : 1;

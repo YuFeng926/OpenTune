@@ -1,0 +1,182 @@
+#include "NoteGenerator.h"
+#include "PitchCurve.h"
+#include "TimeCoordinate.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace OpenTune {
+
+NoteGeneratorInput makeNoteGeneratorInput(
+    const PitchCurveSnapshot& curve,
+    int startFrame,
+    int endFrameExclusive)
+{
+    NoteGeneratorInput input;
+    const auto& f0 = curve.getOriginalF0();
+    input.f0 = f0.data();
+    input.f0Count = static_cast<int>(f0.size());
+    input.startFrame = startFrame;
+    input.endFrameExclusive = endFrameExclusive;
+    input.hopSize = curve.getHopSize();
+    input.f0SampleRate = curve.getSampleRate();
+    return input;
+}
+
+void NoteGenerator::commitNote(
+    std::vector<Note>&  out,
+    Note&               current,
+    std::vector<float>& pitches,
+    double              endTime,
+    double              minNoteDuration,
+    double              tailExtendDuration)
+{
+    if (pitches.empty()) return;
+
+    current.endTime = endTime + tailExtendDuration;
+
+    if (current.getDuration() >= minNoteDuration) {
+        std::sort(pitches.begin(), pitches.end());
+        const float rep = pitches[pitches.size() / 2];
+
+        current.originalPitch = rep;
+        current.pitch         = rep;
+        out.push_back(current);
+    }
+
+    pitches.clear();
+    current = Note{};
+}
+
+double NoteGenerator::tailExtendSeconds(double tailExtendMs)
+{
+    return std::max(0.0, TimeCoordinate::millisecondsToSeconds(tailExtendMs));
+}
+
+std::vector<Note> NoteGenerator::generate(
+    const NoteGeneratorInput&  input,
+    const NoteGeneratorParams& params)
+{
+    std::vector<Note> out;
+
+    if (input.f0 == nullptr || input.f0Count <= 0 || input.hopSize <= 0 || input.f0SampleRate <= 0.0)
+        return out;
+
+    const int startFrame        = std::max(0, input.startFrame);
+    const int endFrameExclusive = std::min(input.endFrameExclusive, input.f0Count);
+    if (startFrame >= endFrameExclusive) return out;
+
+    const double secondsPerFrame = TimeCoordinate::secondsPerFrameFor(input.hopSize, input.f0SampleRate);
+
+    const float effectiveMinDurationMs = std::max(0.0f, params.policy.minDurationMs);
+    const double minNoteDuration =
+        std::max(secondsPerFrame, TimeCoordinate::millisecondsToSeconds(effectiveMinDurationMs));
+
+    const double tailExtendDuration = tailExtendSeconds(params.policy.tailExtendMs);
+
+    const int gapBridgeFrames = std::max<int>(
+        0,
+        static_cast<int>(std::ceil(
+            TimeCoordinate::millisecondsToSeconds(params.policy.gapBridgeMs) / secondsPerFrame)));
+
+    Note               current;
+    bool               inNote            = false;
+    int                trailingUnvoiced  = 0;
+    int                lastVoicedFrame   = -1;
+    double             segmentPitchSum   = 0.0;
+    int                segmentPitchCount = 0;
+    std::vector<float> pitches;
+    pitches.reserve(512);
+
+    for (int i = startFrame; i < endFrameExclusive; ++i) {
+        const float f0val  = input.f0[i];
+        const bool  voiced = (f0val > 0.0f);
+
+        if (voiced) {
+            if (!inNote) {
+                current                 = Note{};
+                current.startTime       = TimeCoordinate::framesToSeconds(i, input.hopSize, input.f0SampleRate);
+                current.isVoiced        = true;
+                current.retuneSpeed     = params.retuneSpeed;
+                current.vibratoDepth    = params.vibratoDepth;
+                current.vibratoRate     = params.vibratoRate;
+                current.pitchDriftScale = params.pitchDriftScale;
+                pitches.clear();
+                inNote            = true;
+                trailingUnvoiced  = 0;
+                segmentPitchSum   = 0.0;
+                segmentPitchCount = 0;
+            } else {
+                trailingUnvoiced = 0;
+            }
+
+            if (segmentPitchCount > 0) {
+                const float avgPitch = static_cast<float>(segmentPitchSum / static_cast<double>(segmentPitchCount));
+                const float diffFromAvg = (avgPitch > 0.0f)
+                    ? std::abs(1200.0f * std::log2(f0val / avgPitch)) : 0.0f;
+
+                if (diffFromAvg >= params.policy.transitionThresholdCents) {
+                    commitNote(out, current, pitches,
+                               TimeCoordinate::framesToSeconds(i, input.hopSize, input.f0SampleRate),
+                               minNoteDuration, tailExtendDuration);
+
+                    current                 = Note{};
+                    current.startTime       = TimeCoordinate::framesToSeconds(i, input.hopSize, input.f0SampleRate);
+                    current.isVoiced        = true;
+                    current.retuneSpeed     = params.retuneSpeed;
+                    current.vibratoDepth    = params.vibratoDepth;
+                    current.vibratoRate     = params.vibratoRate;
+                    current.pitchDriftScale = params.pitchDriftScale;
+                    segmentPitchSum         = 0.0;
+                    segmentPitchCount       = 0;
+                }
+            }
+
+            pitches.push_back(f0val);
+            segmentPitchSum += static_cast<double>(f0val);
+            ++segmentPitchCount;
+            lastVoicedFrame = i;
+        } else {
+            if (inNote) {
+                ++trailingUnvoiced;
+                if (trailingUnvoiced > gapBridgeFrames) {
+                    commitNote(out, current, pitches,
+                               TimeCoordinate::framesToSeconds(lastVoicedFrame + 1, input.hopSize, input.f0SampleRate),
+                               minNoteDuration, tailExtendDuration);
+                    inNote            = false;
+                    trailingUnvoiced  = 0;
+                    lastVoicedFrame   = -1;
+                    segmentPitchSum   = 0.0;
+                    segmentPitchCount = 0;
+                }
+            }
+        }
+    }
+
+    if (inNote && !pitches.empty() && lastVoicedFrame >= 0) {
+        commitNote(out, current, pitches,
+                   TimeCoordinate::framesToSeconds(lastVoicedFrame + 1, input.hopSize, input.f0SampleRate),
+                   minNoteDuration, tailExtendDuration);
+    }
+
+    std::sort(out.begin(), out.end(),
+              [](const Note& a, const Note& b) {
+                  return a.startTime < b.startTime;
+              });
+
+    for (size_t k = 1; k < out.size(); ++k) {
+        if (out[k - 1].endTime > out[k].startTime)
+            out[k - 1].endTime = out[k].startTime;
+    }
+
+    out.erase(
+        std::remove_if(out.begin(), out.end(),
+                       [](const Note& n) {
+                           return n.endTime <= n.startTime;
+                       }),
+        out.end());
+
+    return out;
+}
+
+} // namespace OpenTune

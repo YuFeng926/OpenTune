@@ -16,6 +16,7 @@
 #include "../Source/Utils/F0Timeline.h"
 #include "../Source/Utils/SourceWindow.h"
 #include "../Source/Utils/PlacementFade.h"
+#include "../Source/Utils/PitchUtils.h"
 #include "../Source/Content/ContentPatchGeometry.h"
 #include "../Source/ARA/OpenTunePlaybackRenderer.h"
 #include "ContentEditCommandsStub.h"
@@ -1215,6 +1216,89 @@ bool testSegmentParameterEditWritesWholeSegment()
         && commands.segmentsSeen[0].parameterSnapshot.vibratoDepth == 25.0f;
 }
 
+bool testInitialNotesKeepContinuousDetectedPitchWithoutF0Correction()
+{
+    auto curve = std::make_shared<OpenTune::PitchCurve>();
+    curve->setHopSize(256);
+    curve->setSampleRate(16000.0);
+    curve->setOriginalF0(std::vector<float>(200, 442.0f));
+
+    OpenTune::EditableContentSnapshot snapshot;
+    snapshot.originalF0State = OpenTune::OriginalF0State::Ready;
+    snapshot.pitchCurve = curve->getSnapshot();
+    const auto patch = OpenTune::ContentEditCommands::planInitialNotesOnly(
+        snapshot, OpenTune::NoteGeneratorParams{});
+    if (!patch || patch->afterNotesInRange.size() != 1)
+        return false;
+
+    const auto& note = patch->afterNotesInRange.front();
+    const float expectedSemitoneHz = OpenTune::PitchUtils::midiToFreq(
+        69.0f, OpenTune::TuningConfig::currentTuningHz());
+    return std::abs(note.originalPitch - 442.0f) <= 1.0e-4f
+        && std::abs(note.pitch - 442.0f) <= 1.0e-4f
+        && note.originalPitch == note.pitch
+        && std::abs(note.pitch - expectedSemitoneHz) > 1.0f
+        && snapshot.pitchCurve->getCorrectionSegments().empty();
+}
+
+bool testAutoTuneWithoutScaleQuantizesToNearestSemitoneAndKeepsOriginalPitch()
+{
+    auto curve = std::make_shared<OpenTune::PitchCurve>();
+    curve->setHopSize(256);
+    curve->setSampleRate(16000.0);
+    curve->setOriginalF0(std::vector<float>(200, 442.0f));
+
+    OpenTune::EditableContentSnapshot snapshot;
+    snapshot.originalF0State = OpenTune::OriginalF0State::Ready;
+    snapshot.pitchCurve = curve->getSnapshot();
+    const auto plan = OpenTune::ContentEditCommands::planAutoTuneRanges(
+        snapshot, {{0, 200}}, OpenTune::NoteGeneratorParams{}, std::nullopt);
+    if (!plan || plan->notes.size() != 1)
+        return false;
+
+    const auto& note = plan->notes.front();
+    const float expectedA4Hz = OpenTune::PitchUtils::midiToFreq(
+        69.0f, OpenTune::TuningConfig::currentTuningHz());
+    return std::abs(note.originalPitch - 442.0f) <= 1.0e-4f
+        && std::abs(note.pitch - expectedA4Hz) <= 1.0e-3f
+        && !plan->segments.empty();
+}
+
+bool testAutoTuneWithScaleQuantizesIntoScalePitchClasses()
+{
+    auto curve = std::make_shared<OpenTune::PitchCurve>();
+    curve->setHopSize(256);
+    curve->setSampleRate(16000.0);
+    // 415.30 Hz (G#4 / Ab4, MIDI 68) is not in C Major {C, D, E, F, G, A, B}.
+    curve->setOriginalF0(std::vector<float>(200, 415.30f));
+
+    OpenTune::EditableContentSnapshot snapshot;
+    snapshot.originalF0State = OpenTune::OriginalF0State::Ready;
+    snapshot.pitchCurve = curve->getSnapshot();
+
+    OpenTune::ScaleSnapConfig cMajor;
+    cMajor.root = 0;
+    cMajor.mode = OpenTune::ScaleMode::Major;
+
+    const auto plan = OpenTune::ContentEditCommands::planAutoTuneRanges(
+        snapshot, {{0, 200}}, OpenTune::NoteGeneratorParams{}, cMajor);
+    if (!plan || plan->notes.size() != 1)
+        return false;
+
+    const auto& note = plan->notes.front();
+    const float tuningHz = OpenTune::TuningConfig::currentTuningHz();
+    const float snappedMidi = OpenTune::PitchUtils::freqToMidi(note.pitch, tuningHz);
+    const int roundedMidi = static_cast<int>(std::lround(snappedMidi));
+    const int pitchClass = ((roundedMidi % 12) + 12) % 12;
+    const auto mask = OpenTune::buildPitchClassMask(cMajor.mode, cMajor.root);
+
+    return std::abs(note.originalPitch - 415.30f) <= 1.0e-4f
+        && std::abs(snappedMidi - static_cast<float>(roundedMidi)) <= 1.0e-3f
+        && roundedMidi != 68
+        && mask[static_cast<std::size_t>(pitchClass)]
+        && !plan->segments.empty();
+}
+
 } // namespace
 
 int main()
@@ -1450,6 +1534,24 @@ int main()
     if (!testSegmentParameterEditWritesWholeSegment())
     {
         std::fputs("FAIL: segment parameter edit does not cover the whole segment\n", stderr);
+        return 1;
+    }
+
+    if (!testInitialNotesKeepContinuousDetectedPitchWithoutF0Correction())
+    {
+        std::fputs("FAIL: initial notes quantize pitch or write F0 correction\n", stderr);
+        return 1;
+    }
+
+    if (!testAutoTuneWithoutScaleQuantizesToNearestSemitoneAndKeepsOriginalPitch())
+    {
+        std::fputs("FAIL: AUTO without scale does not snap to nearest semitone or preserve originalPitch\n", stderr);
+        return 1;
+    }
+
+    if (!testAutoTuneWithScaleQuantizesIntoScalePitchClasses())
+    {
+        std::fputs("FAIL: AUTO with scale does not snap pitch into the active scale pitch classes\n", stderr);
         return 1;
     }
 

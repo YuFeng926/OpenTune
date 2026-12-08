@@ -16,7 +16,7 @@
 #include "Utils/Note.h"
 #include "../../../Utils/AutomationLane.h"
 #include "Utils/PitchCurve.h"
-#include "Utils/NoteGeneratorTypes.h"   // ScaleSnapConfig — OpenDyne Pitch 吸附
+#include "Utils/ScaleSnap.h"          // ScaleSnapConfig — OpenDyne Pitch 吸附
 #include "UI/ToolIds.h"
 #include "InteractionState.h"
 #include "UI/ViewMapper.h"

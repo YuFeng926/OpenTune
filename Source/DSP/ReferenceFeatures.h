@@ -1,10 +1,10 @@
 #pragma once
 
 #include "../Utils/Note.h"
-#include "../Utils/TimeGrid.h"
+
+#include <juce_core/juce_core.h>
 
 #include <cstdint>
-#include <memory>
 #include <vector>
 
 namespace OpenTune {
@@ -18,9 +18,14 @@ enum class ReferenceFeatureStatus : uint8_t {
 
 enum class ReferenceFeatureProducer : uint8_t {
     Unknown = 0,
-    StandardAuto = 1,
-    Game = 2  // legacy persisted value (pre-retirement GAME backend); no longer produced
+    StandardAuto = 1
 };
+
+/// 当前词汇内已知的 producer 值。退役/未知取值一律不在词汇内。
+inline bool isKnownReferenceFeatureProducer(int value) noexcept {
+    return value == static_cast<int>(ReferenceFeatureProducer::Unknown)
+        || value == static_cast<int>(ReferenceFeatureProducer::StandardAuto);
+}
 
 enum class ReferenceTimingAnchorKind : uint8_t {
     Onset = 0,
@@ -29,11 +34,6 @@ enum class ReferenceTimingAnchorKind : uint8_t {
 
 struct ReferencePitchFeatures {
     std::vector<Note> notes;
-
-    bool empty() const noexcept
-    {
-        return notes.empty();
-    }
 
     void clear()
     {
@@ -51,11 +51,6 @@ struct ReferenceTimingAnchor {
 
 struct ReferenceTimingFeatures {
     std::vector<ReferenceTimingAnchor> anchors;
-
-    bool empty() const noexcept
-    {
-        return anchors.empty();
-    }
 
     void clear()
     {
@@ -90,81 +85,10 @@ struct ReferenceFeatureSet {
         return status == ReferenceFeatureStatus::Ready;
     }
 
-    bool hasPitchNotes() const noexcept
-    {
-        return !pitch.empty();
-    }
-
     bool hasTimingAnchors(size_t minimumCount = 1) const noexcept
     {
         return timing.anchors.size() >= minimumCount;
     }
-};
-
-class EffectiveTimeMap {
-public:
-    static EffectiveTimeMap identity(double totalDurationSeconds) noexcept
-    {
-        EffectiveTimeMap map;
-        map.totalDurationSeconds_ = juce::jmax(0.0, totalDurationSeconds);
-        return map;
-    }
-
-    static EffectiveTimeMap fromTimeGrid(std::shared_ptr<const TimeGridSnapshot> snapshot,
-                                         double fallbackDurationSeconds) noexcept
-    {
-        EffectiveTimeMap map;
-        if (snapshot != nullptr) {
-            map.snapshot_ = std::move(snapshot);
-            map.totalDurationSeconds_ = juce::jmax(0.0, map.snapshot_->totalDurationSeconds());
-            return map;
-        }
-
-        map.totalDurationSeconds_ = juce::jmax(0.0, fallbackDurationSeconds);
-        return map;
-    }
-
-    double tau(double sourceSeconds) const noexcept
-    {
-        if (snapshot_ != nullptr) {
-            return snapshot_->tauForward(sourceSeconds);
-        }
-
-        return juce::jlimit(0.0, totalDurationSeconds_, sourceSeconds);
-    }
-
-    double tauInverse(double outputSeconds) const noexcept
-    {
-        if (snapshot_ != nullptr) {
-            return snapshot_->tauInverse(outputSeconds);
-        }
-
-        return juce::jlimit(0.0, totalDurationSeconds_, outputSeconds);
-    }
-
-    double totalDurationSeconds() const noexcept
-    {
-        return totalDurationSeconds_;
-    }
-
-    bool isIdentity() const noexcept
-    {
-        return snapshot_ == nullptr || snapshot_->isIdentity();
-    }
-
-    bool hasExplicitTimeGrid() const noexcept
-    {
-        return snapshot_ != nullptr;
-    }
-
-    const std::shared_ptr<const TimeGridSnapshot>& snapshot() const noexcept
-    {
-        return snapshot_;
-    }
-
-private:
-    std::shared_ptr<const TimeGridSnapshot> snapshot_;
-    double totalDurationSeconds_{0.0};
 };
 
 } // namespace OpenTune

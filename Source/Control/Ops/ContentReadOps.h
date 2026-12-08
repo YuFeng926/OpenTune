@@ -13,7 +13,7 @@ namespace OpenTune {
  * - content.getPitchCurve: the original and the corrected
  *   (rendered) pitch per analysis frame, at full resolution or every stepFrame-th frame; paginated.
  * - content.segmentNotes: the original pitch segmented into
- *   notes by OpenTune's note generator (LegacyNoteGenerator::generate, as AUTO and the import call it),
+ *   notes by OpenTune's note generator (NoteGenerator::generate, as AUTO and initial note generation call it),
  *   for analysis only; nothing is stored.
  *
  * Reads are never gated: before the pitch analysis is ready the arrays are empty and f0State says why.

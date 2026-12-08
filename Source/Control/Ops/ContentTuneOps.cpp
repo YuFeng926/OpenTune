@@ -14,6 +14,7 @@
 #include "Utils/F0Timeline.h"
 #include "Utils/LocalizationManager.h"
 #include "Utils/NoteGeneratorTypes.h"
+#include "Utils/ScaleSnap.h"
 #include "Utils/PianoRollEditAction.h"
 #include "Utils/PitchCurve.h"
 #include "Utils/ScaleUiMapping.h"

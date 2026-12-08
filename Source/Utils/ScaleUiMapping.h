@@ -8,7 +8,7 @@
  */
 
 #include "DetectedKey.h"
-#include "NoteGeneratorTypes.h"
+#include "ScaleSnap.h"
 #include <array>
 #include <optional>
 
