@@ -305,7 +305,6 @@ public:
     bool applyTimeGridToModification(const ContentKey& key, std::shared_ptr<const TimeGridSnapshot> grid);
     bool applyPitchShiftStateToModification(const ContentKey& key, const PitchShiftEditState& state);
     bool applyDetectedKeyToModification(const ContentKey& key, const DetectedKey& detectedKey);
-    bool applyReferenceFeaturesToModification(const ContentKey& key, const ReferenceFeatureSet& features);
     bool applyOriginalF0StateToModification(const ContentKey& key, const OriginalF0State& state);
     bool applyOriginalF0FailureReasonToModification(const ContentKey& key, std::string reason);
 

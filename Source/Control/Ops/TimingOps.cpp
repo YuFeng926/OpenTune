@@ -430,7 +430,7 @@ public:
                            "OpenTune's timing analysis of the content failed; no handle was placed", false});
                 return;
         }
-        if (!ref.snapshot->referenceFeatures.hasTimingAnchors()) {
+        if (ref.snapshot->referenceFeatures.onsetSeconds.empty()) {
             step.fail({"ANALYSIS_FAILED", "timing_analysis_failed",
                        "OpenTune's timing analysis found no onset to place a handle at", false});
             return;

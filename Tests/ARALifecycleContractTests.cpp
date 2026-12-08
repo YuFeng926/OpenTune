@@ -2047,6 +2047,10 @@ bool runContentArchiveVersionRegression(ARA::Host::DocumentController& documentC
     // restores that record and leaves the other modification untouched.
     if (!perturbFixture())
         return false;
+    std::vector<ContentArchiveRecord> pendingOnlyBaseline;
+    if (!expect(storeFixtureRecords(pendingOnlyBaseline),
+                "content_archive_pending_only_baseline_failed"))
+        return false;
     const ARA::ARAPersistentID pendingOnlyIds[1]{pendingModificationId};
     expect(applyRestore(v10Stream, 1, pendingOnlyIds,
                         pendingStateDuringRestore, readyStateDuringRestore),
@@ -2055,7 +2059,12 @@ bool runContentArchiveVersionRegression(ARA::Host::DocumentController& documentC
         const auto pendingSnapshot = controller.readContentSnapshot(pendingKey);
         expect(pendingSnapshot != nullptr && pendingSnapshot->notes.size() == fixtureNotes.size(),
                "content_archive_pending_only_restore_missing_notes");
-        expect(controller.readPitchCurve(readyKey) == nullptr,
+        std::vector<ContentArchiveRecord> pendingOnlyAfter;
+        if (!expect(storeFixtureRecords(pendingOnlyAfter),
+                    "content_archive_pending_only_after_store_failed"))
+            return false;
+        expect(pendingOnlyAfter.size() == pendingOnlyBaseline.size()
+                   && pendingOnlyAfter[1].xml == pendingOnlyBaseline[1].xml,
                "content_archive_pending_only_restore_touched_ready");
     }
 
@@ -2078,6 +2087,10 @@ bool runContentArchiveVersionRegression(ARA::Host::DocumentController& documentC
     // before any record lands.
     if (!perturbFixture())
         return false;
+    std::vector<ContentArchiveRecord> corruptedBaseline;
+    if (!expect(storeFixtureRecords(corruptedBaseline),
+                "content_archive_corrupted_baseline_failed"))
+        return false;
     std::vector<ContentArchiveRecord> corruptedRecords = v10Records;
     {
         auto root = juce::XmlDocument::parse(corruptedRecords[1].xml);
@@ -2092,12 +2105,14 @@ bool runContentArchiveVersionRegression(ARA::Host::DocumentController& documentC
                          pendingStateDuringRestore, readyStateDuringRestore),
            "content_archive_corrupted_record_not_rejected");
     {
-        const auto pendingSnapshot = controller.readContentSnapshot(pendingKey);
-        expect(pendingSnapshot != nullptr && pendingSnapshot->notes.empty()
-                   && controller.readPitchCurve(pendingKey) == nullptr,
+        std::vector<ContentArchiveRecord> corruptedAfter;
+        if (!expect(storeFixtureRecords(corruptedAfter),
+                    "content_archive_corrupted_after_store_failed"))
+            return false;
+        const bool sameShape = corruptedAfter.size() == corruptedBaseline.size();
+        expect(sameShape && corruptedAfter[0].xml == corruptedBaseline[0].xml,
                "content_archive_corrupted_record_landed_pending");
-        expect(controller.readOriginalF0State(readyKey) == OpenTune::OriginalF0State::NotRequested
-                   && controller.readPitchCurve(readyKey) == nullptr,
+        expect(sameShape && corruptedAfter[1].xml == corruptedBaseline[1].xml,
                "content_archive_corrupted_record_landed_ready");
     }
 
@@ -2110,11 +2125,12 @@ bool runContentArchiveVersionRegression(ARA::Host::DocumentController& documentC
     documentController.destroyAudioSource(source);
     documentController.endEditing();
 
-    // ReferenceFeatures producer vocabulary contract:
-    // - version stays kVersion (10)
-    // - producer == 1 (StandardAuto) round-trips normally
-    // - retired/unknown producer (e.g. 2 or 77) discards the ReferenceFeatures block to defaults
-    //   without failing restore or inspecting/validating fields inside the skipped block
+    // ReferenceFeatures contract:
+    // - archive version stays kVersion (10)
+    // - status/inputFingerprint/onsetSeconds round-trip
+    // - status Extracting is transient and is not persisted
+    // - retired/unknown producer values discard the whole block without failing restore
+    //   and without inspecting or validating fields inside the skipped block
     {
         expect(OpenTune::AraContentArchive::kVersion == 10,
                "content_archive_version_must_stay_10");
@@ -2139,24 +2155,9 @@ bool runContentArchiveVersionRegression(ARA::Host::DocumentController& documentC
             {440.0f, 442.0f}, {0.5f, 0.6f}, 512, 16000.0);
         standardContent.analysis.pitchCurve = std::move(pitchCurve);
 
-        standardContent.analysis.referenceFeatures.analysisRevision = 4;
         standardContent.analysis.referenceFeatures.status = OpenTune::ReferenceFeatureStatus::Ready;
-        standardContent.analysis.referenceFeatures.producer = OpenTune::ReferenceFeatureProducer::StandardAuto;
         standardContent.analysis.referenceFeatures.inputFingerprint = 123456789;
-        standardContent.analysis.referenceFeatures.sourceDurationSeconds = 2.5;
-        OpenTune::Note refNote;
-        refNote.startTime = 0.1;
-        refNote.endTime = 0.4;
-        refNote.pitch = 60.0f;
-        refNote.originalPitch = 60.0f;
-        standardContent.analysis.referenceFeatures.pitch.notes.push_back(refNote);
-        OpenTune::ReferenceTimingAnchor refAnchor;
-        refAnchor.anchorId = 42;
-        refAnchor.sourceSeconds = 0.25;
-        refAnchor.strength = 0.8f;
-        refAnchor.kind = OpenTune::ReferenceTimingAnchorKind::Onset;
-        refAnchor.confidence = 0.9f;
-        standardContent.analysis.referenceFeatures.timing.anchors.push_back(refAnchor);
+        standardContent.analysis.referenceFeatures.onsetSeconds = {0.25, 1.15};
 
         const OpenTune::SourceWindow restoreWindow{0, juce::String(sourceId), 0.0, 2.5};
 
@@ -2186,14 +2187,47 @@ bool runContentArchiveVersionRegression(ARA::Host::DocumentController& documentC
             standardXml, restoreWindow, OpenTune::AraContentArchive::kVersion);
         if (!expect(restoredStandard.has_value(), "reference_features_standard_auto_restore_failed"))
             return false;
-        expect(restoredStandard->content.analysis.referenceFeatures.analysisRevision == 4
-                   && restoredStandard->content.analysis.referenceFeatures.status
+        expect(restoredStandard->content.analysis.referenceFeatures.status
                        == OpenTune::ReferenceFeatureStatus::Ready
-                   && restoredStandard->content.analysis.referenceFeatures.producer
-                       == OpenTune::ReferenceFeatureProducer::StandardAuto
-                   && restoredStandard->content.analysis.referenceFeatures.pitch.notes.size() == 1
-                   && restoredStandard->content.analysis.referenceFeatures.timing.anchors.size() == 1,
-               "reference_features_standard_auto_roundtrip_mismatch");
+                   && restoredStandard->content.analysis.referenceFeatures.inputFingerprint == 123456789
+                   && restoredStandard->content.analysis.referenceFeatures.onsetSeconds
+                       == std::vector<double>({0.25, 1.15}),
+               "reference_features_roundtrip_mismatch");
+
+        // Write side: the transient Extracting marker never reaches the archive.
+        {
+            OpenTune::ContentState extractingContent(standardContent);
+            extractingContent.analysis.referenceFeatures.status =
+                OpenTune::ReferenceFeatureStatus::Extracting;
+            juce::XmlElement extractingXml("AudioModificationContent");
+            OpenTune::AraContentArchive::serializeAudioModificationContent(
+                extractingContent, false, std::nullopt, extractingXml);
+            auto* extractingAnalysis = extractingXml.getChildByName("AnalysisState");
+            expect(extractingAnalysis != nullptr
+                       && extractingAnalysis->getChildByName("ReferenceFeatures") == nullptr,
+                   "reference_features_extracting_must_not_persist");
+        }
+
+        // Read side: an older archive that stored the transient state restores as NotRequested.
+        {
+            juce::XmlElement extractingXml(standardXml);
+            auto* extractingAnalysis = extractingXml.getChildByName("AnalysisState");
+            auto* extractingRf = extractingAnalysis != nullptr
+                ? extractingAnalysis->getChildByName("ReferenceFeatures") : nullptr;
+            if (!expect(extractingRf != nullptr, "reference_features_extracting_setup_failed"))
+                return false;
+            extractingRf->setAttribute("status",
+                                       static_cast<int>(OpenTune::ReferenceFeatureStatus::Extracting));
+
+            const auto restoredExtracting = OpenTune::AraContentArchive::restoreAudioModificationContent(
+                extractingXml, restoreWindow, OpenTune::AraContentArchive::kVersion);
+            if (!expect(restoredExtracting.has_value(),
+                        "reference_features_extracting_should_not_fail_restore"))
+                return false;
+            expect(restoredExtracting->content.analysis.referenceFeatures.status
+                       == OpenTune::ReferenceFeatureStatus::NotRequested,
+                   "reference_features_legacy_extracting_must_restore_as_not_requested");
+        }
 
         juce::XmlElement retiredProducerXml(standardXml);
         auto* retiredAnalysis = retiredProducerXml.getChildByName("AnalysisState");
@@ -2201,20 +2235,16 @@ bool runContentArchiveVersionRegression(ARA::Host::DocumentController& documentC
         if (!expect(retiredRf != nullptr, "reference_features_unknown_producer_test_setup_failed"))
             return false;
         retiredRf->setAttribute("producer", 2);
+        retiredRf->setAttribute("analysisRevision", 9);
 
         const auto restoredRetired = OpenTune::AraContentArchive::restoreAudioModificationContent(
             retiredProducerXml, restoreWindow, OpenTune::AraContentArchive::kVersion);
         if (!expect(restoredRetired.has_value(), "unknown_producer_2_should_not_fail_restore"))
             return false;
         const auto& discardedRetired = restoredRetired->content.analysis.referenceFeatures;
-        expect(discardedRetired.analysisRevision == 0
-                   && discardedRetired.status == OpenTune::ReferenceFeatureStatus::NotRequested
-                   && discardedRetired.producer == OpenTune::ReferenceFeatureProducer::Unknown
+        expect(discardedRetired.status == OpenTune::ReferenceFeatureStatus::NotRequested
                    && discardedRetired.inputFingerprint == 0
-                   && discardedRetired.sourceDurationSeconds == 0.0
-                   && discardedRetired.errorMessage.isEmpty()
-                   && discardedRetired.pitch.notes.empty()
-                   && discardedRetired.timing.anchors.empty(),
+                   && discardedRetired.onsetSeconds.empty(),
                "unknown_producer_2_must_discard_to_default");
 
         juce::XmlElement unknownProducerInvalidStatusXml(standardXml);
@@ -2232,14 +2262,9 @@ bool runContentArchiveVersionRegression(ARA::Host::DocumentController& documentC
             return false;
 
         const auto& discardedUnknown = restoredUnknown->content.analysis.referenceFeatures;
-        expect(discardedUnknown.analysisRevision == 0
-                   && discardedUnknown.status == OpenTune::ReferenceFeatureStatus::NotRequested
-                   && discardedUnknown.producer == OpenTune::ReferenceFeatureProducer::Unknown
+        expect(discardedUnknown.status == OpenTune::ReferenceFeatureStatus::NotRequested
                    && discardedUnknown.inputFingerprint == 0
-                   && discardedUnknown.sourceDurationSeconds == 0.0
-                   && discardedUnknown.errorMessage.isEmpty()
-                   && discardedUnknown.pitch.notes.empty()
-                   && discardedUnknown.timing.anchors.empty(),
+                   && discardedUnknown.onsetSeconds.empty(),
                "unknown_producer_77_must_discard_to_default");
 
         const auto& stdContent = restoredStandard->content;

@@ -151,25 +151,9 @@ struct ProjectContentEntry {
 
     // Reference features (用于对齐参考)
     struct ReferenceFeatureEntry {
-        int analysisRevision{0};
         uint8_t status{0};              // ReferenceFeatureStatus 枚举值
-        uint8_t producer{0};            // ReferenceFeatureProducer 枚举值
         int64_t inputFingerprint{0};
-        double sourceDurationSeconds{0.0};
-        juce::String errorMessage;
-
-        // Pitch features (notes)
-        std::vector<Note> pitchNotes;
-
-        // Timing features (anchors)
-        struct TimingAnchorEntry {
-            uint64_t anchorId{0};
-            double sourceSeconds{0.0};
-            float strength{0.0f};
-            uint8_t kind{0};            // ReferenceTimingAnchorKind 枚举值
-            float confidence{0.0f};
-        };
-        std::vector<TimingAnchorEntry> timingAnchors;
+        std::vector<double> onsetSeconds;
     };
     ReferenceFeatureEntry referenceFeatures;
 

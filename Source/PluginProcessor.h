@@ -789,10 +789,10 @@ private:
         std::shared_ptr<const EditableContentSnapshot> snapshot,
         std::shared_ptr<const juce::AudioBuffer<float>> audioBuffer,
         double audioSampleRate);
-    // 纯数据 StandardAuto 特征生产（static：不访问 processor 状态，analysisRevision
-    // 由提交方在消息线程固定，worker 只读提交时捕获的不可变 snapshot）。
+    // 纯数据 StandardAuto 特征生产（static：不访问 processor 状态，worker 只读提交时
+    // 捕获的不可变 snapshot）。
     static ReferenceFeatureSet buildStandardAutoReferenceFeatureSet(
-        const EditableContentSnapshot& snapshot, int analysisRevision);
+        const EditableContentSnapshot& snapshot);
 public:
 
     std::shared_ptr<ContentEditCommands> getContentCommands() const { return contentCommands_; }

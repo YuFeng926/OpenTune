@@ -211,11 +211,6 @@ void AudioModification::submitSilentGaps(std::vector<SilentGap> gaps)
     ++content->contentRevision;
 }
 
-void AudioModification::applyReferenceFeatures(const ReferenceFeatureSet& features)
-{
-    content->analysis.referenceFeatures = features;
-}
-
 void AudioModification::applyOriginalF0State(OriginalF0State state)
 {
     content->analysis.setOriginalF0State(state);

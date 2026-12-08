@@ -2551,24 +2551,6 @@ bool OpenTuneDocumentController::applyDetectedKeyToModification(const ContentKey
     return true;
 }
 
-bool OpenTuneDocumentController::applyReferenceFeaturesToModification(const ContentKey& key, const ReferenceFeatureSet& features)
-{
-    jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
-    auto* mod = findAudioModificationByContentKey(key);
-    if (mod == nullptr || !mod->hasContentState()) return false;
-    mod->applyReferenceFeatures(features);
-    
-    // Notify ARA host of content change for cache/save state invalidation
-    if (mod->audioModification != nullptr)
-        mod->audioModification->notifyContentChanged(
-            juce::ARAContentUpdateScopes::notesAreAffected()
-                + juce::ARAContentUpdateScopes::timelineIsAffected(),
-            true);
-    
-    publishDocumentChanges();
-    return true;
-}
-
 bool OpenTuneDocumentController::applyOriginalF0StateToModification(const ContentKey& key, const OriginalF0State& state)
 {
     jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());

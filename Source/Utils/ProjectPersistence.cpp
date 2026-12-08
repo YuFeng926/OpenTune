@@ -441,8 +441,11 @@ juce::ValueTree ProjectPersistence::contentToValueTree(const ProjectContentEntry
         tree.addChild(silentGapsToValueTree(mat.silentGaps), -1, nullptr);
     }
 
-    // ReferenceFeatures
-    tree.addChild(referenceFeaturesToValueTree(mat.referenceFeatures), -1, nullptr);
+    // ReferenceFeatures：只有 Ready/Failed 落盘，NotRequested 与在途态 Extracting 不写节点
+    if (mat.referenceFeatures.status == static_cast<uint8_t>(ReferenceFeatureStatus::Ready)
+        || mat.referenceFeatures.status == static_cast<uint8_t>(ReferenceFeatureStatus::Failed)) {
+        tree.addChild(referenceFeaturesToValueTree(mat.referenceFeatures), -1, nullptr);
+    }
 
     return tree;
 }
@@ -962,70 +965,43 @@ std::vector<ProjectContentEntry::SilentGapEntry> ProjectPersistence::silentGapsF
 juce::ValueTree ProjectPersistence::referenceFeaturesToValueTree(const ProjectContentEntry::ReferenceFeatureEntry& rf)
 {
     juce::ValueTree tree("ReferenceFeatures");
-    tree.setProperty("analysisRevision", rf.analysisRevision, nullptr);
     tree.setProperty("status", static_cast<int>(rf.status), nullptr);
-    tree.setProperty("producer", static_cast<int>(rf.producer), nullptr);
+    tree.setProperty("producer", static_cast<int>(ReferenceFeatureProducer::StandardAuto), nullptr);
     tree.setProperty("inputFingerprint", static_cast<int64_t>(rf.inputFingerprint), nullptr);
-    tree.setProperty("sourceDurationSeconds", rf.sourceDurationSeconds, nullptr);
-    setOptionalProperty(tree, "errorMessage", rf.errorMessage);
 
-    // Pitch notes
-    if (!rf.pitchNotes.empty()) {
-        tree.addChild(notesToValueTree(rf.pitchNotes, "PitchNotes"), -1, nullptr);
-    }
-
-    // Timing anchors
-    if (!rf.timingAnchors.empty()) {
-        juce::ValueTree taTree("TimingAnchors");
-        for (const auto& anchor : rf.timingAnchors) {
-            juce::ValueTree at("TimingAnchor");
-            at.setProperty("anchorId", static_cast<int64_t>(anchor.anchorId), nullptr);
-            at.setProperty("sourceSeconds", anchor.sourceSeconds, nullptr);
-            at.setProperty("strength", anchor.strength, nullptr);
-            at.setProperty("kind", static_cast<int>(anchor.kind), nullptr);
-            at.setProperty("confidence", anchor.confidence, nullptr);
-            taTree.addChild(at, -1, nullptr);
+    if (!rf.onsetSeconds.empty()) {
+        juce::ValueTree onsets("Onsets");
+        for (const double onsetSeconds : rf.onsetSeconds) {
+            juce::ValueTree onset("Onset");
+            onset.setProperty("sourceSeconds", onsetSeconds, nullptr);
+            onsets.addChild(onset, -1, nullptr);
         }
-        tree.addChild(taTree, -1, nullptr);
+        tree.addChild(onsets, -1, nullptr);
     }
 
     return tree;
 }
 
-ProjectContentEntry::ReferenceFeatureEntry ProjectPersistence::referenceFeaturesFromValueTree(const juce::ValueTree& tree, int formatVersion)
+ProjectContentEntry::ReferenceFeatureEntry ProjectPersistence::referenceFeaturesFromValueTree(const juce::ValueTree& tree, int /*formatVersion*/)
 {
     ProjectContentEntry::ReferenceFeatureEntry rf;
     if (!tree.isValid()) { return rf; }
 
     const int producerValue = static_cast<int>(tree.getProperty("producer", 0));
-    if (!isKnownReferenceFeatureProducer(producerValue)) {
-        return rf;
-    }
+    if (!isKnownReferenceFeatureProducer(producerValue)) { return rf; }
 
-    rf.analysisRevision = static_cast<int>(tree.getProperty("analysisRevision", 0));
-    rf.status = static_cast<uint8_t>(static_cast<int>(tree.getProperty("status", 0)));
-    rf.producer = static_cast<uint8_t>(producerValue);
+    const int statusValue = static_cast<int>(tree.getProperty("status", 0));
+    // 旧工程可能落盘了在途态；恢复后没有作业会推进它，一律归一为 NotRequested。
+    rf.status = statusValue == static_cast<int>(ReferenceFeatureStatus::Extracting)
+        ? static_cast<uint8_t>(ReferenceFeatureStatus::NotRequested)
+        : static_cast<uint8_t>(statusValue);
     rf.inputFingerprint = static_cast<int64_t>(tree.getProperty("inputFingerprint", 0));
-    rf.sourceDurationSeconds = tree.getProperty("sourceDurationSeconds", 0.0);
-    rf.errorMessage = getOptionalProperty(tree, "errorMessage", "");
 
-    // Pitch notes
-    rf.pitchNotes = notesFromValueTree(tree.getChildWithName("PitchNotes"), formatVersion);
-
-    // Timing anchors
-    auto taTree = tree.getChildWithName("TimingAnchors");
-    if (taTree.isValid()) {
-        for (int i = 0; i < taTree.getNumChildren(); ++i) {
-            auto child = taTree.getChild(i);
-            if (!child.hasType("TimingAnchor")) { continue; }
-            ProjectContentEntry::ReferenceFeatureEntry::TimingAnchorEntry anchor;
-            anchor.anchorId = static_cast<uint64_t>(static_cast<int64_t>(child.getProperty("anchorId", 0)));
-            anchor.sourceSeconds = child.getProperty("sourceSeconds", 0.0);
-            anchor.strength = child.getProperty("strength", 0.0f);
-            anchor.kind = static_cast<uint8_t>(static_cast<int>(child.getProperty("kind", 0)));
-            anchor.confidence = child.getProperty("confidence", 0.0f);
-            rf.timingAnchors.push_back(anchor);
-        }
+    auto onsetsTree = tree.getChildWithName("Onsets");
+    for (int i = 0; i < onsetsTree.getNumChildren(); ++i) {
+        auto child = onsetsTree.getChild(i);
+        if (!child.hasType("Onset")) { continue; }
+        rf.onsetSeconds.push_back(static_cast<double>(child.getProperty("sourceSeconds", 0.0)));
     }
 
     return rf;

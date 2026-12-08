@@ -183,22 +183,9 @@ ProjectSnapshot ProjectSession::captureSnapshot(SaveTask::Mode mode) const
         }
 
         // Reference features
-        entry.referenceFeatures.analysisRevision = content.analysis.referenceFeatures.analysisRevision;
         entry.referenceFeatures.status = static_cast<uint8_t>(content.analysis.referenceFeatures.status);
-        entry.referenceFeatures.producer = static_cast<uint8_t>(content.analysis.referenceFeatures.producer);
         entry.referenceFeatures.inputFingerprint = content.analysis.referenceFeatures.inputFingerprint;
-        entry.referenceFeatures.sourceDurationSeconds = content.analysis.referenceFeatures.sourceDurationSeconds;
-        entry.referenceFeatures.errorMessage = content.analysis.referenceFeatures.errorMessage;
-        entry.referenceFeatures.pitchNotes = content.analysis.referenceFeatures.pitch.notes;
-        for (const auto& anchor : content.analysis.referenceFeatures.timing.anchors) {
-            ProjectContentEntry::ReferenceFeatureEntry::TimingAnchorEntry anchorEntry;
-            anchorEntry.anchorId = anchor.anchorId;
-            anchorEntry.sourceSeconds = anchor.sourceSeconds;
-            anchorEntry.strength = anchor.strength;
-            anchorEntry.kind = static_cast<uint8_t>(anchor.kind);
-            anchorEntry.confidence = anchor.confidence;
-            entry.referenceFeatures.timingAnchors.push_back(anchorEntry);
-        }
+        entry.referenceFeatures.onsetSeconds = content.analysis.referenceFeatures.onsetSeconds;
 
         snap.contents.push_back(entry);
     }
@@ -617,22 +604,9 @@ Result<ProjectSession::OpenedProjectFacts> ProjectSession::commitPreparedOpen(Pr
 
         // 恢复 Reference features
         ReferenceFeatureSet refFeatures;
-        refFeatures.analysisRevision = contentEntry.referenceFeatures.analysisRevision;
         refFeatures.status = static_cast<ReferenceFeatureStatus>(contentEntry.referenceFeatures.status);
-        refFeatures.producer = static_cast<ReferenceFeatureProducer>(contentEntry.referenceFeatures.producer);
         refFeatures.inputFingerprint = contentEntry.referenceFeatures.inputFingerprint;
-        refFeatures.sourceDurationSeconds = contentEntry.referenceFeatures.sourceDurationSeconds;
-        refFeatures.errorMessage = contentEntry.referenceFeatures.errorMessage;
-        refFeatures.pitch.notes = contentEntry.referenceFeatures.pitchNotes;
-        for (const auto& anchorEntry : contentEntry.referenceFeatures.timingAnchors) {
-            ReferenceTimingAnchor anchor;
-            anchor.anchorId = anchorEntry.anchorId;
-            anchor.sourceSeconds = anchorEntry.sourceSeconds;
-            anchor.strength = anchorEntry.strength;
-            anchor.kind = static_cast<ReferenceTimingAnchorKind>(anchorEntry.kind);
-            anchor.confidence = anchorEntry.confidence;
-            refFeatures.timing.anchors.push_back(anchor);
-        }
+        refFeatures.onsetSeconds = contentEntry.referenceFeatures.onsetSeconds;
         clip->applyReferenceFeatures(refFeatures);
     }
 

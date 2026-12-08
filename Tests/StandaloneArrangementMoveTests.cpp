@@ -1091,26 +1091,9 @@ bool testProjectPersistenceReferenceFeaturesProducerVocabulary()
     entry.pitchShiftSettings.cents = -15;
     entry.originalF0State = static_cast<uint8_t>(OpenTune::OriginalF0State::Ready);
 
-    entry.referenceFeatures.analysisRevision = 5;
     entry.referenceFeatures.status = static_cast<uint8_t>(OpenTune::ReferenceFeatureStatus::Ready);
-    entry.referenceFeatures.producer = static_cast<uint8_t>(OpenTune::ReferenceFeatureProducer::StandardAuto);
     entry.referenceFeatures.inputFingerprint = 987654321;
-    entry.referenceFeatures.sourceDurationSeconds = 2.0;
-
-    OpenTune::Note refNote;
-    refNote.startTime = 0.1;
-    refNote.endTime = 0.5;
-    refNote.pitch = 62.0f;
-    refNote.originalPitch = 62.0f;
-    entry.referenceFeatures.pitchNotes.push_back(refNote);
-
-    OpenTune::ProjectContentEntry::ReferenceFeatureEntry::TimingAnchorEntry anchor;
-    anchor.anchorId = 7;
-    anchor.sourceSeconds = 0.25;
-    anchor.strength = 0.75f;
-    anchor.kind = static_cast<uint8_t>(OpenTune::ReferenceTimingAnchorKind::Onset);
-    anchor.confidence = 0.9f;
-    entry.referenceFeatures.timingAnchors.push_back(anchor);
+    entry.referenceFeatures.onsetSeconds = {0.25, 1.05};
 
     snapshot.contents.push_back(entry);
 
@@ -1119,17 +1102,44 @@ bool testProjectPersistenceReferenceFeaturesProducerVocabulary()
 
     const auto roundTripped = persistence.fromValueTree(tree);
     if (!expect(roundTripped.ok() && roundTripped.value().contents.size() == 1,
-                "StandardAuto project ValueTree must load cleanly"))
+                "project ValueTree with reference features must load cleanly"))
         return false;
 
     const auto& loadedStandard = roundTripped.value().contents[0].referenceFeatures;
-    if (!expect(loadedStandard.analysisRevision == 5
-                    && loadedStandard.status == static_cast<uint8_t>(OpenTune::ReferenceFeatureStatus::Ready)
-                    && loadedStandard.producer == static_cast<uint8_t>(OpenTune::ReferenceFeatureProducer::StandardAuto)
-                    && loadedStandard.pitchNotes.size() == 1
-                    && loadedStandard.timingAnchors.size() == 1,
-                "StandardAuto referenceFeatures must round-trip normally"))
+    if (!expect(loadedStandard.status == static_cast<uint8_t>(OpenTune::ReferenceFeatureStatus::Ready)
+                    && loadedStandard.inputFingerprint == 987654321
+                    && loadedStandard.onsetSeconds == std::vector<double>({0.25, 1.05}),
+                "referenceFeatures must round-trip status/fingerprint/onsets"))
         return false;
+
+    // Extracting is a transient in-memory marker: it never reaches the project file.
+    {
+        OpenTune::ProjectSnapshot extractingSnapshot = snapshot;
+        extractingSnapshot.contents[0].referenceFeatures.status =
+            static_cast<uint8_t>(OpenTune::ReferenceFeatureStatus::Extracting);
+        const juce::ValueTree extractingTree = persistence.toValueTree(extractingSnapshot);
+        const auto extractingContentNode = extractingTree.getChildWithName("Contents")
+                                               .getChildWithName("Content");
+        expect(!extractingContentNode.getChildWithName("ReferenceFeatures").isValid(),
+               "Extracting referenceFeatures must not be persisted");
+    }
+
+    // A legacy <PitchNotes> child is ignored and leaves onsetSeconds untouched.
+    {
+        juce::ValueTree legacyTree = tree.createCopy();
+        auto legacyRf = legacyTree.getChildWithName("Contents")
+                            .getChildWithName("Content")
+                            .getChildWithName("ReferenceFeatures");
+        juce::ValueTree legacyPitchNotes("PitchNotes");
+        legacyPitchNotes.addChild(juce::ValueTree("Note"), -1, nullptr);
+        legacyRf.addChild(legacyPitchNotes, -1, nullptr);
+
+        const auto legacyLoaded = persistence.fromValueTree(legacyTree);
+        expect(legacyLoaded.ok() && legacyLoaded.value().contents.size() == 1
+                   && legacyLoaded.value().contents[0].referenceFeatures.onsetSeconds
+                       == std::vector<double>({0.25, 1.05}),
+               "legacy PitchNotes child must be ignored");
+    }
 
     auto contentsNode = tree.getChildWithName("Contents");
     auto contentNode = contentsNode.getChildWithName("Content");
@@ -1145,14 +1155,9 @@ bool testProjectPersistenceReferenceFeaturesProducerVocabulary()
         return false;
 
     const auto& discardedRetired = retiredLoaded.value().contents[0].referenceFeatures;
-    if (!expect(discardedRetired.analysisRevision == 0
-                    && discardedRetired.status == static_cast<uint8_t>(OpenTune::ReferenceFeatureStatus::NotRequested)
-                    && discardedRetired.producer == static_cast<uint8_t>(OpenTune::ReferenceFeatureProducer::Unknown)
+    if (!expect(discardedRetired.status == static_cast<uint8_t>(OpenTune::ReferenceFeatureStatus::NotRequested)
                     && discardedRetired.inputFingerprint == 0
-                    && discardedRetired.sourceDurationSeconds == 0.0
-                    && discardedRetired.errorMessage.isEmpty()
-                    && discardedRetired.pitchNotes.empty()
-                    && discardedRetired.timingAnchors.empty(),
+                    && discardedRetired.onsetSeconds.empty(),
                 "retired producer==2 referenceFeatures must discard to default"))
         return false;
 
@@ -1166,14 +1171,10 @@ bool testProjectPersistenceReferenceFeaturesProducerVocabulary()
 
     const auto& loadedEntry = unknownLoaded.value().contents[0];
     const auto& discardedUnknown = loadedEntry.referenceFeatures;
-    const bool referenceFeaturesReset = discardedUnknown.analysisRevision == 0
-        && discardedUnknown.status == static_cast<uint8_t>(OpenTune::ReferenceFeatureStatus::NotRequested)
-        && discardedUnknown.producer == static_cast<uint8_t>(OpenTune::ReferenceFeatureProducer::Unknown)
+    const bool referenceFeaturesReset =
+        discardedUnknown.status == static_cast<uint8_t>(OpenTune::ReferenceFeatureStatus::NotRequested)
         && discardedUnknown.inputFingerprint == 0
-        && discardedUnknown.sourceDurationSeconds == 0.0
-        && discardedUnknown.errorMessage.isEmpty()
-        && discardedUnknown.pitchNotes.empty()
-        && discardedUnknown.timingAnchors.empty();
+        && discardedUnknown.onsetSeconds.empty();
     const bool otherFieldsPreserved = loadedEntry.notes.size() == 1
         && loadedEntry.notes[0].startTime == contentNote.startTime
         && loadedEntry.notes[0].endTime == contentNote.endTime

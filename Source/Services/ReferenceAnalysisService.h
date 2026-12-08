@@ -21,15 +21,13 @@ public:
     struct AnalysisJobKey {
         ContentKey contentKey;
         int64_t  inputFingerprint{0};
-        ReferenceFeatureProducer producer{ReferenceFeatureProducer::Unknown};
 
         // pendingJobs_ stores the latest job per ContentKey. Equality identifies
         // the exact active job so duplicate submissions do not restart analysis.
         bool operator==(const AnalysisJobKey& rhs) const noexcept
         {
             return contentKey == rhs.contentKey
-                && inputFingerprint == rhs.inputFingerprint
-                && producer == rhs.producer;
+                && inputFingerprint == rhs.inputFingerprint;
         }
     };
 
@@ -61,7 +59,6 @@ public:
     /// 最新 pending job。analysis 在 worker 上执行；completion 经 dispatcher
     /// 投递到消息线程。
     void submitAnalysis(ContentKey key, int64_t inputFingerprint,
-                        ReferenceFeatureProducer producer,
                         AnalysisFunc analysis, CompletionFunc completion);
 
     void setNotificationDispatcher(NotificationDispatcher dispatcher);

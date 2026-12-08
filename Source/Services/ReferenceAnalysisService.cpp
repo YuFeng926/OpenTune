@@ -96,7 +96,6 @@ void ReferenceAnalysisService::setNotificationDispatcher(NotificationDispatcher 
 
 void ReferenceAnalysisService::submitAnalysis(ContentKey key,
                                                int64_t inputFingerprint,
-                                               ReferenceFeatureProducer producer,
                                                AnalysisFunc analysis,
                                                CompletionFunc completion)
 {
@@ -112,7 +111,6 @@ void ReferenceAnalysisService::submitAnalysis(ContentKey key,
     ReferenceJob jobKey;
     jobKey.key.contentKey = key;
     jobKey.key.inputFingerprint = inputFingerprint;
-    jobKey.key.producer = producer;
     jobKey.analysis = std::move(analysis);
     jobKey.completion = std::move(completion);
 
@@ -168,23 +166,16 @@ void ReferenceAnalysisService::workerLoop(std::shared_ptr<SharedState> state)
                 result = job.analysis(job.key);
             } else {
                 result.status = ReferenceFeatureStatus::Failed;
-                result.errorMessage = "Reference analysis function is missing";
             }
         } catch (...) {
             AppLogger::error("[ReferenceAnalysisService] Unknown exception during analysis for contentKey objId="
                 + juce::String(static_cast<juce::int64>(job.key.contentKey.objectId)));
             result.status = ReferenceFeatureStatus::Failed;
-            result.errorMessage = "Unknown exception during analysis";
         }
 
-        result.producer = job.key.producer;
         result.inputFingerprint = job.key.inputFingerprint;
-        if (result.status == ReferenceFeatureStatus::NotRequested
-            || result.status == ReferenceFeatureStatus::Extracting) {
+        if (result.status == ReferenceFeatureStatus::NotRequested) {
             result.status = ReferenceFeatureStatus::Failed;
-            if (result.errorMessage.isEmpty()) {
-                result.errorMessage = "Reference analysis did not produce Ready features";
-            }
         }
 
         NotificationDispatcher dispatcher;

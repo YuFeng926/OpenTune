@@ -44,7 +44,6 @@ public:
     void applyOriginalF0(std::shared_ptr<PitchCurve> curve);
     void applyTimeGrid(std::shared_ptr<const TimeGridSnapshot> snapshot);
     bool applyPitchShiftState(const PitchShiftEditState& state);
-    void applyReferenceFeatures(const ReferenceFeatureSet& features);
 
     struct CaptureRetiredRecord {
         ContentKey key;

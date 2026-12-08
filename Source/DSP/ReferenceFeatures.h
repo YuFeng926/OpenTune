@@ -1,9 +1,5 @@
 #pragma once
 
-#include "../Utils/Note.h"
-
-#include <juce_core/juce_core.h>
-
 #include <cstdint>
 #include <vector>
 
@@ -11,11 +7,12 @@ namespace OpenTune {
 
 enum class ReferenceFeatureStatus : uint8_t {
     NotRequested = 0,
-    Extracting = 1,
+    Extracting = 1,   ///< 仅内存态的在途标记，不落盘
     Ready = 2,
     Failed = 3
 };
 
+/// 持久化词表：只用于校验历史文件里的 producer 值与写出当前值。
 enum class ReferenceFeatureProducer : uint8_t {
     Unknown = 0,
     StandardAuto = 1
@@ -27,67 +24,22 @@ inline bool isKnownReferenceFeatureProducer(int value) noexcept {
         || value == static_cast<int>(ReferenceFeatureProducer::StandardAuto);
 }
 
-enum class ReferenceTimingAnchorKind : uint8_t {
-    Onset = 0,
-    PitchTransition = 1
-};
-
-struct ReferencePitchFeatures {
-    std::vector<Note> notes;
-
-    void clear()
-    {
-        notes.clear();
-    }
-};
-
-struct ReferenceTimingAnchor {
-    uint64_t anchorId{0};
-    double sourceSeconds{0.0};
-    float strength{0.0f};
-    ReferenceTimingAnchorKind kind{ReferenceTimingAnchorKind::Onset};
-    float confidence{0.0f};
-};
-
-struct ReferenceTimingFeatures {
-    std::vector<ReferenceTimingAnchor> anchors;
-
-    void clear()
-    {
-        anchors.clear();
-    }
-};
-
+/// 参考特征：唯一负载是 onset 时刻序列，配合 status/指纹判断缓存是否可用。
 struct ReferenceFeatureSet {
-    int analysisRevision{0};
     ReferenceFeatureStatus status{ReferenceFeatureStatus::NotRequested};
-    ReferenceFeatureProducer producer{ReferenceFeatureProducer::Unknown};
-    ReferencePitchFeatures pitch;
-    ReferenceTimingFeatures timing;
     int64_t inputFingerprint{0};
-    double sourceDurationSeconds{0.0};
-    juce::String errorMessage;
+    std::vector<double> onsetSeconds;
 
     void reset()
     {
-        analysisRevision = 0;
         status = ReferenceFeatureStatus::NotRequested;
-        producer = ReferenceFeatureProducer::Unknown;
-        pitch.clear();
-        timing.clear();
         inputFingerprint = 0;
-        sourceDurationSeconds = 0.0;
-        errorMessage.clear();
+        onsetSeconds.clear();
     }
 
     bool isReady() const noexcept
     {
         return status == ReferenceFeatureStatus::Ready;
-    }
-
-    bool hasTimingAnchors(size_t minimumCount = 1) const noexcept
-    {
-        return timing.anchors.size() >= minimumCount;
     }
 };
 

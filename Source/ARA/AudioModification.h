@@ -68,7 +68,6 @@ public:
     void submitSilentGaps(std::vector<SilentGap> gaps);
     void applyOriginalF0State(OriginalF0State state);
     void applyOriginalF0FailureReason(std::string reason);
-    void applyReferenceFeatures(const ReferenceFeatureSet& features);
 };
 
 } // namespace OpenTune

@@ -243,9 +243,4 @@ bool CaptureSegmentContent::applyPitchShiftState(const PitchShiftEditState& stat
     return true;
 }
 
-void CaptureSegmentContent::applyReferenceFeatures(const ReferenceFeatureSet& features)
-{
-    content_.analysis.referenceFeatures = features;
-}
-
 } // namespace OpenTune

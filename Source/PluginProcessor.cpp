@@ -68,47 +68,28 @@ namespace OpenTune {
 namespace {
 
 ReferenceFeatureSet makeReferenceFeatureSetFromNotes(
-    ReferenceFeatureProducer producer,
     int64_t inputFingerprint,
-    int analysisRevision,
     double sourceDurationSeconds,
-    std::vector<Note> notes,
-    const juce::String& emptyError)
+    std::vector<Note> notes)
 {
     ReferenceFeatureSet result;
-    result.producer = producer;
     result.inputFingerprint = inputFingerprint;
-    result.analysisRevision = analysisRevision;
-    result.sourceDurationSeconds = sourceDurationSeconds;
-    result.pitch.notes = normalizeStoredNotes(std::move(notes));
 
-    uint64_t nextAnchorId = 1;
     double lastAcceptedSourceSeconds = 0.0;
-    for (const auto& note : result.pitch.notes) {
+    for (const auto& note : normalizeStoredNotes(std::move(notes))) {
         const double sourceSeconds = juce::jlimit(0.0, sourceDurationSeconds, note.startTime);
         if (sourceSeconds <= 0.0 || sourceSeconds >= sourceDurationSeconds)
             continue;
-        if (!result.timing.anchors.empty()
+        if (!result.onsetSeconds.empty()
             && !TimeGridSnapshot::hasMinimumSourceSpacing(lastAcceptedSourceSeconds, sourceSeconds))
             continue;
 
-        ReferenceTimingAnchor anchor;
-        anchor.anchorId = nextAnchorId++;
-        anchor.sourceSeconds = sourceSeconds;
-        anchor.strength = 1.0f;
-        anchor.kind = ReferenceTimingAnchorKind::Onset;
-        anchor.confidence = 1.0f;
-        result.timing.anchors.push_back(anchor);
+        result.onsetSeconds.push_back(sourceSeconds);
         lastAcceptedSourceSeconds = sourceSeconds;
     }
 
-    if (result.pitch.notes.empty() && result.timing.anchors.empty()) {
-        result.status = ReferenceFeatureStatus::Failed;
-        result.errorMessage = emptyError;
-        return result;
-    }
-
-    result.status = ReferenceFeatureStatus::Ready;
+    result.status = result.onsetSeconds.empty() ? ReferenceFeatureStatus::Failed
+                                               : ReferenceFeatureStatus::Ready;
     return result;
 }
 
@@ -357,16 +338,13 @@ namespace {
 // Vst3ProcessorStateCodec).
 
 ReferenceFeatureSet OpenTuneAudioProcessor::buildStandardAutoReferenceFeatureSet(
-    const EditableContentSnapshot& snapshot, int analysisRevision)
+    const EditableContentSnapshot& snapshot)
 {
     ReferenceFeatureSet failed;
     failed.status = ReferenceFeatureStatus::Failed;
-    failed.producer = ReferenceFeatureProducer::StandardAuto;
     failed.inputFingerprint = static_cast<int64_t>(snapshot.audioRevision);
-    failed.analysisRevision = analysisRevision;
 
     if (snapshot.originalF0State != OriginalF0State::Ready || snapshot.pitchCurve == nullptr) {
-        failed.errorMessage = "Reference standard analysis requires Original F0";
         return failed;
     }
 
@@ -375,7 +353,6 @@ ReferenceFeatureSet OpenTuneAudioProcessor::buildStandardAutoReferenceFeatureSet
     const int hopSize = pitchSnapshot->getHopSize();
     const double sampleRate = pitchSnapshot->getSampleRate();
     if (originalF0.empty() || hopSize <= 0 || sampleRate <= 0.0) {
-        failed.errorMessage = "Reference standard analysis requires valid Original F0";
         return failed;
     }
 
@@ -387,12 +364,9 @@ ReferenceFeatureSet OpenTuneAudioProcessor::buildStandardAutoReferenceFeatureSet
     const double sourceDurationSeconds = TimeCoordinate::framesToSeconds(
         static_cast<int>(originalF0.size()), hopSize, sampleRate);
     return makeReferenceFeatureSetFromNotes(
-        ReferenceFeatureProducer::StandardAuto,
         static_cast<int64_t>(snapshot.audioRevision),
-        analysisRevision,
         sourceDurationSeconds,
-        std::move(notes),
-        "Reference standard analysis found no notes or timing anchors");
+        std::move(notes));
 }
 
 void OpenTuneAudioProcessor::analysisFinished(
@@ -402,8 +376,7 @@ void OpenTuneAudioProcessor::analysisFinished(
     auto snap = getContentSnapshot(key);
     if (!snap) return;
 
-    if (result.inputFingerprint != static_cast<int64_t>(snap->audioRevision)
-        || result.producer != ReferenceFeatureProducer::StandardAuto) {
+    if (result.inputFingerprint != static_cast<int64_t>(snap->audioRevision)) {
         return;
     }
 
@@ -4668,12 +4641,9 @@ bool OpenTuneAudioProcessor::ensureTimeToolAnchorSeed(ContentKey key)
         }
     }
 
-    constexpr auto desiredProducer = ReferenceFeatureProducer::StandardAuto;
     auto& features = snap->referenceFeatures;
     const bool featuresReady = features.isReady()
-        && features.producer == desiredProducer
-        && features.inputFingerprint == static_cast<int64_t>(snap->audioRevision)
-        && features.hasTimingAnchors();
+        && features.inputFingerprint == static_cast<int64_t>(snap->audioRevision);
 
     if (!featuresReady) {
         pendingTimeToolSeedKeys_.insert(key);
@@ -4694,7 +4664,7 @@ bool OpenTuneAudioProcessor::ensureTimeToolAnchorSeed(ContentKey key)
     }
 
     std::vector<TimeHandle> handles;
-    handles.reserve(features.timing.anchors.size() + 2);
+    handles.reserve(features.onsetSeconds.size() + 2);
 
     uint64_t nextHandleId = 1;
     auto pushHandle = [&](double sourceSeconds,
@@ -4713,9 +4683,9 @@ bool OpenTuneAudioProcessor::ensureTimeToolAnchorSeed(ContentKey key)
     pushHandle(0.0, 0.0, HandleKind::ClipStart);
 
     std::vector<double> eventTimes;
-    eventTimes.reserve(features.timing.anchors.size());
-    for (const auto& event : features.timing.anchors) {
-        const double eventTime = juce::jlimit(0.0, durationSeconds, event.sourceSeconds);
+    eventTimes.reserve(features.onsetSeconds.size());
+    for (const double onsetSeconds : features.onsetSeconds) {
+        const double eventTime = juce::jlimit(0.0, durationSeconds, onsetSeconds);
         if (eventTime <= 0.0 || eventTime >= durationSeconds) {
             continue;
         }
@@ -4786,7 +4756,6 @@ OpenTuneAudioProcessor::preheatReferenceFeatures(ContentKey key)
         return ReferenceAnalysisPreheatStatus::InvalidContent;
     }
 
-    constexpr auto producer = ReferenceFeatureProducer::StandardAuto;
     const auto inputFingerprint = static_cast<int64_t>(snap->audioRevision);
     auto& features = snap->referenceFeatures;
     switch (snap->originalF0State) {
@@ -4811,39 +4780,27 @@ OpenTuneAudioProcessor::preheatReferenceFeatures(ContentKey key)
         return ReferenceAnalysisPreheatStatus::AnalysisFailed;
     }
 
-    if (features.isReady()
-        && features.producer == producer
-        && features.inputFingerprint == inputFingerprint) {
+    if (features.isReady() && features.inputFingerprint == inputFingerprint) {
         return ReferenceAnalysisPreheatStatus::AlreadyReady;
     }
 
     if (features.status == ReferenceFeatureStatus::Failed
-        && features.producer == producer
         && features.inputFingerprint == inputFingerprint) {
         return ReferenceAnalysisPreheatStatus::AnalysisFailed;
     }
 
     if (features.status == ReferenceFeatureStatus::Extracting
-        && features.producer == producer
         && features.inputFingerprint == inputFingerprint) {
         return ReferenceAnalysisPreheatStatus::Queued;
     }
 
     ReferenceFeatureSet extracting;
-    extracting.analysisRevision = features.analysisRevision + 1;
-    extracting.producer = producer;
     extracting.status = ReferenceFeatureStatus::Extracting;
     extracting.inputFingerprint = inputFingerprint;
-    extracting.sourceDurationSeconds = snap->audioBuffer != nullptr
-        ? TimeCoordinate::samplesToSeconds(snap->audioBuffer->getNumSamples(),
-                                            snap->audioSampleRate)
-        : 0.0;
     setContentReferenceFeatures(key, extracting);
 
-    // 提交时捕获不可变快照/音频与 analysisRevision：worker 只执行纯数据分析，
-    // 不访问 processor（owner 销毁后仍安全）。completion 经消息线程执行，
-    // 以 completion gate 决定是否访问 owner。
-    const int analysisRevision = extracting.analysisRevision;
+    // 提交时捕获不可变快照：worker 只执行纯数据分析，不访问 processor（owner 销毁后
+    // 仍安全）。completion 经消息线程执行，以 completion gate 决定是否访问 owner。
     const std::shared_ptr<const EditableContentSnapshot> analysisSnap = snap;
 
     auto gate = completionGate_;
@@ -4857,27 +4814,11 @@ OpenTuneAudioProcessor::preheatReferenceFeatures(ContentKey key)
         processor->analysisFinished(jobKey.contentKey, result);
     };
 
-    auto analysis = [analysisSnap, analysisRevision](const ReferenceAnalysisService::AnalysisJobKey& jobKey) {
-            ReferenceFeatureSet failed;
-            failed.producer = jobKey.producer;
-            failed.inputFingerprint = jobKey.inputFingerprint;
-            failed.analysisRevision = analysisRevision;
-
-            // StandardAuto：提交时捕获的纯数据快照。
-            if (!analysisSnap) {
-                failed.status = ReferenceFeatureStatus::Failed;
-                failed.errorMessage = "Reference analysis could not read content snapshot";
-                return failed;
-            }
-            if (static_cast<int64_t>(analysisSnap->audioRevision) != jobKey.inputFingerprint) {
-                failed.status = ReferenceFeatureStatus::Failed;
-                failed.errorMessage = "Reference analysis job is stale";
-                return failed;
-            }
-            return buildStandardAutoReferenceFeatureSet(*analysisSnap, analysisRevision);
+    auto analysis = [analysisSnap](const ReferenceAnalysisService::AnalysisJobKey&) {
+            return buildStandardAutoReferenceFeatureSet(*analysisSnap);
         };
 
-    referenceAnalysisService_->submitAnalysis(key, inputFingerprint, producer,
+    referenceAnalysisService_->submitAnalysis(key, inputFingerprint,
                                               std::move(analysis), std::move(completion));
     return ReferenceAnalysisPreheatStatus::Queued;
 }
@@ -5999,41 +5940,19 @@ bool OpenTuneAudioProcessor::setContentDetectedKey(ContentKey key, const Detecte
 bool OpenTuneAudioProcessor::setContentReferenceFeatures(ContentKey key,
                                                           const ReferenceFeatureSet& features)
 {
-    bool ok = false;
-    switch (key.domainKind) {
 #if JucePlugin_Build_Standalone
-        case DomainKind::StandaloneClip: {
-            auto* clip = standaloneContentRepository_->findClip(key);
-            if (!clip) return false;
-            clip->applyReferenceFeatures(features);
-            ok = true;
-            break;
-        }
+    if (key.domainKind != DomainKind::StandaloneClip)
+        return false;
+    auto* clip = standaloneContentRepository_->findClip(key);
+    if (!clip)
+        return false;
+    clip->applyReferenceFeatures(features);
+    markEditorDiscreteDirty(EditorDiscrete::Analysis);
+    return true;
+#else
+    juce::ignoreUnused(key, features);
+    return false;
 #endif
-#if JucePlugin_Enable_ARA
-        case DomainKind::ARAAudioModification: {
-            auto* dc = getDocumentController();
-            if (!dc) return false;
-            ok = dc->applyReferenceFeaturesToModification(key, features);
-            break;
-        }
-#endif
-#if !JucePlugin_Build_Standalone
-        case DomainKind::RegularVST3Capture: {
-            auto* session = getCaptureSession();
-            auto* seg = session ? session->findSegmentByContentKey(key) : nullptr;
-            if (!seg || !seg->content) return false;
-            seg->content->applyReferenceFeatures(features);
-            ok = true;
-            break;
-        }
-#endif
-        default:
-            break;
-    }
-    if (ok)
-        markEditorDiscreteDirty(EditorDiscrete::Analysis);
-    return ok;
 }
 
 bool OpenTuneAudioProcessor::setContentOriginalF0State(ContentKey key, OriginalF0State state)
