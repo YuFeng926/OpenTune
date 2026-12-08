@@ -1790,6 +1790,19 @@ bool OpenTuneAudioProcessor::externalEditLaunchRequested(ContentKey key, const E
 }
 #endif // !JucePlugin_Build_Standalone
 
+#if !JucePlugin_Build_Standalone
+bool OpenTuneAudioProcessor::requestPlayheadSeconds(double seconds)
+{
+    if (reaperHost_.seekTransport(seconds))
+        return true;
+#if JucePlugin_Enable_ARA
+    if (auto* docController = getDocumentController())
+        return docController->requestCommitPlaybackPosition(seconds);
+#endif
+    return false;
+}
+#endif // !JucePlugin_Build_Standalone
+
 #if JucePlugin_Enable_ARA
 bool OpenTuneAudioProcessor::releaseOwnedNotePitchMixer(
     std::atomic<juce::ARAEditorRenderer*>& mixer,

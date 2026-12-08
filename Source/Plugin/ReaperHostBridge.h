@@ -26,10 +26,14 @@ public:
     // Empty in other hosts.
     std::optional<Transport> getTransport() const;
 
+    // REAPER 播放中不执行 ARA 定位请求，只有宿主自己的传输 API 能让走带和声音一起到落点。
+    bool seekTransport(double seconds) const;
+
 private:
     double (*getCursorPosition_)() = nullptr;
     double (*getPlayPosition_)() = nullptr;
     int (*getPlayState_)() = nullptr;
+    void (*setEditCurPos_)(double, bool, bool) = nullptr;
 };
 
 } // namespace OpenTune

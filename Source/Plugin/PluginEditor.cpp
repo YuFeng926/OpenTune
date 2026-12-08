@@ -1633,14 +1633,7 @@ void OpenTuneAudioProcessorEditor::recordRequested()
 
 bool OpenTuneAudioProcessorEditor::playheadPositionChangeRequested(double timeSeconds)
 {
-#if JucePlugin_Enable_ARA
-    if (auto* docController = processorRef_.getDocumentController())
-        return docController->requestCommitPlaybackPosition(timeSeconds);
-#endif
-    // 没有 playback controller 的宿主：停播态由插件自己的编辑光标承载这次定位；
-    // 播放态的画面只跟随宿主的实际走带。不调 setPosition()、不弹状态提示。
-    juce::ignoreUnused(timeSeconds);
-    return false;
+    return processorRef_.requestPlayheadSeconds(timeSeconds);
 }
 
 bool OpenTuneAudioProcessorEditor::playheadPositionPreviewRequested(double timeSeconds)

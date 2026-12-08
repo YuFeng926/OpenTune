@@ -1,5 +1,7 @@
 #include "ReaperHostBridge.h"
 
+#include "Utils/AppLogger.h"
+
 #include <cstdint>
 
 namespace OpenTune {
@@ -38,6 +40,7 @@ void ReaperHostBridge::setIHostApplication(Steinberg::FUnknown* host)
     getCursorPosition_ = nullptr;
     getPlayPosition_ = nullptr;
     getPlayState_ = nullptr;
+    setEditCurPos_ = nullptr;
 #if JUCE_WINDOWS
     if (host == nullptr)
         return;
@@ -53,6 +56,7 @@ void ReaperHostBridge::setIHostApplication(Steinberg::FUnknown* host)
     getCursorPosition_ = reinterpret_cast<double (*)()>(reaper->getReaperApi("GetCursorPosition"));
     getPlayPosition_ = reinterpret_cast<double (*)()>(reaper->getReaperApi("GetPlayPosition"));
     getPlayState_ = reinterpret_cast<int (*)()>(reaper->getReaperApi("GetPlayState"));
+    setEditCurPos_ = reinterpret_cast<void (*)(double, bool, bool)>(reaper->getReaperApi("SetEditCurPos"));
     reaper->release();
 #else
     juce::ignoreUnused(host);
@@ -68,6 +72,16 @@ std::optional<ReaperHostBridge::Transport> ReaperHostBridge::getTransport() cons
     transport.editCursor = getCursorPosition_();
     transport.playPosition = getPlayPosition_();
     return transport;
+}
+
+bool ReaperHostBridge::seekTransport(double seconds) const
+{
+    if (setEditCurPos_ == nullptr)
+        return false;
+    // moveview=true：宿主编曲视图跟到新位置；seekplay=true：播放中同时移动播放位置。
+    setEditCurPos_(seconds, true, true);
+    AppLogger::log("REAPER-TRANSPORT: seek=" + juce::String(seconds, 6) + " emitted=true");
+    return true;
 }
 
 } // namespace OpenTune

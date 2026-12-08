@@ -1139,6 +1139,8 @@ public:
     // Accessibility: REAPER's transport state and positions (see ReaperHostBridge).
     juce::VST3ClientExtensions* getVST3ClientExtensions() override { return &reaperHost_; }
     std::optional<ReaperHostBridge::Transport> getReaperTransport() const { return reaperHost_.getTransport(); }
+    // 这次定位请求在 REAPER 走宿主传输 API，其它宿主走 ARA 播放控制。
+    bool requestPlayheadSeconds(double seconds);
 #else
     std::optional<ReaperHostBridge::Transport> getReaperTransport() const { return std::nullopt; }
 #endif
