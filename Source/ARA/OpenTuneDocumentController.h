@@ -161,17 +161,16 @@ public:
 
     void willDestroyAudioSource(juce::ARAAudioSource* audioSource) override;
 
-    // Preview seek. Returns whether the plan was accepted for emission: on
-    // non-mac hosts the host calls have really been issued when this returns
-    // true, on macOS it was only accepted into the deferred default-mode flush.
-    // false means rejected (no playback controller, missing seek interface, or
-    // no default-mode timer).
+    // Preview seek. A gesture only records the request and the host call is
+    // issued on the next message-loop turn, so true means the request was
+    // queued, not that the host has already run it. false means rejected (no
+    // playback controller or missing seek interface).
     bool requestSetPlaybackPosition(double timeInSeconds);
     // Committed seek. On Logic, a seek issued while the host is playing is
     // flushed as stop, then position, then start. Other hosts get a position
-    // request only. Returns whether the plan was accepted for emission:
-    // non-mac hosts have really issued it when this returns true, macOS has only
-    // accepted it into the deferred default-mode flush. false means rejected.
+    // request only. A gesture only records the request and the host call is
+    // issued on the next message-loop turn, so true means queued, not executed.
+    // false means rejected.
     bool requestCommitPlaybackPosition(double timeInSeconds);
 
 protected:
@@ -216,9 +215,9 @@ private:
     struct HostTransportRelayState;
     std::shared_ptr<HostTransportRelayState> transportRelay_;
     bool enqueueHostTransport(const std::function<void(HostTransportCoalescer&)>& mutate);
-    // Message thread. macOS defers to the default run-loop mode and reports
-    // whether the timer was accepted; every other host flushes inside this call
-    // and returns its result.
+    // Message thread. Records one flush for the current gesture and reports
+    // whether it was accepted; the host call is issued on the next message-loop
+    // turn, never on the mouse event's stack.
     bool scheduleHostTransportFlush();
     bool flushHostTransport();
     bool performHostTransportBatch(const HostTransportBatch& batch);

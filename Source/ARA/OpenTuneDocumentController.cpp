@@ -2180,6 +2180,8 @@ bool OpenTuneDocumentController::enqueueHostTransport(
     return schedule ? scheduleHostTransportFlush() : true;
 }
 
+// 一次手势只记录一次请求，宿主调用放在消息循环下一拍发出，调用栈不嵌在鼠标事件里。
+// 这是 REAPER / Cubase 播放中定位生效的前提：宿主在自己的事件循环里收到定位请求。
 bool OpenTuneDocumentController::scheduleHostTransportFlush()
 {
     jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
@@ -2211,9 +2213,15 @@ bool OpenTuneDocumentController::scheduleHostTransportFlush()
     }
     return deferred;
    #else
-    // 非 mac 宿主同步发出：本次调用内合并，flushScheduled 随之退化为当次标志
-    // （字段保留给 mac 的延迟路径）。
-    return flushHostTransport();
+    const auto weak = std::weak_ptr<HostTransportRelayState>(transportRelay_);
+    juce::MessageManager::callAsync([weak]()
+    {
+        const auto relay = weak.lock();
+        if (relay == nullptr || !relay->alive.load(std::memory_order_acquire))
+            return;
+        relay->owner.flushHostTransport();
+    });
+    return true;
    #endif
 }
 
