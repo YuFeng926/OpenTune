@@ -652,7 +652,7 @@ bool testFrameEmptyShortNoteParameterEditCommits()
     const auto before = processor.getContentSnapshot(key);
     const auto edit = processor.editSelectedNoteParameter(
         key, {0}, before->notesRevision,
-        AudioEditingScheme::ParameterId::RetuneSpeed, 0.8f, 0.15f, 0.0f, 7.5f,
+        AudioEditingScheme::ParameterId::RetuneSpeed, 0.8f, 0.15f,
         "Edit note");
     if (edit.status != AudioEditingScheme::ParameterEditStatus::Applied
         || !edit.changed || !edit.affectedRanges.empty() || edit.contentSnapshot == nullptr) {

@@ -853,8 +853,6 @@ public:
         AudioEditingScheme::ParameterId parameterId,
         float value,
         float retuneSpeedDefault,
-        float vibratoDepthDefault,
-        float vibratoRateDefault,
         juce::String undoDescription = "Edit note");
     struct SelectedNoteEqEditResult
     {

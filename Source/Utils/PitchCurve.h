@@ -44,6 +44,18 @@ struct PitchCorrectionSegment {
         : startFrame(start), endFrame(end), f0Data(data), source(src) {}
 };
 
+// NoteBased 重算参数：音符自身存储值是权威，只有显式覆盖（F0 选区参数编辑）
+// 才改写字段；空 = 用目标音符自己的值。
+struct NoteCorrectionParams {
+    float sourcePitchRatio = 1.0f;
+    // 遗留哨兵解析值：音符 retuneSpeed < 0 表示"跟随全局旋钮"，此处给出本次生效值。
+    float followGlobalRetuneSpeed = PitchControlConfig::kDefaultRetuneSpeedNormalized;
+    std::optional<float> retuneSpeed;
+    std::optional<float> vibratoDepth;
+    std::optional<float> vibratoRate;
+    std::optional<float> pitchDriftScale;
+};
+
 // 手工段来源谓词：只用于 computeVocoderMask 的渲染路由，不参与任何写权限判断。
 inline bool isManualCorrectionSource(PitchCorrectionSegment::Source source) noexcept
 {
@@ -393,12 +405,7 @@ public:
         const std::vector<Note>& notes,
         int startFrame,
         int endFrame,
-        float sourcePitchRatio,
-        float retuneSpeed,
-        std::optional<float> vibratoDepth = std::nullopt,
-        std::optional<float> vibratoRate = std::nullopt,
-        float pitchDriftScale = 1.0f,
-        std::optional<float> retuneSpeedOverride = std::nullopt);
+        const NoteCorrectionParams& params);
 
     static constexpr int getCorrectedF0BoundaryContextFrames() noexcept { return 8; }
     static F0FrameRange expandNoteBasedCorrectionRange(int startFrame, int endFrameExclusive, int frameCount) noexcept;

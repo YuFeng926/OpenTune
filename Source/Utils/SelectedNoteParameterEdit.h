@@ -43,8 +43,6 @@ std::optional<SelectedNoteParameterPatch> planSelectedNoteParameterEdit(
     uint64_t expectedNotesRevision,
     AudioEditingScheme::ParameterId parameterId,
     float value,
-    float retuneSpeedDefault,
-    float vibratoDepthDefault,
-    float vibratoRateDefault);
+    float retuneSpeedDefault);
 
 } // namespace OpenTune

@@ -27,6 +27,8 @@ struct NoteGeneratorInput {
     int endFrameExclusive = 0;
     int hopSize = 0;
     double f0SampleRate = 0.0;
+    // F0 帧 0 的来源时间：切片保留的子帧相位，音符端点必须带原点。
+    double originSeconds = 0.0;
 };
 
 NoteGeneratorInput makeNoteGeneratorInput(

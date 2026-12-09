@@ -121,13 +121,9 @@ DrawNoteEditPlan planDrawNoteEdit(const EditableContentSnapshot& snapshot,
         // 只走音符拓扑提交，不把画笔秒区扩成整帧。
         const F0FrameRange noteRange = noteFrameBody(newNote, timeline);
         if (!noteRange.isEmpty()) {
-            NoteGeneratorParams params;
-            params.retuneSpeed = input.retuneSpeed;
-            params.vibratoDepth = input.vibratoDepth;
-            params.vibratoRate = input.vibratoRate;
             // 唯一修正规划：音符帧体直接作为写区，与烘焙共用共享 planner。
             const auto correction = ContentEditCommands::planNoteCorrectionInRanges(
-                snapshot, plan.afterNotes, {noteRange}, plan.noteRanges, params);
+                snapshot, plan.afterNotes, {noteRange}, plan.noteRanges, input.retuneSpeed);
             if (correction) {
                 plan.pitchCurveEdited = true;
                 plan.affectedRange = correction->writes.front();

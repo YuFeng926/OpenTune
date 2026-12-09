@@ -199,7 +199,7 @@ std::optional<ContentCorrectionRangesPlan> ContentEditCommands::planNoteCorrecti
     const std::vector<Note>& notes,
     const std::vector<F0FrameRange>& ranges,
     std::vector<NoteRangeSeconds> noteRanges,
-    const NoteGeneratorParams& params)
+    float followGlobalRetuneSpeed)
 {
     if (before.pitchCurve == nullptr)
         return std::nullopt;
@@ -213,14 +213,15 @@ std::optional<ContentCorrectionRangesPlan> ContentEditCommands::planNoteCorrecti
 
     auto scratch = PitchCurve::fromSnapshot(before.pitchCurve);
     const float pitchRatio = static_cast<float>(before.pitchShiftSettings.getPitchRatio());
+    NoteCorrectionParams params;
+    params.sourcePitchRatio = pitchRatio;
+    params.followGlobalRetuneSpeed = followGlobalRetuneSpeed;
     ContentCorrectionRangesPlan plan;
     plan.noteRanges = std::move(noteRanges);
     for (const auto& range : mergeable) {
         // 计算区由 applyCorrectionToRange 内部扩 ±context 帧；写区仍是请求段。
         scratch->applyCorrectionToRange(
-            notes, range.startFrame, range.endFrameExclusive, pitchRatio,
-            params.retuneSpeed, params.vibratoDepth, params.vibratoRate,
-            params.pitchDriftScale, params.retuneSpeed);
+            notes, range.startFrame, range.endFrameExclusive, params);
     }
     // 手工段整体穿过提交/撤销边界，不被写区切分。
     std::vector<F0FrameRange> expandedWrites;
@@ -367,18 +368,20 @@ ContentFrameParameterBakeResult ContentEditCommands::commitSegmentParameterEdit(
             continue;
         }
 
-        // NoteBased 段由音符载体生成；段参数快照随生成段一起写入。
+        // F0 选区参数编辑：该段的 parameterSnapshot 就是这一段生效的参数集，
+        // 四个字段整体作为显式覆盖进入重算（段级参数是统一值）。
+        NoteCorrectionParams params;
+        params.sourcePitchRatio = pitchRatio;
+        params.retuneSpeed = updated.parameterSnapshot.retuneSpeed;
+        params.vibratoDepth = updated.parameterSnapshot.vibratoDepth;
+        params.vibratoRate = updated.parameterSnapshot.vibratoRate;
+        params.pitchDriftScale = updated.parameterSnapshot.pitchDriftScale;
         auto scratch = PitchCurve::fromSnapshot(afterSnapshot);
         scratch->applyCorrectionToRange(
             displayedNotes,
             updated.startFrame,
             updated.endFrame,
-            pitchRatio,
-            updated.parameterSnapshot.retuneSpeed,
-            updated.parameterSnapshot.vibratoDepth,
-            updated.parameterSnapshot.vibratoRate,
-            updated.parameterSnapshot.pitchDriftScale,
-            updated.parameterSnapshot.retuneSpeed);
+            params);
         auto replacements = clipSegmentsToFrameRange(
             scratch->copyCorrectionSegments(), updated.startFrame, updated.endFrame);
         replacements.erase(
@@ -528,7 +531,7 @@ std::optional<ContentAutoTuneRangesPlan> ContentEditCommands::planAutoTuneRanges
     plan.notes = std::move(notes);
     // N = 自己算出的被替换旧音符秒区 ∪ 生成音秒区，显式交给 planner（不再按 W 反推）。
     const auto correction = planNoteCorrectionInRanges(
-        snapshot, plan.notes, plan.generatedRanges, plan.noteRanges, params);
+        snapshot, plan.notes, plan.generatedRanges, plan.noteRanges, params.retuneSpeed);
     if (correction) {
         plan.segments = correction->segments;
         plan.writes = correction->writes;

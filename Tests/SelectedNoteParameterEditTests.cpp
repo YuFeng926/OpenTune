@@ -102,7 +102,7 @@ EditableContentSnapshot makeSnapshot()
 }
 
 bool checkPurePlanForParameter(AudioEditingScheme::ParameterId id, float value,
-                               float retuneDefault, float depthDefault, float rateDefault)
+                               float retuneDefault)
 {
     const auto snapshot = makeSnapshot();
     const ContentKey key{DomainKind::StandaloneClip, 77, 0};
@@ -112,7 +112,7 @@ bool checkPurePlanForParameter(AudioEditingScheme::ParameterId id, float value,
     const auto patch = planSelectedNoteParameterEdit(
         commands, key, snapshot, selectedIndices,
         snapshot.notesRevision, id, value,
-        retuneDefault, depthDefault, rateDefault);
+        retuneDefault);
     if (!patch || !patch->changed || patch->contentKey != key)
         return false;
 
@@ -189,7 +189,7 @@ bool checkStaleNotesRevisionRejected()
     const ContentEditCommandsStub commands;
     const auto patch = planSelectedNoteParameterEdit(
         commands, key, snapshot, {0}, snapshot.notesRevision + 1,
-        AudioEditingScheme::ParameterId::RetuneSpeed, 0.8f, 0.15f, 0.0f, 7.5f);
+        AudioEditingScheme::ParameterId::RetuneSpeed, 0.8f, 0.15f);
     return !patch;
 }
 
@@ -338,7 +338,7 @@ bool testFrameEmptyShortNoteParameterEditCommits()
     auto commands = std::make_shared<RecordingCommands>();
     const auto patch = planSelectedNoteParameterEdit(
         *commands, key, snapshot, {0}, snapshot.notesRevision,
-        AudioEditingScheme::ParameterId::RetuneSpeed, 0.8f, 0.15f, 0.0f, 7.5f);
+        AudioEditingScheme::ParameterId::RetuneSpeed, 0.8f, 0.15f);
     if (!patch || !patch->changed || !patch->affectedRanges.empty()
         || !patch->afterSegments.empty())
         return false;
@@ -369,11 +369,11 @@ bool testFrameEmptyShortNoteParameterEditCommits()
 int main()
 {
     if (!checkPurePlanForParameter(AudioEditingScheme::ParameterId::RetuneSpeed,
-                                   0.8f, 0.22f, 0.0f, 7.5f)
+                                   0.8f, 0.22f)
         || !checkPurePlanForParameter(AudioEditingScheme::ParameterId::VibratoDepth,
-                                      35.0f, 0.15f, 0.0f, 7.5f)
+                                      35.0f, 0.15f)
         || !checkPurePlanForParameter(AudioEditingScheme::ParameterId::VibratoRate,
-                                      9.0f, 0.15f, 0.0f, 7.5f)
+                                      9.0f, 0.15f)
         || !checkSharedNoteValuePlanner()
         || !checkStaleNotesRevisionRejected()
         || !testFrameEmptyShortNoteParameterEditCommits()

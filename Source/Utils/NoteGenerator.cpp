@@ -20,6 +20,7 @@ NoteGeneratorInput makeNoteGeneratorInput(
     input.endFrameExclusive = endFrameExclusive;
     input.hopSize = curve.getHopSize();
     input.f0SampleRate = curve.getSampleRate();
+    input.originSeconds = curve.getOriginSeconds();
     return input;
 }
 
@@ -67,6 +68,11 @@ std::vector<Note> NoteGenerator::generate(
     if (startFrame >= endFrameExclusive) return out;
 
     const double secondsPerFrame = TimeCoordinate::secondsPerFrameFor(input.hopSize, input.f0SampleRate);
+    // 音符端点是绝对时间点：帧 → 秒统一带原点相位。
+    const auto secondsAtFrame = [&input](int frame) {
+        return TimeCoordinate::framesToSeconds(frame, input.hopSize, input.f0SampleRate,
+                                               input.originSeconds);
+    };
 
     const float effectiveMinDurationMs = std::max(0.0f, params.policy.minDurationMs);
     const double minNoteDuration =
@@ -95,7 +101,7 @@ std::vector<Note> NoteGenerator::generate(
         if (voiced) {
             if (!inNote) {
                 current                 = Note{};
-                current.startTime       = TimeCoordinate::framesToSeconds(i, input.hopSize, input.f0SampleRate);
+                current.startTime       = secondsAtFrame(i);
                 current.isVoiced        = true;
                 current.retuneSpeed     = params.retuneSpeed;
                 current.vibratoDepth    = params.vibratoDepth;
@@ -117,11 +123,11 @@ std::vector<Note> NoteGenerator::generate(
 
                 if (diffFromAvg >= params.policy.transitionThresholdCents) {
                     commitNote(out, current, pitches,
-                               TimeCoordinate::framesToSeconds(i, input.hopSize, input.f0SampleRate),
+                               secondsAtFrame(i),
                                minNoteDuration, tailExtendDuration);
 
                     current                 = Note{};
-                    current.startTime       = TimeCoordinate::framesToSeconds(i, input.hopSize, input.f0SampleRate);
+                    current.startTime       = secondsAtFrame(i);
                     current.isVoiced        = true;
                     current.retuneSpeed     = params.retuneSpeed;
                     current.vibratoDepth    = params.vibratoDepth;
@@ -141,7 +147,7 @@ std::vector<Note> NoteGenerator::generate(
                 ++trailingUnvoiced;
                 if (trailingUnvoiced > gapBridgeFrames) {
                     commitNote(out, current, pitches,
-                               TimeCoordinate::framesToSeconds(lastVoicedFrame + 1, input.hopSize, input.f0SampleRate),
+                               secondsAtFrame(lastVoicedFrame + 1),
                                minNoteDuration, tailExtendDuration);
                     inNote            = false;
                     trailingUnvoiced  = 0;
@@ -155,7 +161,7 @@ std::vector<Note> NoteGenerator::generate(
 
     if (inNote && !pitches.empty() && lastVoicedFrame >= 0) {
         commitNote(out, current, pitches,
-                   TimeCoordinate::framesToSeconds(lastVoicedFrame + 1, input.hopSize, input.f0SampleRate),
+                   secondsAtFrame(lastVoicedFrame + 1),
                    minNoteDuration, tailExtendDuration);
     }
 

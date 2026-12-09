@@ -253,18 +253,6 @@ juce::MemoryBlock CapturePersistence::serialize(const CaptureSession& session)
     return out;
 }
 
-int CapturePersistence::peekArchiveVersion(const juce::MemoryBlock& block)
-{
-    if (block.getSize() < sizeof(uint32_t) * 2)
-        return 0;
-
-    juce::MemoryInputStream stream(block.getData(), block.getSize(), false);
-    const uint32_t magic = static_cast<uint32_t>(stream.readInt());
-    if (magic != kCaptureMagic)
-        return 0;
-    return stream.readInt();
-}
-
 bool CapturePersistence::deserialize(CaptureSession& session, const juce::MemoryBlock& block)
 {
     if (block.getSize() < sizeof(uint32_t) * 2)
@@ -478,6 +466,8 @@ bool CapturePersistence::deserialize(CaptureSession& session, const juce::Memory
         // Restore authoritative absolute sample range directly from persisted values.
         seg->hostStartSample.store(p.hostStartSample, std::memory_order_release);
         seg->hostSampleCount.store(p.hostSampleCount, std::memory_order_release);
+        // 来源窗口的 take 原点必须随段一起恢复。
+        seg->takeOriginHostSample = p.takeOriginHostSample;
         // T_start/durationSeconds: UI/presentation only; also restored from persisted values.
         seg->T_start.store(p.T_start, std::memory_order_release);
         seg->durationSeconds = p.durationSeconds;
@@ -494,6 +484,13 @@ bool CapturePersistence::deserialize(CaptureSession& session, const juce::Memory
                 localStartSample, p.captureSampleRate);
             restored.sourceWindow.sourceEndSeconds = TimeCoordinate::samplesToSeconds(
                 localStartSample + p.hostSampleCount, p.captureSampleRate);
+            // 持久化的 PCM 就是该段自身：它的本地 sample 0 落在 take 本地
+            // localStartSample 上，PCM 原点必须与来源窗口同一个数，否则
+            // 44.1k 发布路径会把 take 偏移在已裁 PCM 上再扣一次。
+            restored.nativeSource.firstSourceSample = localStartSample;
+            restored.firstCanonicalSample = TimeCoordinate::secondsToSamplesNearest(
+                TimeCoordinate::samplesToSeconds(localStartSample, p.captureSampleRate),
+                TimeCoordinate::kRenderSampleRate);
         }
         seg->content->applyDetectedKey(p.detectedKey);
         const bool hasPitchCurve = p.pitchCurve != nullptr;
@@ -570,13 +567,6 @@ bool CapturePersistence::deserialize(CaptureSession& session, const juce::Memory
 
     // A structurally complete archive is valid even when it holds no segments.
     return true;
-}
-
-bool CapturePersistence::validate(const juce::MemoryBlock& block)
-{
-    ProcessorBindings bindings;
-    CaptureSession temporary(std::move(bindings));
-    return deserialize(temporary, block);
 }
 
 }  // namespace OpenTune::Capture

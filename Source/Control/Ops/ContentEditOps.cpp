@@ -387,7 +387,7 @@ Result<JsonValue> runEditNotes(ControlOpContext& context, const EditNotesParams&
         } else {
             const auto correction = ContentEditCommands::planNoteCorrectionInRanges(
                 planning, working, ranges, std::move(opNoteRanges),
-                productNoteGenerationDefaults(context));
+                productNoteGenerationDefaults(context).retuneSpeed);
             if (!correction) {
                 working = previous;
                 continue;

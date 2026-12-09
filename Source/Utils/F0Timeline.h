@@ -86,6 +86,11 @@ public:
             std::clamp<int64_t>(index, 0, static_cast<int64_t>(endFrameExclusive_)));
     }
 
+    // 秒 → 帧位置（含原点相位的小数帧号），与 timeAtFrame 互逆。
+    double stepPositionAt(double seconds) const noexcept {
+        return TimeCoordinate::secondsToStepPosition(seconds, secondsPerFrame_, originSeconds_);
+    }
+
     // 帧号归属委托 TimeCoordinate 的索引判据（乘法谓词，不是除法取整）：
     // 除法在 0.07 / 0.01 = 7.0000000000000009 这类边界会取整到错误的一侧。
     // 边界外的秒值先夹到时间线端点，越界量不做整数转换。

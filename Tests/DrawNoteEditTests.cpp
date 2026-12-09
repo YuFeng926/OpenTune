@@ -209,12 +209,8 @@ bool checkPitchRangePlanAndEmptyCurveNotePatch()
         std::vector<PitchCorrectionSegment>{}, 1, 1.0);
     const auto plan = planDrawNoteEdit(snapshot, makeInput(10.0, 12.0, 493.88f), 12);
     const F0Timeline timeline(1, 1.0, 40);
-    NoteGeneratorParams params;
-    params.retuneSpeed = 0.42f;
-    params.vibratoDepth = 0.11f;
-    params.vibratoRate = 5.3f;
     const auto correction = ContentEditCommands::planNoteCorrectionInRanges(
-        snapshot, plan.afterNotes, { timeline.rangeForTimes(10.0, 12.0) }, plan.noteRanges, params);
+        snapshot, plan.afterNotes, { timeline.rangeForTimes(10.0, 12.0) }, plan.noteRanges, 0.42f);
     if (!plan.pitchCurveEdited
         || plan.affectedRange.startFrame != 10
         || plan.affectedRange.endFrameExclusive != 12

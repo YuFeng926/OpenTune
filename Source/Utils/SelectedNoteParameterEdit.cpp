@@ -13,9 +13,7 @@ std::optional<SelectedNoteParameterPatch> planSelectedNoteParameterEdit(
     uint64_t expectedNotesRevision,
     AudioEditingScheme::ParameterId parameterId,
     float value,
-    float retuneSpeedDefault,
-    float vibratoDepthDefault,
-    float vibratoRateDefault)
+    float retuneSpeedDefault)
 {
     if (!contentKey.isValid() || snapshot.notesRevision != expectedNotesRevision
         || snapshot.pitchCurve == nullptr
@@ -72,20 +70,8 @@ std::optional<SelectedNoteParameterPatch> planSelectedNoteParameterEdit(
     if (ranges.empty())
         return patch; // 帧空短音没有曲线写区：按 N 纯音符提交
 
-    NoteGeneratorParams params;
-    params.retuneSpeed = retuneSpeedDefault;
-    params.vibratoDepth = vibratoDepthDefault;
-    params.vibratoRate = vibratoRateDefault;
-    // NoteBased 段的参数快照镜像目标音符存储值。
-    if (!targetPositions.empty() && targetPositions.front() < patch.afterNotes.size()) {
-        const auto& target = patch.afterNotes[targetPositions.front()];
-        params.retuneSpeed = target.retuneSpeed;
-        params.vibratoDepth = target.vibratoDepth;
-        params.vibratoRate = target.vibratoRate;
-        params.pitchDriftScale = target.pitchDriftScale;
-    }
     const auto correction = ContentEditCommands::planNoteCorrectionInRanges(
-        snapshot, patch.afterNotes, ranges, patch.noteRanges, params);
+        snapshot, patch.afterNotes, ranges, patch.noteRanges, retuneSpeedDefault);
     if (!correction)
         return patch;
 

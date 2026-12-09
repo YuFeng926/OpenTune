@@ -166,12 +166,14 @@ public:
     // 只投影范围内的修正段。段间空档保持原样。
     // noteRanges 是本次业务真实变动的音符秒区（旧值 ∪ 新值），由调用方显式传入：
     // planner 不再按写区扫描音符反推 N。纯曲线调用点传空。
+    // 音符自身存储参数是权威，planner 不施加任何参数覆盖；
+    // followGlobalRetuneSpeed 只解析 retuneSpeed<0 的遗留哨兵。
     static std::optional<ContentCorrectionRangesPlan> planNoteCorrectionInRanges(
         const EditableContentSnapshot& before,
         const std::vector<Note>& notes,
         const std::vector<F0FrameRange>& ranges,
         std::vector<NoteRangeSeconds> noteRanges,
-        const NoteGeneratorParams& params);
+        float followGlobalRetuneSpeed);
 
     // F0 选区参数编辑：只命中已有修正段，更新段参数快照后从段自身重算。
     // 无段命中返回 NoCorrection，不创建任何修正段。

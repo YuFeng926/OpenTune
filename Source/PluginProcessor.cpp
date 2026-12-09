@@ -19,7 +19,6 @@
 #include "Utils/ChannelLayoutLogger.h"
 #if !JucePlugin_Build_Standalone
 #include "Plugin/Capture/CaptureSession.h"
-#include "Plugin/Capture/CapturePersistence.h"
 #include "Plugin/Vst3ProcessorStateCodec.h"
 #elif JucePlugin_Build_Standalone
 #include "Plugin/StandaloneProcessorStateCodec.h"
@@ -891,7 +890,7 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
                 noteRanges = noteDraft.changedNoteRanges;
 
             const auto correction = planNoteCorrectionInRanges(
-                snapshot, calculationNotes, targetRanges, std::move(noteRanges), params);
+                snapshot, calculationNotes, targetRanges, std::move(noteRanges), params.retuneSpeed);
             if (!correction) {
                 plan.status = ContentAutoSnapPlan::Status::EmptyRange;
                 return plan;
@@ -2637,43 +2636,18 @@ bool OpenTuneAudioProcessor::restoreStatePayload(const void* data, int sizeInByt
     AppLogger::log("StateRestore: host-plugin processor state begin sizeBytes=" + juce::String(sizeInBytes)
                    + " version=" + juce::String(outerState.sourceVersion));
 
-    // Capture tail policy: validate every CAPz version the codec decodes before
-    // committing anything. Released OTST v9/v10 payloads may embed an older CAPz
-    // archive, which is dropped per the explicit no-migration policy (settings
-    // still restored).
-    const bool hasCaptureTail = outerState.captureTail.getSize() > 0;
-    bool discardCaptureTail = false;
-    if (hasCaptureTail) {
-        const int captureVersion = Capture::CapturePersistence::peekArchiveVersion(outerState.captureTail);
-        if (captureVersion >= 12
-            && captureVersion <= Capture::CapturePersistence::kArchiveVersion) {
-            if (!Capture::CapturePersistence::validate(outerState.captureTail)) {
-                AppLogger::error("StateRestore: CaptureSession payload rejected during validation");
-                return false;
-            }
-        } else if (outerState.sourceVersion == Vst3ProcessorStateCodec::kLegacyVersion10
-                   || outerState.sourceVersion == Vst3ProcessorStateCodec::kLegacyVersion9) {
-            AppLogger::error("StateRestore: legacy OTST capture tail discarded (capture version="
-                             + juce::String(captureVersion) + ")");
-            discardCaptureTail = true;
-        } else {
-            AppLogger::error("StateRestore: CaptureSession payload rejected during validation");
-            return false;
-        }
-    }
     setUiZoomPercent(outerState.uiZoomPercent);
     trackHeight_ = outerState.trackHeight;
 
-    // Unbound-plugin Capture persistence is a separate owner transaction.
-    if (hasCaptureTail && !discardCaptureTail) {
-        if (auto* captureSession = getCaptureSession()) {
-            if (!captureSession->deserialize(outerState.captureTail)) {
-                AppLogger::error("StateRestore: CaptureSession payload rejected");
-                return false;
-            }
+    // 录音尾部是独立事务：外层设置先落地，录音载荷按自身版本与完整性取舍，
+    // 不兼容或损坏只丢弃并记日志。
+    if (outerState.captureTail.getSize() > 0) {
+        auto* captureSession = getCaptureSession();
+        if (captureSession != nullptr && captureSession->deserialize(outerState.captureTail))
             AppLogger::log("CaptureSession: state restored ("
                            + juce::String(captureSession->listSegments().size()) + " segments)");
-        }
+        else
+            AppLogger::warn("StateRestore: capture tail dropped (incompatible or corrupt archive)");
     }
 
     return true;
@@ -4895,8 +4869,6 @@ SelectedNoteParameterEditResult OpenTuneAudioProcessor::editSelectedNoteParamete
     AudioEditingScheme::ParameterId parameterId,
     float value,
     float retuneSpeedDefault,
-    float vibratoDepthDefault,
-    float vibratoRateDefault,
     juce::String undoDescription)
 {
     SelectedNoteParameterEditResult result;
@@ -4914,7 +4886,7 @@ SelectedNoteParameterEditResult OpenTuneAudioProcessor::editSelectedNoteParamete
     }
     const auto patch = planSelectedNoteParameterEdit(
         *contentCommands_, key, *snapshot, selectedNoteIndices, expectedNotesRevision, parameterId, value,
-        retuneSpeedDefault, vibratoDepthDefault, vibratoRateDefault);
+        retuneSpeedDefault);
     if (!patch) {
         if (snapshot->notesRevision != expectedNotesRevision) {
             result.status = AudioEditingScheme::ParameterEditStatus::Failed;
@@ -5120,7 +5092,7 @@ OpenTuneAudioProcessor::NoteDraftCommitResult OpenTuneAudioProcessor::commitNote
     // N = 真正变动记录（旧 ∪ 新）的各条秒区：未改动的间隙不进入 N。
     // 没有可重算的曲线写区时提交纯音符：N = changedNoteRanges，W 为空。
     const auto correction = ContentEditCommands::planNoteCorrectionInRanges(
-        *snapshot, workingNotes, ranges, draftPlan.changedNoteRanges, params);
+        *snapshot, workingNotes, ranges, draftPlan.changedNoteRanges, params.retuneSpeed);
     if (!correction) {
         const auto edit = contentCommands_->commitNotesAndSegmentsUndoableInRanges(
             key, workingNotes,
@@ -5248,7 +5220,7 @@ OpenTuneAudioProcessor::NoteResizeCommitResult OpenTuneAudioProcessor::resizePia
             snapshot->notes, plan.afterNotes, timeline, plan.dirtyStartTime, plan.dirtyEndTime);
         if (!ranges.empty()) {
             const auto correction = ContentEditCommands::planNoteCorrectionInRanges(
-                *snapshot, plan.afterNotes, ranges, noteRanges, params);
+                *snapshot, plan.afterNotes, ranges, noteRanges, params.retuneSpeed);
             if (correction) {
                 segmentsToCommit = correction->segments;
                 writes.reserve(correction->writes.size());

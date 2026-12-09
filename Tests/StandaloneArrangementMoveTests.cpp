@@ -618,6 +618,160 @@ std::vector<float> correctionValues(const OpenTune::PitchCurveSnapshot& curve,
     return values;
 }
 
+// 音符自身颤音参数必须进入 NoteBased 重算：段 f0Data 出现起伏，
+// 段参数快照镜像主导音符的存储值（而非全局默认）。
+bool testNoteCorrectionUsesStoredVibratoParameters()
+{
+    ProcessorFixture fixture;
+    auto& processor = fixture.processor;
+    const OpenTune::F0Timeline timeline(10, 1000.0, 200);
+    auto note = makeCurveNote(timeline, 60, 140, 220.0f);
+    note.vibratoDepth = 50.0f;
+    note.vibratoRate = 6.0f;
+    const auto key = createCurveClip(processor, 10, 1000.0, 200, std::vector<float>(200, 220.0f),
+                                     {note}, {}, true);
+    if (!expect(key.isValid(), "vibrato fixture could not be created"))
+        return false;
+    const auto before = processor.getContentSnapshot(key);
+    if (!expect(before != nullptr && before->pitchCurve != nullptr && before->notes.size() == 1,
+                "vibrato fixture has no curve snapshot"))
+        return false;
+
+    const auto body = OpenTune::ContentEditCommands::noteFrameRanges(
+        *before->pitchCurve, before->notes, {0});
+    if (!expect(body.size() == 1, "vibrato fixture note body must be one range"))
+        return false;
+    const std::vector<OpenTune::NoteRangeSeconds> noteRanges{
+        {before->notes[0].startTime, before->notes[0].endTime}};
+
+    auto peakToPeak = [](const OpenTune::ContentCorrectionRangesPlan& plan) {
+        float max = -1.0e30f;
+        float min = 1.0e30f;
+        for (const auto& segment : plan.segments) {
+            if (segment.source != OpenTune::PitchCorrectionSegment::Source::NoteBased)
+                continue;
+            for (const float value : segment.f0Data) {
+                if (value <= 0.0f)
+                    continue;
+                max = std::max(max, value);
+                min = std::min(min, value);
+            }
+        }
+        return max > 0.0f && min > 0.0f ? max - min : 0.0f;
+    };
+
+    const auto correction = OpenTune::ContentEditCommands::planNoteCorrectionInRanges(
+        *before, before->notes, body, noteRanges, 0.15f);
+    if (!expect(correction.has_value() && !correction->segments.empty(),
+                "NoteBased correction must produce segments"))
+        return false;
+    const float vibratoSpread = peakToPeak(*correction);
+    if (!expect(vibratoSpread > 0.0f, "note vibrato must enter the recomputed curve"))
+        return false;
+    const auto snapshotIt = std::find_if(
+        correction->segments.begin(), correction->segments.end(),
+        [](const OpenTune::PitchCorrectionSegment& segment) {
+            return segment.source == OpenTune::PitchCorrectionSegment::Source::NoteBased;
+        });
+    if (!expect(snapshotIt != correction->segments.end()
+                    && snapshotIt->parameterSnapshot.vibratoDepth == 50.0f,
+                "segment snapshot must mirror the dominant note's stored vibrato"))
+        return false;
+
+    auto flatNotes = before->notes;
+    flatNotes[0].vibratoDepth = 0.0f;
+    const auto flatCorrection = OpenTune::ContentEditCommands::planNoteCorrectionInRanges(
+        *before, flatNotes, body, noteRanges, 0.15f);
+    const float flatSpread = flatCorrection ? peakToPeak(*flatCorrection) : -1.0f;
+    return expect(flatSpread >= 0.0f && flatSpread < 0.1f * vibratoSpread,
+                  "zero stored vibrato must leave the recomputed curve nearly flat");
+}
+
+// 段快照按帧归属跟随音符：按音符切分后每片只属于一个音符，相邻音符的参数
+// 不得进入别的写区的提交段。
+bool testSegmentSnapshotsFollowOwningNote()
+{
+    ProcessorFixture fixture;
+    auto& processor = fixture.processor;
+    const OpenTune::F0Timeline timeline(10, 1000.0, 200);
+    auto noteA = makeCurveNote(timeline, 20, 24, 220.0f);
+    noteA.vibratoDepth = 0.0f;
+    auto noteB = makeCurveNote(timeline, 24, 100, 220.0f);
+    noteB.vibratoDepth = 70.0f;
+    noteB.vibratoRate = 6.0f;
+    const auto key = createCurveClip(processor, 10, 1000.0, 200, std::vector<float>(200, 220.0f),
+                                     {noteA, noteB}, {}, true);
+    if (!expect(key.isValid(), "owner-note fixture could not be created"))
+        return false;
+    const auto before = processor.getContentSnapshot(key);
+    if (!expect(before != nullptr && before->pitchCurve != nullptr
+                    && before->notes.size() == 2,
+                "owner-note fixture has no curve snapshot"))
+        return false;
+
+    auto spreadOf = [](const OpenTune::PitchCorrectionSegment& segment) {
+        float max = -1.0e30f;
+        float min = 1.0e30f;
+        for (const float value : segment.f0Data) {
+            if (value <= 0.0f)
+                continue;
+            max = std::max(max, value);
+            min = std::min(min, value);
+        }
+        return max > 0.0f && min > 0.0f ? max - min : 0.0f;
+    };
+
+    // ① 只请求 A 的帧体 [20,24)：提交段快照 depth 必须是 A 的 0，数据平直。
+    const auto bodiesA = OpenTune::ContentEditCommands::noteFrameRanges(
+        *before->pitchCurve, before->notes, {0});
+    if (!expect(bodiesA.size() == 1 && bodiesA[0].startFrame == 20
+                    && bodiesA[0].endFrameExclusive == 24,
+                "fixture A frame body must be [20,24)"))
+        return false;
+    const std::vector<OpenTune::NoteRangeSeconds> noteRanges{
+        {noteA.startTime, noteA.endTime}, {noteB.startTime, noteB.endTime}};
+    const auto onlyA = OpenTune::ContentEditCommands::planNoteCorrectionInRanges(
+        *before, before->notes, bodiesA, noteRanges, 0.15f);
+    if (!expect(onlyA.has_value() && onlyA->segments.size() == 1,
+                "A-only correction must produce one committed segment"))
+        return false;
+    const auto& segmentA = onlyA->segments.front();
+    if (!expect(segmentA.startFrame == 20 && segmentA.endFrame == 24
+                    && segmentA.parameterSnapshot.vibratoDepth == 0.0f,
+                "A-only committed segment must be [20,24) with A's depth 0"))
+        return false;
+    if (!expect(spreadOf(segmentA) == 0.0f,
+                "A-only recomputed segment must be flat with A's zero vibrato"))
+        return false;
+
+    // ② 两个不相邻写区 [20,23)、[24,27)：A 写区段的快照是 A 的 0，B 写区段的
+    //    快照是 B 的 70（不是两段都 70）。
+    const std::vector<OpenTune::F0FrameRange> bothWrites{{20, 23}, {24, 27}};
+    const auto split = OpenTune::ContentEditCommands::planNoteCorrectionInRanges(
+        *before, before->notes, bothWrites, noteRanges, 0.15f);
+    if (!expect(split.has_value() && split->segments.size() == 2,
+                "two disjoint writes must commit two segments"))
+        return false;
+    const OpenTune::PitchCorrectionSegment* pieceA = nullptr;
+    const OpenTune::PitchCorrectionSegment* pieceB = nullptr;
+    for (const auto& segment : split->segments) {
+        if (segment.startFrame == 20 && segment.endFrame == 23)
+            pieceA = &segment;
+        if (segment.startFrame == 24 && segment.endFrame == 27)
+            pieceB = &segment;
+    }
+    if (!expect(pieceA != nullptr && pieceA->parameterSnapshot.vibratoDepth == 0.0f,
+                "segment inside A's write must carry A's depth 0"))
+        return false;
+    if (!expect(pieceB != nullptr && pieceB->parameterSnapshot.vibratoDepth == 70.0f,
+                "segment inside B's write must carry B's depth 70"))
+        return false;
+    if (!expect(split->curve->getCorrectionSegments().size() == 2,
+                "published curve must keep exactly the two committed segments"))
+        return false;
+    return true;
+}
+
 bool testDisjointWritesPreserveContextFrames()
 {
     ProcessorFixture fixture;
@@ -646,7 +800,8 @@ bool testDisjointWritesPreserveContextFrames()
     const std::vector<OpenTune::NoteRangeSeconds> noteRanges{
         {notes[0].startTime, notes[0].endTime}};
     const auto correction = OpenTune::ContentEditCommands::planNoteCorrectionInRanges(
-        *before, notes, bodies, noteRanges, OpenTune::NoteGeneratorParams{});
+        *before, notes, bodies, noteRanges,
+        OpenTune::PitchControlConfig::kDefaultRetuneSpeedNormalized);
     if (!expect(correction.has_value() && correction->writes.size() == 1
                     && correction->writes.front().startFrame == 100
                     && correction->writes.front().endFrameExclusive == 120,
@@ -1215,6 +1370,8 @@ int main()
         && testDeleteRevivalRetainsPriorGainHistory()
         && testSplitMergeHistorySurvivesBothReplayDirections()
         && testDisjointWritesPreserveContextFrames()
+        && testNoteCorrectionUsesStoredVibratoParameters()
+        && testSegmentSnapshotsFollowOwningNote()
         && testProtectedNeighborUsesRealSecondBoundary()
         && testRegenerateKeepsInteriorShortNote()
         && testShortNoteDeleteKeepsNeighborFrames()

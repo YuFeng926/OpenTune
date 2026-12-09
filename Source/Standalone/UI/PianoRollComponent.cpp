@@ -500,11 +500,7 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
         const auto snapshot = readEditedSnapshot();
         if (snapshot == nullptr)
             return std::optional<ContentCorrectionRangesPlan>{};
-        NoteGeneratorParams params;
-        params.retuneSpeed = currentRetuneSpeed_;
-        params.vibratoDepth = currentVibratoDepth_;
-        params.vibratoRate = currentVibratoRate_;
-        return ContentEditCommands::planNoteCorrectionInRanges(*snapshot, notes, ranges, noteRanges, params);
+        return ContentEditCommands::planNoteCorrectionInRanges(*snapshot, notes, ranges, noteRanges, currentRetuneSpeed_);
     };
     toolCtx.applyAutoSnap = [this](const std::vector<std::size_t>& targets,
                                    const ScaleSnapConfig& scaleSnap,
@@ -3435,8 +3431,6 @@ AudioEditingScheme::ParameterEditResult PianoRollComponent::editParameter(AudioE
             id,
             value,
             currentRetuneSpeed_,
-            currentVibratoDepth_,
-            currentVibratoRate_,
             LOC_RAW("Edit note"));
         result.status = edit.status;
         result.changed = edit.changed;
