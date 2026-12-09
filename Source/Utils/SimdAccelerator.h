@@ -19,9 +19,6 @@ public:
     // ── 向量化数学运算 ─────────────────────────────
     float dotProduct(const float* a, const float* b, size_t count) const;
     void vectorLog(float* result, const float* input, size_t count) const;
-
-    const char* getBackendName() const { return backendName_; }
-
 private:
     SimdAccelerator();  // 构造时绑定后端
 

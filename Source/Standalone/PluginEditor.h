@@ -396,7 +396,6 @@ private:
 
     // Layout constants
     static constexpr int MENU_BAR_HEIGHT = 25;
-    static constexpr int TOP_PANEL_HEIGHT = 45;  // Single row: Scale and transport controls
     static constexpr int TRANSPORT_BAR_HEIGHT = 64; // Increased for larger buttons (was 60)
     static constexpr int TRACK_PANEL_WIDTH = 180;      // 左侧 Track Inspector (Reduced from 220)
     static constexpr int PARAMETER_PANEL_WIDTH = 240;  // 右侧 Properties Panel

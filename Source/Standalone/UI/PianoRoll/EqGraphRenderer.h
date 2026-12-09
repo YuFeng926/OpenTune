@@ -31,10 +31,6 @@ public:
     static constexpr int kMaxSubdivisionDepth = 3;
     static constexpr double kFixedShelfCutRatio = 2.0;
 
-    // ── 视图范围 ──
-    static constexpr double kViewRange6 = 6.0;
-    static constexpr double kViewRange12 = 12.0;
-    static constexpr double kViewRange30 = 30.0;
 
     // ── 曲线常量 ──
     static constexpr float kCombinedCurveWidth = 2.25f;
@@ -43,7 +39,6 @@ public:
     // ── SRC 锚点半径 ──
     static constexpr float kAnchorNormalRadius  = 4.75f;
     static constexpr float kAnchorHoverRadius   = 4.9f;
-    static constexpr float kAnchorActiveRadius  = 5.2f;
     static constexpr float kHaloNormalRadius    = 5.6f;
     static constexpr float kHaloHoverRadius     = 7.1f;
 
@@ -106,10 +101,6 @@ public:
     /// 每帧由 timer 调用一次，推进频谱颜色循环插值
     void advanceSpectrumColorCycle(double dt);
 
-    // ── 辉光质量（1=低, 2=中, 3=高） ──
-    void setGlowQuality(int quality) { glowQuality_ = std::clamp(quality, 1, 3); }
-    int glowQuality() const { return glowQuality_; }
-
     // ── 视图范围按钮 ──
     enum class ViewRangeButton { None, Decrease, Increase };
     void drawViewRangeButtons(juce::Graphics& g,
@@ -130,18 +121,6 @@ public:
     void drawCrosshairAndHud(juce::Graphics& g, juce::Point<float> pos,
                              int bandIndex, const juce::String& hudText) const;
 
-    // ── 曲线可见性（图例交互） ──
-    void setCurveVisible(int filterIndex, bool visible)
-    {
-        if (filterIndex >= 0 && filterIndex < EqSettings::kMaxFilters)
-            curveVisible_[static_cast<size_t>(filterIndex)] = visible;
-    }
-    bool isCurveVisible(int filterIndex) const
-    {
-        if (filterIndex >= 0 && filterIndex < EqSettings::kMaxFilters)
-            return curveVisible_[static_cast<size_t>(filterIndex)];
-        return true;
-    }
 
     // ── paletteSlot 辅助 ──
     static void assignPaletteSlots(EqSettings& settings);
@@ -153,13 +132,7 @@ private:
     double previewMinFreq_ = kMinFrequencyHz;
     double previewMaxFreq_ = kMaxFrequencyHz;
     EqSettings settings_;
-    std::array<bool, static_cast<size_t>(EqSettings::kMaxFilters)> curveVisible_ = [] {
-        std::array<bool, static_cast<size_t>(EqSettings::kMaxFilters)> visible{};
-        visible.fill(true);
-        return visible;
-    }();
     mutable SpectrumArray spectrumPeakTrace_{};
-    int glowQuality_ = 2;
 
     // ── 频谱颜色循环状态 ──
     int spectrumColorIndex_ = 0;

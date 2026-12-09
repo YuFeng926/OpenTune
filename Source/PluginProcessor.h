@@ -172,8 +172,6 @@ struct PluginPianoRollSessionState
     std::vector<std::pair<PianoRollPlacementIdentity, PianoRollViewportPrimitive>> remembered;
 };
 
-struct PluginProcessorTransportTestAccessor;  // forward decl for test access to transport fields
-
 #if JucePlugin_Build_Standalone
 class StandaloneProcessorControl;
 #endif
@@ -370,7 +368,6 @@ private:
     std::atomic<double> currentSampleRate_{0.0};
     int currentBlockSize_ = 512;
 
-    friend struct PluginProcessorTransportTestAccessor;
     friend struct PluginProcessorARALifecycleTestAccess;
     static bool releaseOwnedNotePitchMixer(
         std::atomic<juce::ARAEditorRenderer*>& mixer,
@@ -809,8 +806,6 @@ public:
     void onContentLocalMutationCompletedSeconds(ContentKey key,
                                                const std::vector<NoteRangeSeconds>& affectedRanges,
                                                std::shared_ptr<const EditableContentSnapshot> snapshot);
-    void onContentLocalMutationCompleted(ContentKey key,
-                                         const std::vector<ContentEditRangeFrames>& affectedRanges);
     void onContentFullMutationCompleted(ContentKey key);
     void notifyContentEditCompleted(ContentKey key);
 

@@ -386,17 +386,16 @@ bool OpenTunePlaybackRenderer::processBlock(juce::AudioBuffer<float>& buffer,
         if (samplesToCopy <= 0 || destinationStartSample < 0)
             continue;
 
-        const auto address = PlaybackSampleGeometry::mapHostSampleToPrepared(
+        const int64_t preparedGlobalIndex = PlaybackSampleGeometry::mapHostSampleToPrepared(
             item.placement,
-            overlap.begin,
-            item.source.preparedDry.firstPreparedSample);
+            overlap.begin);
 
         const double outputStartSeconds = item.semanticAnchorSeconds
             + TimeCoordinate::samplesToSeconds(overlap.begin - item.placement.playbackBeginSample,
                                                planSampleRate);
 
         const PlaybackReadRequest request{item.source,
-                                          address.preparedGlobalIndex,
+                                          preparedGlobalIndex,
                                           planSampleRate,
                                           samplesToCopy,
                                           outputStartSeconds};

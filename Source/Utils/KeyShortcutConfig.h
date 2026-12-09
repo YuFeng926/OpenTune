@@ -701,17 +701,6 @@ inline void setShortcutBinding(KeyShortcutSettings& settings, ShortcutId id, con
     shortcutBinding.bindings.clear();
     shortcutBinding.addBinding(binding);
 }
-
-inline void resetShortcutBinding(KeyShortcutSettings& settings, ShortcutId id)
-{
-    const auto& info = getShortcutInfo(id);
-    auto& shortcutBinding = settings.bindings[static_cast<size_t>(id)];
-    shortcutBinding.bindings.clear();
-    for (const auto& binding : info.defaultBindings) {
-        shortcutBinding.addBinding(binding);
-    }
-}
-
 inline void resetAllShortcutBindings(KeyShortcutSettings& settings)
 {
     settings = KeyShortcutSettings::getDefault();

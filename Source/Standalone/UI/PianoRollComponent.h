@@ -463,8 +463,6 @@ private:
 
     bool tryConsumeInitialF0View(ContentKey contentKey);
 
-    enum class VibratoParam { Depth, Rate };
-
     juce::ScrollBar verticalScrollBar_{ true };
     SmallButton scrollModeToggleButton_;
     SmallButton timeUnitToggleButton_;
@@ -720,7 +718,6 @@ private:
     bool showOriginalF0_ = true;
     bool showCorrectedF0_ = true;
     float currentRetuneSpeed_ = PitchControlConfig::kDefaultRetuneSpeedNormalized;
-    float currentPitchDriftScale_ = 1.0f;
     float currentVibratoDepth_ = PitchControlConfig::kDefaultVibratoDepth;
     float currentVibratoRate_ = PitchControlConfig::kDefaultVibratoRateHz;
 
@@ -786,7 +783,6 @@ private:
 
     static constexpr int pianoKeyWidth_ = 60;
     static constexpr int rulerHeight_ = 30;
-    static constexpr int timelineExtendedHitArea_ = 20;
     static constexpr int dragThreshold_ = 5;
     
     PianoKeyAudition* pianoKeyAudition_ = nullptr;

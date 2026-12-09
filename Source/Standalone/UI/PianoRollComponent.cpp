@@ -20,7 +20,6 @@
 #include <set>
 #include "../Utils/ZoomSensitivityConfig.h"
 #include "UiAssets.h"
-#include "UiText.h"
 #include "ToolbarIcons.h"
 #include "../../Utils/AudioEditingScheme.h"
 #include "../../Utils/AutomationLane.h"

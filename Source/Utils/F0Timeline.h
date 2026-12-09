@@ -132,15 +132,6 @@ public:
 
 private:
     static int clamp(int v, int lo, int hi) noexcept { return v < lo ? lo : (v > hi ? hi : v); }
-
-    static int clampFrameCoordinate(double frame, int maxFrame) noexcept {
-        if (frame <= 0.0)
-            return 0;
-        if (frame >= static_cast<double>(maxFrame))
-            return maxFrame;
-        return static_cast<int>(frame);
-    }
-
     double secondsPerFrame_ = 1.0;
     int hopSize_ = 1;
     double sampleRate_ = 1.0;

@@ -92,33 +92,12 @@ inline SampleSpan hostPlaybackSpan(const Placement& placement) noexcept
     return { placement.playbackBeginSample, placement.playbackEndSample };
 }
 
-/** 所需 prepared 区间 [A - D, Z - D)。 */
-inline SampleSpan requiredPreparedSpan(const Placement& placement) noexcept
-{
-    return { placement.playbackBeginSample - placement.offsetSamples,
-             placement.playbackEndSample - placement.offsetSamples };
-}
-
 /**
- * host 播放样本地址到 prepared 地址的映射。
- *
- * preparedFirstSample 是 prepared buffer 首元素在来源播放率网格上的索引 J0：
- *   sourcePreparedGlobalIndex = hostSampleIndex - D
- *   bufferLocalIndex          = sourcePreparedGlobalIndex - J0
- * 负 local 前缀由调用方通过半开区间求交裁剪，保留有效后缀。
+ * host 播放样本地址到 prepared 地址的映射：preparedGlobalIndex = hostSampleIndex - D。
  */
-struct PreparedAddress
+inline int64_t mapHostSampleToPrepared(const Placement& placement, int64_t hostSampleIndex) noexcept
 {
-    int64_t preparedGlobalIndex{0};  // hostSampleIndex - D
-    int64_t bufferLocalIndex{0};     // preparedGlobalIndex - preparedFirstSample
-};
-
-inline PreparedAddress mapHostSampleToPrepared(const Placement& placement,
-                                               int64_t hostSampleIndex,
-                                               int64_t preparedFirstSample) noexcept
-{
-    const int64_t preparedGlobalIndex = hostSampleIndex - placement.offsetSamples;
-    return { preparedGlobalIndex, preparedGlobalIndex - preparedFirstSample };
+    return hostSampleIndex - placement.offsetSamples;
 }
 
 } // namespace OpenTune::PlaybackSampleGeometry

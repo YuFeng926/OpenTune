@@ -2462,13 +2462,6 @@ void OpenTuneAudioProcessorEditor::noteSplitChanged(float value)
 // MenuBarComponent::Listener Implementation
 // ============================================================================
 
-// Import mode enumeration
-enum class ImportMode
-{
-    SameTrack,      // 按顺序导入到同一个轨道
-    SeparateTracks  // 分别导入到多个轨道（齐头）
-};
-
 void OpenTuneAudioProcessorEditor::beginExternalEditSession()
 {
     externalEditSessionDir_ = ExternalEditSession::sessionDirectoryFromCommandLine();

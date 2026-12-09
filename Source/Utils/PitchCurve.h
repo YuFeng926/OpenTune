@@ -389,35 +389,6 @@ public:
             oldSnapshot->getOriginSeconds());
         std::atomic_store(&snapshot_, newSnapshot);
     }
-
-    void setOriginalEnergyRange(size_t startFrame, const std::vector<float>& energyFragment) {
-        if (energyFragment.empty()) return;
-        
-        auto oldSnapshot = getSnapshot();
-        auto originalEnergy = oldSnapshot->getOriginalEnergy();
-        const size_t endFrame = startFrame + energyFragment.size();
-        
-        if (originalEnergy.size() < endFrame) {
-            originalEnergy.resize(endFrame, 0.0f);
-        }
-        std::copy(energyFragment.begin(), energyFragment.end(), originalEnergy.begin() + static_cast<std::ptrdiff_t>(startFrame));
-        
-        auto originalF0 = oldSnapshot->getOriginalF0();
-        if (originalF0.size() < originalEnergy.size()) {
-            originalF0.resize(originalEnergy.size(), 0.0f);
-        }
-
-        auto newSnapshot = std::make_shared<const PitchCurveSnapshot>(
-            std::move(originalF0),
-            std::make_shared<const OriginalEnergy>(std::move(originalEnergy)),
-            oldSnapshot->getCorrectionSegments(),
-            oldSnapshot->getHopSize(),
-            oldSnapshot->getSampleRate(),
-            oldSnapshot->getRenderGeneration(), oldSnapshot->getErasedRanges(), oldSnapshot->getOriginSeconds()
-        );
-        std::atomic_store(&snapshot_, newSnapshot);
-    }
-
     std::shared_ptr<const PitchCurveSnapshot> applyCorrectionToRange(
         const std::vector<Note>& notes,
         int startFrame,
@@ -469,38 +440,6 @@ public:
         const auto& segments = snapshot->getCorrectionSegments();
         return std::vector<PitchCorrectionSegment>(segments.begin(), segments.end());
     }
-
-    void restoreCorrectionSegment(const PitchCorrectionSegment& segment) {
-        auto oldSnapshot = getSnapshot();
-        auto segments = oldSnapshot->getCorrectionSegments();
-        
-        segments.erase(
-            std::remove_if(segments.begin(), segments.end(),
-                [&](const PitchCorrectionSegment& s) {
-                    return s.endFrame > segment.startFrame && s.startFrame < segment.endFrame;
-                }),
-            segments.end()
-        );
-        
-        segments.push_back(segment);
-        
-        std::sort(segments.begin(), segments.end(),
-            [](const PitchCorrectionSegment& a, const PitchCorrectionSegment& b) {
-                return a.startFrame < b.startFrame;
-            });
-        
-        uint64_t newGen = incrementGeneration();
-        auto newSnapshot = std::make_shared<const PitchCurveSnapshot>(
-            oldSnapshot->getOriginalF0(),
-            oldSnapshot->getOriginalEnergyRef(),
-            segments,
-            oldSnapshot->getHopSize(),
-            oldSnapshot->getSampleRate(),
-            newGen, oldSnapshot->getErasedRanges(), oldSnapshot->getOriginSeconds()
-        );
-        std::atomic_store(&snapshot_, newSnapshot);
-    }
-
     void clear() {
         uint64_t newGen = incrementGeneration();
         auto newSnapshot = std::make_shared<const PitchCurveSnapshot>(

@@ -64,55 +64,12 @@ void logSegmentArm(juce::int64 segmentId, int captureChannels)
     AppLogger::log(makeLine(line));
 }
 
-void logSegmentFinalize(juce::int64 segmentId, int captureChannels,
-                        double durationSeconds)
-{
-    juce::String line;
-    line << "event=segment-finalize id=" << segmentId
-         << " captureChannels=" << captureChannels
-         << " durationSeconds=" << juce::String(durationSeconds, 4);
-    AppLogger::log(makeLine(line));
-}
-
-void logContentCreate(juce::int64 contentId, int channels)
-{
-    juce::String line;
-    line << "event=content-create contentId=" << contentId
-         << " channels=" << channels;
-    AppLogger::log(makeLine(line));
-}
-
-void logContentReject(int requestChannels)
-{
-    juce::String line;
-    line << "event=content-create REJECT requestChannels=" << requestChannels;
-    AppLogger::log(makeLine(line));
-}
-
 void logChunkRender(juce::int64 contentId, int stored)
 {
     juce::String line;
     line << "event=chunk-render contentId=" << contentId
          << " stored=" << stored
          << " vocoderSource=ch0";
-    AppLogger::log(makeLine(line));
-}
-
-void logNumericGuard(int zeroedSamples, int channel)
-{
-    // Throttle to ~1 Hz to avoid log flooding when a host injects continuous garbage.
-    static std::atomic<juce::int64> lastEmitMs { 0 };
-    const auto nowMs = juce::Time::currentTimeMillis();
-    const auto prev = lastEmitMs.load(std::memory_order_relaxed);
-    if (nowMs - prev < 1000)
-        return;
-    if (!lastEmitMs.compare_exchange_strong(const_cast<juce::int64&>(prev),
-                                             nowMs, std::memory_order_relaxed))
-        return;
-
-    juce::String line;
-    line << "event=numeric-guard zeroedSamples=" << zeroedSamples
-         << " ch=" << channel;
     AppLogger::log(makeLine(line));
 }
 

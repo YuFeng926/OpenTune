@@ -433,7 +433,6 @@ uint64_t hashCombine(uint64_t seed, uint64_t value) noexcept
 
 constexpr double kArrangementDefaultSpanSeconds = 60.0 * 5.0;
 constexpr double kArrangementTrailingPaddingSeconds = 10.0;
-constexpr double kArrangementRenderBandOverscanScreens = 1.0;
 
 ArrangementViewComponent::ArrangementViewComponent(OpenTuneAudioProcessor& processor)
     : processor_(processor)

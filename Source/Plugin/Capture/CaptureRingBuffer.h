@@ -32,7 +32,6 @@ public:
     /** Release the underlying buffer. Message thread only. */
     void release();
 
-    int getCapacitySamples() const noexcept { return capacitySamples_; }
     int getNumChannels() const noexcept { return numChannels_; }
 
     /** Audio-thread-safe window write at 'windowOffset', wrapping at the end. */

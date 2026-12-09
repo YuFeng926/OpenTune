@@ -61,13 +61,6 @@ struct ContentNoteValueEditPlan {
     std::vector<std::size_t> changedPositions;
 };
 
-struct ContentNoteCorrectionPlan {
-    F0FrameRange affectedRange;
-    std::vector<Note> notes;
-    std::vector<PitchCorrectionSegment> segments;
-    std::shared_ptr<const PitchCurveSnapshot> correctedCurve;
-};
-
 // 逐段曲线重算结果：每段独立重算后合并的曲线快照、只含写区 W 内的修正段、
 // 写区 W 列表、音符秒区 N（业务真实变动秒区，旧值 ∪ 新值，由调用方显式传入）。
 // noteRanges 非空时提交替换音符；为空时是纯曲线提交（不动音符域）。

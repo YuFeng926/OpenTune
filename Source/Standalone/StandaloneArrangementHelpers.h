@@ -137,38 +137,11 @@ inline float getStandaloneTrackRms(OpenTuneAudioProcessor& processor, int trackI
     return arrangement->getTrackRmsDb(trackId);
 }
 
-inline void setStandaloneTrackMuted(OpenTuneAudioProcessor& processor, int trackId, bool muted)
-{
-    if (auto* arrangement = processor.getStandaloneArrangement()) {
-        arrangement->setTrackMuted(trackId, muted);
-    }
-}
-
-inline void setStandaloneTrackSolo(OpenTuneAudioProcessor& processor, int trackId, bool solo)
-{
-    if (auto* arrangement = processor.getStandaloneArrangement()) {
-        arrangement->setTrackSolo(trackId, solo);
-    }
-}
-
-inline void setStandaloneTrackVolume(OpenTuneAudioProcessor& processor, int trackId, float volume)
-{
-    if (auto* arrangement = processor.getStandaloneArrangement()) {
-        arrangement->setTrackVolume(trackId, volume);
-    }
-}
-
 inline juce::Colour getStandaloneTrackColour(OpenTuneAudioProcessor& processor, int trackId)
 {
     if (auto* arrangement = processor.getStandaloneArrangement())
         return arrangement->getTrackColour(trackId);
     return juce::Colours::grey;
-}
-
-inline void setStandaloneTrackColour(OpenTuneAudioProcessor& processor, int trackId, juce::Colour colour)
-{
-    if (auto* arrangement = processor.getStandaloneArrangement())
-        arrangement->setTrackColour(trackId, colour);
 }
 
 } // namespace OpenTune

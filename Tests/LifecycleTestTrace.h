@@ -57,21 +57,6 @@ inline void trace(const char* testName,
     output << line.str();
 }
 
-inline std::string jsonString(const std::string& value)
-{
-    std::string escaped;
-    escaped.reserve(value.size() + 2);
-    escaped.push_back('"');
-    for (const auto character : value)
-    {
-        if (character == '\\' || character == '"')
-            escaped.push_back('\\');
-        escaped.push_back(character);
-    }
-    escaped.push_back('"');
-    return escaped;
-}
-
 inline std::string jsonNumber(long long value)
 {
     return std::to_string(value);

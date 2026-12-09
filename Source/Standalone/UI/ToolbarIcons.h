@@ -86,24 +86,6 @@ public:
     }
 
     /**
-     * @brief Get pencil/draw icon path
-     * Pencil for drawing notes
-     */
-    static juce::Path getDrawIcon() {
-        juce::Path path;
-        // Pencil shape
-        path.startNewSubPath(18.0f, 3.0f);
-        path.lineTo(21.0f, 6.0f);
-        path.lineTo(8.0f, 19.0f);
-        path.lineTo(3.0f, 21.0f);
-        path.lineTo(5.0f, 16.0f);
-        path.closeSubPath();
-        // Pencil tip
-        path.addLineSegment(juce::Line<float>(18.0f, 3.0f, 15.0f, 6.0f), 1.0f);
-        return path;
-    }
-
-    /**
      * @brief Get draw note/brush icon path
      * Brush with note blocks for drawing notes
      */
@@ -120,25 +102,6 @@ public:
         path.addRoundedRectangle(3.0f, 14.0f, 4.0f, 3.0f, 1.0f);
         path.addRoundedRectangle(9.0f, 16.0f, 5.0f, 3.0f, 1.0f);
         path.addRoundedRectangle(16.0f, 13.0f, 4.0f, 3.0f, 1.0f);
-
-        return path;
-    }
-
-    /**
-     * @brief Get draw line icon path
-     * Two points connected by a straight line
-     */
-    static juce::Path getDrawLineIcon() {
-        juce::Path path;
-        // Start point (circle)
-        path.addEllipse(3.0f, 16.0f, 4.0f, 4.0f);
-
-        // End point (circle)
-        path.addEllipse(17.0f, 4.0f, 4.0f, 4.0f);
-
-        // Connecting line
-        path.startNewSubPath(5.0f, 18.0f);
-        path.lineTo(19.0f, 6.0f);
 
         return path;
     }
@@ -186,29 +149,6 @@ public:
     }
 
     /**
-     * @brief Get scissors/cut icon path
-     * Scissors for cutting/splitting notes
-     */
-    static juce::Path getCutIcon() {
-        juce::Path path;
-        // Left blade
-        path.addEllipse(3.0f, 3.0f, 4.0f, 4.0f);
-        path.startNewSubPath(5.0f, 7.0f);
-        path.lineTo(12.0f, 12.0f);
-
-        // Right blade
-        path.addEllipse(3.0f, 17.0f, 4.0f, 4.0f);
-        path.startNewSubPath(5.0f, 17.0f);
-        path.lineTo(12.0f, 12.0f);
-
-        // Top line
-        path.startNewSubPath(12.0f, 12.0f);
-        path.lineTo(21.0f, 6.0f);
-
-        return path;
-    }
-
-    /**
      * @brief Get eraser icon path
      * Eraser for removing notes or corrections
      */
@@ -222,19 +162,6 @@ public:
         path.closeSubPath();
         // Eraser bottom line
         path.addLineSegment(juce::Line<float>(4.0f, 20.0f, 20.0f, 20.0f), 2.0f);
-        return path;
-    }
-
-    /**
-     * @brief Get curve/wave icon path
-     * Sine wave for pitch curve editing
-     */
-    static juce::Path getCurveIcon() {
-        juce::Path path;
-        // Smooth sine wave
-        path.startNewSubPath(2.0f, 12.0f);
-        path.cubicTo(6.0f, 6.0f, 10.0f, 6.0f, 12.0f, 12.0f);
-        path.cubicTo(14.0f, 18.0f, 18.0f, 18.0f, 22.0f, 12.0f);
         return path;
     }
 
@@ -354,75 +281,6 @@ public:
     }
 
     /**
-     * @brief Get waveform/track icon path
-     * Bars representing audio waveform
-     */
-    static juce::Path getWaveformIcon() {
-        juce::Path path;
-        // 4 bars of varying height centered vertically (24x24 box)
-        float centerY = 12.0f;
-        path.addRoundedRectangle(3.0f, centerY - 3.0f, 3.0f, 6.0f, 1.0f);
-        path.addRoundedRectangle(8.0f, centerY - 6.0f, 3.0f, 12.0f, 1.0f);
-        path.addRoundedRectangle(13.0f, centerY - 8.0f, 3.0f, 16.0f, 1.0f);
-        path.addRoundedRectangle(18.0f, centerY - 4.0f, 3.0f, 8.0f, 1.0f);
-        return path;
-    }
-
-    /**
-     * @brief Get auto-tune/music note icon path
-     * Musical note for auto-tune function
-     */
-    static juce::Path getAutoTuneIcon() {
-        juce::Path path;
-        // Note head (filled circle)
-        path.addEllipse(4.0f, 14.0f, 6.0f, 6.0f);
-        // Note stem
-        path.addRectangle(9.0f, 4.0f, 2.0f, 12.0f);
-        // Note flag
-        path.startNewSubPath(11.0f, 4.0f);
-        path.cubicTo(15.0f, 4.0f, 18.0f, 6.0f, 18.0f, 9.0f);
-        path.cubicTo(18.0f, 12.0f, 15.0f, 14.0f, 11.0f, 14.0f);
-        return path;
-    }
-
-    // Blue Breeze 主题图标
-
-    /**
-     * @brief Get tracks icon path (List/Tracks view)
-     */
-    static juce::Path getTracksIcon() {
-        juce::Path path;
-        // Three horizontal lines with varying lengths, simulating tracks
-        path.startNewSubPath(4.0f, 6.0f);  path.lineTo(20.0f, 6.0f);
-        path.startNewSubPath(4.0f, 12.0f); path.lineTo(16.0f, 12.0f);
-        path.startNewSubPath(4.0f, 18.0f); path.lineTo(18.0f, 18.0f);
-        
-        // Small dots at the start
-        path.addEllipse(2.0f, 5.0f, 2.0f, 2.0f);
-        path.addEllipse(2.0f, 11.0f, 2.0f, 2.0f);
-        path.addEllipse(2.0f, 17.0f, 2.0f, 2.0f);
-        return path;
-    }
-
-    /**
-     * @brief Get properties/settings icon path (Sliders)
-     */
-    static juce::Path getPropsIcon() {
-        juce::Path path;
-        // Three vertical sliders with knobs
-        // Slider tracks
-        path.startNewSubPath(6.0f, 4.0f); path.lineTo(6.0f, 20.0f);
-        path.startNewSubPath(12.0f, 4.0f); path.lineTo(12.0f, 20.0f);
-        path.startNewSubPath(18.0f, 4.0f); path.lineTo(18.0f, 20.0f);
-
-        // Knobs (circles)
-        path.addEllipse(4.0f, 14.0f, 4.0f, 4.0f); // Left knob low
-        path.addEllipse(10.0f, 8.0f, 4.0f, 4.0f); // Middle knob high
-        path.addEllipse(16.0f, 12.0f, 4.0f, 4.0f); // Right knob mid
-        return path;
-    }
-
-    /**
      * @brief Get left panel toggle icon (arrow pointing left to collapse left panel)
      * Shows a vertical bar with left-pointing arrow
      */
@@ -487,31 +345,6 @@ public:
         return path;
     }
 
-    static juce::Path getViewIcon() {
-        juce::Path path;
-        // Grid layout icon
-        path.addRoundedRectangle(4.0f, 4.0f, 7.0f, 7.0f, 1.0f);
-        path.addRoundedRectangle(13.0f, 4.0f, 7.0f, 7.0f, 1.0f);
-        path.addRoundedRectangle(4.0f, 13.0f, 7.0f, 7.0f, 1.0f);
-        path.addRoundedRectangle(13.0f, 13.0f, 7.0f, 7.0f, 1.0f);
-        return path;
-    }
-
-    static juce::Path getBpmIcon() {
-        juce::Path path;
-        // Metronome shape
-        path.startNewSubPath(12.0f, 2.0f); // Top
-        path.lineTo(20.0f, 22.0f); // Bottom Right
-        path.lineTo(4.0f, 22.0f); // Bottom Left
-        path.closeSubPath();
-        
-        // Pendulum
-        path.startNewSubPath(12.0f, 18.0f);
-        path.lineTo(16.0f, 8.0f);
-        path.addEllipse(15.0f, 6.0f, 2.0f, 2.0f); // Weight
-        return path;
-    }
-
     static juce::Path getTapIcon() {
         juce::Path path;
         // Finger tap concentric circles
@@ -523,20 +356,6 @@ public:
     static juce::Path getRecordIcon() {
         juce::Path path;
         path.addEllipse(6.0f, 6.0f, 12.0f, 12.0f);
-        return path;
-    }
-
-    static juce::Path getKeyIcon() {
-        juce::Path path;
-        // Music sharp/flat symbol style abstract
-        // Circle with stem (Key)
-        path.addEllipse(6.0f, 12.0f, 6.0f, 6.0f);
-        path.startNewSubPath(12.0f, 12.0f); path.lineTo(12.0f, 4.0f);
-        // Sharp symbol
-        path.startNewSubPath(14.0f, 8.0f); path.lineTo(22.0f, 6.0f);
-        path.startNewSubPath(14.0f, 12.0f); path.lineTo(22.0f, 10.0f);
-        path.startNewSubPath(16.0f, 5.0f); path.lineTo(16.0f, 15.0f);
-        path.startNewSubPath(20.0f, 4.0f); path.lineTo(20.0f, 14.0f);
         return path;
     }
 
@@ -555,56 +374,6 @@ public:
         path.addEllipse(13.0f, 9.0f, 2.0f, 2.0f);
         path.addEllipse(17.0f, 5.0f, 2.0f, 2.0f);
         return path;
-    }
-
-
-
-    /**
-     * @brief Create an icon image for PopupMenu (16x16 pixels)
-     * @param path Icon path to render
-     * @param color Icon color
-     * @return juce::Image The rendered icon image
-     */
-    static juce::Image createIconImage(const juce::Path& path, juce::Colour color) {
-        juce::Image image(juce::Image::ARGB, 16, 16, true);
-        juce::Graphics g(image);
-        drawIcon(g, path, juce::Rectangle<float>(0, 0, 16, 16), color, 1.5f, false);
-        return image;
-    }
-
-    /**
-     * @brief Create select tool icon image for context menu
-     */
-    static juce::Image createSelectIconImage() {
-        return createIconImage(getSelectIcon(), juce::Colours::white);
-    }
-
-    /**
-     * @brief Create draw note tool icon image for context menu
-     */
-    static juce::Image createDrawNoteIconImage() {
-        return createIconImage(getDrawNoteIcon(), juce::Colours::white);
-    }
-
-    /**
-     * @brief Create line anchor tool icon image for context menu
-     */
-    static juce::Image createLineAnchorIconImage() {
-        return createIconImage(getLineAnchorIcon(), juce::Colours::white);
-    }
-
-    /**
-     * @brief Create hand draw tool icon image for context menu
-     */
-    static juce::Image createHandDrawIconImage() {
-        return createIconImage(getHandDrawIcon(), juce::Colours::white);
-    }
-
-    /**
-     * @brief Create time tool icon image (vocal-time-stretch §8.4)
-     */
-    static juce::Image createTimeToolIconImage() {
-        return createIconImage(getTimeToolIcon(), juce::Colours::white);
     }
 
     /**

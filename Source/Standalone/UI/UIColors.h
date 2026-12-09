@@ -10,7 +10,6 @@ struct UIColors
 {
     // 导航栏（TopBar/TransportBar）统一度量
     // 目标：所有控件同高，不同宽；字体统一，不再“一个大一个小”。
-    static constexpr int navControlHeight = 50; // Scaled by 1.25x (was 40)
     static constexpr float navFontHeight = 20.0f; // Scaled by 1.25x (was 16.0f)
     static constexpr float navMonoFontHeight = 20.0f; // Scaled by 1.25x (was 16.0f)
     static constexpr int scrollBarThickness = 20;
@@ -248,11 +247,6 @@ struct UIColors
         return currentThemeId_;
     }
 
-    static const ThemeTokens& currentTokens()
-    {
-        return Theme::getTokens(currentThemeId_);
-    }
-
     static const ThemeStyle& currentThemeStyle()
     {
         return currentThemeStyle_;
@@ -266,20 +260,6 @@ struct UIColors
     static bool isOverdoseTheme()
     {
         return currentThemeId_ == ThemeId::Overdose;
-    }
-
-    static juce::Colour auroraTrackAccent(int trackIndex)
-    {
-        static constexpr juce::uint32 colours[] = {
-            Aurora::Colors::Cyan,
-            Aurora::Colors::Violet,
-            Aurora::Colors::NeonGreen,
-            Aurora::Colors::Magenta,
-            Aurora::Colors::ElectricBlue,
-            Aurora::Colors::Warning
-        };
-        static constexpr int colourCount = static_cast<int>(sizeof(colours) / sizeof(colours[0]));
-        return juce::Colour { colours[trackIndex % colourCount] };
     }
 
     static void drawAuroraGlow(juce::Graphics& g,
@@ -1377,39 +1357,6 @@ struct UIColors
         ds.drawForPath(g, p);
     }
 
-    static void fillSoothe2CanvasBackground(juce::Graphics& g, const juce::Rectangle<float>& bounds, float radius)
-    {
-        const auto themeId = currentThemeId();
-
-        auto top = juce::Colour { 0xFFF7F3EA };
-        auto bottom = juce::Colour { 0xFFD2E0E8 };
-
-        if (themeId == ThemeId::BlueBreeze)
-        {
-            top = UIColors::gradientTop;
-            bottom = UIColors::gradientBottom;
-        }
-        else if (themeId != ThemeId::DarkBlueGrey)
-        {
-            top = UIColors::gradientTop;
-            bottom = UIColors::gradientBottom;
-        }
-
-        juce::ColourGradient base(top, bounds.getX(), bounds.getY(),
-                                  bottom, bounds.getX(), bounds.getBottom(), false);
-        g.setGradientFill(base);
-        if (radius > 0.0f) g.fillRoundedRectangle(bounds, radius);
-        else g.fillRect(bounds);
-
-        auto c = bounds.getCentre();
-        auto edge = juce::Point<float>(bounds.getX(), bounds.getY());
-        juce::ColourGradient glow(top.withAlpha(0.55f), c.x, c.y,
-                                  top.withAlpha(0.0f), edge.x, edge.y, true);
-        g.setGradientFill(glow);
-        if (radius > 0.0f) g.fillRoundedRectangle(bounds, radius);
-        else g.fillRect(bounds);
-    }
-
     static void fillSoothe2SpectrumBackground(juce::Graphics& g, const juce::Rectangle<float>& bounds, float radius)
     {
         const auto themeId = currentThemeId();
@@ -2095,25 +2042,6 @@ struct UIColors
             juce::Font::getDefaultSansSerifFontName(), height, styleFlags));
     }
 
-    static juce::Colour withAlpha(const juce::Colour& baseColor, float alpha)
-    {
-        return baseColor.withAlpha(alpha);
-    }
-
-    static juce::Colour interpolate(const juce::Colour& colorA, const juce::Colour& colorB, float ratio)
-    {
-        return colorA.interpolatedWith(colorB, ratio);
-    }
-
-    static juce::Colour brighten(const juce::Colour& color, float amount)
-    {
-        return color.brighter(amount);
-    }
-
-    static juce::Colour darken(const juce::Colour& color, float amount)
-    {
-        return color.darker(amount);
-    }
 };
 
 // Small font text button

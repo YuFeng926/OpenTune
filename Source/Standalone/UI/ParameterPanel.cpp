@@ -228,55 +228,19 @@ void ParameterPanel::ToolIconButton::paintButton(juce::Graphics& g, bool shouldD
                                               : UIColors::textPrimary);
         ToolbarIcons::drawIcon(g, iconPath_, iconArea, iconColor, 2.0f, fillIcon_);
 
-        if (subTextIcon_.isNotEmpty())
-        {
-            auto mainTextArea = textArea.removeFromTop(textArea.getHeight() * 0.6f);
-            g.setColour(active ? juce::Colours::white.withAlpha(0.96f)
-                               : (isOverdose ? juce::Colour(Overdose::Colors::PrimaryPink).withAlpha(0.90f)
-                                             : UIColors::textPrimary));
-            g.setFont(UIColors::getUIFont(12.0f));
-            g.drawText(textIcon_, mainTextArea, juce::Justification::centredBottom);
-
-            g.setColour(UIColors::textSecondary);
-            g.setFont(UIColors::getUIFont(9.0f));
-            g.drawText(subTextIcon_, textArea, juce::Justification::centredTop);
-        }
-        else
-        {
-            g.setColour(active ? juce::Colours::white.withAlpha(0.96f)
-                               : (isOverdose ? juce::Colour(Overdose::Colors::PrimaryPink).withAlpha(0.90f)
-                                             : UIColors::textPrimary));
-            g.setFont(UIColors::getUIFont(12.0f));
-            g.drawText(textIcon_, textArea, juce::Justification::centred);
-        }
+        g.setColour(active ? juce::Colours::white.withAlpha(0.96f)
+                           : (isOverdose ? juce::Colour(Overdose::Colors::PrimaryPink).withAlpha(0.90f)
+                                         : UIColors::textPrimary));
+        g.setFont(UIColors::getUIFont(12.0f));
+        g.drawText(textIcon_, textArea, juce::Justification::centred);
     }
     else if (textIcon_.isNotEmpty())
     {
-        if (subTextIcon_.isNotEmpty())
-        {
-            auto textArea = getLocalBounds().toFloat();
-            const float mainFontSize = 16.0f;
-            const float subFontSize = 11.0f;
-
-            auto mainArea = textArea.removeFromTop(textArea.getHeight() * 0.55f);
-            g.setColour(active ? juce::Colours::white.withAlpha(0.96f)
-                               : (isOverdose ? juce::Colour(Overdose::Colors::PrimaryPink).withAlpha(0.90f)
-                                             : UIColors::textPrimary));
-            g.setFont(UIColors::getUIFont(mainFontSize));
-            g.drawText(textIcon_, mainArea, juce::Justification::centredBottom);
-
-            g.setColour(UIColors::textSecondary);
-            g.setFont(UIColors::getUIFont(subFontSize));
-            g.drawText(subTextIcon_, textArea, juce::Justification::centredTop);
-        }
-        else
-        {
-            g.setColour(active ? juce::Colours::white.withAlpha(0.96f)
-                               : (isOverdose ? juce::Colour(Overdose::Colors::PrimaryPink).withAlpha(0.90f)
-                                             : UIColors::textPrimary));
-            g.setFont(UIColors::getUIFont(16.0f));
-            g.drawText(textIcon_, getLocalBounds().toFloat(), juce::Justification::centred);
-        }
+        g.setColour(active ? juce::Colours::white.withAlpha(0.96f)
+                           : (isOverdose ? juce::Colour(Overdose::Colors::PrimaryPink).withAlpha(0.90f)
+                                         : UIColors::textPrimary));
+        g.setFont(UIColors::getUIFont(16.0f));
+        g.drawText(textIcon_, getLocalBounds().toFloat(), juce::Justification::centred);
     }
     else if (!iconPath_.isEmpty())
     {

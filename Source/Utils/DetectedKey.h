@@ -45,26 +45,6 @@ struct DetectedKey {
     Scale scale = Scale::Major;     // 调式
     float confidence = 0.0f;        // 置信度
     Origin origin = Origin::Unset;  // 结果来源
-
-    static juce::String keyToString(Key key) {
-        static const char* names[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
-        const int idx = static_cast<int>(key);
-        if (idx >= 0 && idx < 12)
-            return names[idx];
-        return "C";
-    }
-
-    static juce::String scaleToString(Scale scale) {
-        static const char* names[] = {
-            "Major", "Minor", "Chromatic", "Harmonic Minor",
-            "Dorian", "Mixolydian", "Pentatonic Major", "Pentatonic Minor"
-        };
-        const int idx = static_cast<int>(scale);
-        if (idx >= 0 && idx < static_cast<int>(sizeof(names) / sizeof(names[0])))
-            return names[idx];
-        return "Major";
-    }
-
     // 旧持久化数据迁移：confidence==1 → Manual；0<confidence<1 → Automatic；其余全部 Unset
     static Origin originFromLegacyConfidence(float confidence) {
         if (confidence == 1.0f) return Origin::Manual;

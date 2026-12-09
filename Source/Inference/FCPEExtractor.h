@@ -44,8 +44,6 @@ public:
     float getConfidenceThreshold() const override { return confidenceThreshold_; }
     float getF0Min() const override { return f0Min_; }
     float getF0Max() const override { return f0Max_; }
-    void setInterpUV(bool interp) { interpUV_ = interp; }
-    bool getInterpUV() const { return interpUV_; }
 
     // True if a DirectML Session::Run() failed this lifetime and the CPU
     // fallback path was engaged (regardless of whether the retry succeeded).
@@ -111,7 +109,6 @@ private:
     float f0Min_ = F0_MIN_DEFAULT;
     float f0Max_ = F0_MAX_DEFAULT;
 
-    bool interpUV_ = false; // 对齐官方 interp_uv（默认关闭）
 
     // DML run failure -> one-shot CPU retry support (Windows only).
     std::function<std::unique_ptr<Ort::Session>()> cpuSessionFactory_;
@@ -126,7 +123,6 @@ private:
 
     std::vector<std::vector<float>> extractMel(const std::vector<float>& audio);
     std::vector<float> decodeF0(const float* latent, int numFrames, float threshold);
-    static void interpF0Gaps(std::vector<float>& f0);
 
     static float centToF0(float cent) {
         return 10.0f * std::pow(2.0f, cent / 1200.0f);

@@ -49,9 +49,6 @@ struct TimelineViewportRequest
 class TimelineViewportPolicy
 {
 public:
-    static constexpr double kMinPixelsPerSecond = 10.0;
-    static constexpr double kMaxPixelsPerSecond = 1000.0;
-
     static double normalisePixelsPerSecond(double pps, TimelineViewportRequest::ViewKind viewKind) noexcept;
 
     // 每种视图的 pps 钳制域，也是缩放滑杆对数映射的定义域

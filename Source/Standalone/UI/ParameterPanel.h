@@ -137,14 +137,12 @@ private:
         void paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown) override;
         void setIcon(const juce::Path& path, bool fill) { iconPath_ = path; fillIcon_ = fill; }
         void setTextIcon(const juce::String& iconText) { textIcon_ = iconText; repaint(); }
-        void setSubTextIcon(const juce::String& subText) { subTextIcon_ = subText; repaint(); }
 
     private:
         int toolId_ = 0;
         juce::Path iconPath_;
         bool fillIcon_ = false;
         juce::String textIcon_;
-        juce::String subTextIcon_;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ToolIconButton)
     };

@@ -92,7 +92,6 @@ public:
 
     void timerCallback() override;
 
-    bool isPreviewMode() const { return isPreview_; }
     void toggleMaximize();
 
     // Accessibility: opened from the keyboard. Shows the full editor and focuses the window.

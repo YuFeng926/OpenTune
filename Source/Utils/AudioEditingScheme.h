@@ -156,27 +156,4 @@ inline ParameterTarget resolveParameterTarget(
 
     return ParameterTarget::None;
 }
-
-inline AutoTuneDecision resolveAutoTuneRange(const AutoTuneTargetContext& context) noexcept
-{
-    auto tryResolve = [](AutoTuneTarget target, const FrameRange& range) -> AutoTuneDecision {
-        if (!range.isValid()) return AutoTuneDecision{};
-        return AutoTuneDecision{target, range};
-    };
-
-    if (auto d = tryResolve(AutoTuneTarget::FrameSelection, context.selectionAreaRange); d.target != AutoTuneTarget::None)
-        return d;
-
-    if (auto d = tryResolve(AutoTuneTarget::FrameSelection, context.f0SelectionRange); d.target != AutoTuneTarget::None)
-        return d;
-
-    if (auto d = tryResolve(AutoTuneTarget::SelectedNotes, context.selectedNotesRange); d.target != AutoTuneTarget::None)
-        return d;
-
-    if (context.totalFrameCount <= 0)
-        return AutoTuneDecision{};
-
-    return AutoTuneDecision{AutoTuneTarget::WholeClip, FrameRange{0, context.totalFrameCount}};
-}
-
 } // namespace OpenTune::AudioEditingScheme

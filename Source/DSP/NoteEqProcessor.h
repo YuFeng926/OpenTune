@@ -8,7 +8,6 @@
  *     LowCut / HighCut 通过 makeHighPass / makeLowPass 支持 Q 可调。
  * - 预分配最大 kMaxFilters*kMaxSectionsPerFilter 的固定 std::array 状态，零动态分配。
  * - prepare 在渲染工作线程计算系数并绑定到状态；process 音频线程零分配。
- * - magnitudeDb 遍历动态 section，只读频响查询。
  */
 
 #include <juce_dsp/juce_dsp.h>
@@ -62,24 +61,6 @@ public:
 
     bool isActive() const { return active_; }
 
-    double magnitudeDb(double frequencyHz) const
-    {
-        jassert(sampleRate_ > 0.0);
-
-        const double w = 2.0 * juce::MathConstants<double>::pi * frequencyHz / sampleRate_;
-        const double c1 = std::cos(w);
-        const double s1 = std::sin(w);
-        const double c2 = std::cos(2.0 * w);
-        const double s2 = std::sin(2.0 * w);
-
-        const auto& channel = channels_[0];
-        double squaredMagnitude = 1.0;
-        for (int i = 0; i < activeSectionCount_; ++i)
-            squaredMagnitude *= sectionSquaredMagnitude(*channel.sections[i].coefficients, c1, s1, c2, s2);
-
-        return 10.0 * std::log10(squaredMagnitude);
-    }
-
 private:
     using Coefficients = juce::ReferenceCountedObjectPtr<juce::dsp::IIR::Coefficients<float>>;
 
@@ -99,18 +80,6 @@ private:
             return sample;
         }
     };
-
-    static double sectionSquaredMagnitude(const juce::dsp::IIR::Coefficients<float>& coefficients,
-                                          double c1, double s1, double c2, double s2)
-    {
-        const float* raw = coefficients.getRawCoefficients();
-        const double b0 = raw[0], b1 = raw[1], b2 = raw[2], a1 = raw[3], a2 = raw[4];
-        const double numRe = b0 + b1 * c1 + b2 * c2;
-        const double numIm = -(b1 * s1 + b2 * s2);
-        const double denRe = 1.0 + a1 * c1 + a2 * c2;
-        const double denIm = -(a1 * s1 + a2 * s2);
-        return (numRe * numRe + numIm * numIm) / (denRe * denRe + denIm * denIm);
-    }
 
     void designAndBind(double sampleRate, const EqSettings& settings)
     {

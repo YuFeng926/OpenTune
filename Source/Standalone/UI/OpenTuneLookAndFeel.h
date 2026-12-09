@@ -39,13 +39,6 @@ public:
         }
     }
     
-    float getIntensity() const
-    {
-        if (!active_) return 0.0f;
-        // Sine wave for smooth pulsing
-        return 0.5f + 0.5f * std::sin(phase_ * juce::MathConstants<float>::twoPi);
-    }
-    
     bool isActive() const { return active_; }
 
 private:
@@ -65,18 +58,6 @@ public:
         {
             juce::LookAndFeel::setDefaultSansSerifTypeface(typeface);
         }
-    }
-
-    static void drawSoftShadow(juce::Graphics& g, juce::Rectangle<float> area, float radius, juce::Colour color)
-    {
-        juce::DropShadow ds;
-        ds.radius = static_cast<int>(radius * 1.5f);
-        ds.offset = { 0, static_cast<int>(radius * 0.4f) };
-        ds.colour = color;
-        
-        juce::Path p;
-        p.addRoundedRectangle(area, radius);
-        ds.drawForPath(g, p);
     }
 
     static void drawBlueBreezeSurface(juce::Graphics& g,
@@ -534,48 +515,6 @@ public:
         }
         
         juce::LookAndFeel_V4::drawTickBox(g, component, x, y, w, h, ticked, isEnabled, shouldDrawButtonAsHighlighted, shouldDrawButtonAsDown);
-    }
-
-
-    void draw3DRaised(juce::Graphics& g, juce::Rectangle<float> bounds, float cornerSize, float bevelWidth, bool isHighlighted)
-    {
-        // Top and left bevel (light)
-        juce::Path topBevel;
-        topBevel.addRoundedRectangle(bounds, cornerSize);
-        g.setColour(isHighlighted ? UIColors::bevelLight.brighter(0.2f) : UIColors::bevelLight);
-        g.fillPath(topBevel);
-        
-        // Bottom and right shadow (dark)
-        juce::Path shadow;
-        shadow.addRoundedRectangle(bounds.translated(0, bevelWidth * 0.5f), cornerSize);
-        g.setColour(UIColors::bevelDark.withAlpha(0.8f));
-        g.fillPath(shadow);
-        
-        // Drop shadow
-        juce::DropShadow ds;
-        ds.colour = juce::Colours::black.withAlpha(0.4f);
-        ds.radius = 8;
-        ds.offset = { 0, 3 };
-        juce::Path p;
-        p.addRoundedRectangle(bounds, cornerSize);
-        ds.drawForPath(g, p);
-    }
-    
-    void draw3DRecessed(juce::Graphics& g, juce::Rectangle<float> bounds, float cornerSize, float bevelWidth)
-    {
-        // Inverted bevel for pressed state
-        juce::Path p;
-        p.addRoundedRectangle(bounds, cornerSize);
-        
-        // Dark top/left (shadow)
-        g.setColour(UIColors::bevelDark);
-        g.fillPath(p);
-        
-        // Light bottom/right (inner highlight)
-        juce::Path inner;
-        inner.addRoundedRectangle(bounds.reduced(bevelWidth), cornerSize - 1);
-        g.setColour(UIColors::buttonPressed);
-        g.fillPath(inner);
     }
 
     void drawDarkBlueGreyButton(juce::Graphics& g, juce::Button& button, juce::Rectangle<float> bounds, float radius,

@@ -660,8 +660,8 @@ void EqGraphRenderer::drawSpectrumBackground(juce::Graphics& g,
     // ── 层 4：峰值轨迹（辉光 + 高亮 + 白芯） ──
     // 辉光宽度随质量等级变化（源自 SRC glowQuality 控制）
     {
-        const float glowWidth = glowQuality_ >= 3 ? 5.5f : glowQuality_ >= 2 ? 4.8f : 3.4f;
-        const float glowAlpha = glowQuality_ >= 3 ? 0.14f : glowQuality_ >= 2 ? 0.12f : 0.08f;
+        const float glowWidth = 4.8f;
+        const float glowAlpha = 0.12f;
         const auto glowColor = curColor.interpolatedWith(juce::Colours::white, 0.35f);
         g.setColour(glowColor.withAlpha(glowAlpha));
         g.strokePath(peakPath, juce::PathStrokeType(glowWidth,
@@ -680,7 +680,7 @@ void EqGraphRenderer::drawSpectrumBackground(juce::Graphics& g,
 
     // ── 层 5：主频谱线（辉光 + 白色高亮） ──
     {
-        const float glowWidth = glowQuality_ >= 3 ? 3.4f : glowQuality_ >= 2 ? 2.8f : 2.2f;
+        const float glowWidth = 2.8f;
         g.setColour(curColor.withAlpha(0.10f));
         g.strokePath(linePath, juce::PathStrokeType(glowWidth,
             juce::PathStrokeType::curved, juce::PathStrokeType::rounded));

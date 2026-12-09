@@ -802,7 +802,6 @@ set(OPENTUNE_COMMON_SOURCES
         # UI Layer
         Source/Standalone/UI/UIColors.h
         Source/Standalone/UI/UiAssets.h
-        Source/Standalone/UI/UiText.h
         Source/Standalone/UI/ThemeTokens.h
         Source/Standalone/UI/OpenTuneLookAndFeel.h
         Source/Standalone/UI/OpenTuneTooltipWindow.h

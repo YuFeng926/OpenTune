@@ -2,7 +2,6 @@
 
 #include "AppLogger.h"
 
-#include <atomic>
 #include <cstdint>
 
 namespace OpenTune::ChannelLayoutLog {
@@ -29,18 +28,7 @@ void logSessionReconfig(int oldChannels, int newChannels);
 
 void logSegmentArm(juce::int64 segmentId, int captureChannels);
 
-void logSegmentFinalize(juce::int64 segmentId, int captureChannels,
-                        double durationSeconds);
-
-void logContentCreate(juce::int64 contentId, int channels);
-
-void logContentReject(int requestChannels);
-
 void logChunkRender(juce::int64 contentId, int stored);
-
-/** Throttled to ~1 Hz internally (caller MAY invoke per block; the helper
- *  drops calls that arrive faster than that). */
-void logNumericGuard(int zeroedSamples, int channel);
 
 void logPersistenceSerialize(int segmentCount);
 

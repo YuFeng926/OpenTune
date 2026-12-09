@@ -20,20 +20,6 @@ enum class Language
     Spanish,
     Count
 };
-
-inline juce::String getLanguageName(Language lang)
-{
-    switch (lang)
-    {
-        case Language::English:  return "English";
-        case Language::Chinese:  return "中文";
-        case Language::Japanese: return "日本語";
-        case Language::Russian:  return "Русский";
-        case Language::Spanish:  return "Español";
-        default: return "English";
-    }
-}
-
 inline juce::String getLanguageNativeName(Language lang)
 {
     switch (lang)
@@ -1158,7 +1144,6 @@ inline juce::String format(const juce::String& pattern,
 }
 
 #define LOC(key) OpenTune::Loc::get(OpenTune::Loc::Keys::key)
-#define LOC_KEY(key) OpenTune::Loc::get(key)
 #define LOC_RAW(key) OpenTune::Loc::get(OpenTune::LocalizationManager::getInstance().resolveLanguage(), key)
 
 }

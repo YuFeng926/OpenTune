@@ -351,46 +351,4 @@ juce::String TimelineLayerComposer::formatSecondsRulerLabel(int totalSeconds)
     return juce::String::formatted("%02d:%02d", static_cast<int>(digits.minutes), digits.seconds);
 }
 
-// ============================================================================
-// makeRulerScrollDamage — 双向最小带合同
-// delta>0: entering=exposed strip 左扩21; exiting空
-// delta<0: entering=exposed strip 右扩21; exiting=timeline右21px清幽灵像素
-// entering与exiting重叠或相邻时合并为一个entering，exiting为空
-// ============================================================================
-TimelineLayerComposer::RulerScrollDamage TimelineLayerComposer::makeRulerScrollDamage(
-    juce::Rectangle<int> exposedStrip,
-    juce::Rectangle<int> timelineBounds,
-    int scrollDeltaPixels)
-{
-    RulerScrollDamage d;
-
-    if (scrollDeltaPixels > 0) {
-        const int left = std::max(timelineBounds.getX(),
-                                  exposedStrip.getX() - kRulerLabelPaintOverflowX);
-        d.entering = juce::Rectangle<int>(left, exposedStrip.getY(),
-                                          exposedStrip.getRight() - left, exposedStrip.getHeight());
-    } else if (scrollDeltaPixels < 0) {
-        const int right = std::min(timelineBounds.getRight(),
-                                   exposedStrip.getRight() + kRulerLabelPaintOverflowX);
-        d.entering = juce::Rectangle<int>(exposedStrip.getX(), exposedStrip.getY(),
-                                          right - exposedStrip.getX(), exposedStrip.getHeight());
-        const int exitLeft = std::max(timelineBounds.getX(),
-                                      timelineBounds.getRight() - kRulerLabelPaintOverflowX);
-        d.exiting = juce::Rectangle<int>(exitLeft, exposedStrip.getY(),
-                                         timelineBounds.getRight() - exitLeft, exposedStrip.getHeight());
-    }
-
-    if (!d.entering.isEmpty() && !d.exiting.isEmpty()) {
-        if (d.entering.getRight() >= d.exiting.getX()) {
-            const int mergedLeft = std::min(d.entering.getX(), d.exiting.getX());
-            const int mergedRight = std::max(d.entering.getRight(), d.exiting.getRight());
-            d.entering = juce::Rectangle<int>(mergedLeft, d.entering.getY(),
-                                              mergedRight - mergedLeft, d.entering.getHeight());
-            d.exiting = {};
-        }
-    }
-
-    return d;
-}
-
 } // namespace OpenTune

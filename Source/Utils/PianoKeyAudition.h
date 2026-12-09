@@ -29,10 +29,6 @@ public:
 
     /// 由音频线程在 processBlock 中调用。将试听音频混入缓冲区。
     void mixIntoBuffer(juce::AudioBuffer<float>& output, int numSamples, double sampleRate);
-
-    /// 当前按下的 MIDI 音符（-1 表示无）
-    int getPressedNote() const noexcept { return pressedNote_.load(std::memory_order_relaxed); }
-
 private:
     static constexpr int kMaxVoices = 8;
     static constexpr double kSampleRate = 44100.0;

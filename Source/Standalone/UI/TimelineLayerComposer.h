@@ -51,15 +51,6 @@ namespace TimelineLayerComposer {
     void drawGridLines(juce::Graphics& g, const RenderParams& params);
     void drawTimeRuler(juce::Graphics& g, const RenderParams& params);
 
-    // Ruler scroll damage — 双向最小带合同
-    struct RulerScrollDamage {
-        juce::Rectangle<int> entering;
-        juce::Rectangle<int> exiting;
-    };
-    RulerScrollDamage makeRulerScrollDamage(juce::Rectangle<int> exposedStrip,
-                                            juce::Rectangle<int> timelineBounds,
-                                            int scrollDeltaPixels);
-
     // Public formatting
     juce::String formatSecondsRulerLabel(int totalSeconds);
 

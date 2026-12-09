@@ -189,14 +189,6 @@ public:
         notifyCompletion({ true, {}, std::move(buffer), sampleRate });
     }
 
-    /**
-     * 取消加载
-     */
-    void cancelLoad()
-    {
-        stopThread(2000);
-    }
-
 private:
     /**
      * 更新进度（线程安全）

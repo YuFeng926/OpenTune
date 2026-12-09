@@ -45,16 +45,6 @@ static constexpr int DEFAULT_VISIBLE_TRACKS = kDefaultVisibleTracks; // 默认�
             targetLevel_ = juce::jlimit(-60.0f, 6.0f, newLevelDB);
         }
 
-        // 设置过载状态
-        void setClipping(bool isClipping)
-        {
-            if (isClipping && !isClipping_)
-            {
-                isClipping_ = true;
-                clipHoldTime_ = 60;  // 保持2秒 (30Hz)
-            }
-        }
-
         void paint(juce::Graphics& g) override
         {
             auto bounds = getLocalBounds().toFloat();
@@ -114,13 +104,6 @@ static constexpr int DEFAULT_VISIBLE_TRACKS = kDefaultVisibleTracks; // 默认�
                 // 判断是否点亮
                 bool isLit = (i < litSegments);
                 
-                // 过载时最后几段闪烁
-                if (isClipping_ && i >= numSegments - 2)
-                {
-                    isLit = true;
-                    segColor = juce::Colour(0xFFFF4444);  // 过载红
-                }
-                
                 // 绘制弧形段
                 juce::Path arcPath;
                 arcPath.addCentredArc(center.x, center.y, outerRadius, outerRadius,
@@ -134,8 +117,6 @@ static constexpr int DEFAULT_VISIBLE_TRACKS = kDefaultVisibleTracks; // 默认�
                     auto base = UIColors::knobRim.withAlpha(isLit ? 0.30f : 0.20f);
                     if (isLit)
                         base = UIColors::accent.withAlpha(segPos < 0.82f ? 0.38f : 0.52f);
-                    if (isClipping_ && i >= numSegments - 2)
-                        base = UIColors::statusError.withAlpha(0.66f);
 
                     g.setColour(base);
                     g.fillPath(arcPath);
@@ -167,13 +148,10 @@ static constexpr int DEFAULT_VISIBLE_TRACKS = kDefaultVisibleTracks; // 默认�
     private:
         float targetLevel_ = -60.0f;
         float currentLevel_ = -60.0f;
-        bool isClipping_ = false;
-        int clipHoldTime_ = 0;
 
         void timerCallback() override
         {
             const float previousLevel = currentLevel_;
-            const bool previousClipping = isClipping_;
 
             // 平滑衰减
             if (currentLevel_ < targetLevel_)
@@ -181,16 +159,7 @@ static constexpr int DEFAULT_VISIBLE_TRACKS = kDefaultVisibleTracks; // 默认�
             else
                 currentLevel_ = currentLevel_ * 0.85f + targetLevel_ * 0.15f;
 
-            // 过载保持逻辑
-            if (isClipping_)
-            {
-                if (clipHoldTime_ > 0)
-                    clipHoldTime_--;
-                else
-                    isClipping_ = false;
-            }
-
-            if (std::abs(currentLevel_ - previousLevel) > 0.1f || isClipping_ != previousClipping)
+            if (std::abs(currentLevel_ - previousLevel) > 0.1f)
                 repaint();
         }
     };

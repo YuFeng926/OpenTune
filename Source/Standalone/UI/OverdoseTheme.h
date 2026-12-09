@@ -15,14 +15,12 @@ namespace Overdose {
         static const juce::uint32 BackgroundDark     = 0xFF8A84A8;
         static const juce::uint32 BackgroundMedium   = 0xFF9A93BB;
         static const juce::uint32 BackgroundLight    = 0xFFA59FC0;
-        static const juce::uint32 BackgroundWarm     = 0xFFB0A8C8;
 
         static const juce::uint32 GradientTop        = 0xFFA09CBC;
         static const juce::uint32 GradientBottom     = 0xFF8A84A8;
 
         // 浅紫玻璃面板（中等明度，立体感）
         static const juce::uint32 PanelTop           = 0xE8D1C5E5;
-        static const juce::uint32 PanelMid           = 0xC8C4B9DB;
         static const juce::uint32 PanelBottom        = 0xB8B9AED0;
         static const juce::uint32 PanelOpaqueTop     = 0xFFD1C5E5;
         static const juce::uint32 PanelOpaqueMid     = 0xFFC4B9DB;
@@ -35,13 +33,9 @@ namespace Overdose {
 
         static const juce::uint32 PrimaryPink        = 0xFFFF2097;
         static const juce::uint32 AccentPink         = 0xFFC21A86;
-        static const juce::uint32 HotPink            = 0xFFFF2097;
         static const juce::uint32 SoftPink           = 0xFFFFC8E4;
-        static const juce::uint32 PalePink           = 0xFFFFE0F0;
         static const juce::uint32 PinkGlow           = 0x52FF2097;
         static const juce::uint32 PinkGlowSoft       = 0x24FF2097;
-        static const juce::uint32 TrackCardActive    = 0xFFFFE9F5;
-        static const juce::uint32 TrackCardInactive  = 0xFFF4ECFA;
 
         static const juce::uint32 SidebarTrackFade   = 0xFF9A93BB;
         static const juce::uint32 SidebarShellTop    = 0xFFB0A8C8;
@@ -53,39 +47,30 @@ namespace Overdose {
         static const juce::uint32 SidebarEdgeAura    = 0x14D1C5E5;
         static const juce::uint32 SidebarCornerBloom = 0xFFB0A8C8;
 
-        static const juce::uint32 CandyOrange        = 0xFFF8A818;
-        static const juce::uint32 CandyOrangeSoft    = 0xFFFFB030;
-        static const juce::uint32 Mint               = 0xFF7CDCCC;
-        static const juce::uint32 Sky                = 0xFF8CD0EC;
 
         static const juce::uint32 ButtonNormal       = 0xFFD1C5E5;
         static const juce::uint32 ButtonHover        = 0xFFD9CDE9;
         static const juce::uint32 ButtonPressed      = 0xFFB9AED0;
 
         static const juce::uint32 ButtonActiveTop    = 0xFFFF2097;
-        static const juce::uint32 ButtonActiveMid    = 0xFFFF2097;
         static const juce::uint32 ButtonActiveBottom = 0xFFC21A86;
         static const juce::uint32 ButtonActiveGlow   = 0x66FF2097;
 
         static const juce::uint32 FieldTop           = 0xFFD1C5E5;
-        static const juce::uint32 FieldMid           = 0xFFC4B9DB;
         static const juce::uint32 FieldBottom        = 0xFFB9AED0;
         static const juce::uint32 FieldEdge          = 0xFFB0A8C8;
 
         // 深色控件（时间码井等）：黑紫红
         static const juce::uint32 DarkControlFace    = 0xFF211730;
         static const juce::uint32 DarkControlEdge    = 0xFF38203F;
-        static const juce::uint32 DarkControlPressed = 0xFF150D20;
 
         static const juce::uint32 SliderTrack        = 0x70B0A8C8;
         static const juce::uint32 SliderTrackVisual  = 0xFFB0A8C8;
         static const juce::uint32 SliderThumb        = 0xFFD1C5E5;
         static const juce::uint32 SliderThumbEdge    = 0xFFB0A8C8;
-        static const juce::uint32 SliderDot          = 0xFFFF2097;
 
         static const juce::uint32 ScrollbarTrack     = 0x509A93BB;
         static const juce::uint32 ScrollbarThumb     = 0xF0FF2097;
-        static const juce::uint32 ScrollbarThumbEdge = 0xFFC21A86;
         static const juce::uint32 ScrollbarThumbTop  = 0xFFFFD8E8;
         static const juce::uint32 ScrollbarThumbPink = 0xFFFF76BF;
 
@@ -93,14 +78,12 @@ namespace Overdose {
         static const juce::uint32 TextSecondary      = 0xFF6A5A8A;
         static const juce::uint32 TextDisabled       = 0xFF8A7AA5;
         static const juce::uint32 TextHighlight      = 0xFFFF2097;
-        static const juce::uint32 TextOnPink         = 0xFFFFFFFF;
         static const juce::uint32 TextOnDark         = 0xFFFFFFFF;
         static const juce::uint32 LoadingBackdrop    = 0xFF211730;
         static const juce::uint32 LoadingAccent      = 0xFFFF2097;
 
         // 滚动区（暗紫灰底）
         static const juce::uint32 RollBackground     = 0xFF9A93BB;
-        static const juce::uint32 RollBackgroundTop  = 0xFFA09CBC;
         static const juce::uint32 LaneC              = 0x22D1C5E5;
         static const juce::uint32 LaneOther          = 0x149A93BB;
         static const juce::uint32 GridLine           = 0x80B0A8C8;
@@ -135,18 +118,13 @@ namespace Overdose {
         // 旋钮（浅紫玻璃）
         static const juce::uint32 KnobBody           = 0xFFD1C5E5;
         static const juce::uint32 KnobRim            = 0xFFB0A8C8;
-        static const juce::uint32 KnobRimDark        = 0xFFC21A86;
         static const juce::uint32 KnobIndicator      = 0xFFFF2097;
         static const juce::uint32 KnobGlow           = 0x52FF2097;
 
-        static const juce::uint32 CompactKnobBody    = 0xFFD1C5E5;
-        static const juce::uint32 CompactKnobRim     = 0xFFB0A8C8;
-        static const juce::uint32 CompactKnobPointer = 0xFFFF2097;
 
         static const juce::uint32 ToolActive         = 0xFFFF2097;
         static const juce::uint32 ToolInactive       = 0xFF8A7AA5;
         static const juce::uint32 ButtonInactive     = 0xFFB9AED0;
-        static const juce::uint32 FocusRing          = 0xB0FF2097;
 
         static const juce::uint32 StatusProcessing   = 0xFFFFB030;
         static const juce::uint32 StatusReady        = 0xFF7CDCCC;
