@@ -1177,28 +1177,6 @@ std::vector<StandaloneArrangement::RetiredPlacementEntry> StandaloneArrangement:
 // Placement lookup helpers
 // ============================================================================
 
-bool StandaloneArrangement::findPlacementByIdGlobalUnlocked(uint64_t placementId,
-                                                            int& outTrackId,
-                                                            size_t& outIndex) const
-{
-    if (placementId == 0) {
-        return false;
-    }
-
-    for (int t = 0; t < kTrackCount; ++t) {
-        const auto& placements = tracks_[static_cast<size_t>(t)].placements;
-        for (size_t i = 0; i < placements.size(); ++i) {
-            if (placements[i].placementId == placementId) {
-                outTrackId = t;
-                outIndex = i;
-                return true;
-            }
-        }
-    }
-
-    return false;
-}
-
 bool StandaloneArrangement::removeTrackAndShift(int trackId, int visibleCount)
 {
     if (!isValidTrackId(trackId) || visibleCount <= 1 || trackId >= visibleCount)

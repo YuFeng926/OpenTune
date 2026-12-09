@@ -88,9 +88,6 @@ public:
                      const ForegroundGenerationSignature& fgSig, TileKey key,
                      TileBuilder backgroundBuilder, TileBuilder foregroundBuilder);
 
-    void removeTilesInTimeRange(int64_t firstTimeTile, int64_t lastTimeTile,
-                                 int firstVertRow, int lastVertRow);
-
     const TileEntry* findTile(TileKey key) const noexcept;
 
     size_t getTileCount() const noexcept { return tiles_.size(); }

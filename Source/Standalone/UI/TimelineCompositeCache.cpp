@@ -109,20 +109,6 @@ void TimelineCompositeCache::prepareTile(
     }
 }
 
-void TimelineCompositeCache::removeTilesInTimeRange(
-    int64_t firstTimeTile, int64_t lastTimeTile,
-    int firstVertRow, int lastVertRow)
-{
-    for (auto it = tiles_.begin(); it != tiles_.end(); ) {
-        const auto& key = it->first;
-        if (key.timeTile >= firstTimeTile && key.timeTile <= lastTimeTile
-            && key.vertRow >= firstVertRow && key.vertRow <= lastVertRow)
-            it = tiles_.erase(it);
-        else
-            ++it;
-    }
-}
-
 const TimelineCompositeCache::TileEntry*
 TimelineCompositeCache::findTile(TileKey key) const noexcept {
     auto it = tiles_.find(key);

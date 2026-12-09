@@ -264,8 +264,6 @@ private:
     void refreshSelectedPlacementUnlocked(int trackId, int preferredIndex);
     void publishPlaybackSnapshotLocked();
 
-    bool findPlacementByIdGlobalUnlocked(uint64_t placementId, int& outTrackId, size_t& outIndex) const;
-
     mutable juce::ReadWriteLock stateLock_;
     std::array<Track, kTrackCount> tracks_;
     std::set<PlacementSelectionKey> selectedPlacements_;
