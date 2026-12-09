@@ -1848,19 +1848,18 @@ if(OPENTUNE_BUILD_TESTS)
         target_compile_definitions(OpenTuneAU PRIVATE OPENTUNE_LIFECYCLE_TEST_DATA_DIR=1)
     endif()
 
+    # 测试二进制统一编译选项：与产品目标一致（源文件为 UTF-8，/EHsc 为标准异常模型）。
+    if(MSVC)
+        add_compile_options(/utf-8 /EHsc)
+    endif()
+
     add_executable(OpenTuneRealtimeSnapshotTests Tests/RealtimeSnapshotTests.cpp)
     target_include_directories(OpenTuneRealtimeSnapshotTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
     add_test(NAME RealtimeSnapshotTests COMMAND OpenTuneRealtimeSnapshotTests)
-    if(MSVC)
-        target_compile_options(OpenTuneRealtimeSnapshotTests PRIVATE /utf-8 /EHsc)
-    endif()
 
     add_executable(OpenTuneBeatLengthTests Tests/BeatLengthTests.cpp)
     target_include_directories(OpenTuneBeatLengthTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
     add_test(NAME BeatLengthTests COMMAND OpenTuneBeatLengthTests)
-    if(MSVC)
-        target_compile_options(OpenTuneBeatLengthTests PRIVATE /utf-8 /EHsc)
-    endif()
 
     # PlayHeadState header-only contract test (projection publish entry, read boundaries)
     add_executable(OpenTunePlayHeadStateTests
@@ -1869,9 +1868,6 @@ if(OPENTUNE_BUILD_TESTS)
     )
     target_include_directories(OpenTunePlayHeadStateTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
     target_link_libraries(OpenTunePlayHeadStateTests PRIVATE juce::juce_audio_processors)
-    if(MSVC)
-        target_compile_options(OpenTunePlayHeadStateTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME PlayHeadStateTests COMMAND OpenTunePlayHeadStateTests)
 
     add_executable(OpenTuneComponentListenerSubscriptionTests
@@ -1881,9 +1877,6 @@ if(OPENTUNE_BUILD_TESTS)
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
     target_link_libraries(OpenTuneComponentListenerSubscriptionTests PRIVATE
         juce::juce_gui_basics)
-    if(MSVC)
-        target_compile_options(OpenTuneComponentListenerSubscriptionTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME ComponentListenerSubscriptionTests
         COMMAND OpenTuneComponentListenerSubscriptionTests)
 
@@ -1894,9 +1887,6 @@ if(OPENTUNE_BUILD_TESTS)
     )
     target_include_directories(OpenTuneAutoTunePitchShifterTests
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
-    if(MSVC)
-        target_compile_options(OpenTuneAutoTunePitchShifterTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME AutoTunePitchShifterTests COMMAND OpenTuneAutoTunePitchShifterTests)
 
     add_executable(OpenTunePhaseVocoderPitchShifterTests
@@ -1907,9 +1897,6 @@ if(OPENTUNE_BUILD_TESTS)
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
     target_link_libraries(OpenTunePhaseVocoderPitchShifterTests PRIVATE
         juce::juce_dsp)
-    if(MSVC)
-        target_compile_options(OpenTunePhaseVocoderPitchShifterTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME PhaseVocoderPitchShifterTests COMMAND OpenTunePhaseVocoderPitchShifterTests)
 
     add_executable(OpenTuneNoteGeneratorTests
@@ -1919,9 +1906,6 @@ if(OPENTUNE_BUILD_TESTS)
     )
     target_include_directories(OpenTuneNoteGeneratorTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
     target_link_libraries(OpenTuneNoteGeneratorTests PRIVATE juce::juce_core)
-    if(MSVC)
-        target_compile_options(OpenTuneNoteGeneratorTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME NoteGeneratorTests COMMAND OpenTuneNoteGeneratorTests)
 
     add_executable(OpenTuneNotePitchAuditionTests
@@ -1936,9 +1920,6 @@ if(OPENTUNE_BUILD_TESTS)
     )
     target_link_libraries(OpenTuneNotePitchAuditionTests PRIVATE
         juce::juce_audio_basics juce::juce_dsp juce::juce_events)
-    if(MSVC)
-        target_compile_options(OpenTuneNotePitchAuditionTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME NotePitchAuditionTests COMMAND OpenTuneNotePitchAuditionTests)
 
     # 真实 include 生产 Note/PitchControlConfig/PitchUtils/AudioEditingScheme 的契约测试（纯标准库）：字段/常量漂移即编译失败
@@ -1947,9 +1928,6 @@ if(OPENTUNE_BUILD_TESTS)
     )
     target_include_directories(OpenTunePitchParameterContractTests
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
-    if(MSVC)
-        target_compile_options(OpenTunePitchParameterContractTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME PitchParameterContractTests COMMAND OpenTunePitchParameterContractTests)
 
     add_executable(OpenTuneSelectedNoteParameterEditTests
@@ -1962,9 +1940,6 @@ if(OPENTUNE_BUILD_TESTS)
         juce::juce_audio_basics
         juce::juce_core
     )
-    if(MSVC)
-        target_compile_options(OpenTuneSelectedNoteParameterEditTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME SelectedNoteParameterEditTests COMMAND OpenTuneSelectedNoteParameterEditTests)
 
     add_executable(OpenTuneSelectedNoteEqEditTests
@@ -1981,9 +1956,6 @@ if(OPENTUNE_BUILD_TESTS)
         juce::juce_audio_basics
         juce::juce_core
     )
-    if(MSVC)
-        target_compile_options(OpenTuneSelectedNoteEqEditTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME SelectedNoteEqEditTests COMMAND OpenTuneSelectedNoteEqEditTests)
 
     add_executable(OpenTuneEqFilterEditOpsTests
@@ -1992,9 +1964,6 @@ if(OPENTUNE_BUILD_TESTS)
     )
     target_include_directories(OpenTuneEqFilterEditOpsTests
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
-    if(MSVC)
-        target_compile_options(OpenTuneEqFilterEditOpsTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME EqFilterEditOpsTests COMMAND OpenTuneEqFilterEditOpsTests)
 
     # VolumeEnvelope region-gain planner + undo action tests — pure planner, no plugin runtime
@@ -2008,9 +1977,6 @@ if(OPENTUNE_BUILD_TESTS)
         juce::juce_audio_basics
         juce::juce_core
     )
-    if(MSVC)
-        target_compile_options(OpenTuneVolumeEnvelopeRegionEditTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME VolumeEnvelopeRegionEditTests COMMAND OpenTuneVolumeEnvelopeRegionEditTests)
 
     add_executable(OpenTuneEraserStrokeEditTests
@@ -2023,9 +1989,6 @@ if(OPENTUNE_BUILD_TESTS)
         juce::juce_audio_basics
         juce::juce_core
     )
-    if(MSVC)
-        target_compile_options(OpenTuneEraserStrokeEditTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME EraserStrokeEditTests COMMAND OpenTuneEraserStrokeEditTests)
 
     add_executable(OpenTuneSelectedNoteDeleteEditTests
@@ -2038,9 +2001,6 @@ if(OPENTUNE_BUILD_TESTS)
         juce::juce_audio_basics
         juce::juce_core
     )
-    if(MSVC)
-        target_compile_options(OpenTuneSelectedNoteDeleteEditTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME SelectedNoteDeleteEditTests COMMAND OpenTuneSelectedNoteDeleteEditTests)
 
     add_executable(OpenTunePasteTopologyEditTests
@@ -2053,9 +2013,6 @@ if(OPENTUNE_BUILD_TESTS)
         juce::juce_audio_basics
         juce::juce_core
     )
-    if(MSVC)
-        target_compile_options(OpenTunePasteTopologyEditTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME PasteTopologyEditTests COMMAND OpenTunePasteTopologyEditTests)
 
     add_executable(OpenTuneDrawNoteEditTests
@@ -2068,9 +2025,6 @@ if(OPENTUNE_BUILD_TESTS)
         juce::juce_audio_basics
         juce::juce_core
     )
-    if(MSVC)
-        target_compile_options(OpenTuneDrawNoteEditTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME DrawNoteEditTests COMMAND OpenTuneDrawNoteEditTests)
 
     add_executable(OpenTuneNoteResizeEditTests
@@ -2079,9 +2033,6 @@ if(OPENTUNE_BUILD_TESTS)
     )
     target_include_directories(OpenTuneNoteResizeEditTests
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
-    if(MSVC)
-        target_compile_options(OpenTuneNoteResizeEditTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME NoteResizeEditTests COMMAND OpenTuneNoteResizeEditTests)
 
     add_executable(OpenTuneTimeGridEditTests
@@ -2094,9 +2045,6 @@ if(OPENTUNE_BUILD_TESTS)
         juce::juce_audio_basics
         juce::juce_core
     )
-    if(MSVC)
-        target_compile_options(OpenTuneTimeGridEditTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME TimeGridEditTests COMMAND OpenTuneTimeGridEditTests)
 
     # Scissors topology planner + undo action tests — pure planner, no plugin runtime
@@ -2110,9 +2058,6 @@ if(OPENTUNE_BUILD_TESTS)
         juce::juce_audio_basics
         juce::juce_core
     )
-    if(MSVC)
-        target_compile_options(OpenTuneScissorsTopologyEditTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME ScissorsTopologyEditTests COMMAND OpenTuneScissorsTopologyEditTests)
 
     add_executable(OpenTuneManualCorrectionEditTests
@@ -2133,9 +2078,6 @@ if(OPENTUNE_BUILD_TESTS)
         juce::juce_gui_basics
         juce::juce_core
     )
-    if(MSVC)
-        target_compile_options(OpenTuneManualCorrectionEditTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME ManualCorrectionEditTests COMMAND OpenTuneManualCorrectionEditTests)
 
     # PitchLaneVisualPolicy tests — pure standard library, no JUCE linkage
@@ -2144,9 +2086,6 @@ if(OPENTUNE_BUILD_TESTS)
     )
     target_include_directories(OpenTunePitchLaneVisualPolicyTests
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
-    if(MSVC)
-        target_compile_options(OpenTunePitchLaneVisualPolicyTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME PitchLaneVisualPolicyTests COMMAND OpenTunePitchLaneVisualPolicyTests)
 
     # Spoken note pitch text for screen readers - standard library only
@@ -2155,9 +2094,6 @@ if(OPENTUNE_BUILD_TESTS)
     )
     target_include_directories(OpenTuneNoteSpeechTests
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
-    if(MSVC)
-        target_compile_options(OpenTuneNoteSpeechTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME NoteSpeechTests COMMAND OpenTuneNoteSpeechTests)
 
     add_executable(OpenTuneHostTransportTests
@@ -2165,9 +2101,6 @@ if(OPENTUNE_BUILD_TESTS)
     )
     target_include_directories(OpenTuneHostTransportTests
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
-    if(MSVC)
-        target_compile_options(OpenTuneHostTransportTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME HostTransportTests COMMAND OpenTuneHostTransportTests)
 
     add_executable(OpenTuneViewCapturePlanTests
@@ -2175,9 +2108,6 @@ if(OPENTUNE_BUILD_TESTS)
     )
     target_include_directories(OpenTuneViewCapturePlanTests
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
-    if(MSVC)
-        target_compile_options(OpenTuneViewCapturePlanTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME ViewCapturePlanTests COMMAND OpenTuneViewCapturePlanTests)
 
     # Arrangement composite cache keeps independent per-tile, per-layer generations.
@@ -2189,9 +2119,6 @@ if(OPENTUNE_BUILD_TESTS)
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
     target_link_libraries(OpenTuneTimelineCompositeCacheTests PRIVATE
         juce::juce_gui_basics)
-    if(MSVC)
-        target_compile_options(OpenTuneTimelineCompositeCacheTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME TimelineCompositeCacheTests COMMAND OpenTuneTimelineCompositeCacheTests)
 
     # Timeline viewport policy keeps zoom anchors stable under PianoRoll zoom.
@@ -2201,9 +2128,6 @@ if(OPENTUNE_BUILD_TESTS)
     )
     target_include_directories(OpenTuneTimelineViewportPolicyTests
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
-    if(MSVC)
-        target_compile_options(OpenTuneTimelineViewportPolicyTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME TimelineViewportPolicyTests COMMAND OpenTuneTimelineViewportPolicyTests)
 
     add_executable(OpenTuneMelSpectrogramTests
@@ -2221,9 +2145,6 @@ if(OPENTUNE_BUILD_TESTS)
         "${ara_plugin_source}"
         "${ARA_SDK_PATH}/ARA_Library/Utilities/ARAPitchInterpretation.cpp"
         "${ARA_SDK_PATH}/ARA_Library/Utilities/ARAChannelFormat.cpp")
-    if(MSVC)
-        target_compile_options(OpenTuneMelSpectrogramTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME MelSpectrogramTests COMMAND OpenTuneMelSpectrogramTests)
 
     # VST3 processor outer-state codec (OTST v11 / legacy v10/v9 skip) tests.
@@ -2235,9 +2156,6 @@ if(OPENTUNE_BUILD_TESTS)
     target_include_directories(OpenTuneVst3ProcessorStateCodecTests
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
     target_link_libraries(OpenTuneVst3ProcessorStateCodecTests PRIVATE juce::juce_core)
-    if(MSVC)
-        target_compile_options(OpenTuneVst3ProcessorStateCodecTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME Vst3ProcessorStateCodecTests COMMAND OpenTuneVst3ProcessorStateCodecTests)
 
     add_executable(OpenTuneVisibleTrackCountTests
@@ -2245,9 +2163,6 @@ if(OPENTUNE_BUILD_TESTS)
     )
     target_include_directories(OpenTuneVisibleTrackCountTests
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
-    if(MSVC)
-        target_compile_options(OpenTuneVisibleTrackCountTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME VisibleTrackCountTests COMMAND OpenTuneVisibleTrackCountTests)
 
     # Demo-tour load gate: a not-yet-started open is not a failed open.
@@ -2256,9 +2171,6 @@ if(OPENTUNE_BUILD_TESTS)
     )
     target_include_directories(OpenTuneDemoTourGateTests
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
-    if(MSVC)
-        target_compile_options(OpenTuneDemoTourGateTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME DemoTourGateTests COMMAND OpenTuneDemoTourGateTests)
 
     add_executable(OpenTunePianoRollNoteEntryTests
@@ -2266,9 +2178,6 @@ if(OPENTUNE_BUILD_TESTS)
     )
     target_include_directories(OpenTunePianoRollNoteEntryTests
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
-    if(MSVC)
-        target_compile_options(OpenTunePianoRollNoteEntryTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME PianoRollNoteEntryTests COMMAND OpenTunePianoRollNoteEntryTests)
 
     # Standalone processor settings codec (OTSS v3 / legacy v2) tests.
@@ -2279,9 +2188,6 @@ if(OPENTUNE_BUILD_TESTS)
     target_include_directories(OpenTuneStandaloneProcessorStateCodecTests
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
     target_link_libraries(OpenTuneStandaloneProcessorStateCodecTests PRIVATE juce::juce_core)
-    if(MSVC)
-        target_compile_options(OpenTuneStandaloneProcessorStateCodecTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME StandaloneProcessorStateCodecTests COMMAND OpenTuneStandaloneProcessorStateCodecTests)
 
     # TransportBar External Edit slot availability (pure layout, links juce_gui_basics only).
@@ -2299,9 +2205,6 @@ if(OPENTUNE_BUILD_TESTS)
         juce::juce_audio_processors
         juce::juce_data_structures
         juce::juce_core)
-    if(MSVC)
-        target_compile_options(OpenTuneTransportBarExternalEditLayoutTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME TransportBarExternalEditLayoutTests COMMAND OpenTuneTransportBarExternalEditLayoutTests)
 
     # External edit session file contract: Pending / Ok / CorruptCurve detection.
@@ -2321,9 +2224,6 @@ if(OPENTUNE_BUILD_TESTS)
         juce::juce_core
         juce::juce_events
     )
-    if(MSVC)
-        target_compile_options(OpenTuneExternalEditSessionTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME ExternalEditSessionTests COMMAND OpenTuneExternalEditSessionTests)
     # 会话夹具经 JUCE tempDirectory（GetTempPath → TEMP/TMP）落盘。与 render 合同
     # 套件的 ot-test-data 注入同一机制：把临时根收敛到本套件自有的构建树目录，
@@ -2341,9 +2241,6 @@ if(OPENTUNE_BUILD_TESTS)
         OpenTune
         OpenTuneResources
         juce::juce_core)
-    if(MSVC)
-        target_compile_options(OpenTuneAppPreferencesEditorSizeTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME AppPreferencesEditorSizeTests COMMAND OpenTuneAppPreferencesEditorSizeTests)
 
     # Regression: a structurally valid CAPz archive may contain zero segments.
@@ -2357,9 +2254,6 @@ if(OPENTUNE_BUILD_TESTS)
         juce::juce_audio_basics
         juce::juce_core
     )
-    if(MSVC)
-        target_compile_options(OpenTuneCapturePersistenceTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME CapturePersistenceTests COMMAND OpenTuneCapturePersistenceTests)
 
     # CaptureSession span-budget exhaustion + scan-coverage lifecycle tests.
@@ -2373,9 +2267,6 @@ if(OPENTUNE_BUILD_TESTS)
         juce::juce_audio_basics
         juce::juce_core
     )
-    if(MSVC)
-        target_compile_options(OpenTuneCaptureSessionSpanBudgetTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME CaptureSessionSpanBudgetTests COMMAND OpenTuneCaptureSessionSpanBudgetTests)
 
     add_executable(OpenTuneContentSnapshotProjectionTests
@@ -2391,9 +2282,6 @@ if(OPENTUNE_BUILD_TESTS)
         juce::juce_audio_basics
         juce::juce_core
     )
-    if(MSVC)
-        target_compile_options(OpenTuneContentSnapshotProjectionTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME ContentSnapshotProjectionTests COMMAND OpenTuneContentSnapshotProjectionTests)
 
     add_executable(OpenTuneStandaloneArrangementMoveTests
@@ -2413,9 +2301,6 @@ if(OPENTUNE_BUILD_TESTS)
     )
     target_compile_definitions(OpenTuneStandaloneArrangementMoveTests PRIVATE
         JucePlugin_Build_Standalone=1)
-    if(MSVC)
-        target_compile_options(OpenTuneStandaloneArrangementMoveTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME StandaloneArrangementMoveTests COMMAND OpenTuneStandaloneArrangementMoveTests)
 
     add_executable(OpenTunePlayFromLastStartTests
@@ -2433,9 +2318,6 @@ if(OPENTUNE_BUILD_TESTS)
         juce::juce_audio_basics
         juce::juce_gui_basics)
     target_compile_definitions(OpenTunePlayFromLastStartTests PRIVATE JucePlugin_Build_Standalone=1)
-    if(MSVC)
-        target_compile_options(OpenTunePlayFromLastStartTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME PlayFromLastStartTests COMMAND OpenTunePlayFromLastStartTests)
 
     add_executable(OpenTuneProcessorStaticNotifyTests
@@ -2456,9 +2338,6 @@ if(OPENTUNE_BUILD_TESTS)
     target_compile_definitions(OpenTuneProcessorStaticNotifyTests PRIVATE
         JucePlugin_Build_Standalone=1
         JUCE_MODAL_LOOPS_PERMITTED=1)
-    if(MSVC)
-        target_compile_options(OpenTuneProcessorStaticNotifyTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME ProcessorStaticNotifyTests COMMAND OpenTuneProcessorStaticNotifyTests)
 
     add_executable(OpenTuneArrangementPlayheadCommitTests
@@ -2476,9 +2355,6 @@ if(OPENTUNE_BUILD_TESTS)
         juce::juce_audio_basics
         juce::juce_gui_basics)
     target_compile_definitions(OpenTuneArrangementPlayheadCommitTests PRIVATE JucePlugin_Build_Standalone=1)
-    if(MSVC)
-        target_compile_options(OpenTuneArrangementPlayheadCommitTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME ArrangementPlayheadCommitTests COMMAND OpenTuneArrangementPlayheadCommitTests)
 
     add_executable(OpenTunePianoRollZoomRenderTests
@@ -2495,9 +2371,6 @@ if(OPENTUNE_BUILD_TESTS)
         juce::juce_audio_basics
         juce::juce_gui_basics)
     target_compile_definitions(OpenTunePianoRollZoomRenderTests PRIVATE JucePlugin_Build_Standalone=1)
-    if(MSVC)
-        target_compile_options(OpenTunePianoRollZoomRenderTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME PianoRollZoomRenderTests COMMAND OpenTunePianoRollZoomRenderTests)
 
     add_executable(OpenTunePianoRollLineAnchorInteractionTests
@@ -2513,9 +2386,6 @@ if(OPENTUNE_BUILD_TESTS)
         juce::juce_audio_basics
         juce::juce_gui_basics)
     target_compile_definitions(OpenTunePianoRollLineAnchorInteractionTests PRIVATE JucePlugin_Build_Standalone=1)
-    if(MSVC)
-        target_compile_options(OpenTunePianoRollLineAnchorInteractionTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME PianoRollLineAnchorInteractionTests COMMAND OpenTunePianoRollLineAnchorInteractionTests)
 
     add_executable(OpenTuneF0VisualCacheTests
@@ -2531,9 +2401,6 @@ if(OPENTUNE_BUILD_TESTS)
         juce::juce_core
         juce::juce_gui_basics)
     target_compile_definitions(OpenTuneF0VisualCacheTests PRIVATE JucePlugin_Build_Standalone=1)
-    if(MSVC)
-        target_compile_options(OpenTuneF0VisualCacheTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME F0VisualCacheTests COMMAND OpenTuneF0VisualCacheTests)
 
     add_executable(OpenTuneWaveformRangePeakTests
@@ -2543,9 +2410,6 @@ if(OPENTUNE_BUILD_TESTS)
     )
     target_include_directories(OpenTuneWaveformRangePeakTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
     target_link_libraries(OpenTuneWaveformRangePeakTests PRIVATE juce::juce_audio_basics)
-    if(MSVC)
-        target_compile_options(OpenTuneWaveformRangePeakTests PRIVATE /utf-8 /EHsc)
-    endif()
     add_test(NAME WaveformRangePeakTests COMMAND OpenTuneWaveformRangePeakTests)
 
     # 测试运行时 DLL 落地：两个 render 契约测试共用同一个输出目录，推理运行时由
@@ -2588,9 +2452,6 @@ if(OPENTUNE_BUILD_TESTS)
             juce::juce_audio_basics
             juce::juce_core
             juce::juce_events)
-        if(MSVC)
-            target_compile_options(${render_contract} PRIVATE /utf-8 /EHsc)
-        endif()
         add_test(NAME ${render_contract} COMMAND ${render_contract})
         set_tests_properties(${render_contract} PROPERTIES
             TIMEOUT 4
