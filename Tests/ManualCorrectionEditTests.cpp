@@ -678,6 +678,253 @@ bool testFrameEmptyShortNoteParameterEditCommits()
         && restored->notesRevision > after.notesRevision;
 }
 
+// ── 规划级数值语义：line-anchor 内核的数值契约 ──────────────────────────────────
+// 下列用例都经由 planLineAnchorOps（提交与预览共用的唯一规划入口）断言 f0Data 的
+// 实际数值，而不是直接调用内核。期望值由物理语义直接写出：半音偏移一律用
+// 12 * log2(f / ref) 表达，并与 kLineAnchorShapeCapSemitones 显式比较。
+
+// 两个频率之间的音程（半音）：一个八度 = 12。
+constexpr float kSemitonesPerOctave = 12.0f;
+
+float semitoneOffset(float freq, float referenceFreq)
+{
+    return kSemitonesPerOctave * std::log2(freq / referenceFreq);
+}
+
+// hop=160、sr=16000 → 每帧 0.01s，与测试里 timeAtFrame 的时间轴一致。
+std::shared_ptr<const PitchCurveSnapshot> makeTimelineCurve(const std::vector<float>& originalF0)
+{
+    return std::make_shared<const PitchCurveSnapshot>(
+        originalF0,
+        std::vector<float>(originalF0.size(), 1.0f),
+        std::vector<PitchCorrectionSegment>{},
+        160,
+        16000.0);
+}
+
+// 1) 半音上限生效：目标锚点线钉在稳定音高上，某帧原始 F0 偏离趋势 6 半音（远超上限）。
+//    该帧残差被钳到 ±3 半音，再按 (1-retuneSpeed) 传递：retuneSpeed=0.5 时规划值
+//    相对稳定音高只偏 +1.5 半音；若不钳制则会偏 0.5*5.6=2.8 半音。
+bool checkLineAnchorCapClampsLargeTargetDeviation()
+{
+    const float baseHz = 261.6256f;  // ≈ MIDI 60
+    const int frameCount = 15;
+    const int spikeFrame = 7;        // 0..14 的质心帧，单点离群不改变趋势斜率
+    std::vector<float> originalF0(static_cast<std::size_t>(frameCount), baseHz);
+    originalF0[static_cast<std::size_t>(spikeFrame)] = baseHz * std::pow(2.0f, 6.0f / 12.0f);
+
+    const auto curve = makeTimelineCurve(originalF0);
+    const auto timeline = F0Timeline::forCurve(*curve);
+    const float retuneSpeed = 0.5f;
+    const auto ops = planLineAnchorOps(
+        AudioEditingScheme::Scheme::CorrectedF0Primary,
+        originalF0,
+        timeline,
+        LineAnchor{ timeline.timeAtFrame(0), baseHz },
+        LineAnchor{ timeline.timeAtFrame(frameCount), baseHz },
+        retuneSpeed);
+
+    if (ops.size() != 1
+        || ops[0].startFrame != 0 || ops[0].endFrameExclusive != frameCount
+        || static_cast<int>(ops[0].f0Data.size()) != frameCount) {
+        std::cerr << "cap test: unexpected op layout\n";
+        return false;
+    }
+
+    // 期望值用写死的 3.0（= kLineAnchorShapeCapSemitones 在 HEAD 的数值）独立表达，而不是
+    // 从常量读取：若有人把常量 3 改成 2，内核偏移会变 1.0，与这里写死的 1.5 不符即失败。
+    const float pinnedCapSemitones = 3.0f;
+    const float offset = semitoneOffset(ops[0].f0Data[static_cast<std::size_t>(spikeFrame)], baseHz);
+    const float expectedCapped = (1.0f - retuneSpeed) * pinnedCapSemitones;  // 1.5
+    const float expectedUncapped = (1.0f - retuneSpeed) * 5.6f;             // 2.8（钳位失效时）
+    if (!near(offset, expectedCapped, 0.02f)) {
+        std::cerr << "cap test FAILED: offset should clamp to " << expectedCapped
+                  << " semitones (uncapped " << expectedUncapped << ")\n";
+        return false;
+    }
+    if (offset > kLineAnchorShapeCapSemitones + 1e-4f) {
+        std::cerr << "cap test FAILED: offset " << offset << " exceeds cap "
+                  << kLineAnchorShapeCapSemitones << "\n";
+        return false;
+    }
+    return true;
+}
+
+// 2) 八度离群点不引发八度跳变：原始 F0 某帧高整整一个八度（+12 半音），目标线仍在
+//    稳定音高上，retuneSpeed=0（最大程度保留原始形状）。上限生效时该帧规划值只偏
+//    +3 半音，绝不跟随离群点跳到 +12 半音。
+bool checkLineAnchorOctaveOutlierDoesNotJump()
+{
+    const float baseHz = 261.6256f;  // ≈ MIDI 60
+    const int frameCount = 15;
+    const int octaveFrame = 7;
+    std::vector<float> originalF0(static_cast<std::size_t>(frameCount), baseHz);
+    originalF0[static_cast<std::size_t>(octaveFrame)] = baseHz * 2.0f;  // +12 半音
+
+    const auto curve = makeTimelineCurve(originalF0);
+    const auto timeline = F0Timeline::forCurve(*curve);
+    const auto ops = planLineAnchorOps(
+        AudioEditingScheme::Scheme::CorrectedF0Primary,
+        originalF0,
+        timeline,
+        LineAnchor{ timeline.timeAtFrame(0), baseHz },
+        LineAnchor{ timeline.timeAtFrame(frameCount), baseHz },
+        0.0f);
+
+    if (ops.size() != 1
+        || ops[0].startFrame != 0 || ops[0].endFrameExclusive != frameCount) {
+        std::cerr << "octave-outlier test: unexpected op layout\n";
+        return false;
+    }
+
+    // 期望值写死为 3.0（= kLineAnchorShapeCapSemitones 在 HEAD 的数值），不看常量：
+    // 常量若从 3 改 2，内核偏移变 2.0，与写死的 3.0 不符即失败。
+    const float pinnedCapSemitones = 3.0f;
+    const float offset = semitoneOffset(ops[0].f0Data[static_cast<std::size_t>(octaveFrame)], baseHz);
+    if (!near(offset, pinnedCapSemitones, 0.02f)) {
+        std::cerr << "octave-outlier test FAILED: expected +" << pinnedCapSemitones
+                  << " semitones\n";
+        return false;
+    }
+    if (offset > kLineAnchorShapeCapSemitones + 1e-4f) {
+        std::cerr << "octave-outlier test FAILED: offset " << offset
+                  << " exceeds kLineAnchorShapeCapSemitones\n";
+        return false;
+    }
+    if (std::abs(offset - 12.0f) < 0.5f) {
+        std::cerr << "octave-outlier test FAILED: planned pitch followed the outlier to +12\n";
+        return false;
+    }
+    const float neighbourOffset =
+        semitoneOffset(ops[0].f0Data[static_cast<std::size_t>(octaveFrame - 1)], baseHz);
+    if (neighbourOffset > kLineAnchorShapeCapSemitones + 1e-4f
+        || neighbourOffset < -kLineAnchorShapeCapSemitones - 1e-4f) {
+        std::cerr << "octave-outlier test FAILED: neighbour offset " << neighbourOffset
+                  << " exceeds cap\n";
+        return false;
+    }
+    return true;
+}
+
+// 3) 源形状保持：16 帧原始 F0 = 2 半音线性上坡（每帧 k=2/15 半音）+ 一段关于中轴
+//    对称的起伏 w(f)=A*((f-7.5)^2 - 21.25)。w 关于 {1,f} 正交，故最小二乘趋势恰为
+//    线性上坡本身，残差即 w（|w|<2 半音，不触上限）。目标锚点取“同一条上坡整体上移
+//    Δ=5 半音”，retuneSpeed=0。规划结果应等于原始 F0 整体上移 5 半音：形状逐帧保留、
+//    整体平移到目标附近——两件事同时被断言。
+bool checkLineAnchorPreservesSourceShapeAndShifts()
+{
+    const float baseHz = 261.6256f;
+    const int frameCount = 16;
+    const float k = 2.0f / 15.0f;   // 半音/帧
+    const float wiggleAmp = 0.05f;
+    const float shiftSemis = 5.0f;
+
+    std::vector<float> originalF0;
+    originalF0.reserve(static_cast<std::size_t>(frameCount));
+    for (int frame = 0; frame < frameCount; ++frame) {
+        const float f = static_cast<float>(frame);
+        const float linear = k * f;
+        const float wiggle = wiggleAmp * ((f - 7.5f) * (f - 7.5f) - 21.25f);
+        originalF0.push_back(baseHz * std::pow(2.0f, (linear + wiggle) / 12.0f));
+    }
+
+    const auto curve = makeTimelineCurve(originalF0);
+    const auto timeline = F0Timeline::forCurve(*curve);
+    // 目标线 = 线性上坡 + shiftSemis：帧 0 处 5 半音；帧 16（t=1）处 5 + 16k 半音。
+    const float leftTargetHz = baseHz * std::pow(2.0f, shiftSemis / 12.0f);
+    const float rightTargetHz = baseHz * std::pow(2.0f, (shiftSemis + 16.0f * k) / 12.0f);
+    const auto ops = planLineAnchorOps(
+        AudioEditingScheme::Scheme::CorrectedF0Primary,
+        originalF0,
+        timeline,
+        LineAnchor{ timeline.timeAtFrame(0), leftTargetHz },
+        LineAnchor{ timeline.timeAtFrame(frameCount), rightTargetHz },
+        0.0f);
+
+    if (ops.size() != 1
+        || ops[0].startFrame != 0 || ops[0].endFrameExclusive != frameCount
+        || static_cast<int>(ops[0].f0Data.size()) != frameCount) {
+        std::cerr << "shape test: unexpected op layout\n";
+        return false;
+    }
+
+    // (a) 整体平移：每一帧都应是原始值上移 shiftSemis 半音。
+    for (int frame = 0; frame < frameCount; ++frame) {
+        const float shift = semitoneOffset(ops[0].f0Data[static_cast<std::size_t>(frame)],
+                                           originalF0[static_cast<std::size_t>(frame)]);
+        if (!near(shift, shiftSemis, 0.05f)) {
+            std::cerr << "shape test FAILED: frame " << frame << " shifted " << shift
+                      << " semitones, expected " << shiftSemis << "\n";
+            return false;
+        }
+    }
+
+    // (b) 形状保留（端点）：以首帧为零点，末帧相对偏移 = 原线性上坡的 2 半音。
+    const float endOffset = semitoneOffset(
+        ops[0].f0Data[static_cast<std::size_t>(frameCount - 1)], ops[0].f0Data[0]);
+    const float originalEndOffset = semitoneOffset(
+        originalF0[static_cast<std::size_t>(frameCount - 1)], originalF0[0]);
+    if (!near(endOffset, originalEndOffset, 0.02f) || !near(endOffset, 2.0f, 0.05f)) {
+        std::cerr << "shape test FAILED: end offset " << endOffset << " semitones, expected "
+                  << originalEndOffset << " (original) / 2 (rise)\n";
+        return false;
+    }
+
+    // (c) 形状保留（中段起伏）：以首帧为零点，第 7 帧的相对偏移与原始一致。
+    const float midOffset = semitoneOffset(ops[0].f0Data[7], ops[0].f0Data[0]);
+    const float originalMidOffset = semitoneOffset(originalF0[7], originalF0[0]);
+    if (!near(midOffset, originalMidOffset, 0.02f)) {
+        std::cerr << "shape test FAILED: mid offset " << midOffset << " semitones, expected "
+                  << originalMidOffset << "\n";
+        return false;
+    }
+    return true;
+}
+
+// 4) 边界：锚点只选 [5,15)，20 帧全 voiced。ops 只能覆盖这 10 帧，区间外
+//    （0..4 与 15..19）不得被任何 op 触及 —— 钉住“只改写区”契约。
+bool checkLineAnchorLeavesFramesOutsideAnchorRangeUntouched()
+{
+    const int frameCount = 20;
+    std::vector<float> originalF0;
+    originalF0.reserve(static_cast<std::size_t>(frameCount));
+    for (int frame = 0; frame < frameCount; ++frame)
+        originalF0.push_back(200.0f + 5.0f * static_cast<float>(frame));
+
+    const auto curve = makeTimelineCurve(originalF0);
+    const auto timeline = F0Timeline::forCurve(*curve);
+    const int writeStart = 5;
+    const int writeEnd = 15;
+    const auto ops = planLineAnchorOps(
+        AudioEditingScheme::Scheme::CorrectedF0Primary,
+        originalF0,
+        timeline,
+        LineAnchor{ timeline.timeAtFrame(writeStart), originalF0[static_cast<std::size_t>(writeStart)] },
+        LineAnchor{ timeline.timeAtFrame(writeEnd), originalF0[static_cast<std::size_t>(writeEnd)] },
+        0.5f);
+
+    if (ops.size() != 1
+        || ops[0].startFrame != writeStart
+        || ops[0].endFrameExclusive != writeEnd
+        || static_cast<int>(ops[0].f0Data.size()) != writeEnd - writeStart) {
+        std::cerr << "boundary test FAILED: ops must cover exactly the anchor range\n";
+        return false;
+    }
+
+    std::vector<bool> covered(static_cast<std::size_t>(frameCount), false);
+    for (const auto& op : ops)
+        for (int frame = op.startFrame; frame < op.endFrameExclusive; ++frame)
+            covered[static_cast<std::size_t>(frame)] = true;
+    for (int frame = 0; frame < frameCount; ++frame) {
+        const bool inWriteRegion = frame >= writeStart && frame < writeEnd;
+        if (covered[static_cast<std::size_t>(frame)] != inWriteRegion) {
+            std::cerr << "boundary test FAILED: frame " << frame << " coverage mismatch\n";
+            return false;
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 int main()
@@ -752,6 +999,22 @@ int main()
     }
     if (!testNoteDraftChangedRangesExcludeGaps()) {
         std::cerr << "Note draft changed-range gap check failed\n";
+        return 1;
+    }
+    if (!checkLineAnchorCapClampsLargeTargetDeviation()) {
+        std::cerr << "Line-anchor semitone cap check failed\n";
+        return 1;
+    }
+    if (!checkLineAnchorOctaveOutlierDoesNotJump()) {
+        std::cerr << "Line-anchor octave-outlier check failed\n";
+        return 1;
+    }
+    if (!checkLineAnchorPreservesSourceShapeAndShifts()) {
+        std::cerr << "Line-anchor source-shape preservation check failed\n";
+        return 1;
+    }
+    if (!checkLineAnchorLeavesFramesOutsideAnchorRangeUntouched()) {
+        std::cerr << "Line-anchor write-region boundary check failed\n";
         return 1;
     }
     return 0;
