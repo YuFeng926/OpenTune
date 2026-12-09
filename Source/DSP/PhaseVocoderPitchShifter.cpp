@@ -2,6 +2,8 @@
 
 #include <juce_dsp/juce_dsp.h>
 
+#include "../Utils/TimeCoordinate.h"
+
 #include <algorithm>
 #include <atomic>
 #include <cassert>
@@ -63,7 +65,7 @@ std::vector<float> PhaseVocoderPitchShifter::render(
     const float* source, int sourceSampleCount,
     int outputStartSample, int outputSampleCount,
     const float* originalF0, const float* correctedF0,
-    int numF0Frames, double f0FrameRate,
+    int numF0Frames, double f0SecondsPerFrame, double f0OriginSeconds,
     const std::atomic<bool>* stopRequested) const
 {
     assert(sampleRate_ > 0.0);
@@ -75,7 +77,8 @@ std::vector<float> PhaseVocoderPitchShifter::render(
            <= static_cast<int64_t>(sourceSampleCount));
     assert(numF0Frames >= 0);
     assert(numF0Frames == 0 || (originalF0 != nullptr && correctedF0 != nullptr));
-    assert(f0FrameRate > 0.0);
+    assert(f0SecondsPerFrame > 0.0);
+    assert(std::isfinite(f0OriginSeconds));
 
     const auto cancelled = [stopRequested]() {
         return stopRequested != nullptr
@@ -123,16 +126,28 @@ std::vector<float> PhaseVocoderPitchShifter::render(
 
     assert(numF0Frames > 0);
 
-    const auto logRatioAtSample = [&](double samplePosition)
+    // The F0 frame grid is f0OriginSeconds + k * f0SecondsPerFrame. The frame
+    // index is the grid predicate shared with F0Timeline, and the residual over
+    // the representable gap between the two neighbouring grid points gives the
+    // interpolation weight: a sample time that lands on a grid point takes that
+    // frame's value unchanged, so a neutral frame stays exactly 1.0 after exp().
+    // Reading the lattice without its phase moves the ratio curve by
+    // f0OriginSeconds / f0SecondsPerFrame frames.
+    const auto logRatioAtSample = [&](int64_t samplePosition)
     {
-        const double f0Position =
-            samplePosition * (f0FrameRate / sampleRate_);
-        if (f0Position <= 0.0)
+        const double seconds =
+            TimeCoordinate::samplesToSeconds(samplePosition, sampleRate_);
+        if (seconds <= f0OriginSeconds)
             return logRatios.front();
-        if (f0Position >= static_cast<double>(numF0Frames - 1))
+        const int64_t index = TimeCoordinate::stepIndexAtOrBefore(
+            seconds, f0SecondsPerFrame, f0OriginSeconds);
+        if (index >= numF0Frames - 1)
             return logRatios.back();
-        const int index = static_cast<int>(std::floor(f0Position));
-        const double fraction = f0Position - static_cast<double>(index);
+        const double lower = TimeCoordinate::stepsToSeconds(
+            index, f0SecondsPerFrame, f0OriginSeconds);
+        const double upper = TimeCoordinate::stepsToSeconds(
+            index + 1, f0SecondsPerFrame, f0OriginSeconds);
+        const double fraction = (seconds - lower) / (upper - lower);
         return logRatios[(size_t) index]
              + (logRatios[(size_t) index + 1] - logRatios[(size_t) index]) * fraction;
     };
@@ -186,7 +201,7 @@ std::vector<float> PhaseVocoderPitchShifter::render(
     {
         if ((frame - firstOutputFrame) % 4096 == 0 && cancelled())
             return {};
-        if (std::exp(logRatioAtSample(static_cast<double>(frame) * hopSize)) == 1.0)
+        if (std::exp(logRatioAtSample(frame * hopSize)) == 1.0)
         {
             anchorFrame = frame;
             break;
@@ -524,8 +539,7 @@ std::vector<float> PhaseVocoderPitchShifter::render(
         if (initializeFromContentStart && frame == anchorFrame)
             std::fill(deviation.begin(), deviation.end(), 0.0);
 
-        const double ratio = std::exp(
-            logRatioAtSample(static_cast<double>(frame) * hopSize));
+        const double ratio = std::exp(logRatioAtSample(frame * hopSize));
         const bool neutral = (ratio == 1.0);
         const bool reset = neutral || frame == anchorFrame;
 

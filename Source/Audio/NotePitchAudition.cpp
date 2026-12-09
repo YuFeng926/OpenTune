@@ -214,7 +214,8 @@ NotePitchPreview renderNotePitchPreview(
         originalF0,
         targetF0.data(),
         numOriginalF0Frames,
-        TimeCoordinate::framesPerSecondFor(originalF0HopSize, originalF0SampleRate),
+        secondsPerF0Frame,
+        originalF0OriginSeconds,
         stopRequested);
     if (shifted.size() != static_cast<size_t>(outputCount))
         return preview;

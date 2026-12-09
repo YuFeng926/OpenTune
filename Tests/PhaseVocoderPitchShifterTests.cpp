@@ -209,7 +209,7 @@ void testIdentityAndSubranges()
     Shifter shifter(kSampleRate);
     const auto full = shifter.render(source.data(), kSamples, 0, kSamples,
                                      original.data(), original.data(),
-                                     numFrames, 100.0);
+                                     numFrames, 0.01, 0.0);
     expectTrue(static_cast<int>(full.size()) == kSamples, "identity: full length");
     double maxErr = 0.0;
     for (int i = 0; i < kSamples; ++i)
@@ -221,7 +221,7 @@ void testIdentityAndSubranges()
     constexpr int kCount = 7000;
     const auto part = shifter.render(source.data(), kSamples, kOffset, kCount,
                                      original.data(), original.data(),
-                                     numFrames, 100.0);
+                                     numFrames, 0.01, 0.0);
     expectTrue(static_cast<int>(part.size()) == kCount, "identity: range length");
     double maxRangeErr = 0.0;
     for (int i = 0; i < kCount; ++i)
@@ -246,7 +246,7 @@ void testSteadyShiftFollowsTarget()
     Shifter shifter(kSampleRate);
     const auto out = shifter.render(source.data(), kSamples, 0, kSamples,
                                     original.data(), target.data(),
-                                    numFrames, 100.0);
+                                    numFrames, 0.01, 0.0);
     expectTrue(static_cast<int>(out.size()) == kSamples, "steady: length");
     const double measured = measureFrequency(out, 8000, kSamples - 8000, kSampleRate);
     const double errorCents = cents(measured, kTargetHz);
@@ -270,12 +270,12 @@ void testIndependentRangeMatchesFull()
     Shifter shifter(kSampleRate);
     const auto full = shifter.render(source.data(), kSamples, 0, kSamples,
                                      original.data(), target.data(),
-                                     numFrames, 100.0);
+                                     numFrames, 0.01, 0.0);
     constexpr int kOffset = 11111;
     constexpr int kCount = 15000;
     const auto part = shifter.render(source.data(), kSamples, kOffset, kCount,
                                      original.data(), target.data(),
-                                     numFrames, 100.0);
+                                     numFrames, 0.01, 0.0);
 
     const double errorCents = cents(
         measureFrequency(part, 2000, kCount - 2000, kSampleRate), kTargetHz);
@@ -290,6 +290,67 @@ void testIndependentRangeMatchesFull()
     meanDiff /= static_cast<double>(kCount - 4000);
     std::printf("RANGE meanAbsDiff=%.6f\n", meanDiff);
     expectTrue(meanDiff < 1e-3, "range: independent render equals full slice");
+}
+
+// The F0 frame grid is f0OriginSeconds + k * f0SecondsPerFrame, and a sample's
+// frame position is its content time read on that grid. Half a frame of origin
+// must therefore read the curve half a frame earlier. A geometric curve keeps
+// log-frequency linear in the frame index, so the half-frame position
+// interpolates exactly: curve 2^((k + 0.5) / 100) at a 5 ms origin follows the
+// same pitch trajectory as curve 2^(k / 100) at zero origin. A zero-origin
+// lookup reads that curve half a frame late, which is half of the 12 cents per
+// frame. The 5 ms phase is inside the one-frame phase the audition path carries.
+void testHalfFrameOriginReadsCurveHalfFrameEarlier()
+{
+    constexpr int kSampleRate = 44100;
+    constexpr double kSecondsPerFrame = 0.01;
+    constexpr double kFramesPerOctave = 100.0; // one octave per second
+    constexpr double kHalfFrameSeconds = 0.5 * kSecondsPerFrame;
+    constexpr double kHalfFrameCents = 1200.0 * 0.5 / kFramesPerOctave;
+    constexpr int kSamples = 44100;
+    constexpr int kNumFrames = 110;
+    constexpr float kSourceHz = 200.0f;
+    constexpr int kMeasureBegin = 8000;
+    constexpr int kMeasureEnd = kSamples - 8000;
+
+    const std::vector<float> source = makeSine(kSourceHz, kSampleRate, kSamples, 0.4);
+    const auto original = constantF0(kNumFrames, kSourceHz);
+
+    std::vector<float> zeroOriginTarget((size_t) kNumFrames);
+    std::vector<float> phasedTarget((size_t) kNumFrames);
+    for (int frame = 0; frame < kNumFrames; ++frame)
+    {
+        zeroOriginTarget[(size_t) frame] = (float)
+            (kSourceHz * std::exp2((double) frame / kFramesPerOctave));
+        phasedTarget[(size_t) frame] = (float)
+            (kSourceHz * std::exp2(((double) frame + 0.5) / kFramesPerOctave));
+    }
+
+    Shifter shifter(kSampleRate);
+    const auto zeroOrigin = shifter.render(source.data(), kSamples, 0, kSamples,
+                                           original.data(), zeroOriginTarget.data(),
+                                           kNumFrames, kSecondsPerFrame, 0.0);
+    const auto phasedOrigin = shifter.render(source.data(), kSamples, 0, kSamples,
+                                             original.data(), phasedTarget.data(),
+                                             kNumFrames, kSecondsPerFrame,
+                                             kHalfFrameSeconds);
+    const auto droppedOrigin = shifter.render(source.data(), kSamples, 0, kSamples,
+                                              original.data(), phasedTarget.data(),
+                                              kNumFrames, kSecondsPerFrame, 0.0);
+
+    const double zeroHz = measureFrequency(
+        zeroOrigin, kMeasureBegin, kMeasureEnd, kSampleRate);
+    const double phasedHz = measureFrequency(
+        phasedOrigin, kMeasureBegin, kMeasureEnd, kSampleRate);
+    const double phasedCents = cents(phasedHz, zeroHz);
+    const double droppedCents = cents(
+        measureFrequency(droppedOrigin, kMeasureBegin, kMeasureEnd, kSampleRate), phasedHz);
+    std::printf("ORIGIN_HALF_FRAME zero=%.3f phasedCents=%.3f droppedCents=%.3f\n",
+                zeroHz, phasedCents, droppedCents);
+    expectTrue(std::fabs(phasedCents) < 1.0,
+               "origin: half-frame phase keeps the control curve pitch trajectory");
+    expectTrue(std::fabs(std::fabs(droppedCents) - kHalfFrameCents) < 1.0,
+               "origin: dropping the half-frame phase moves the trajectory 6 cents");
 }
 
 void testUnvoicedStaysNeutral()
@@ -313,7 +374,7 @@ void testUnvoicedStaysNeutral()
     Shifter shifter(kSampleRate);
     const auto out = shifter.render(source.data(), kSamples, 0, kSamples,
                                     original.data(), target.data(),
-                                    numFrames, 100.0);
+                                    numFrames, 0.01, 0.0);
     double maxErr = 0.0;
     for (int i = kUvBegin + 2000; i < kUvEnd - 2000; ++i)
         maxErr = std::max(maxErr, std::fabs(static_cast<double>(
@@ -337,7 +398,7 @@ void testLargePreviewShift()
     Shifter shifter(kSampleRate);
     const auto out = shifter.render(source.data(), kSamples, 0, kSamples,
                                     original.data(), target.data(),
-                                    numFrames, 100.0);
+                                    numFrames, 0.01, 0.0);
     const double measured = measureFrequency(out, 6000, kSamples - 6000, kSampleRate);
     const double errorCents = cents(measured, kTargetHz);
     std::printf("OCTAVE measured=%.2f cents=%.2f\n", measured, errorCents);
@@ -351,10 +412,10 @@ void testEmptyAndShortRanges()
     const auto original = constantF0(2, 220.0f);
     Shifter shifter(kSampleRate);
     expectTrue(shifter.render(source.data(), 64, 0, 0, original.data(),
-                              original.data(), 2, 100.0).empty(),
+                              original.data(), 2, 100.0, 0.0).empty(),
                "empty output count returns empty");
     const auto shortOut = shifter.render(source.data(), 64, 0, 64, original.data(),
-                                         original.data(), 2, 100.0);
+                                         original.data(), 2, 100.0, 0.0);
     expectTrue(shortOut.size() == 64, "short clip keeps requested length");
 }
 
@@ -373,7 +434,7 @@ void testSteadyShiftPreservesLevel()
     Shifter shifter(kSampleRate);
     const auto out = shifter.render(source.data(), kSamples, 0, kSamples,
                                     original.data(), target.data(),
-                                    numFrames, 100.0);
+                                    numFrames, 0.01, 0.0);
     const int begin = kSampleRate / 2;
     const int end = kSampleRate * 3 / 2;
     const double inRms = rmsOf(source, begin, end);
@@ -399,7 +460,7 @@ void testHalfBinShiftPreservesLevel()
     Shifter shifter(kSampleRate);
     const auto out = shifter.render(source.data(), kSamples, 0, kSamples,
                                     original.data(), target.data(),
-                                    numFrames, 100.0);
+                                    numFrames, 0.01, 0.0);
     const int begin = kSampleRate / 2;
     const int end = kSampleRate * 3 / 2;
     const double inRms = rmsOf(source, begin, end);
@@ -427,7 +488,7 @@ void testHarmonicSpectrumPreservesShape()
     Shifter shifter(kSampleRate);
     const auto out = shifter.render(source.data(), kSamples, 0, kSamples,
                                     original.data(), target.data(),
-                                    numFrames, 100.0);
+                                    numFrames, 0.01, 0.0);
     const int begin = kSampleRate / 2;
     const int end = kSampleRate * 3 / 2;
     double maxDeviationDb = 0.0;
@@ -468,7 +529,7 @@ void testGlideEnvelopeStable()
     Shifter shifter(kSampleRate);
     const auto out = shifter.render(source.data(), kSamples, 0, kSamples,
                                     original.data(), target.data(),
-                                    numFrames, 100.0);
+                                    numFrames, 0.01, 0.0);
     const double ratio = envelopeRatio(out, kSampleRate / 4, kSampleRate * 7 / 4);
     std::printf("GLIDE envelopeRatio=%.4f\n", ratio);
     expectTrue(ratio > 0.90, "glide: output envelope stable");
@@ -499,7 +560,7 @@ void testVibratoTargetSteadyEnvelope()
     Shifter shifter(kSampleRate);
     const auto out = shifter.render(source.data(), kSamples, 0, kSamples,
                                     original.data(), target.data(),
-                                    numFrames, 100.0);
+                                    numFrames, 0.01, 0.0);
     const double ratio = envelopeRatio(out, kSampleRate / 4, kSampleRate * 7 / 4);
     std::printf("VIBRATO_SOURCE envelopeRatio=%.4f\n", ratio);
     expectTrue(ratio > 0.90, "vibrato: steady target envelope stable");
@@ -529,7 +590,7 @@ void testTargetVibratoEnvelope()
     Shifter shifter(kSampleRate);
     const auto out = shifter.render(source.data(), kSamples, 0, kSamples,
                                     original.data(), target.data(),
-                                    numFrames, 100.0);
+                                    numFrames, 0.01, 0.0);
     const double ratio = envelopeRatio(out, kSampleRate / 4, kSampleRate * 7 / 4);
     std::printf("VIBRATO_TARGET envelopeRatio=%.4f\n", ratio);
     expectTrue(ratio > 0.90, "vibrato: modulated target envelope stable");
@@ -581,7 +642,7 @@ void testGlideAcrossPeakSwitchesTracksPitch()
     Shifter shifter(kSampleRate);
     const auto out = shifter.render(source.data(), kSamples, 0, kSamples,
                                     original.data(), target.data(),
-                                    numFrames, kFrameRate);
+                                    numFrames, 1.0 / kFrameRate, 0.0);
     constexpr int kMeasureBegin = 8000;
     constexpr int kMeasureEnd = 16000;
     const double measured =
@@ -613,10 +674,10 @@ void testTransientRangeMatchesFull()
     Shifter shifter(kSampleRate);
     const auto full = shifter.render(source.data(), kSamples, 0, kSamples,
                                      original.data(), target.data(),
-                                     numFrames, 100.0);
+                                     numFrames, 0.01, 0.0);
     const auto part = shifter.render(source.data(), kSamples, kOffset, kCount,
                                      original.data(), target.data(),
-                                     numFrames, 100.0);
+                                     numFrames, 0.01, 0.0);
 
     double maxDiff = 0.0;
     for (int i = kOffset; i < kOffset + kCount; ++i) {
@@ -658,10 +719,10 @@ void testNeutralAnchorRestoresTransientState(bool unvoiced, const char* label)
     Shifter shifter(kSampleRate);
     const auto full = shifter.render(source.data(), kSamples, 0, kSamples,
                                      original.data(), target.data(),
-                                     kNumFrames, kF0FrameRate);
+                                     kNumFrames, 1.0 / kF0FrameRate, 0.0);
     const auto part = shifter.render(source.data(), kSamples, kStart, kCount,
                                      original.data(), target.data(),
-                                     kNumFrames, kF0FrameRate);
+                                     kNumFrames, 1.0 / kF0FrameRate, 0.0);
 
     double maxDiff = 0.0;
     for (int i = kStart; i < kStart + kCount; ++i)
@@ -692,7 +753,7 @@ void testTransientAttackRetainsEnergy()
     Shifter shifter(kSampleRate);
     const auto out = shifter.render(source.data(), kSamples, 0, kSamples,
                                     original.data(), target.data(),
-                                    numFrames, 100.0);
+                                    numFrames, 0.01, 0.0);
 
     const double sourceRms =
         rmsOf(source, kBurstCentre - kOneMs, kBurstCentre + kOneMs);
@@ -714,6 +775,7 @@ int main()
     testIdentityAndSubranges();
     testSteadyShiftFollowsTarget();
     testIndependentRangeMatchesFull();
+    testHalfFrameOriginReadsCurveHalfFrameEarlier();
     testUnvoicedStaysNeutral();
     testLargePreviewShift();
     testEmptyAndShortRanges();
