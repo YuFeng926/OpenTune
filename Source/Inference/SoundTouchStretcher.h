@@ -147,15 +147,6 @@ public:
     /// beginRebuild).  Equals totalSourceSeconds × sampleRate (endpoints invariant).
     size_t expectedOutputSamples() const noexcept { return expectedOutputSamples_; }
 
-    /// Returns a packed integer encoding the SoundTouch settings used by the
-    /// wrapper at construction.  Layout (bit 0 LSB):
-    ///   bits 0-7:   SETTING_USE_AA_FILTER  (0 or 1)
-    ///   bits 8-15:  SETTING_USE_QUICKSEEK  (0 or 1)
-    ///   bits 16-23: SETTING_SEEKWINDOW_MS  (clamped 0-255)
-    ///   bits 24-31: SETTING_OVERLAP_MS     (clamped 0-255)
-    /// Exposed for unit tests; not for runtime callers.
-    static uint32_t getSoundTouchSettings() noexcept;
-
 private:
     void setTempoIfChanged(double newTempo);
 

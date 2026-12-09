@@ -288,10 +288,6 @@ public:
         params.vibratoRate = currentVibratoRate_;
         return params;
     }
-    double getContentDurationSeconds() const;
-
-    /** 设置单内容投影；返回投影是否有变化。 */
-    bool setContentProjection(const ContentTimelineProjection& projection);
     void setTimelineContentPlacements(std::vector<TimelineContentPlacement> placements);
 
     void setPlayheadColour(juce::Colour colour) {
@@ -548,7 +544,6 @@ private:
 
     void handleVerticalZoomWheel(const juce::MouseEvent& e, float deltaY);
     void handleHorizontalScrollWheel(float deltaX, float deltaY);
-    void handleVerticalScrollWheel(float deltaY);
     void handleHorizontalZoomWheel(const juce::MouseEvent& e, float deltaY);
 
     // OpenDyne drag zoom/pan
@@ -613,7 +608,6 @@ private:
     const TimelineContentPlacement* findEditedPlacement() const noexcept;
     double sourceTimeToTimelineTime(double sourceSeconds) const;
     int  sourceTimeToX(double sourceSeconds) const;
-    double xToSourceTime(int x) const;
     SourceEditRange sourceEditRange() const;
 
 private:
@@ -771,9 +765,6 @@ private:
 
     // Undo support
     juce::String pendingUndoDescription_;
-
-    std::vector<PitchCorrectionSegment> getCurrentSegments() const;
-    
 
     bool applyTimelineContentPlacements(std::vector<TimelineContentPlacement> placements,
                                                 bool explicitContract);

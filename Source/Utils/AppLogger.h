@@ -44,7 +44,6 @@ public:
      */
     static void emergencyError(const juce::String& message) noexcept;
 
-    static void setLogLevel(LogLevel level);
     static LogLevel getLogLevel();
     
     static juce::File getCurrentLogFile();

@@ -62,8 +62,6 @@ void ProjectSession::markDirty() { dirty_ = true; ++dirtyGeneration_; }
 
 void ProjectSession::clearDirty() { dirty_ = false; }
 
-uint64_t ProjectSession::getDirtyGeneration() const noexcept { return dirtyGeneration_; }
-
 // ============================================================================
 // 快照抓取
 // ============================================================================

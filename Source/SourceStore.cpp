@@ -83,16 +83,6 @@ bool SourceStore::retireSource(uint64_t id)
     return true;
 }
 
-bool SourceStore::reviveSource(uint64_t id)
-{
-    if (id == 0) return false;
-    const juce::ScopedWriteLock writeLock(lock_);
-    const auto it = sources_.find(id);
-    if (it == sources_.end() || !it->second.isRetired_) return false;
-    it->second.isRetired_ = false;
-    return true;
-}
-
 bool SourceStore::isRetired(uint64_t id) const
 {
     if (id == 0) return false;
@@ -147,23 +137,6 @@ bool SourceStore::getSnapshot(uint64_t sourceId, SourceSnapshot& out) const
     return true;
 }
 
-bool SourceStore::getAudioBuffer(uint64_t sourceId, std::shared_ptr<const juce::AudioBuffer<float>>& out) const
-{
-    out.reset();
-    if (sourceId == 0) {
-        return false;
-    }
-
-    const juce::ScopedReadLock readLock(lock_);
-    const auto it = sources_.find(sourceId);
-    if (it == sources_.end()) {
-        return false;
-    }
-
-    out = it->second.audioBuffer;
-    return out != nullptr;
-}
-
 std::vector<uint64_t> SourceStore::getAllActiveSourceIds() const
 {
     std::vector<uint64_t> ids;
@@ -175,12 +148,6 @@ std::vector<uint64_t> SourceStore::getAllActiveSourceIds() const
         }
     }
     return ids;
-}
-
-int SourceStore::getTotalCount() const
-{
-    const juce::ScopedReadLock readLock(lock_);
-    return static_cast<int>(sources_.size());
 }
 
 } // namespace OpenTune

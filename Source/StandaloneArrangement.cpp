@@ -430,20 +430,6 @@ std::set<StandaloneArrangement::PlacementSelectionKey> StandaloneArrangement::ge
     return selectedPlacements_;
 }
 
-bool StandaloneArrangement::setSelectedPlacements(std::set<PlacementSelectionKey> placements)
-{
-    const juce::ScopedWriteLock lock(stateLock_);
-    for (const auto& key : placements) {
-        if (!isValidTrackId(key.trackId) || key.placementId == 0)
-            return false;
-        const int index = findPlacementIndexUnlocked(key.trackId, key.placementId);
-        if (index < 0 || tracks_[static_cast<size_t>(key.trackId)].placements[static_cast<size_t>(index)].isRetired)
-            return false;
-    }
-    selectedPlacements_ = std::move(placements);
-    return true;
-}
-
 StandaloneArrangement::SelectionState StandaloneArrangement::getSelectionState() const
 {
     const juce::ScopedReadLock lock(stateLock_);
@@ -762,32 +748,6 @@ StandaloneArrangement::PlacementMoveResult StandaloneArrangement::applyPlacement
     selectedPlacements_ = std::move(movedSelection);
     publishPlaybackSnapshotLocked();
     return PlacementMoveResult::Applied;
-}
-
-bool StandaloneArrangement::setPlacementTimelineStartSeconds(int trackId,
-                                                             uint64_t placementId,
-                                                             double timelineStartSeconds)
-{
-    if (!isValidTrackId(trackId) || placementId == 0) {
-        return false;
-    }
-
-    const juce::ScopedWriteLock lock(stateLock_);
-    const int index = findPlacementIndexUnlocked(trackId, placementId);
-    if (index < 0) {
-        return false;
-    }
-
-    auto& placement = tracks_[static_cast<size_t>(trackId)].placements[static_cast<size_t>(index)];
-    const double clampedTimelineStartSeconds = std::max(0.0, timelineStartSeconds);
-    constexpr double epsilonSeconds = TimeCoordinate::kSecondsPerRenderSample;
-    if (std::abs(placement.timelineStartSeconds - clampedTimelineStartSeconds) <= epsilonSeconds) {
-        return true;
-    }
-
-    placement.timelineStartSeconds = clampedTimelineStartSeconds;
-    publishPlaybackSnapshotLocked();
-    return true;
 }
 
 bool StandaloneArrangement::setPlacementGain(int trackId, uint64_t placementId, float gain)
@@ -1140,28 +1100,6 @@ bool StandaloneArrangement::hasPlacement(TrackIdentity identity, uint64_t placem
     for (int trackId = 0; trackId < kTrackCount; ++trackId)
         if (tracks_[static_cast<size_t>(trackId)].identity == identity)
             return findPlacementIndexUnlocked(trackId, placementId) >= 0;
-    return false;
-}
-
-bool StandaloneArrangement::hasPlacementGlobal(uint64_t placementId) const
-{
-    const juce::ScopedReadLock lock(stateLock_);
-    int trackId = -1;
-    size_t index = 0;
-    return findPlacementByIdGlobalUnlocked(placementId, trackId, index);
-}
-
-bool StandaloneArrangement::hasActivePlacement(TrackIdentity identity, uint64_t placementId) const
-{
-    if (identity == 0 || placementId == 0)
-        return false;
-    const juce::ScopedReadLock lock(stateLock_);
-    for (int trackId = 0; trackId < kTrackCount; ++trackId) {
-        if (tracks_[static_cast<size_t>(trackId)].identity != identity)
-            continue;
-        const int index = findPlacementIndexUnlocked(trackId, placementId);
-        return index >= 0 && !tracks_[static_cast<size_t>(trackId)].placements[static_cast<size_t>(index)].isRetired;
-    }
     return false;
 }
 

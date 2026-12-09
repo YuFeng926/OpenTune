@@ -151,12 +151,6 @@ void AppLogger::emergencyError(const juce::String& message) noexcept
     } catch (...) {}
 }
 
-void AppLogger::setLogLevel(LogLevel level)
-{
-    const juce::ScopedLock sl(getLoggerLock());
-    getLogLevelInstance() = level;
-}
-
 LogLevel AppLogger::getLogLevel()
 {
     const juce::ScopedLock sl(getLoggerLock());

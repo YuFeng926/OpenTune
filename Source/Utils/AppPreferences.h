@@ -152,7 +152,6 @@ public:
     F0ModelType getF0ModelType() const;
 
     void setGridStyle(PianoGridStyle gridStyle);
-    PianoGridStyle getGridStyle() const;
 
     void setTimelineDisplayMode(TimelineDisplayMode mode);
     TimelineDisplayMode getTimelineDisplayMode() const;

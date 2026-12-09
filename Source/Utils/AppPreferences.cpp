@@ -1070,12 +1070,6 @@ void AppPreferences::setGridStyle(PianoGridStyle gridStyle)
     saveLocked();
 }
 
-PianoGridStyle AppPreferences::getGridStyle() const
-{
-    const std::lock_guard<std::mutex> lock(mutex_);
-    return state_.shared.gridStyle;
-}
-
 TimelineDisplayMode AppPreferences::getTimelineDisplayMode() const
 {
     const std::lock_guard<std::mutex> lock(mutex_);

@@ -1598,12 +1598,6 @@ void PianoRollComponent::applyCommittedContentEditSync(const ContentCommitSnapsh
     parameterTargetDidChange();
 }
 
-std::vector<PitchCorrectionSegment> PianoRollComponent::getCurrentSegments() const
-{
-    if (!currentCurve_) return {};
-    return currentCurve_->getCorrectionSegments();
-}
-
 bool PianoRollComponent::selectNotesOverlappingFrames(int startFrame, int endFrameExclusive)
 {
     const auto& notes = getCommittedNotes();
@@ -3606,11 +3600,6 @@ void PianoRollComponent::applyEditedContentAudioBuffer(std::shared_ptr<const juc
     // placement 集合驱动 setAudioSource/清理，每个实际变化只置一次债。
 }
 
-double PianoRollComponent::getContentDurationSeconds() const
-{
-    return activeContentProjection().contentDurationSeconds;
-}
-
 const PianoRollComponent::TimelineContentPlacement* PianoRollComponent::findEditedPlacement() const noexcept
 {
     if (!editedContentKey_.isValid())
@@ -3645,20 +3634,6 @@ double PianoRollComponent::sourceTimeToTimelineTime(double sourceSeconds) const
 int PianoRollComponent::sourceTimeToX(double sourceSeconds) const
 {
     return makeViewMapper().timeToX(sourceTimeToTimelineTime(sourceSeconds));
-}
-
-double PianoRollComponent::xToSourceTime(int x) const
-{
-    const auto projection = activeContentProjection();
-    if (!projection.isValid())
-        return 0.0;
-
-    const auto snap = readEditedSnapshot();
-    if (!snap)
-        return 0.0;
-
-    const PianoRollTimeMap map(projection, *snap->timeGrid, makeViewMapper());
-    return map.xToSource(x);
 }
 
 SourceEditRange PianoRollComponent::sourceEditRange() const
@@ -3743,25 +3718,6 @@ void PianoRollComponent::deriveSingleTimelineContentPlacement()
     }
 
     applyTimelineContentPlacements(std::move(placements), false);
-}
-
-bool PianoRollComponent::setContentProjection(const ContentTimelineProjection& projection)
-{
-    const bool changed = std::abs(pendingSingleContentProjection_.timelineStartSeconds - projection.timelineStartSeconds) > 1.0e-9
-        || std::abs(pendingSingleContentProjection_.timelineDurationSeconds - projection.timelineDurationSeconds) > 1.0e-9
-        || std::abs(pendingSingleContentProjection_.contentStartSeconds - projection.contentStartSeconds) > 1.0e-9
-        || std::abs(pendingSingleContentProjection_.contentDurationSeconds - projection.contentDurationSeconds) > 1.0e-9;
-
-    if (!changed) {
-        return false;
-    }
-
-    pendingSingleContentProjection_ = projection;
-    explicitTimelineContentPlacements_ = false;
-    deriveSingleTimelineContentPlacement();
-    userScrollHold_ = false;
-    requestContentRedraw();
-    return true;
 }
 
 void PianoRollComponent::setTimelineContentPlacements(std::vector<TimelineContentPlacement> placements)
@@ -5456,10 +5412,6 @@ void PianoRollComponent::handleHorizontalScrollWheel(float deltaX, float deltaY)
         0.0,
         pps);
     commitViewportRequest(req);
-}
-
-void PianoRollComponent::handleVerticalScrollWheel(float deltaY) {
-    handleVerticalScrollPixels(static_cast<double>(deltaY) * static_cast<double>(zoomSensitivity_.scrollSpeed));
 }
 
 void PianoRollComponent::handleHorizontalZoomWheel(const juce::MouseEvent& e, float deltaY) {

@@ -79,16 +79,6 @@ SoundTouchStretcher::SoundTouchStretcher(double sampleRate, int channels)
 
 SoundTouchStretcher::~SoundTouchStretcher() = default;
 
-uint32_t SoundTouchStretcher::getSoundTouchSettings() noexcept
-{
-    uint32_t v = 0;
-    v |= (static_cast<uint32_t>(kSettingUseAaFilter) & 0xFFu);
-    v |= (static_cast<uint32_t>(kSettingUseQuickSeek) & 0xFFu) << 8;
-    v |= (static_cast<uint32_t>(kSettingSeekWindowMs) & 0xFFu) << 16;
-    v |= (static_cast<uint32_t>(kSettingOverlapMs)    & 0xFFu) << 24;
-    return v;
-}
-
 // ---------------------------------------------------------------------------
 // TempoSchedule build
 // ---------------------------------------------------------------------------

@@ -176,8 +176,6 @@ public:
     TrackIdentity getTrackIdentity(int trackId) const;
     int findTrackIndexByIdentity(TrackIdentity identity) const;
     bool hasPlacement(TrackIdentity identity, uint64_t placementId) const;
-    bool hasPlacementGlobal(uint64_t placementId) const;
-    bool hasActivePlacement(TrackIdentity identity, uint64_t placementId) const;
 
     int getActiveTrackId() const;
     bool setActiveTrack(int trackId);
@@ -211,7 +209,6 @@ public:
     bool selectPlacement(int trackId, uint64_t placementId);
     bool setSelectedPlacementIndex(int trackId, int placementIndex);
     std::set<PlacementSelectionKey> getSelectedPlacements() const;
-    bool setSelectedPlacements(std::set<PlacementSelectionKey> placements);
     SelectionState getSelectionState() const;
     bool setSelectionState(const SelectionState& state);
     void clear();
@@ -230,7 +227,6 @@ public:
 
     enum class PlacementMoveResult { Applied, Unchanged, Rejected };
     PlacementMoveResult applyPlacementMoves(const std::vector<PlacementMove>& moves);
-    bool setPlacementTimelineStartSeconds(int trackId, uint64_t placementId, double timelineStartSeconds);
     bool setPlacementGain(int trackId, uint64_t placementId, float gain);
     bool setPlacementTrim(int trackId, uint64_t placementId, double clipInSeconds, double durationSeconds);
     bool setPlacementFade(int trackId, uint64_t placementId, double fadeInDuration, double fadeOutDuration);

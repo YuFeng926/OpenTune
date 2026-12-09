@@ -398,13 +398,6 @@ std::vector<float> ResamplingManager::downsampleForInference(
     return resample(input, inputLength, inputSR, targetSR);
 }
 
-std::vector<float> ResamplingManager::upsampleForHost(
-    const float* input, size_t inputLength,
-    double inputSR, double targetSR
-) {
-    return resample(input, inputLength, inputSR, targetSR);
-}
-
 std::vector<float> ResamplingManager::resampleRange(
     const float* input, size_t inputLength, double inputSR, double targetSR,
     int64_t firstInputSample, int64_t firstOutputSample, int outputLength)
@@ -523,16 +516,6 @@ PlaybackSampleGeometry::SampleSpan ResamplingManager::requiredInputRange(
     const RangePlan plan = buildRangePlan(resampler, requiredBegin, outputEnd);
 
     return { plan.firstInput, plan.supportEnd };
-}
-
-std::vector<float> ResamplingManager::resampleExactLength(
-    const float* input, size_t inputLength,
-    double inputSR, double targetSR, int outputLength)
-{
-    if (outputLength <= 0)
-        return {};
-
-    return resampleRange(input, inputLength, inputSR, targetSR, 0, 0, outputLength);
 }
 
 std::vector<float> ResamplingManager::resample(

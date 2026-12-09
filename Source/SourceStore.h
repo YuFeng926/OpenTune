@@ -52,17 +52,12 @@ public:
     bool deleteSource(uint64_t sourceId); // 物理删除指定 Source
     bool containsSource(uint64_t sourceId) const;        // active only
     bool getSnapshot(uint64_t sourceId, SourceSnapshot& out) const; // 获取指定 Source 的只读快照
-    bool getAudioBuffer(uint64_t sourceId, std::shared_ptr<const juce::AudioBuffer<float>>& out) const; // 获取指定 Source 的音频缓冲区共享指针
 
     /** 获取所有 active source 的 ID 列表（用于工程保存等需要枚举的场景） */
     std::vector<uint64_t> getAllActiveSourceIds() const;
 
-    /** 获取 source 总数（含 retired），用于容量估计 */
-    int getTotalCount() const;
-
     // 软删除/恢复接口，供 UndoAction 和垃圾回收使用
     bool retireSource(uint64_t id);
-    bool reviveSource(uint64_t id);
     bool isRetired(uint64_t id) const;
     bool physicallyDeleteIfReclaimable(uint64_t id);
     std::vector<uint64_t> getRetiredSourceIds() const;

@@ -110,20 +110,6 @@ public:
     void setGlowQuality(int quality) { glowQuality_ = std::clamp(quality, 1, 3); }
     int glowQuality() const { return glowQuality_; }
 
-    // ── 图例（动态数量） ──
-    struct LegendItem {
-        bool isCombined = false;
-        int filterIndex = -1;  // -1 = combined, 0..N-1 = filter index
-        juce::String label;
-        juce::Colour color;
-        bool enabled = true;
-    };
-    std::vector<LegendItem> buildLegendItems() const;
-    void drawLegend(juce::Graphics& g, const std::vector<LegendItem>& items,
-                    int hoveredLegendIndex = -1) const;
-    int hitTestLegend(juce::Point<float> pos, const std::vector<LegendItem>& items) const;
-    juce::Rectangle<float> legendBounds(const std::vector<LegendItem>& items) const;
-
     // ── 视图范围按钮 ──
     enum class ViewRangeButton { None, Decrease, Increase };
     void drawViewRangeButtons(juce::Graphics& g,
@@ -192,8 +178,6 @@ private:
                                    juce::Rectangle<float> graphBounds, double gainRangeDb);
     void drawGrid(juce::Graphics& g) const;
     void drawAxisLabels(juce::Graphics& g) const;
-
-    float measureLegendItemWidth(const juce::String& label) const;
 
     /// 旧 type-based fallback（paletteSlot 无效时使用）
     static juce::Colour typeFallbackColor(EqFilterType type);
