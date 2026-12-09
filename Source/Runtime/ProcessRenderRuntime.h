@@ -104,7 +104,7 @@ public:
         std::function<void(ContentKey, const juce::String&)> chunkFailed;
         // Application-level failure notification uses the same lifecycle gate.
         uint64_t contentRevision{0};
-        std::function<void(ContentKey, uint64_t, uint64_t, const juce::String&,
+        std::function<void(ContentKey, uint64_t, const juce::String&,
                            std::shared_ptr<RenderCache>)> applicationFailure;
         std::shared_ptr<RenderCache> renderCache;
     };
@@ -123,7 +123,6 @@ public:
     // a render worker thread; the completion gate suppresses teardown cancellation.
     static void notifyApplicationRenderFailure(ContentKey key,
                                                 uint64_t contentRevision,
-                                                uint64_t targetRevision,
                                                 const juce::String& reason,
                                                 std::shared_ptr<RenderCache> renderCache,
                                                 std::shared_ptr<CompletionGate> gate);
@@ -132,7 +131,6 @@ public:
     // dispatch so the liveness check and the dialog share one dispatch point.
     static void displayApplicationRenderFailure(ContentKey key,
                                                 uint64_t contentRevision,
-                                                uint64_t targetRevision,
                                                 const juce::String& reason,
                                                 std::shared_ptr<RenderCache> renderCache);
     void retainOwner();
@@ -192,9 +190,6 @@ public:
     bool isVocoderReady() const noexcept;
     bool isVocoderReconfiguring() const noexcept;
 
-    std::size_t controlQueueDepth() const noexcept;
-    bool hasActiveTransaction() const noexcept;
-
     // lane 撤租：在 vocoderMutex_ 内推进该 CRS 的租约代际后再广播，与域等待者
     // 的谓词共用同一把锁，杜绝「谓词读旧值 → 计数推进并广播 → 进入 wait」的
     // 丢失唤醒窗口。
@@ -207,10 +202,6 @@ public:
 private:
     friend struct ProcessRenderRuntimeTestAccess;
 
-    // The probes below exist for the runtime contract tests: controlQueueDepth and
-    // hasActiveTransaction are read directly, the rest only through
-    // ProcessRenderRuntimeTestAccess.
-    uint64_t vocoderEpoch() const noexcept;
     int ownerCount() const noexcept;
     bool isControlWorkerJoinable() const noexcept;
 

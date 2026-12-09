@@ -1322,7 +1322,6 @@ void PianoRollRenderer::drawF0SelectionHighlight(juce::Graphics& g,
     const auto& pitchSnapshot = item.content.ownerSnapshot->pitchCurve;
     if (!pitchSnapshot || pitchSnapshot->size() == 0) return;
     if (item.content.notesPrimaryScheme) return;   // OpenDyne：notes-primary 无 F0 框选
-    if (!ctx.showOriginalF0) return;
     if (!ctx.hasF0Selection || ctx.f0SelectionRanges.empty()) return;
 
     if (!item.placement.projection.isValid()) return;
@@ -1435,10 +1434,6 @@ void PianoRollRenderer::drawF0Curve(juce::Graphics& g,
     if (!pitchSnapshot || pitchSnapshot->size() == 0)
         return;
 
-    if (!ctx.showOriginalF0 && !ctx.showCorrectedF0)
-        return;
-
-    // F0 投影缓存解析在绘制开关判定之后：两条 F0 线都隐藏时不构建投影。
     const F0VisualCacheEntry* f0Cache = f0CacheStore.resolve(item.content.ownerSnapshot,
                                                              item.content.committedSnapshot,
                                                              item.placement.projection);
@@ -1575,7 +1570,7 @@ void PianoRollRenderer::drawF0Curve(juce::Graphics& g,
     };
 
     // Draw original F0 (thin) — single contiguous span producer
-    if (ctx.showOriginalF0 && !item.content.notesPrimaryScheme) {
+    if (!item.content.notesPrimaryScheme) {
         const auto& originalF0 = pitchSnapshot->getOriginalF0();
         const int origStart = startFrame;
         const int origEnd = std::min(endFrame, static_cast<int>(originalF0.size()));
@@ -1669,11 +1664,10 @@ void PianoRollRenderer::drawF0Curve(juce::Graphics& g,
     // OpenDyne（notesPrimaryScheme）：显示有效F0（修正段+回退OriginalF0）；
     // OpenTune：仅 correction segment 覆盖的区域（绘制的音符范围）派生CorrectedF0，
     // 其余区域只显示OriginalF0红色细线。
-    if (ctx.showCorrectedF0) {
-        const bool shouldDrawCorrected = item.content.notesPrimaryScheme
-            ? pitchSnapshot->hasOriginalF0Data()
-            : pitchSnapshot->hasCorrectionLayer();
-        if (shouldDrawCorrected) {
+    const bool shouldDrawCorrected = item.content.notesPrimaryScheme
+        ? pitchSnapshot->hasOriginalF0Data()
+        : pitchSnapshot->hasCorrectionLayer();
+    if (shouldDrawCorrected) {
         auto correctedProducer = [&](auto&& sink) {
             if (item.content.notesPrimaryScheme)
                 item.content.ownerSnapshot->forEachEffectiveF0Span(startFrame, endFrame, sink);
@@ -1807,7 +1801,6 @@ void PianoRollRenderer::drawF0Curve(juce::Graphics& g,
                                                               juce::PathStrokeType::rounded));
                 }
             }
-        }
         }
     }
 }

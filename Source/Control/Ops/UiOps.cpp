@@ -165,7 +165,7 @@ struct ClosedDialogs
 /**
  * Closes the dialogs from the top as Escape does (StandaloneUiControl::closeTopDialog()), and records in the envelope what
  * closing a track-colour dialog committed: the change of the track's colour, which has no undo entry in OpenTune
- * (ui_parity) and whose revert recipe is track.set where the instance reports tracks.v1, and the warning
+ * (ui_parity) and whose revert recipe is track.set, and the warning
  * DIALOG_CLOSE_COMMITTED. It stops early when the dialog on top is no longer the one the
  * checks saw, which only the reaction of a dialog it closed can bring about: the dialogs left open then are open in
  * the result's view, unchecked and untouched.
@@ -174,7 +174,6 @@ std::optional<Error> closeDialogs(ControlOpContext& context, StandaloneUiControl
                                   const std::vector<DialogInfo>& closable, ControlWriteEnvelope& envelope,
                                   ClosedDialogs& out)
 {
-    const bool revertible = controlReportsCapability(context, "tracks.v1");
     for (const auto& dialog : closable) {
         const auto now = bridge.openDialogs();
         if (!now || now->empty() || !sameDialog(now->back(), dialog))
@@ -202,7 +201,7 @@ std::optional<Error> closeDialogs(ControlOpContext& context, StandaloneUiControl
         entry.appendMember("colour", JsonValue::string(*before));
         tracks.append(std::move(entry));
         revertParams.appendMember("tracks", std::move(tracks));
-        const auto revert = revertible ? controlRevertRecipe("track.set", std::move(revertParams)) : JsonValue();
+        const auto revert = controlRevertRecipe("track.set", std::move(revertParams));
         if (after != *before) {
             auto pair = JsonValue::object();
             pair.appendMember("before", JsonValue::string(*before));
@@ -227,8 +226,6 @@ std::optional<Error> closeDialogs(ControlOpContext& context, StandaloneUiControl
         auto data = JsonValue::object();
         data.appendMember("kind", JsonValue::string(dialog.kind));
         envelope.addWarning("DIALOG_CLOSE_COMMITTED", trackRef(dialog.trackId), std::move(data));
-        if (revert.isNull())
-            envelope.addWarning("IRREVERSIBLE", trackRef(dialog.trackId));
     }
     return std::nullopt;
 }
@@ -335,7 +332,7 @@ Result<JsonValue> dismissDialogs(ControlOpContext& context, StandaloneUiControl&
 /**
  * target onboarding. Not showing: asks the editor to mark onboarding as shown, the preference it checks before it
  * starts the overlay (a user-global preference that no request resets: no_upstream_undo, IRREVERSIBLE).
- * Showing: closes the overlay as pressing Escape until it is gone does, which needs ui.onboardingClose: each Escape
+ * Showing: closes the overlay as pressing Escape until it is gone does: each Escape
  * closes the dialog on top, the overlay's own choice dialog finishes the overlay when it closes (its dismiss callback),
  * and with no dialog left the overlay takes the key itself; the editor's onboarding command records the preference.
  */
@@ -347,9 +344,6 @@ Result<JsonValue> dismissOnboarding(ControlOpContext& context, StandaloneUiContr
     ClosedDialogs closed;
     std::optional<ControlWriteEnvelope> envelope;
     if (showing) {
-        if (!controlReportsCapability(context, "ui.onboardingClose"))
-            return controlOpError("UNSUPPORTED", "capability_missing",
-                                  "closing the onboarding overlay that is showing needs ui.onboardingClose");
         const auto windows = *bridge.openDialogs();
         const auto closable = closableFromTop(windows);
         // The dialogs above the overlay close first, as with Escape; the call has no confirm, so a dialog that would

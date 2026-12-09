@@ -60,12 +60,7 @@ SelectedNoteEqEditPlan planSelectedNoteEqEdit(
     const auto inRange = [affectedStart, affectedEnd](const Note& note) {
         return note.endTime > affectedStart && note.startTime < affectedEnd;
     };
-    plan.beforePatch.affectedRange = affectedRange;
     plan.afterPatch.affectedRange = affectedRange;
-    for (const auto& note : snapshot.notes) {
-        if (inRange(note))
-            plan.beforePatch.afterNotesInRange.push_back(note);
-    }
     for (const auto& note : editedNotes) {
         if (inRange(note))
             plan.afterPatch.afterNotesInRange.push_back(note);

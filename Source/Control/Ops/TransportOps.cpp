@@ -364,7 +364,7 @@ bool controlBpmDiffers(double a, double b)
     return a != b;
 }
 
-void controlReportTempoRounded(ControlOpContext& context, ControlWriteEnvelope& envelope, double fromBpm, double toBpm)
+void controlReportTempoRounded(ControlWriteEnvelope& envelope, double fromBpm, double toBpm)
 {
     auto fields = JsonValue::object();
     fields.appendMember("bpm", tempoBpmField(fromBpm, toBpm));
@@ -373,14 +373,10 @@ void controlReportTempoRounded(ControlOpContext& context, ControlWriteEnvelope& 
     auto effect = JsonValue::object();
     effect.appendMember("fromBpm", controlJsonNumber(fromBpm, 3));
     effect.appendMember("toBpm", controlJsonNumber(toBpm, 3));
-    // transport.setTempo back to the tempo from before; the instance that does not report transport.v1 has no such
-    // method, so there is nothing that could restore it.
-    JsonValue revert;
-    if (controlReportsCapability(context, "transport.v1")) {
-        auto params = JsonValue::object();
-        params.appendMember("bpm", controlJsonNumber(fromBpm, 3));
-        revert = controlRevertRecipe("transport.setTempo", std::move(params));
-    }
+    // transport.setTempo back to the tempo from before.
+    auto params = JsonValue::object();
+    params.appendMember("bpm", controlJsonNumber(fromBpm, 3));
+    JsonValue revert = controlRevertRecipe("transport.setTempo", std::move(params));
     effect.appendMember("revert", std::move(revert));
     envelope.addSideEffect("tempoRounded", std::move(effect));
 }

@@ -13,7 +13,6 @@ struct LoggerState
     juce::CriticalSection lock;
     std::unique_ptr<juce::FileLogger> logger;
     juce::File file;
-    LogLevel level{LogLevel::Info};
 };
 
 LoggerState& getLoggerState()
@@ -25,30 +24,9 @@ LoggerState& getLoggerState()
 
 } // namespace
 
-static juce::CriticalSection& getLoggerLock()
-{
-    return getLoggerState().lock;
-}
-
-static std::unique_ptr<juce::FileLogger>& getLoggerInstance()
-{
-    return getLoggerState().logger;
-}
-
-static juce::File& getLogFileInstance()
-{
-    return getLoggerState().file;
-}
-
-static LogLevel& getLogLevelInstance()
-{
-    return getLoggerState().level;
-}
-
 const char* AppLogger::levelToString(LogLevel level)
 {
     switch (level) {
-        case LogLevel::Debug:   return "DEBUG";
         case LogLevel::Info:    return "INFO";
         case LogLevel::Warning: return "WARN";
         case LogLevel::Error:   return "ERROR";
@@ -58,18 +36,13 @@ const char* AppLogger::levelToString(LogLevel level)
 
 void AppLogger::logWithLevel(LogLevel level, const juce::String& message)
 {
-    LogLevel currentLevel = getLogLevel();
-    int levelPriority[] = {0, 1, 2, 3}; // Debug, Info, Warning, Error
-    if (levelPriority[static_cast<int>(level)] < levelPriority[static_cast<int>(currentLevel)]) {
-        return;
-    }
     log("[" + juce::String(levelToString(level)) + "] " + message);
 }
 
 void AppLogger::initialize()
 {
-    const juce::ScopedLock sl(getLoggerLock());
-    auto& logger = getLoggerInstance();
+    const juce::ScopedLock sl(getLoggerState().lock);
+    auto& logger = getLoggerState().logger;
     if (logger != nullptr) {
         return;
     }
@@ -100,9 +73,9 @@ void AppLogger::initialize()
     ));
 
     if (logger != nullptr) {
-        getLogFileInstance() = logger->getLogFile();
+        getLoggerState().file = logger->getLogFile();
         juce::Logger::setCurrentLogger(logger.get());
-        juce::Logger::writeToLog("Log file: " + getLogFileInstance().getFullPathName());
+        juce::Logger::writeToLog("Log file: " + getLoggerState().file.getFullPathName());
     }
 }
 
@@ -110,11 +83,6 @@ void AppLogger::log(const juce::String& message)
 {
     AppLogger::initialize();
     juce::Logger::writeToLog(message);
-}
-
-void AppLogger::debug(const juce::String& message)
-{
-    logWithLevel(LogLevel::Debug, message);
 }
 
 void AppLogger::info(const juce::String& message)
@@ -151,16 +119,10 @@ void AppLogger::emergencyError(const juce::String& message) noexcept
     } catch (...) {}
 }
 
-LogLevel AppLogger::getLogLevel()
-{
-    const juce::ScopedLock sl(getLoggerLock());
-    return getLogLevelInstance();
-}
-
 juce::File AppLogger::getCurrentLogFile()
 {
-    const juce::ScopedLock sl(getLoggerLock());
-    return getLogFileInstance();
+    const juce::ScopedLock sl(getLoggerState().lock);
+    return getLoggerState().file;
 }
 
 juce::String AppLogger::makeDiagnosticText(const juce::String& stage,

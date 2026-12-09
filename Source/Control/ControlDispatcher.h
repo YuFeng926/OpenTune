@@ -24,8 +24,8 @@ class OpenTuneAudioProcessor;
  * (ControlServerConfig::handler). For each request it:
  * 1. answers SHUTTING_DOWN once serverStopping() began (a request can pass the listener's own stop check
  *    just before the flag is set and reach the handler afterwards);
- * 2. finds the method in the method table (Ops/OpsRegistry.cpp); a defined method this build does not
- *    implement gets UNSUPPORTED(capability_missing);
+ * 2. finds the method in the method table (Ops/OpsRegistry.cpp); the listener has already rejected unknown
+ *    methods and capabilities this instance does not report;
  * 3. checks params on the network thread (shape and ranges only, never OpenTune state):
  *    INVALID_ARGUMENT(invalid_params);
  * 4. submits the method asynchronously to the message thread, with the dispatch timeout of the limits.

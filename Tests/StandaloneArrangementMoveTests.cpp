@@ -814,7 +814,7 @@ bool testDisjointWritesPreserveContextFrames()
 
     const auto committed = processor.commitContentNotesAndSegmentsInRanges(
         key, notes, correction->segments,
-        {OpenTune::ContentEditRangeFrames{correction->writes.front().startFrame,
+        {OpenTune::F0FrameRange{correction->writes.front().startFrame,
                                           correction->writes.front().endFrameExclusive}},
         correction->noteRanges);
     if (!expect(committed != nullptr && committed->pitchCurve != nullptr,
@@ -858,7 +858,7 @@ bool testProtectedNeighborUsesRealSecondBoundary()
 
     const auto committed = processor.commitContentNotesAndSegmentsInRanges(
         key, plan->notes, plan->segments,
-        {OpenTune::ContentEditRangeFrames{plan->writes.front().startFrame,
+        {OpenTune::F0FrameRange{plan->writes.front().startFrame,
                                           plan->writes.front().endFrameExclusive}},
         plan->noteRanges);
     if (!expect(committed != nullptr && committed->pitchCurve != nullptr,
@@ -920,7 +920,7 @@ bool testRegenerateKeepsInteriorShortNote()
 
     const auto committed = processor.commitContentNotesAndSegmentsInRanges(
         key, plan->notes, plan->segments,
-        {OpenTune::ContentEditRangeFrames{plan->writes.front().startFrame,
+        {OpenTune::F0FrameRange{plan->writes.front().startFrame,
                                           plan->writes.front().endFrameExclusive}},
         plan->noteRanges);
     if (!expect(committed != nullptr, "regenerate must commit"))
@@ -1018,12 +1018,8 @@ const OpenTune::PitchCorrectionSegment* coveringSegment(const OpenTune::PitchCur
 bool commitSnapPlan(OpenTune::OpenTuneAudioProcessor& processor, OpenTune::ContentKey key,
                     const OpenTune::ContentAutoSnapPlan& plan)
 {
-    std::vector<OpenTune::ContentEditRangeFrames> writes;
-    writes.reserve(plan.correction.writes.size());
-    for (const auto& range : plan.correction.writes)
-        writes.push_back({range.startFrame, range.endFrameExclusive});
     return processor.commitContentNotesAndSegmentsInRanges(
-               key, plan.notes, plan.correction.segments, writes,
+               key, plan.notes, plan.correction.segments, plan.correction.writes,
                plan.correction.noteRanges) != nullptr;
 }
 
@@ -1172,7 +1168,7 @@ bool testNoteBasedCorrectionDraftTransaction()
     external[0].pitch = 330.0f;
     const auto newer = processor.getContentCommands()->commitNotesAndSegmentsUndoableInRanges(
         key, external, std::vector<OpenTune::PitchCorrectionSegment>{},
-        std::vector<OpenTune::ContentEditRangeFrames>{},
+        std::vector<OpenTune::F0FrameRange>{},
         std::vector<OpenTune::NoteRangeSeconds>{
             {baseline->notes[0].startTime, baseline->notes[0].endTime}},
         "External edit");
@@ -1223,7 +1219,6 @@ bool testProjectPersistenceReferenceFeaturesProducerVocabulary()
         return false;
 
     OpenTune::ProjectSnapshot snapshot;
-    snapshot.header.projectFormatVersion = OpenTune::ProjectPersistence::kCurrentProjectFormatVersion;
     snapshot.header.projectName = "RefFeatureProducerTest";
     snapshot.settings.timeSignatureNumerator = 4;
     snapshot.settings.timeSignatureDenominator = 4;

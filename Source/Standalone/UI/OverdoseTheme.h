@@ -21,7 +21,6 @@ namespace Overdose {
 
         // 浅紫玻璃面板（中等明度，立体感）
         static const juce::uint32 PanelTop           = 0xE8D1C5E5;
-        static const juce::uint32 PanelBottom        = 0xB8B9AED0;
         static const juce::uint32 PanelOpaqueTop     = 0xFFD1C5E5;
         static const juce::uint32 PanelOpaqueMid     = 0xFFC4B9DB;
         static const juce::uint32 PanelOpaqueBottom  = 0xFFB9AED0;
@@ -64,13 +63,11 @@ namespace Overdose {
         static const juce::uint32 DarkControlFace    = 0xFF211730;
         static const juce::uint32 DarkControlEdge    = 0xFF38203F;
 
-        static const juce::uint32 SliderTrack        = 0x70B0A8C8;
         static const juce::uint32 SliderTrackVisual  = 0xFFB0A8C8;
         static const juce::uint32 SliderThumb        = 0xFFD1C5E5;
         static const juce::uint32 SliderThumbEdge    = 0xFFB0A8C8;
 
         static const juce::uint32 ScrollbarTrack     = 0x509A93BB;
-        static const juce::uint32 ScrollbarThumb     = 0xF0FF2097;
         static const juce::uint32 ScrollbarThumbTop  = 0xFFFFD8E8;
         static const juce::uint32 ScrollbarThumbPink = 0xFFFF76BF;
 
@@ -85,27 +82,20 @@ namespace Overdose {
         // 滚动区（暗紫灰底）
         static const juce::uint32 RollBackground     = 0xFF9A93BB;
         static const juce::uint32 LaneC              = 0x22D1C5E5;
-        static const juce::uint32 LaneOther          = 0x149A93BB;
         static const juce::uint32 GridLine           = 0x80B0A8C8;
         static const juce::uint32 GridLineStrong     = 0xA0C4B9DB;
 
         static const juce::uint32 WaveformFill       = 0x60FF2097;
-        static const juce::uint32 WaveformOutline    = 0xFFFF2097;
         static const juce::uint32 PianoWaveform      = 0xFFFF2097;
 
-        static const juce::uint32 OriginalF0         = 0xFFC91B1E;
         static const juce::uint32 CorrectedF0        = 0xFF1D6FC0;
-        static const juce::uint32 ShadowTrack        = 0x306A92FF;
 
         static const juce::uint32 NoteBlock          = 0x80FF2097;
         static const juce::uint32 NoteBlockBorder    = 0xFFFF2097;
         static const juce::uint32 NoteBlockSelected  = 0xA0FF2097;
-        static const juce::uint32 NoteBlockHover     = 0x90FF2097;
 
         static const juce::uint32 Playhead           = 0xFFFF2097;
         static const juce::uint32 PlayheadGlow       = 0x50FF2097;
-        static const juce::uint32 TimelineMarker     = 0xFFFF2097;
-        static const juce::uint32 BeatMarker         = 0x66D1C5E5;
 
         // 钢琴键盘（暗色底）
         static const juce::uint32 KeyBedWhite        = 0xFFD1C5E5;
@@ -113,7 +103,6 @@ namespace Overdose {
         static const juce::uint32 KeyBedBlack        = 0xFF2D2A3E;
         static const juce::uint32 KeyBedBlackBottom  = 0xFF1A1828;
         static const juce::uint32 KeyBedDivider      = 0xFFB0A8C8;
-        static const juce::uint32 KeyPressedGlow     = 0x66FF2097;
 
         // 旋钮（浅紫玻璃）
         static const juce::uint32 KnobBody           = 0xFFD1C5E5;
@@ -122,12 +111,6 @@ namespace Overdose {
         static const juce::uint32 KnobGlow           = 0x52FF2097;
 
 
-        static const juce::uint32 ToolActive         = 0xFFFF2097;
-        static const juce::uint32 ToolInactive       = 0xFF8A7AA5;
-        static const juce::uint32 ButtonInactive     = 0xFFB9AED0;
-
-        static const juce::uint32 StatusProcessing   = 0xFFFFB030;
-        static const juce::uint32 StatusReady        = 0xFF7CDCCC;
         static const juce::uint32 StatusError        = 0xFFFF4F77;
 
 
@@ -144,7 +127,6 @@ namespace Overdose {
         static constexpr float PanelRadius        = 14.0f;
         static constexpr float ControlRadius      = 10.0f;
         static constexpr float FieldRadius        = 10.0f;
-        static constexpr float KnobRadius         = 999.0f;
 
         static constexpr float StrokeThin         = 1.0f;
         static constexpr float StrokeThick        = 1.5f;
@@ -157,9 +139,6 @@ namespace Overdose {
 
         static constexpr float GlowAlpha          = 0.28f;
 
-
-
-        static constexpr float CornerRadius        = 14.0f;
     };
 
 } // namespace Overdose

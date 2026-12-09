@@ -82,8 +82,8 @@ ContentKey chooseActiveCaptureContentKey(const std::vector<TimelineContentPlacem
                                       uint64_t activeDisplaySegmentId,
                                       double hostTimeSeconds)
 {
-    // 与 CaptureSession::resolveDisplaySegment 同语义：先按位置倒序取覆盖的片段，
-    // 再回退到当前显示片段。数据来自离散缓存，稳态不触碰会话锁。
+    // 活跃片段选择规则：先逆序遍历放置，取第一个覆盖 hostTimeSeconds 的放置（后加入者优先），
+    // 再回退到 objectId 等于当前显示片段 id 的放置。数据来自离散缓存，稳态不触碰会话锁。
     for (auto it = placements.rbegin(); it != placements.rend(); ++it) {
         const auto& projection = it->projection;
         if (hostTimeSeconds >= projection.timelineStartSeconds

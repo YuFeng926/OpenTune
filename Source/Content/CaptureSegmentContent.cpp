@@ -2,7 +2,6 @@
 #include "Utils/TimeCoordinate.h"
 #include "ContentSnapshotProjection.h"
 #include "../Utils/PlaybackSampleGeometry.h"
-#include <algorithm>
 #include <cmath>
 #include <utility>
 
@@ -24,40 +23,6 @@ ContentKey CaptureSegmentContent::contentKey() const
 std::shared_ptr<const EditableContentSnapshot> CaptureSegmentContent::snapshotContent() const
 {
     return std::make_shared<const EditableContentSnapshot>(makeContentSnapshot(content_));
-}
-
-void CaptureSegmentContent::retireContent(ContentKey key)
-{
-    if (key != contentKey()) return;
-    CaptureRetiredRecord record;
-    record.key = key;
-    record.content = std::move(content_);
-    captureRetired_.push_back(std::move(record));
-
-    // 与 Standalone retire 对齐：active content 重置为默认 bootstrap identity/revision 1。
-    content_ = ContentState{};
-}
-
-void CaptureSegmentContent::reviveContent(ContentKey key)
-{
-    if (key != contentKey()) return;
-    for (auto it = captureRetired_.begin(); it != captureRetired_.end(); ++it) {
-        if (it->key == key) {
-            content_ = std::move(it->content);
-            // 与 Standalone revive 对齐：恢复后推进一次 contentRevision。
-            ++content_.contentRevision;
-            captureRetired_.erase(it);
-            return;
-        }
-    }
-}
-
-void CaptureSegmentContent::releaseRetiredContent(ContentKey key)
-{
-    if (key != contentKey()) return;
-    captureRetired_.erase(std::remove_if(captureRetired_.begin(), captureRetired_.end(),
-        [&key](const CaptureRetiredRecord& r) { return r.key == key; }),
-        captureRetired_.end());
 }
 
 void CaptureSegmentContent::applyContentState(ContentState state)
@@ -140,8 +105,7 @@ void CaptureSegmentContent::applyAudioBuffer(std::shared_ptr<const juce::AudioBu
 
 void CaptureSegmentContent::applyOriginalF0State(OriginalF0State state)
 {
-    if (!content_.analysis.setOriginalF0State(state))
-        return;
+    content_.analysis.setOriginalF0State(state);
 }
 
 void CaptureSegmentContent::applyOriginalF0FailureReason(std::string reason)

@@ -751,11 +751,6 @@ void AppPreferences::save()
     saveLocked();
 }
 
-void AppPreferences::flush()
-{
-    save();
-}
-
 void AppPreferences::setLanguage(Language language)
 {
     const std::lock_guard<std::mutex> lock(mutex_);

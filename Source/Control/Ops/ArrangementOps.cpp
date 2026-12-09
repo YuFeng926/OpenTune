@@ -178,12 +178,9 @@ void afterChange(ControlOpContext& context)
         bridge->onStructureChanged();
 }
 
-/** A revert recipe using one arrangement.edit op at the current arrangement revision. null
-    when the instance does not report arrangement.v1. */
+/** A revert recipe using one arrangement.edit op at the current arrangement revision. */
 JsonValue editRecipe(ControlOpContext& context, JsonValue op, bool requiresConsent)
 {
-    if (!controlReportsCapability(context, "arrangement.v1"))
-        return JsonValue();
     auto ops = JsonValue::array();
     ops.append(std::move(op));
     auto params = JsonValue::object();

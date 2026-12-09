@@ -19,10 +19,6 @@ namespace OpenTune {
 class SecureRandom
 {
 public:
-    /** Fills the buffer with random bytes. Returns false (and leaves the buffer unspecified) when
-        the system generator fails; callers must then refuse to start. */
-    static bool fill(void* buffer, std::size_t size);
-
     /** byteCount random bytes as lowercase hexadecimal (2 * byteCount characters), or nullopt when
         the system generator fails. */
     static std::optional<std::string> hex(std::size_t byteCount);
@@ -33,6 +29,11 @@ public:
      * examined, whatever the candidate is. Only the length of the candidate influences timing.
      */
     static bool constantTimeEquals(std::string_view candidate, std::string_view expected);
+
+private:
+    /** Fills the buffer with random bytes. Returns false (and leaves the buffer unspecified) when
+        the system generator fails; callers must then refuse to start. */
+    static bool fill(void* buffer, std::size_t size);
 };
 
 } // namespace OpenTune

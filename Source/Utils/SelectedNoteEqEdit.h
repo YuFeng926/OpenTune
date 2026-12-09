@@ -23,7 +23,6 @@ enum class SelectedNoteEqEditStatus
 struct SelectedNoteEqEditPlan
 {
     SelectedNoteEqEditStatus status = SelectedNoteEqEditStatus::NoTarget;
-    ContentNoteRangePatch beforePatch;
     ContentNoteRangePatch afterPatch;
 };
 

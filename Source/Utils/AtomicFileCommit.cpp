@@ -7,9 +7,6 @@
 #include <cerrno>
 #include <cstdio>
 #include <unistd.h>
-#if defined(__APPLE__)
-#include <cstdio>
-#endif
 #endif
 
 namespace OpenTune {

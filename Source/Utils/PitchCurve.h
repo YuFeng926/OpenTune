@@ -447,18 +447,6 @@ public:
         const auto& segments = snapshot->getCorrectionSegments();
         return std::vector<PitchCorrectionSegment>(segments.begin(), segments.end());
     }
-    void clear() {
-        uint64_t newGen = incrementGeneration();
-        auto newSnapshot = std::make_shared<const PitchCurveSnapshot>(
-            std::vector<float>(),
-            std::vector<float>(),
-            std::vector<PitchCorrectionSegment>(),
-            512,
-            16000.0,
-            newGen
-        );
-        std::atomic_store(&snapshot_, newSnapshot);
-    }
 
     void setHopSize(int hopSize) {
         auto oldSnapshot = getSnapshot();

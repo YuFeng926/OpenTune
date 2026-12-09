@@ -1,7 +1,6 @@
 #pragma once
 
 #include <cmath>
-#include <cstdint>
 
 #include "TimeCoordinate.h"
 
@@ -17,18 +16,6 @@ inline double waveformSecondsPerPeak(int samplesPerPeak, double sampleRate) noex
     if (samplesPerPeak <= 0 || !std::isfinite(rate))
         return 0.0;
     return TimeCoordinate::secondsPerFrameFor(samplesPerPeak, rate);
-}
-
-inline int64_t waveformPeakIndexAtSourceTime(double sourceSeconds,
-                                             int samplesPerPeak,
-                                             double sampleRate) noexcept
-{
-    if (!(sourceSeconds >= 0.0) || !std::isfinite(sourceSeconds))
-        return -1;
-    const double secondsPerPeak = waveformSecondsPerPeak(samplesPerPeak, sampleRate);
-    if (!(secondsPerPeak > 0.0))
-        return -1;
-    return TimeCoordinate::stepIndexAtOrBefore(sourceSeconds, secondsPerPeak);
 }
 
 } // namespace OpenTune

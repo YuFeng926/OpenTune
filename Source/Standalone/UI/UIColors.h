@@ -19,7 +19,6 @@ struct UIColors
     static inline juce::Colour primaryPurple { 0xFF6A9AB8 };
     static inline juce::Colour accent { 0xFF6A9AB8 };
     static inline juce::Colour lightPurple { 0xFF8AB8D0 };
-    static inline juce::Colour darkPurple { 0xFF4A7A98 };
 
     // Background Colors
     static inline juce::Colour backgroundDark { 0xFF222830 };
@@ -39,49 +38,32 @@ struct UIColors
     // 3D Effect Colors (for CyberNeon)
     static inline juce::Colour bevelLight { 0xFF4A4A60 };
     static inline juce::Colour bevelDark { 0xFF080810 };
-    static inline juce::Colour glowColor { 0xFF00F5FF };
 
     // Text Colors
     static inline juce::Colour textPrimary { 0xFFECF0F1 };
     static inline juce::Colour textSecondary { 0xFFBDC3C7 };
     static inline juce::Colour textDisabled { 0xFF7F8C8D };
-    static inline juce::Colour textHighlight { 0xFF7FB3D5 };
 
     // Piano Roll Colors
     static inline juce::Colour rollBackground { 0xFF1E2329 };
-    static inline juce::Colour laneC { 0xFF2F3640 };
-    static inline juce::Colour laneOther { 0xFF252B33 };
     static inline juce::Colour gridLine { 0xFF3E4652 };
 
     // Pitch Curve Colors
-    static inline juce::Colour originalF0 { 0xFFC91B1E };   // Piano Roll reference red
     static inline juce::Colour correctedF0 { 0xFF1D6FC0 };  // Piano Roll reference blue
-    static inline juce::Colour shadowTrack { 0x30196FC4 };
 
     // Note Block Colors
     static inline juce::Colour noteBlock { 0xFF235AA8 };
     static inline juce::Colour noteBlockBorder { 0xFF3A69A2 };
     static inline juce::Colour noteBlockSelected { 0xFF2F6FC4 };
-    static inline juce::Colour noteBlockHover { 0xFF2A63B8 };
 
     // Playhead & Timeline
     static inline juce::Colour playhead { 0xFFFFFFFF };
-    static inline juce::Colour timelineMarker { 0xFF7FB3D5 };
-    static inline juce::Colour beatMarker { 0xFF4E5865 };
-
-    // Tool Selection
-    static inline juce::Colour toolActive { 0xFF7FB3D5 };
-    static inline juce::Colour toolInactive { 0xFF4E5865 };
-    static inline juce::Colour buttonInactive { 0xFF4E5865 };
 
     // Status Indicators
-    static inline juce::Colour statusProcessing { 0xFFF39C12 };
-    static inline juce::Colour statusReady { 0xFF2ECC71 };
     static inline juce::Colour statusError { 0xFFE74C3C };
 
     // Waveform Colors - Dark Grey to match button style
     static inline juce::Colour waveformFill { 0x600C3C4A };
-    static inline juce::Colour waveformOutline { 0xFF0C3C4A };
 
     // Knob Colors
     static inline juce::Colour knobBody { 0xFF1B2026 };
@@ -131,12 +113,10 @@ struct UIColors
     // 阴影层级（用于现代 UI 的立体感表达）
     // L1: Ambient（面板贴底）
     // L2: Float（悬浮控件，例如顶部条/工具条）
-    // L3: Pop（弹窗/菜单）
     enum class ShadowLevel : int
     {
         Ambient = 0,
         Float = 1,
-        Pop = 2
     };
 
     static void applyTheme(const ThemeTokens& tokens)
@@ -144,7 +124,6 @@ struct UIColors
         primaryPurple = tokens.primaryPurple;
         accent = tokens.accent;
         lightPurple = tokens.lightPurple;
-        darkPurple = tokens.darkPurple;
 
         backgroundDark = tokens.backgroundDark;
         backgroundMedium = tokens.backgroundMedium;
@@ -160,41 +139,25 @@ struct UIColors
 
         bevelLight = tokens.bevelLight;
         bevelDark = tokens.bevelDark;
-        glowColor = tokens.glowColor;
 
         textPrimary = tokens.textPrimary;
         textSecondary = tokens.textSecondary;
         textDisabled = tokens.textDisabled;
-        textHighlight = tokens.textHighlight;
 
         rollBackground = tokens.rollBackground;
-        laneC = tokens.laneC;
-        laneOther = tokens.laneOther;
         gridLine = tokens.gridLine;
 
-        originalF0 = tokens.originalF0;
         correctedF0 = tokens.correctedF0;
-        shadowTrack = tokens.shadowTrack;
 
         noteBlock = tokens.noteBlock;
         noteBlockBorder = tokens.noteBlockBorder;
         noteBlockSelected = tokens.noteBlockSelected;
-        noteBlockHover = tokens.noteBlockHover;
 
         playhead = tokens.playhead;
-        timelineMarker = tokens.timelineMarker;
-        beatMarker = tokens.beatMarker;
 
-        toolActive = tokens.toolActive;
-        toolInactive = tokens.toolInactive;
-        buttonInactive = tokens.buttonInactive;
-
-        statusProcessing = tokens.statusProcessing;
-        statusReady = tokens.statusReady;
         statusError = tokens.statusError;
 
         waveformFill = tokens.waveformFill;
-        waveformOutline = tokens.waveformOutline;
 
         knobBody = tokens.knobBody;
         knobIndicator = tokens.knobIndicator;
@@ -1269,9 +1232,9 @@ struct UIColors
         {
             const auto shadowBase = juce::Colour { Aurora::Colors::BgDeep }.darker(0.85f);
             const auto coolLift = juce::Colour { Aurora::Colors::TraySideGlow };
-            const auto glowAlpha = level == ShadowLevel::Ambient ? 0.15f : (level == ShadowLevel::Float ? 0.20f : 0.26f);
-            const auto radius = level == ShadowLevel::Ambient ? 14 : (level == ShadowLevel::Float ? 20 : 28);
-            const auto offsetY = level == ShadowLevel::Ambient ? 2 : (level == ShadowLevel::Float ? 4 : 7);
+            const auto glowAlpha = level == ShadowLevel::Ambient ? 0.15f : 0.20f;
+            const auto radius = level == ShadowLevel::Ambient ? 14 : 20;
+            const auto offsetY = level == ShadowLevel::Ambient ? 2 : 4;
             ds.colour = shadowBase.interpolatedWith(coolLift, 0.18f).withAlpha(glowAlpha);
             ds.radius = radius;
             ds.offset = { 0, offsetY };
@@ -1279,7 +1242,7 @@ struct UIColors
         else if (themeId == ThemeId::DarkBlueGrey)
         {
             // 深蓝灰主题：不要用纯黑阴影，使用带环境色偏移的“冷色空气感”
-            // 注意：这里故意不复用 style.shadowAlpha/radius，因为我们需要 L1/L2/L3 分层。
+            // 注意：这里故意不复用 style.shadowAlpha/radius，因为我们需要 L1/L2 分层。
             const auto shadowBase = juce::Colour { 0xFF050A12 }; // 冷色深阴影基色
             if (level == ShadowLevel::Ambient)
             {
@@ -1287,17 +1250,11 @@ struct UIColors
                 ds.radius = 14;
                 ds.offset = { 0, 3 };
             }
-            else if (level == ShadowLevel::Float)
+            else
             {
                 ds.colour = shadowBase.withAlpha(0.34f);
                 ds.radius = 20;
                 ds.offset = { 0, 6 };
-            }
-            else
-            {
-                ds.colour = shadowBase.withAlpha(0.45f);
-                ds.radius = 26;
-                ds.offset = { 0, 10 };
             }
         }
         else if (themeId == ThemeId::BlueBreeze)
@@ -1309,17 +1266,11 @@ struct UIColors
                 ds.radius = 18;
                 ds.offset = { 0, 4 };
             }
-            else if (level == ShadowLevel::Float)
+            else
             {
                 ds.colour = shadowBase.withAlpha(0.16f);
                 ds.radius = 26;
                 ds.offset = { 0, 7 };
-            }
-            else
-            {
-                ds.colour = shadowBase.withAlpha(0.22f);
-                ds.radius = 34;
-                ds.offset = { 0, 10 };
             }
         }
         else if (themeId == ThemeId::Overdose)
@@ -1331,17 +1282,11 @@ struct UIColors
                 ds.radius = 14;
                 ds.offset = { 0, 4 };
             }
-            else if (level == ShadowLevel::Float)
+            else
             {
                 ds.colour = shadowBase.withAlpha(0.18f);
                 ds.radius = 22;
                 ds.offset = { 0, 7 };
-            }
-            else
-            {
-                ds.colour = shadowBase.withAlpha(0.24f);
-                ds.radius = 30;
-                ds.offset = { 0, 10 };
             }
         }
         else
@@ -2042,33 +1987,6 @@ struct UIColors
             juce::Font::getDefaultSansSerifFontName(), height, styleFlags));
     }
 
-};
-
-// Small font text button
-class SmallFontTextButton : public juce::TextButton
-{
-public:
-    SmallFontTextButton(const juce::String& name = {}) : juce::TextButton(name) {}
-
-    void paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown) override
-    {
-        auto bounds = getLocalBounds().toFloat();
-
-        juce::Colour buttonColor;
-        if (shouldDrawButtonAsDown)
-            buttonColor = UIColors::buttonPressed;
-        else if (shouldDrawButtonAsHighlighted)
-            buttonColor = UIColors::buttonHover;
-        else
-            buttonColor = findColour(juce::TextButton::buttonColourId);
-
-        g.setColour(buttonColor);
-        g.fillRoundedRectangle(bounds, 4.0f);
-
-        g.setColour(findColour(juce::TextButton::textColourOffId));
-        g.setFont(UIColors::getUIFontExact(12.0f));
-        g.drawText(getButtonText(), bounds, juce::Justification::centred);
-    }
 };
 
 } // namespace OpenTune

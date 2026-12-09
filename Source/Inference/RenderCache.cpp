@@ -43,16 +43,6 @@ void releaseRenderCacheBytes(size_t bytes) noexcept
     RenderCache::renderCacheCurrentBytes().fetch_sub(bytes, std::memory_order_acq_rel);
 }
 
-void recordRenderCachePeak(size_t current) noexcept
-{
-    auto& peak = RenderCache::renderCachePeakBytes();
-    size_t observed = peak.load(std::memory_order_relaxed);
-    while (current > observed
-           && !peak.compare_exchange_weak(observed, current,
-                                          std::memory_order_relaxed,
-                                          std::memory_order_relaxed)) {}
-}
-
 std::shared_ptr<const std::vector<float>> makeTrackedPcm(
     std::vector<float>&& audio, size_t preReservedBytes = 0)
 {
@@ -91,7 +81,6 @@ std::shared_ptr<const std::vector<float>> makeTrackedPcm(
         throw;
     }
 
-    recordRenderCachePeak(RenderCache::renderCacheCurrentBytes().load(std::memory_order_relaxed));
     // shared_ptr invokes its deleter if allocating the control block fails.
     return std::shared_ptr<const std::vector<float>>(
         raw, [reservedBytes](const std::vector<float>* value) {
@@ -112,17 +101,7 @@ std::atomic<size_t>& RenderCache::globalCacheCurrentBytes() {
     return value;
 }
 
-std::atomic<size_t>& RenderCache::globalCachePeakBytes() {
-    static std::atomic<size_t> value{0};
-    return value;
-}
-
 std::atomic<size_t>& RenderCache::renderCacheCurrentBytes() {
-    static std::atomic<size_t> value{0};
-    return value;
-}
-
-std::atomic<size_t>& RenderCache::renderCachePeakBytes() {
     static std::atomic<size_t> value{0};
     return value;
 }
@@ -358,7 +337,6 @@ bool RenderCache::rebuildPrepared(double requestedSampleRate)
 
             if (aliasCanonical) {
                 pc.audio = chunk.audio;
-                pc.audioRevision = chunk.audioRevision;
                 pc.sourceRevision = chunk.contentRevision;
                 preparedSnapshot->chunks.push_back(std::move(pc));
                 continue;
@@ -402,7 +380,6 @@ bool RenderCache::rebuildPrepared(double requestedSampleRate)
                 && prevIt->second->dependencies == dependencies)
             {
                 pc.audio = prevIt->second->audio;
-                pc.audioRevision = chunk.audioRevision;
                 pc.sourceRevision = chunk.contentRevision;
                 pc.dependencies = std::move(dependencies);
                 preparedSnapshot->chunks.push_back(std::move(pc));
@@ -425,7 +402,6 @@ bool RenderCache::rebuildPrepared(double requestedSampleRate)
             pc.audio = makeTrackedPcm(std::move(resampled), reservedBytes);
             if (!pc.audio)
                 return false;
-            pc.audioRevision = chunk.audioRevision;
             pc.sourceRevision = chunk.contentRevision;
             pc.dependencies = std::move(dependencies);
 
@@ -1144,11 +1120,6 @@ RenderCache::StateSnapshot RenderCache::getStateSnapshot() const {
         snapshot.canonicalSettled = isCanonicalSettledLocked_();
         for (const auto& [key, chunk] : chunks_) {
             juce::ignoreUnused(key);
-
-            snapshot.hasPublishedAudio = snapshot.hasPublishedAudio
-                || (chunk.publishedRevision > 0 && chunk.audio != nullptr && !chunk.audio->empty());
-            snapshot.hasNonBlankChunks = snapshot.hasNonBlankChunks
-                || chunk.status != Chunk::Status::Blank;
 
             switch (chunk.status) {
                 case Chunk::Status::Idle: ++snapshot.chunkStats.idle; break;

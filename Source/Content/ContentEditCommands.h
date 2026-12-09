@@ -27,11 +27,6 @@ struct EditableContentSnapshot;
 
 using ContentCommitSnapshot = std::shared_ptr<const EditableContentSnapshot>;
 
-struct ContentEditRangeFrames {
-    int startFrame{0};
-    int endFrameExclusive{0};
-};
-
 using ContentEditRangeSeconds = NoteRangeSeconds;
 
 struct ContentNoteRangePatch {
@@ -127,14 +122,14 @@ public:
         ContentKey key,
         std::vector<Note> notes,
         std::vector<PitchCorrectionSegment> segments,
-        const std::vector<ContentEditRangeFrames>& writes,
+        const std::vector<F0FrameRange>& writes,
         std::vector<NoteRangeSeconds> noteRanges) = 0;
 
     virtual ContentCommitSnapshot commitNotesAndSegmentsWithOriginalF0(
         ContentKey key,
         std::vector<Note> notes,
         std::vector<PitchCorrectionSegment> segments,
-        ContentEditRangeFrames write,
+        F0FrameRange write,
         std::vector<NoteRangeSeconds> noteRanges,
         std::vector<float> originalF0InRange,
         std::optional<std::vector<F0FrameRange>> erasedRanges = std::nullopt) = 0;
@@ -143,7 +138,7 @@ public:
         ContentKey key,
         std::vector<Note> notes,
         std::vector<PitchCorrectionSegment> segments,
-        const std::vector<ContentEditRangeFrames>& writes,
+        const std::vector<F0FrameRange>& writes,
         std::vector<NoteRangeSeconds> noteRanges,
         const juce::String& description) = 0;
 
@@ -152,7 +147,7 @@ public:
         const std::vector<Note>& beforeNotes,
         const std::vector<PitchCorrectionSegment>& beforeSegments,
         ContentCommitSnapshot after,
-        const std::vector<ContentEditRangeFrames>& writes,
+        const std::vector<F0FrameRange>& writes,
         std::vector<NoteRangeSeconds> noteRanges,
         const juce::String& description) const = 0;
 

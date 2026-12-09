@@ -21,12 +21,12 @@ struct PasteNotesEditPlan
 {
     PasteNotesStatus status = PasteNotesStatus::EmptyClipboard;
     std::vector<Note> pastedNotes;
-    ContentNoteRangePatch beforePatch;
     ContentNoteRangePatch afterPatch;
 };
 
 // 纯计算：revision 校验（不匹配 → StaleRevision）→ 剪贴板平移到 pasteStartTime
-// （保留各字段与时长，dirty=true）→ planPasteTopology 生成 before/after 拓扑补丁。
+// （保留各字段与时长，dirty=true）→ planPasteTopology 生成 after 拓扑补丁；
+// 前像由调用方的入参快照提供，计划本身不复制原音符。
 PasteNotesEditPlan planPasteNotesEdit(
     const EditableContentSnapshot& snapshot,
     const std::vector<Note>& clipboardNotes,

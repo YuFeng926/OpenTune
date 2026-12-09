@@ -217,7 +217,6 @@ public:
         bool transportShortcutsEnabled = true;
         // Returns false when Esc is not used here and should go on to the host.
         std::function<bool()> notifyEscapeKey;
-        std::function<void(size_t, float, float)> notifyNoteOffsetChanged;
         // notes is the current list (after a move it already holds the new pitch), index is a note or -1.
         std::function<void(KeyboardNoteEvent, const std::vector<Note>&, int)> notifyKeyboardNote;
         // Accessibility mode gate for the PR-added keyboard note navigation/editing.
@@ -312,7 +311,7 @@ private:
     void handleDrawCurveTool(const juce::MouseEvent& e);
     void handleDrawNoteTool(const juce::MouseEvent& e);
     void handleDrawNoteMouseDown(const juce::MouseEvent& e);
-    void handleAutoTuneTool(const juce::MouseEvent& e);
+    void handleAutoTuneTool();
     void handleLineAnchorMouseDown(const juce::MouseEvent& e);
     void handleLineAnchorMouseDrag(const juce::MouseEvent& e);
     void clearLineAnchorPreview();
@@ -353,7 +352,7 @@ private:
     // === EQ Tool ===
     void handleEqToolMouseDown(const juce::MouseEvent& e);
     void handleEqToolMouseDrag(const juce::MouseEvent& e);
-    void handleEqToolMouseUp(const juce::MouseEvent& e);
+    void handleEqToolMouseUp();
 
     // ⚡️ §8.4 — Time tool handlers (drag math, double-click insert,
     // Alt-snap-disable, group multi-handle drag, output spacing clamp).
@@ -393,7 +392,7 @@ private:
     void handleDrawCurveUp(const juce::MouseEvent& e);
     void handleDrawNoteUp(const juce::MouseEvent& e);
 
-    void showToolContextMenu(const juce::MouseEvent& e);
+    void showToolContextMenu();
 
     bool isEmptySpaceMouseDown(const juce::MouseEvent& e);
     bool hitsNoteBodyOrResizeEdge(const juce::MouseEvent& e);

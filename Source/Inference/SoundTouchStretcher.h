@@ -17,8 +17,6 @@
  *                                isLast=true also calls SoundTouch::flush()
  *   3. pull(out, max)          — drains receiveSamples(); call until available()==0
  *
- * Spec: openspec/changes/swap-time-stretch-to-soundtouch/specs/soundtouch-time-stretcher/spec.md
- *
  * Compared to the archived phase-vocoder stretcher:
  *   - single-pass push() replaces RB's two-pass study() + process()
  *   - TempoSchedule replaces KeyFrameMap (SoundTouch has no setKeyFrameMap; we

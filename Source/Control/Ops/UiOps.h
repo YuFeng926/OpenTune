@@ -16,12 +16,11 @@ class ControlMethodTable;
  *   closeTopDialog()). A dialog whose closeCommits is true (the track-colour dialog, a dialog the bridge cannot
  *   classify) is closed only with confirm; otherwise the call fails with INVALID_ARGUMENT(dialog_commits_on_close) and
  *   closes nothing. A committed track colour is reported as a change of the track, with the warning
- *   DIALOG_CLOSE_COMMITTED; as in OpenTune it has no undo entry (ui_parity), and its revert recipe is track.set where
- *   the instance reports tracks.v1. It stops below a file chooser of the operating system, which it cannot close.
+ *   DIALOG_CLOSE_COMMITTED; as in OpenTune it has no undo entry (ui_parity), and its revert recipe is track.set.
+ *   It stops below a file chooser of the operating system, which it cannot close.
  * - ui.dismiss with target onboarding prevents the overlay while it is not showing (the preference onboardingShown,
  *   which the editor checks before it starts the overlay), and closes it while it shows, as Escape does: the dialogs
- *   above it first (the overlay's own choice dialog finishes the overlay when it closes), then the overlay. Closing
- *   needs the capability ui.onboardingClose, which the instance reports together with ui.bridge.
+ *   above it first (the overlay's own choice dialog finishes the overlay when it closes), then the overlay.
  *
  * ui.dismiss is the only write that a modal dialog does not refuse (ControlBusyScope::DialogDismiss). Both methods
  * describe the editor window: without an editor they answer UNSUPPORTED(no_editor_window), and with a bridge that

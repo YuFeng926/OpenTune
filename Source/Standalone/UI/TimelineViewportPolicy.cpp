@@ -5,15 +5,8 @@
 
 namespace OpenTune {
 
-double TimelineViewportPolicy::minPixelsPerSecond(TimelineViewportRequest::ViewKind viewKind) noexcept
+double TimelineViewportPolicy::minPixelsPerSecond() noexcept
 {
-    switch (viewKind)
-    {
-    case TimelineViewportRequest::ViewKind::PianoRoll:
-        return 10.0;
-    case TimelineViewportRequest::ViewKind::Arrangement:
-        return 10.0;
-    }
     return 10.0;
 }
 
@@ -33,7 +26,7 @@ double TimelineViewportPolicy::normalisePixelsPerSecond(
     double pps,
     TimelineViewportRequest::ViewKind viewKind) noexcept
 {
-    return std::clamp(pps, minPixelsPerSecond(viewKind), maxPixelsPerSecond(viewKind));
+    return std::clamp(pps, minPixelsPerSecond(), maxPixelsPerSecond(viewKind));
 }
 
 double TimelineViewportPolicy::clampStartSeconds(double startSeconds)

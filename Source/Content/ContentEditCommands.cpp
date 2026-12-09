@@ -422,12 +422,8 @@ ContentFrameParameterBakeResult ContentEditCommands::commitSegmentParameterEdit(
     if (commands == nullptr || !key.isValid())
         return result;
 
-    std::vector<ContentEditRangeFrames> writeRanges;
-    writeRanges.reserve(writes.size());
-    for (const auto& write : writes)
-        writeRanges.push_back({write.startFrame, write.endFrameExclusive});
     result.commit = commands->commitNotesAndSegmentsUndoableInRanges(
-        key, {}, std::move(writeSegments), writeRanges, {}, description);
+        key, {}, std::move(writeSegments), writes, {}, description);
     if (result.commit.snapshot != nullptr)
         result.status = ContentFrameParameterBakeResult::Status::Committed;
     return result;

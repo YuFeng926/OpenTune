@@ -156,7 +156,7 @@ void PianoRollComponent::initializeUIComponents() {
     // 对数映射：等滑程 = 等倍率，与滚轮缩放手感一致。
     // 滑杆值直接使用实际缩放单位（水平 pps、垂直 pixelsPerSemitone），映射范围即钳制域。
     const juce::NormalisableRange<double> horizontalZoomRange(
-        TimelineViewportPolicy::minPixelsPerSecond(TimelineViewportRequest::ViewKind::PianoRoll),
+        TimelineViewportPolicy::minPixelsPerSecond(),
         TimelineViewportPolicy::maxPixelsPerSecond(TimelineViewportRequest::ViewKind::PianoRoll),
         [](double minPps, double maxPps, double pos) { return minPps * std::pow(maxPps / minPps, pos); },
         [](double minPps, double maxPps, double pps) { return std::log(pps / minPps) / std::log(maxPps / minPps); });
@@ -640,9 +640,6 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
             return false;
         listeners_.call([](Listener& l) { l.escapeKeyPressed(); });
         return true;
-    };
-    toolCtx.notifyNoteOffsetChanged = [this](size_t noteIndex, float oldOffset, float newOffset) {
-        listeners_.call([noteIndex, oldOffset, newOffset](Listener& l) { l.noteOffsetChanged(noteIndex, oldOffset, newOffset); });
     };
     toolCtx.notifyKeyboardNote = [this](PianoRollToolHandler::KeyboardNoteEvent event,
                                         const std::vector<Note>& notes, int index) {
@@ -1564,12 +1561,8 @@ ContentCommitSnapshot PianoRollComponent::commitEditedContentNotesAndSegments(co
     if (contentCommands_ == nullptr || !editedContentKey_.isValid() || snapshot.pitchCurve == nullptr)
         return {};
 
-    std::vector<ContentEditRangeFrames> writes;
-    writes.reserve(affectedRanges.size());
-    for (const auto& range : affectedRanges)
-        writes.push_back({range.startFrame, range.endFrameExclusive});
     auto edit = contentCommands_->commitNotesAndSegmentsUndoableInRanges(
-        editedContentKey_, notes, segments, writes, noteRanges,
+        editedContentKey_, notes, segments, affectedRanges, noteRanges,
         pendingUndoDescription_.isNotEmpty() ? pendingUndoDescription_ : LOC(kEdit));
     if (edit.snapshot == nullptr)
         return {};
@@ -2261,7 +2254,6 @@ void PianoRollComponent::drawF0SelectionHighlight(juce::Graphics& g, OverlayPass
     ctx.pixelsPerSemitone = pixelsPerSemitone_;
     ctx.minMidi = minMidi_;
     ctx.maxMidi = maxMidi_;
-    ctx.showOriginalF0 = showOriginalF0_;
     ctx.originalF0Colour = originalF0Colour_;
     ctx.coords = makeViewMapper();
     ctx.hasF0Selection = true;
@@ -2952,8 +2944,6 @@ void PianoRollComponent::drawContent(juce::Graphics& g, const ViewportState& vie
     renderCtx.scaleType = scaleType_;
     renderCtx.noteNameMode = noteNameMode_;
     renderCtx.showUnvoicedFrames = showUnvoicedFrames_;
-    renderCtx.showOriginalF0 = showOriginalF0_;
-    renderCtx.showCorrectedF0 = showCorrectedF0_;
     renderCtx.correctedF0Colour = correctedF0Colour_;
     renderCtx.originalF0Colour = originalF0Colour_;
     renderCtx.coords = mapper;
@@ -6283,8 +6273,6 @@ juce::String PianoRollComponent::AutoTuneApplyResult::message() const
             return LOC(kAutoNeedsOriginalF0);
         case AutoTuneApplyStatus::EmptyTimeline:
             return LOC(kAutoCannotMapF0Timeline);
-        case AutoTuneApplyStatus::NoTargetSelection:
-            return LOC(kAutoNeedsSelection);
         case AutoTuneApplyStatus::EmptyTargetRange:
             return LOC(kAutoTargetRangeEmpty);
     }

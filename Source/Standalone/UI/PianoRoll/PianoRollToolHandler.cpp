@@ -339,7 +339,7 @@ void PianoRollToolHandler::mouseDown(const juce::MouseEvent& e)
             if (ctx_.invalidateInteractionPreview) ctx_.invalidateInteractionPreview(dirtyBefore.getUnion(ctx_.getLineAnchorPreviewBounds()));
             return;
         }
-        showToolContextMenu(e);
+        showToolContextMenu();
         return;
     }
 
@@ -360,7 +360,7 @@ void PianoRollToolHandler::mouseDown(const juce::MouseEvent& e)
 
     switch (currentTool_) {
         case ToolId::AutoTune:
-            handleAutoTuneTool(e);
+            handleAutoTuneTool();
             break;
         case ToolId::Select:
             handleSelectTool(e);
@@ -396,9 +396,6 @@ void PianoRollToolHandler::mouseDown(const juce::MouseEvent& e)
             break;
         case ToolId::Eq:
             handleEqToolMouseDown(e);
-            break;
-        default:
-            AppLogger::warn("[PianoRollToolHandler] mouseDown: unknown tool " + juce::String(static_cast<int>(currentTool_)));
             break;
     }
 }
@@ -619,7 +616,7 @@ void PianoRollToolHandler::mouseUp(const juce::MouseEvent& e)
             handleScissorsToolUp(e);
             break;
         case ToolId::Eq:
-            handleEqToolMouseUp(e);
+            handleEqToolMouseUp();
             break;
         default:
             break;
@@ -1651,10 +1648,6 @@ void PianoRollToolHandler::moveSelectedNotesPitchByKeyboard(int direction, bool 
         return;
     }
 
-    for (const auto& [noteIndex, oldOffset] : changedOffsets) {
-        ctx_.notifyNoteOffsetChanged(static_cast<size_t>(noteIndex), oldOffset,
-                                     workingNotes[static_cast<size_t>(noteIndex)].pitchOffset);
-    }
     // workingNotes rather than committedNotes: it is guaranteed to hold the new pitch.
     notifyKeyboardNote(KeyboardNoteEvent::PitchMoved, workingNotes, changedOffsets.front().first);
 }
@@ -2383,10 +2376,9 @@ void PianoRollToolHandler::handleDrawNoteTool(const juce::MouseEvent& e)
     }
 }
 
-void PianoRollToolHandler::handleAutoTuneTool(const juce::MouseEvent& e)
+void PianoRollToolHandler::handleAutoTuneTool()
 // 自动音调工具处理：触发自动音调生成请求
 {
-    juce::ignoreUnused(e);
     ctx_.notifyAutoTuneRequested();
 }
 
@@ -2887,15 +2879,6 @@ bool PianoRollToolHandler::endNotePitchDrag(const juce::MouseEvent& e)
 
     auto baselineNotes = std::vector<Note>(draftBaselineNotes(ctx_));
     auto notes = std::vector<Note>(displayNotes(ctx_));
-
-    for (int noteIndex : state.noteDrag.draggedNoteIndices) {
-        float initialOffset = draftBaselineNotes(ctx_)[static_cast<size_t>(noteIndex)].pitchOffset;
-        float finalOffset = notes[static_cast<size_t>(noteIndex)].pitchOffset;
-
-        if (std::abs(finalOffset - initialOffset) > 0.001f) {
-            ctx_.notifyNoteOffsetChanged(static_cast<size_t>(noteIndex), initialOffset, finalOffset);
-        }
-    }
 
     // 唯一 editRange：由实际变化的音符派生（noteDragEditRanges），与预览一致
     const auto editRanges = noteDragEditRanges(notes);
@@ -3528,9 +3511,8 @@ void PianoRollToolHandler::handleDrawNoteUp(const juce::MouseEvent& e)
         finishParameterTargetChange(before, true);
 }
 
-void PianoRollToolHandler::showToolContextMenu(const juce::MouseEvent& e)
+void PianoRollToolHandler::showToolContextMenu()
 {
-    juce::ignoreUnused(e);
     ctx_.showToolSelectionMenu();
 }
 
@@ -4103,9 +4085,8 @@ void PianoRollToolHandler::handleEqToolMouseDrag(const juce::MouseEvent& e)
     handleSelectDrag(e);
 }
 
-void PianoRollToolHandler::handleEqToolMouseUp(const juce::MouseEvent& e)
+void PianoRollToolHandler::handleEqToolMouseUp()
 {
-    juce::ignoreUnused(e);
     // 框选路径由 handleSelectUp 完成（isSelectingArea 时 mouseUp 先于 switch 返回），
     // 此处只处理纯点击：消费 pending 主音符打开 EQ 弹窗一次。
     if (pendingEqPrimaryIndex_ >= 0) {

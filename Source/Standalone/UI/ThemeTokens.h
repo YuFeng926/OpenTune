@@ -21,7 +21,6 @@ struct ThemeTokens
     juce::Colour primaryPurple;
     juce::Colour accent;
     juce::Colour lightPurple;
-    juce::Colour darkPurple;
 
     juce::Colour backgroundDark;
     juce::Colour backgroundMedium;
@@ -37,41 +36,25 @@ struct ThemeTokens
 
     juce::Colour bevelLight;
     juce::Colour bevelDark;
-    juce::Colour glowColor;
 
     juce::Colour textPrimary;
     juce::Colour textSecondary;
     juce::Colour textDisabled;
-    juce::Colour textHighlight;
 
     juce::Colour rollBackground;
-    juce::Colour laneC;
-    juce::Colour laneOther;
     juce::Colour gridLine;
 
-    juce::Colour originalF0;
     juce::Colour correctedF0;
-    juce::Colour shadowTrack;
 
     juce::Colour noteBlock;
     juce::Colour noteBlockBorder;
     juce::Colour noteBlockSelected;
-    juce::Colour noteBlockHover;
 
     juce::Colour playhead;
-    juce::Colour timelineMarker;
-    juce::Colour beatMarker;
 
-    juce::Colour toolActive;
-    juce::Colour toolInactive;
-    juce::Colour buttonInactive;
-
-    juce::Colour statusProcessing;
-    juce::Colour statusReady;
     juce::Colour statusError;
 
     juce::Colour waveformFill;
-    juce::Colour waveformOutline;
 
     juce::Colour knobBody;
     juce::Colour knobIndicator;
@@ -118,7 +101,6 @@ struct ThemeStyle
     float panelRadius = 16.0f;   // Unified with BlueBreeze
     float controlRadius = 10.0f; // Unified with BlueBreeze
     float fieldRadius = 10.0f;   // Unified with BlueBreeze
-    float knobRadius = 999.0f;
 
     float strokeThin = 1.0f;
     float strokeThick = 2.0f;
@@ -180,7 +162,6 @@ private:
             BlueBreeze::Style::PanelRadius,
             BlueBreeze::Style::ControlRadius,
             BlueBreeze::Style::ControlRadius,
-            BlueBreeze::Style::KnobRadius,
 
             BlueBreeze::Style::StrokeThin,
             BlueBreeze::Style::StrokeThick,
@@ -207,7 +188,6 @@ private:
             DarkBlueGrey::Style::PanelRadius,
             DarkBlueGrey::Style::ControlRadius,
             DarkBlueGrey::Style::FieldRadius,
-            DarkBlueGrey::Style::KnobRadius,
 
             DarkBlueGrey::Style::StrokeThin,
             DarkBlueGrey::Style::StrokeThick,
@@ -234,7 +214,6 @@ private:
             juce::Colour { BlueBreeze::Colors::AccentBlue },
             juce::Colour { BlueBreeze::Colors::AccentBlue },
             juce::Colour { BlueBreeze::Colors::AccentBlueSoft },
-            juce::Colour { BlueBreeze::Colors::GraphBgDeep },
 
             juce::Colour { BlueBreeze::Colors::GraphBgDeep },
             juce::Colour { BlueBreeze::Colors::FieldFogMid },
@@ -250,41 +229,25 @@ private:
 
             juce::Colour { BlueBreeze::Colors::SourceLight },
             juce::Colour { BlueBreeze::Colors::PanelInset },
-            juce::Colour { BlueBreeze::Colors::AccentBlue },
 
             juce::Colour { BlueBreeze::Colors::TextDark },
             juce::Colour { BlueBreeze::Colors::TextDim },
             juce::Colour { 0xFFA1AFBA },
-            juce::Colour { BlueBreeze::Colors::AccentBlue },
 
             juce::Colour { BlueBreeze::Colors::FieldFogMid },
-            juce::Colour { BlueBreeze::Colors::LaneSoft }.withAlpha(0.16f),
-            juce::Colour { BlueBreeze::Colors::GraphBgDeep }.withAlpha(0.14f),
             juce::Colour { BlueBreeze::Colors::GridSoft }.withAlpha(0.18f),
 
-            juce::Colour { 0xFFC91B1E }, // originalF0
             juce::Colour { 0xFF1D6FC0 }, // correctedF0
-            juce::Colour { 0x30196FC4 }, // shadowTrack
 
             juce::Colour { 0xFF235AA8 },
             juce::Colour { 0xFF3A69A2 },
             juce::Colour { 0xFF2F6FC4 },
-            juce::Colour { 0xFF2A63B8 },
 
             juce::Colour { BlueBreeze::Colors::SourceLight },
-            juce::Colour { BlueBreeze::Colors::AccentBlue },
-            juce::Colour { BlueBreeze::Colors::GridSoft }.withAlpha(0.24f),
 
-            juce::Colour { BlueBreeze::Colors::ActiveWhite },
-            juce::Colour { BlueBreeze::Colors::TextDim },
-            juce::Colour { 0x18000000 },
-
-            juce::Colour { 0xFFF39C12 },
-            juce::Colour { 0xFF2ECC71 },
             juce::Colour { BlueBreeze::Colors::NodeRed },
 
             juce::Colour { 0x600C3C4A },
-            juce::Colour { 0xFF0C3C4A },
 
             juce::Colour { BlueBreeze::Colors::KnobBody },
             juce::Colour { BlueBreeze::Colors::KnobIndicator },
@@ -335,7 +298,6 @@ private:
             juce::Colour { DarkBlueGrey::Colors::PrimaryBlue },
             juce::Colour { DarkBlueGrey::Colors::Accent },
             juce::Colour { DarkBlueGrey::Colors::LightBlue },
-            juce::Colour { DarkBlueGrey::Colors::DarkBlue },
 
             juce::Colour { DarkBlueGrey::Colors::BackgroundDark },
             juce::Colour { DarkBlueGrey::Colors::BackgroundMedium },
@@ -351,41 +313,25 @@ private:
 
             juce::Colour { DarkBlueGrey::Colors::BevelLight },
             juce::Colour { DarkBlueGrey::Colors::BevelDark },
-            juce::Colour { DarkBlueGrey::Colors::GlowColor },
 
             juce::Colour { DarkBlueGrey::Colors::TextPrimary },
             juce::Colour { DarkBlueGrey::Colors::TextSecondary },
             juce::Colour { DarkBlueGrey::Colors::TextDisabled },
-            juce::Colour { DarkBlueGrey::Colors::TextHighlight },
 
             juce::Colour { DarkBlueGrey::Colors::RollBackground },
-            juce::Colour { DarkBlueGrey::Colors::LaneC },
-            juce::Colour { DarkBlueGrey::Colors::LaneOther },
             juce::Colour { DarkBlueGrey::Colors::GridLine },
 
-            juce::Colour { DarkBlueGrey::Colors::OriginalF0 },
             juce::Colour { DarkBlueGrey::Colors::CorrectedF0 },
-            juce::Colour { DarkBlueGrey::Colors::ShadowTrack },
 
             juce::Colour { DarkBlueGrey::Colors::NoteBlock },
             juce::Colour { DarkBlueGrey::Colors::NoteBlockBorder },
             juce::Colour { DarkBlueGrey::Colors::NoteBlockSelected },
-            juce::Colour { DarkBlueGrey::Colors::NoteBlockHover },
 
             juce::Colour { DarkBlueGrey::Colors::Playhead },
-            juce::Colour { DarkBlueGrey::Colors::TimelineMarker },
-            juce::Colour { DarkBlueGrey::Colors::BeatMarker },
 
-            juce::Colour { DarkBlueGrey::Colors::ToolActive },
-            juce::Colour { DarkBlueGrey::Colors::ToolInactive },
-            juce::Colour { DarkBlueGrey::Colors::ButtonInactive },
-
-            juce::Colour { DarkBlueGrey::Colors::StatusProcessing },
-            juce::Colour { DarkBlueGrey::Colors::StatusReady },
             juce::Colour { DarkBlueGrey::Colors::StatusError },
 
             juce::Colour { DarkBlueGrey::Colors::WaveformFill },
-            juce::Colour { DarkBlueGrey::Colors::WaveformOutline },
 
             juce::Colour { DarkBlueGrey::Colors::KnobBody },
             juce::Colour { DarkBlueGrey::Colors::KnobIndicator },
@@ -436,7 +382,6 @@ private:
             Aurora::Style::PanelRadius,
             Aurora::Style::ControlRadius,
             Aurora::Style::FieldRadius,
-            Aurora::Style::ControlRadius, // knobRadius (using control radius for consistent look)
 
             Aurora::Style::StrokeThin,
             Aurora::Style::StrokeThick,
@@ -462,7 +407,6 @@ private:
             Overdose::Style::PanelRadius,
             Overdose::Style::ControlRadius,
             Overdose::Style::FieldRadius,
-            Overdose::Style::KnobRadius,
 
             Overdose::Style::StrokeThin,
             Overdose::Style::StrokeThick,
@@ -488,7 +432,6 @@ private:
             juce::Colour { Aurora::Colors::Violet }, // primaryPurple
             juce::Colour { Aurora::Colors::Cyan },   // accent
             juce::Colour { Aurora::Colors::ElectricBlue }, // lightPurple
-            juce::Colour { Aurora::Colors::BgDeep }, // darkPurple
 
             juce::Colour { Aurora::Colors::BgDeep },    // backgroundDark
             juce::Colour { Aurora::Colors::BgSurface }, // backgroundMedium
@@ -504,41 +447,25 @@ private:
 
             juce::Colour { 0x00000000 }, // bevelLight
             juce::Colour { 0x00000000 }, // bevelDark
-            juce::Colour { Aurora::Colors::Cyan }, // glowColor
 
             juce::Colour { Aurora::Colors::TextPrimary },
             juce::Colour { Aurora::Colors::TextSecondary },
             juce::Colour { Aurora::Colors::TextDim },
-            juce::Colour { Aurora::Colors::Cyan }, // textHighlight
 
             juce::Colour { Aurora::Colors::PianoRollBg }, // rollBackground
-            juce::Colour { 0x08FFFFFF }, // laneC
-            juce::Colour { 0x03FFFFFF }, // laneOther
             juce::Colour { Aurora::Colors::BorderLight }, // gridLine
 
-            juce::Colour { Aurora::Colors::OriginalF0 }, // originalF0
             juce::Colour { Aurora::Colors::CorrectedF0 }, // correctedF0
-            juce::Colour { Aurora::Colors::ShadowTrack }, // shadowTrack
 
             juce::Colour { Aurora::Colors::NoteBlock }, // noteBlock
             juce::Colour { Aurora::Colors::NoteBlockEdge }, // noteBlockBorder
             juce::Colour { Aurora::Colors::NoteBlockHot }, // noteBlockSelected
-            juce::Colour { Aurora::Colors::NoteBlockHover }, // noteBlockHover
 
             juce::Colour { Aurora::Colors::Cyan }, // playhead
-            juce::Colour { Aurora::Colors::TextSecondary }, // timelineMarker
-            juce::Colour { Aurora::Colors::TextDim }, // beatMarker
 
-            juce::Colour { Aurora::Colors::Cyan }, // toolActive
-            juce::Colour { Aurora::Colors::TextDim }, // toolInactive
-            juce::Colour { Aurora::Colors::BgSurface }, // buttonInactive
-
-            juce::Colour { Aurora::Colors::Warning }, // statusProcessing
-            juce::Colour { Aurora::Colors::Success }, // statusReady
             juce::Colour { Aurora::Colors::Error }, // statusError
 
             juce::Colour { 0x600C3C4A }, // waveformFill
-            juce::Colour { 0xFF0C3C4A }, // waveformOutline
 
             juce::Colour { Aurora::Colors::KnobGlassBody },
             juce::Colour { Aurora::Colors::KnobIndicator },
@@ -588,7 +515,6 @@ private:
             juce::Colour { Overdose::Colors::PrimaryPink },   // primaryPurple
             juce::Colour { Overdose::Colors::AccentPink },    // accent
             juce::Colour { Overdose::Colors::SoftPink },      // lightPurple
-            juce::Colour { Overdose::Colors::DarkControlFace }, // darkPurple
 
             juce::Colour { Overdose::Colors::BackgroundDark },  // backgroundDark
             juce::Colour { Overdose::Colors::BackgroundMedium }, // backgroundMedium
@@ -604,41 +530,25 @@ private:
 
             juce::Colour { Overdose::Colors::PanelHighlight },  // bevelLight
             juce::Colour { Overdose::Colors::PanelInsetShadow }, // bevelDark
-            juce::Colour { Overdose::Colors::PrimaryPink },   // glowColor
 
             juce::Colour { Overdose::Colors::TextPrimary },   // textPrimary
             juce::Colour { Overdose::Colors::TextSecondary }, // textSecondary
             juce::Colour { Overdose::Colors::TextDisabled },  // textDisabled
-            juce::Colour { Overdose::Colors::TextHighlight }, // textHighlight
 
             juce::Colour { Overdose::Colors::RollBackground }, // rollBackground
-            juce::Colour { Overdose::Colors::LaneC },         // laneC
-            juce::Colour { Overdose::Colors::LaneOther },     // laneOther
             juce::Colour { Overdose::Colors::GridLine },      // gridLine
 
-            juce::Colour { Overdose::Colors::OriginalF0 },    // originalF0
             juce::Colour { Overdose::Colors::CorrectedF0 },   // correctedF0
-            juce::Colour { Overdose::Colors::ShadowTrack },   // shadowTrack
 
             juce::Colour { Overdose::Colors::NoteBlock },     // noteBlock
             juce::Colour { Overdose::Colors::NoteBlockBorder }, // noteBlockBorder
             juce::Colour { Overdose::Colors::NoteBlockSelected }, // noteBlockSelected
-            juce::Colour { Overdose::Colors::NoteBlockHover }, // noteBlockHover
 
             juce::Colour { Overdose::Colors::Playhead },      // playhead
-            juce::Colour { Overdose::Colors::TimelineMarker }, // timelineMarker
-            juce::Colour { Overdose::Colors::BeatMarker },    // beatMarker
 
-            juce::Colour { Overdose::Colors::ToolActive },    // toolActive
-            juce::Colour { Overdose::Colors::ToolInactive },  // toolInactive
-            juce::Colour { Overdose::Colors::ButtonInactive }, // buttonInactive
-
-            juce::Colour { Overdose::Colors::StatusProcessing }, // statusProcessing
-            juce::Colour { Overdose::Colors::StatusReady },   // statusReady
             juce::Colour { Overdose::Colors::StatusError },   // statusError
 
             juce::Colour { Overdose::Colors::WaveformFill },  // waveformFill
-            juce::Colour { Overdose::Colors::WaveformOutline }, // waveformOutline
 
             juce::Colour { Overdose::Colors::KnobBody },      // knobBody
             juce::Colour { Overdose::Colors::KnobIndicator }, // knobIndicator

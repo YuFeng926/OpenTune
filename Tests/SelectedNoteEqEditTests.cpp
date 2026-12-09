@@ -76,6 +76,10 @@ bool checkSetAndRange()
     const ContentKey key{ DomainKind::StandaloneClip, 77, 0 };
     const auto settings = makeSettings();
     const auto plan = planSelectedNoteEqEdit(key, snapshot, { 0, 2 }, 12, settings);
+    // 前像就是入参快照：after 补丁只在被编辑音符的 eq 上与快照不同，其余字段逐值原样。
+    auto expected = snapshot.notes;
+    expected[0].eq = settings;
+    expected[2].eq = settings;
     if (plan.status != SelectedNoteEqEditStatus::Ready
         || !settings.isValid()
         || plan.afterPatch.afterNotesInRange.size() != 3
@@ -84,11 +88,9 @@ bool checkSetAndRange()
         || plan.afterPatch.afterNotesInRange[2].eq != settings
         || plan.afterPatch.afterNotesInRange[0].dirty
         || plan.afterPatch.afterNotesInRange[2].dirty
-        || plan.beforePatch.affectedRange.startSeconds != 0.1
-        || plan.beforePatch.affectedRange.endSeconds != 0.9
         || plan.afterPatch.affectedRange.startSeconds != 0.1
         || plan.afterPatch.affectedRange.endSeconds != 0.9
-        || !sameNotes(plan.beforePatch.afterNotesInRange, snapshot.notes))
+        || !sameNotes(plan.afterPatch.afterNotesInRange, expected))
         return false;
 
     auto editedSnapshot = snapshot;

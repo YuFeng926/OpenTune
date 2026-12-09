@@ -258,23 +258,12 @@ public:
     void add(ControlMethod method);
     /** The method, or nullptr when this build does not implement it. Thread-safe once filled. */
     const ControlMethod* find(std::string_view name) const;
-    /** session.v1 and the capabilities of the methods added, in the order they were first added, without the
-        incomplete ones (controlCapabilityIsIncomplete); ui.onboardingClose, a capability without methods of its own,
-        right after ui.bridge. */
+    /** session.v1 and the capabilities of the methods added, in the order they were first added. */
     std::vector<std::string> capabilities() const;
 
 private:
     std::vector<ControlMethod> methods_;
 };
-
-/**
- * True for a capability of which this build registers some methods but not all. The instance does not
- * report it, because an instance implements every method of a capability it reports; the listener therefore
- * answers its methods with UNSUPPORTED(capability_missing). No capability
- * is incomplete in this build. A capability whose methods are registered in several steps is listed here until its
- * last method is registered, so that the instance never reports a capability it implements only in part.
- */
-bool controlCapabilityIsIncomplete(std::string_view capability);
 
 /**
  * Registers every method this build implements, one group per line (Ops/OpsRegistry.cpp).

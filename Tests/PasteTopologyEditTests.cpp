@@ -114,7 +114,7 @@ bool checkTopologyOverlapTrim()
     if (plan.status != PasteNotesStatus::Ready)
         return false;
 
-    // before patch：原音符完整 [0,10]；after patch：原音符截短为 [0,5] + 粘贴 [5,8]
+    // 前像即入参快照：原音符完整 [0,10]；after patch：原音符截短为 [0,5] + 粘贴 [5,8]
     // （粘贴音符保持 dirty=true，原音符截短部分由归一化保持原 dirty）
     const std::vector<Note> beforeExpected = { makeNote(0.0, 10.0, 220.0f) };
     std::vector<Note> afterExpected = {
@@ -122,9 +122,7 @@ bool checkTopologyOverlapTrim()
         makeNote(5.0, 8.0, 261.63f),
     };
     afterExpected[1].dirty = true;
-    if (plan.beforePatch.affectedRange.startSeconds != 0.0
-        || plan.beforePatch.affectedRange.endSeconds != 10.0
-        || !sameNotes(plan.beforePatch.afterNotesInRange, beforeExpected)
+    if (!sameNotes(snapshot.notes, beforeExpected)
         || plan.afterPatch.affectedRange.startSeconds != 0.0
         || plan.afterPatch.affectedRange.endSeconds != 10.0
         || !sameNotes(plan.afterPatch.afterNotesInRange, afterExpected))

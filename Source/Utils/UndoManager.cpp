@@ -16,14 +16,11 @@ std::uint64_t UndoManager::addAction(std::unique_ptr<UndoAction> action)
 
 std::uint64_t UndoManager::addActions(std::vector<std::unique_ptr<UndoAction>> actions)
 {
-    return addActions(std::move(actions), originTag_.value_or(UndoOrigin::Ui));
-}
-
-std::uint64_t UndoManager::addActions(std::vector<std::unique_ptr<UndoAction>> actions, UndoOrigin origin)
-{
     jassert(juce::MessageManager::existsAndIsCurrentThread());
     if (isPerformingUndoRedo_ || actions.empty())
         return 0;
+
+    const UndoOrigin origin = originTag_.value_or(UndoOrigin::Ui);
 
     std::unique_ptr<UndoAction> entry = actions.size() == 1
                                             ? std::move(actions.front())
@@ -40,8 +37,6 @@ std::uint64_t UndoManager::addActions(std::vector<std::unique_ptr<UndoAction>> a
     // Enforce capacity limit
     if (static_cast<int>(actions_.size()) > maxSize_) {
         actions_.erase(actions_.begin());
-    } else {
-        ++cursor_;
     }
 
     // cursor_ always points past the last action

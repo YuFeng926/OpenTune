@@ -101,8 +101,7 @@ int controlErrorCode(std::string_view kind, std::string_view reason);
 /** Default retryability of an error kind. */
 bool controlErrorRetryableByDefault(std::string_view kind);
 /** Retryability of an error kind and reason: the kind's default, except NOT_READY reasons that waiting never ends
-    (f0_failed, f0_empty, grid_not_seeded and export_dry_stretched) and MODEL_UNAVAILABLE(vocoder_not_ready), which can
-    succeed when asked again (MODEL_UNAVAILABLE(vocoder_load_failed) cannot: the same weight fails again). */
+    (f0_failed, f0_empty, grid_not_seeded and export_dry_stretched). */
 bool controlErrorRetryable(std::string_view kind, std::string_view reason);
 
 /**

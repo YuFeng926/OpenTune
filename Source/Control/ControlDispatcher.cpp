@@ -113,16 +113,6 @@ void ControlDispatcher::handleRequest(ControlRequest request, ControlCompletion 
         return;
     }
     const ControlMethod* method = methods_.find(request.method);
-    if (method == nullptr) {
-        // A defined method of a capability this instance reports but does not implement yet; an
-        // instance that does not report the capability never gets here (ControlServer answers first).
-        const char* capability = controlMethodCapability(request.method);
-        completion.respondError("UNSUPPORTED", "capability_missing",
-                                request.method + " (capability " + (capability != nullptr ? capability : "?")
-                                    + ") is not implemented by this build",
-                                false);
-        return;
-    }
     // Network thread: the shape of params only.
     std::shared_ptr<const void> parsed;
     std::string why;

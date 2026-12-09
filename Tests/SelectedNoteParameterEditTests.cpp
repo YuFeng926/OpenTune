@@ -242,44 +242,6 @@ bool checkSharedNoteValuePlanner()
         && parameterPlan.notes[0].pitchDriftScale == 2.5f;
 }
 
-class RecordingCommands final : public ContentEditCommandsStub
-{
-public:
-    ContentKey lastKey;
-    std::vector<Note> lastNotes;
-    std::vector<PitchCorrectionSegment> lastSegments;
-    std::vector<ContentEditRangeFrames> lastWrites;
-    std::vector<NoteRangeSeconds> lastNoteRanges;
-    int commits = 0;
-
-    ContentEditCommitResult commitNotesAndSegmentsUndoableInRanges(
-        ContentKey key, std::vector<Note> notes, std::vector<PitchCorrectionSegment> segments,
-        const std::vector<ContentEditRangeFrames>& writes, std::vector<NoteRangeSeconds> noteRanges,
-        const juce::String&) override
-    {
-        lastKey = key;
-        lastNotes = std::move(notes);
-        lastSegments = std::move(segments);
-        lastWrites = writes;
-        lastNoteRanges = std::move(noteRanges);
-        ++commits;
-        return {};
-    }
-    ContentCommitSnapshot commitNotesAndSegmentsInRanges(
-        ContentKey key, std::vector<Note> notes, std::vector<PitchCorrectionSegment> segments,
-        const std::vector<ContentEditRangeFrames>& writes,
-        std::vector<NoteRangeSeconds> noteRanges) override
-    {
-        lastKey = key;
-        lastNotes = std::move(notes);
-        lastSegments = std::move(segments);
-        lastWrites = writes;
-        lastNoteRanges = std::move(noteRanges);
-        ++commits;
-        return {};
-    }
-};
-
 bool checkEditActionUsesBoundContentKey()
 {
     const ContentKey key{DomainKind::StandaloneClip, 91, 4};
@@ -297,12 +259,14 @@ bool checkEditActionUsesBoundContentKey()
 
     PianoRollEditAction action(
         commands, key, "Edit note", {before}, {after}, {beforeSegment}, {afterSegment},
-        std::vector<ContentEditRangeFrames>{{12, 14}},
+        std::vector<F0FrameRange>{{12, 14}},
         std::vector<NoteRangeSeconds>{{0.2, 0.4}}, std::vector<NoteRangeSeconds>{{0.2, 0.4}});
     action.undo();
     if (commands->commits != 1 || commands->lastKey != key
         || !sameNotes(commands->lastNotes, {before})
         || !sameSegments(commands->lastSegments, {beforeSegment})
+        || commands->noteCommits.size() != 1
+        || commands->noteCommits.back().entry != RecordingCommands::NoteEntry::InRanges
         || commands->lastNoteRanges.size() != 1
         || commands->lastNoteRanges[0].startSeconds != 0.2
         || commands->lastNoteRanges[0].endSeconds != 0.4)
@@ -312,6 +276,8 @@ bool checkEditActionUsesBoundContentKey()
     return commands->commits == 2 && commands->lastKey == key
         && sameNotes(commands->lastNotes, {after})
         && sameSegments(commands->lastSegments, {afterSegment})
+        && commands->noteCommits.size() == 2
+        && commands->noteCommits.back().entry == RecordingCommands::NoteEntry::InRanges
         && commands->lastNoteRanges.size() == 1;
 }
 
@@ -350,11 +316,8 @@ bool testFrameEmptyShortNoteParameterEditCommits()
         return false;
 
     // 处理器对该 patch 的提交形状：W 来自 affectedRanges（空），N 非空 → 纯音符提交。
-    std::vector<ContentEditRangeFrames> writes;
-    for (const auto& range : patch->affectedRanges)
-        writes.push_back({range.startFrame, range.endFrameExclusive});
     commands->commitNotesAndSegmentsUndoableInRanges(
-        patch->contentKey, patch->afterNotes, patch->afterSegments, writes,
+        patch->contentKey, patch->afterNotes, patch->afterSegments, patch->affectedRanges,
         patch->noteRanges, "Edit note");
     return commands->commits == 1 && commands->lastWrites.empty()
         && commands->lastNoteRanges.size() == 1

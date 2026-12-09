@@ -101,12 +101,6 @@ bool controlProjectDirty(ControlOpContext& context)
     return info && info->dirty;
 }
 
-bool controlReportsCapability(ControlOpContext& context, std::string_view capability)
-{
-    const auto& capabilities = context.facts().capabilities;
-    return std::find(capabilities.begin(), capabilities.end(), capability) != capabilities.end();
-}
-
 JsonValue controlRevertRecipe(std::string method, JsonValue params, bool requiresConsent)
 {
     auto recipe = JsonValue::object();

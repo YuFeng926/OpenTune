@@ -2,8 +2,8 @@
 #include "../Source/Render/RenderChunkPlanner.h"
 #include "../Source/Inference/TimeStretchCache.h"
 #include "../Source/Inference/VocoderInferenceService.h"
-#include "../Source/Inference/VocoderInterface.h"
 #include "../Source/Runtime/ProcessRenderRuntime.h"
+#include "TestAccess.h"
 #include "LifecycleTestTrace.h"
 #include "LifecycleWatchdog.h"
 #include "../Source/Utils/PlaybackSampleGeometry.h"
@@ -13,45 +13,6 @@
 #include <memory>
 #include <optional>
 #include <vector>
-
-namespace OpenTune
-{
-struct ProcessRenderRuntimeTestAccess
-{
-    static uint64_t vocoderEpoch(ProcessRenderRuntime& runtime)
-    {
-        return runtime.vocoderEpoch();
-    }
-
-    static int ownerCount(ProcessRenderRuntime& runtime)
-    {
-        return runtime.ownerCount();
-    }
-
-    static bool isControlWorkerJoinable(ProcessRenderRuntime& runtime)
-    {
-        return runtime.isControlWorkerJoinable();
-    }
-
-    static void processChunk(ProcessRenderRuntime& runtime,
-                             const std::shared_ptr<ContentRenderService>& crs,
-                             RenderJob& job,
-                             juce::String* failureReason = nullptr)
-    {
-        ProcessRenderRuntime::CompletionContext completion;
-        if (failureReason != nullptr)
-        {
-            // applicationFailure 同步回调，测试无需驱动消息循环即可读到失败文本。
-            completion.applicationFailure = [failureReason](
-                ContentKey, uint64_t, uint64_t, const juce::String& reason,
-                std::shared_ptr<RenderCache>) {
-                *failureReason = reason;
-            };
-        }
-        runtime.processChunkRenderJob(crs, job, false, std::move(completion));
-    }
-};
-}
 
 namespace
 {
@@ -744,7 +705,7 @@ bool runBoundaryIdentityPublishesRawContract()
     return checkRenderContract(accepted && processed.load() == 1,
                                "boundary_identity_not_processed")
         && checkRenderContract(stats.idle == 1 && stats.failed == 0 && stats.running == 0
-                                   && state.hasPublishedAudio && state.hasNonBlankChunks,
+                                   && state.canonicalSettled,
                                "boundary_identity_did_not_publish_raw");
 }
 
@@ -943,7 +904,6 @@ int runChild(int argc, char** argv)
         completion.gate = completionGate;
         completion.applicationFailure = [&applicationFailures](OpenTune::ContentKey,
                                                                 uint64_t,
-                                                                uint64_t,
                                                                 const juce::String&,
                                                                 std::shared_ptr<OpenTune::RenderCache>) {
             applicationFailures.fetch_add(1, std::memory_order_relaxed);
@@ -996,9 +956,6 @@ int runChild(int argc, char** argv)
         OpenTune::ProcessRenderRuntimeTestAccess::ownerCount(runtime) == 0 && OpenTune::ProcessRenderRuntimeTestAccess::isControlWorkerJoinable(runtime);
     OpenTuneTest::trace("RenderRuntimeLifecycleTests", "zero_owner_runtime_persisted", {
         {"ownerCount", OpenTuneTest::jsonNumber(OpenTune::ProcessRenderRuntimeTestAccess::ownerCount(runtime))},
-        {"controlQueueDepth", OpenTuneTest::jsonNumber(static_cast<long long>(runtime.controlQueueDepth()))},
-        {"activeTransaction", runtime.hasActiveTransaction() ? "true" : "false"},
-        {"domainEpoch", OpenTuneTest::jsonNumber(static_cast<long long>(OpenTune::ProcessRenderRuntimeTestAccess::vocoderEpoch(runtime)))},
         {"renderQueueDepth", OpenTuneTest::jsonNumber(static_cast<long long>(service->renderQueueDepth()))},
         {"renderInFlight", OpenTuneTest::jsonNumber(service->renderInFlight())},
         {"controlWorkerJoinable", OpenTune::ProcessRenderRuntimeTestAccess::isControlWorkerJoinable(runtime) ? "true" : "false"}

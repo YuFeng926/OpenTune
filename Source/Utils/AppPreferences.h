@@ -112,7 +112,6 @@ public:
 
     void load();
     void save();
-    void flush();
 
     void setLanguage(Language language);
     void setOnboardingShown(bool shown);

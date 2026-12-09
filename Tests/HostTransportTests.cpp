@@ -118,8 +118,7 @@ static void testPreviewReplacesCommittedIntent()
     coalescer.previewSeek(4.5);
 
     const auto batch = coalescer.take();
-    check(!coalescer.hasPending(), "take clears the coalescer");
-    check(coalescer.take().empty(), "a second take is empty");
+    check(!coalescer.take().hasSeek, "take clears the coalescer");
     check(!batch.seekIsCommit && !batch.restartIfPlaying,
           "a preview after a commit carries only the preview intent");
 

@@ -3,6 +3,7 @@
 #include "../Source/Utils/WaveformTime.h"
 #include "../Source/Utils/WheelPan.h"
 
+#include <cstdint>
 #include <cstdio>
 
 using namespace OpenTune;
@@ -49,14 +50,11 @@ static void testMagnifyZoom()
 
 static void testWaveformTime()
 {
-    constexpr int samplesPerPeak = 32;
-    const int64_t atStart = waveformPeakIndexAtSourceTime(0.0, samplesPerPeak, 48000.0);
-    const int64_t at48k = waveformPeakIndexAtSourceTime(1.0, samplesPerPeak, 48000.0);
-    const int64_t at44k = waveformPeakIndexAtSourceTime(1.0, samplesPerPeak, 44100.0);
-    check(atStart == 0, "waveform and notes share the same origin");
-    check(at48k == 1500, "one second at 48 kHz addresses the real sample bucket");
-    check(at44k == 1378, "a fixed 44100 Hz clock addresses an earlier bucket");
-    check(at48k > at44k, "using 44100 for 48 kHz audio leaves the waveform behind the notes");
+    // 每峰秒数决定波形取样桶宽度：ArrangementViewComponent 用它把内容时间换成峰索引。
+    check(waveformSecondsPerPeak(32, 48000.0) == 32.0 / 48000.0,
+          "one peak covers its samples at the 48 kHz clock");
+    check(waveformSecondsPerPeak(32, 44100.0) == 32.0 / 44100.0,
+          "the same peak covers more time at the 44.1 kHz clock");
 }
 
 static void testExternalEditLaunch()

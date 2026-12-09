@@ -12,11 +12,6 @@ struct HostTransportBatch
     double seekSeconds = 0.0;
     bool seekIsCommit = false;
     bool restartIfPlaying = false;
-
-    bool empty() const noexcept
-    {
-        return !hasSeek;
-    }
 };
 
 // Logic ignores requestSetPlaybackPosition while the transport is running.
@@ -46,8 +41,6 @@ public:
         batch_.seekIsCommit = true;
         batch_.restartIfPlaying = restartIfPlaying;
     }
-
-    bool hasPending() const noexcept { return !batch_.empty(); }
 
     HostTransportBatch take() noexcept
     {

@@ -22,19 +22,12 @@
 #include <vector>
 #include "LifecycleTestTrace.h"
 #include "LifecycleWatchdog.h"
+#include "TestAccess.h"
 
 extern const ARA::ARAFactory* JUCE_CALLTYPE createARAFactory();
 
 namespace OpenTune
 {
-struct ProcessRenderRuntimeTestAccess
-{
-    static bool isControlWorkerJoinable(ProcessRenderRuntime& runtime)
-    {
-        return runtime.isControlWorkerJoinable();
-    }
-};
-
 struct F0ExtractionServiceTestAccess
 {
     static std::unique_ptr<F0ExtractionService> createAraFace(size_t maxQueueSize)

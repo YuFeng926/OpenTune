@@ -1,4 +1,5 @@
 #include "ContentEditCommandsStub.h"
+#include "Content/ContentPatchGeometry.h"
 #include "Content/EditableContentSnapshot.h"
 #include "Utils/PianoRollEditAction.h"
 #include "Utils/SelectedNoteDeleteEdit.h"
@@ -92,11 +93,15 @@ bool checkTopologyDelete()
     const auto snapshot = makeSnapshot(true);
     const auto plan = planSelectedNoteDelete(snapshot, { 0, 2 }, snapshot.notesRevision);
     const auto& edit = plan.edit;
+    const auto& affectedRange = edit.afterPatch.affectedRange;
+    // 前像由调用方持有的内容快照给出：受影响秒区内的音符就是删除前的区间内容。
+    const auto beforeNotesInRange = filterNotesToRange(
+        snapshot.notes, affectedRange.startSeconds, affectedRange.endSeconds);
     if (plan.status != SelectedNoteDeleteStatus::Ready
-        || edit.beforePatch.affectedRange.startSeconds != snapshot.notes[0].startTime
-        || edit.beforePatch.affectedRange.endSeconds != snapshot.notes[2].endTime
-        || edit.beforePatch.afterNotesInRange.size() != 3
-        || !sameNotes(edit.beforePatch.afterNotesInRange,
+        || affectedRange.startSeconds != snapshot.notes[0].startTime
+        || affectedRange.endSeconds != snapshot.notes[2].endTime
+        || beforeNotesInRange.size() != 3
+        || !sameNotes(beforeNotesInRange,
                       { snapshot.notes[0], snapshot.notes[1], snapshot.notes[2] })
         || edit.afterPatch.afterNotesInRange.size() != 1
         || !sameNote(edit.afterPatch.afterNotesInRange[0], snapshot.notes[1]))
@@ -229,34 +234,6 @@ bool checkNoTargetAndInvalidInput()
                == SelectedNoteDeleteStatus::InvalidSelection;
 }
 
-class RecordingCommands final : public ContentEditCommandsStub
-{
-public:
-    struct NoteCommit
-    {
-        ContentKey key;
-        std::vector<Note> notes;
-        std::vector<PitchCorrectionSegment> segments;
-        std::vector<ContentEditRangeFrames> writes;
-        std::vector<NoteRangeSeconds> noteRanges;
-    };
-
-    ContentKey lastKey;
-    std::vector<NoteCommit> noteCommits;
-
-    ContentCommitSnapshot commitNotesAndSegmentsInRanges(
-        ContentKey key, std::vector<Note> notes,
-        std::vector<PitchCorrectionSegment> segments,
-        const std::vector<ContentEditRangeFrames>& writes,
-        std::vector<NoteRangeSeconds> noteRanges) override
-    {
-        lastKey = key;
-        noteCommits.push_back({ key, std::move(notes), std::move(segments), writes,
-                                std::move(noteRanges) });
-        return {};
-    }
-};
-
 // 删除的撤销补丁是纯音符重放：无曲线写区、无曲线段，撤销只恢复音符。
 bool checkUndoActionsUseBoundKey()
 {
@@ -266,19 +243,23 @@ bool checkUndoActionsUseBoundKey()
     const auto plan = planSelectedNoteDelete(snapshot, { 0, 2 }, snapshot.notesRevision);
     const auto& edit = plan.edit;
     const std::vector<NoteRangeSeconds> noteRanges{ edit.afterPatch.affectedRange };
+    // 前像来自调用方快照：受影响秒区内的音符。
+    const auto beforeNotesInRange = filterNotesToRange(
+        snapshot.notes, edit.afterPatch.affectedRange.startSeconds,
+        edit.afterPatch.affectedRange.endSeconds);
 
     PianoRollEditAction noteAction(
         commands, key, "Delete note",
-        edit.beforePatch.afterNotesInRange, edit.afterPatch.afterNotesInRange,
+        beforeNotesInRange, edit.afterPatch.afterNotesInRange,
         std::vector<PitchCorrectionSegment>{}, std::vector<PitchCorrectionSegment>{},
-        std::vector<ContentEditRangeFrames>{}, noteRanges, noteRanges);
+        std::vector<F0FrameRange>{}, noteRanges, noteRanges);
 
     noteAction.undo();
     if (commands->lastKey != key || commands->noteCommits.size() != 1)
         return false;
     const auto& undoCommit = commands->noteCommits.back();
     if (!undoCommit.segments.empty() || !undoCommit.writes.empty()
-        || !sameNotes(undoCommit.notes, edit.beforePatch.afterNotesInRange)
+        || !sameNotes(undoCommit.notes, beforeNotesInRange)
         || !sameNoteRanges(undoCommit.noteRanges, noteRanges))
         return false;
 

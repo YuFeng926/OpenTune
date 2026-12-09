@@ -31,9 +31,6 @@ class ProcessF0Runtime;
 // Processor-side request identity.
 struct F0RequestKey {
     ContentKey contentKey;
-
-    bool operator==(const F0RequestKey& o) const noexcept { return contentKey == o.contentKey; }
-    bool operator!=(const F0RequestKey& o) const noexcept { return !(*this == o); }
 };
 
 struct F0TaskId {

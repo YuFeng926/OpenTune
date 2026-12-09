@@ -34,9 +34,9 @@ public:
     std::shared_ptr<const EditableContentSnapshot> snapshotContent() const override;
 
     // ── Lifecycle ───────────────────────────────────────────
-    void retireContent(ContentKey key) override;
-    void reviveContent(ContentKey key) override;
-    void releaseRetiredContent(ContentKey key) override;
+    void retireContent(ContentKey key);
+    void reviveContent(ContentKey key);
+    void releaseRetiredContent(ContentKey key);
     const StandaloneRetiredContentRecord* getRetiredContent(ContentKey key) const;
 
     /// 是否已退休。
@@ -72,7 +72,6 @@ public:
     const ContentState& content() const { return content_; }
 
 private:
-    void bumpContentRevision();
     /// 快照复用令牌：每个变更入口在与内容变更同一语句域内推进；
     /// 令牌不变时 snapshotContent 复用同一不可变快照对象（指针稳定）。
     void bumpSnapshotToken() noexcept { ++snapshotToken_; }

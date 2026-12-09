@@ -71,7 +71,6 @@ ProjectSnapshot ProjectSession::captureSnapshot(SaveTask::Mode mode) const
     ProjectSnapshot snap;
 
     // Header
-    snap.header.projectFormatVersion = ProjectPersistence::kCurrentProjectFormatVersion;
     snap.header.appVersion = OPENTUNE_VERSION;
     snap.header.projectName = getProjectName();
 
@@ -124,7 +123,6 @@ ProjectSnapshot ProjectSession::captureSnapshot(SaveTask::Mode mode) const
         ProjectContentEntry entry;
         entry.contentKey = key;
         entry.sourceId = content.sourceWindow.sourceId;
-        entry.retired = false;
         entry.lineageParentContentKey = ContentKey{}; // Invalid key for no parent
         entry.sourceWindow = content.sourceWindow;
         entry.detectedKey = content.analysis.detectedKey;
@@ -205,13 +203,6 @@ ProjectSnapshot ProjectSession::captureSnapshot(SaveTask::Mode mode) const
         entry.originalImportPath = srcSnap.sourceFilePath.isNotEmpty()
             ? srcSnap.sourceFilePath
             : srcSnap.displayName;
-        entry.sampleRate = srcSnap.sampleRate;
-        entry.numChannels = srcSnap.numChannels;
-        entry.lengthSamples = srcSnap.numSamples;
-        entry.lengthSeconds = (srcSnap.sampleRate > 0.0)
-            ? TimeCoordinate::samplesToSeconds(srcSnap.numSamples, srcSnap.sampleRate) : 0.0;
-        entry.contentHash = juce::String::toHexString(static_cast<juce::int64>(srcSnap.sourceId));
-        entry.fileSizeBytes = 0; // Unknown until file copy
 
         snap.sources.push_back(entry);
     }
@@ -255,7 +246,6 @@ ProjectSnapshot ProjectSession::captureSnapshot(SaveTask::Mode mode) const
     snap.settings.bpm = processorRef_.getBpm();
     snap.settings.timeSignatureNumerator = processorRef_.getTimeSigNumerator();
     snap.settings.timeSignatureDenominator = processorRef_.getTimeSigDenominator();
-    snap.settings.sampleRate = processorRef_.getSampleRate();
 
     return snap;
 }
@@ -846,7 +836,6 @@ Result<void> ProjectSession::copyMediaToProjectDirectory(ProjectSnapshot& snapsh
         }
 
         srcEntry.relativeMediaPath = mediaDir.getFileName() + "/" + destFileName;
-        srcEntry.fileSizeBytes = destFile.getSize();
     }
 
     return Result<void>::success();

@@ -171,7 +171,7 @@ Result<JsonValue> runSetKey(ControlOpContext& context, const SetKeyParams& param
     // content without a key before cannot get "no key" back; nor can an instance without edit.v1.
     JsonValue revert;
     const auto now = controlLiveSnapshot(context, ref.key);
-    if (previous.origin != Origin::Unset && now != nullptr && controlReportsCapability(context, "edit.v1")) {
+    if (previous.origin != Origin::Unset && now != nullptr) {
         auto revertParams = JsonValue::object();
         revertParams.appendMember("contentId", JsonValue::string(ref.contentId));
         revertParams.appendMember("key", keyInputJson(previous));
@@ -691,14 +691,10 @@ Result<JsonValue> runSnapNotes(ControlOpContext& context, const AutoTuneParams& 
     std::vector<Note> afterNotes = plan.notes;
     std::string revisionAfter = versions.revision();
     if (!params.dryRun && changed) {
-        std::vector<ContentEditRangeFrames> snapWrites;
-        snapWrites.reserve(plan.correction.writes.size());
-        for (const auto& range : plan.correction.writes)
-            snapWrites.push_back({range.startFrame, range.endFrameExclusive});
         // The commit's entries are the API's, not the user's.
         UndoOriginScope originScope(processor.getUndoManager(), UndoOrigin::Control);
         auto edit = commands->commitNotesAndSegmentsUndoableInRanges(
-            ref.key, plan.notes, plan.correction.segments, snapWrites,
+            ref.key, plan.notes, plan.correction.segments, plan.correction.writes,
             plan.correction.noteRanges, description);
         if (edit.snapshot == nullptr || edit.undoAction == nullptr)
             return controlOpError("INTERNAL", "", "OpenTune did not commit the snap");

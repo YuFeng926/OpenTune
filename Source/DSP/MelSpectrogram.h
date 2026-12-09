@@ -104,11 +104,11 @@ public:
 
     Result<void> configure(const MelSpectrogramConfig& cfg);
 
-    Result<void> compute(const float* audio, int numSamples, int numFrames, float* output);
-
     MelResult compute(const float* audio, int numSamples, int numFrames);
 
 private:
+    Result<void> compute(const float* audio, int numSamples, int numFrames, float* output);
+
     Result<void> initFftAndWindow();
 
     /**

@@ -21,7 +21,6 @@ enum class SelectedNoteDeleteStatus
 
 struct SelectedNoteTopologyDelete
 {
-    ContentNoteRangePatch beforePatch;
     ContentNoteRangePatch afterPatch;
 };
 

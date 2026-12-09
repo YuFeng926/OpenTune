@@ -2957,7 +2957,6 @@ bool ArrangementViewComponent::keyPressed(const juce::KeyPress& key)
                 if (getStandalonePlacementById(processor_, sel.trackId, sel.placementId, placement))
                 {
                     PlacementClipEntry entry;
-                    entry.sourceTrackId = sel.trackId;
                     entry.sourceContentKey = placement.contentKey;
                     entry.clipInSeconds = placement.clipInSeconds;
                     entry.durationSeconds = placement.durationSeconds;

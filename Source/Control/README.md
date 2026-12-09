@@ -43,9 +43,10 @@
 
 `ControlJobs` 没有 timer、没有专属线程、没有请求在等作业：
 
-- 创建时排入第一步；`start()` 之后的每个后续步骤来自产品事件——`ControlService::wakeJobs()` 由内容变更、
-  编辑完成、渲染完成、参考特征完成、worker 完成回调、保存/打开事务与偏好应用回调触发——或来自
-  `job.cancel` 的取消请求（`ControlJobs::cancel()` 直接唤醒），随后 `tick()` 对每个非终态作业推进一次。
+- 创建时排入第一步；`start()` 之后的每个后续步骤来自产品事件——`ControlService::wakeJobs()`（参考特征完成、
+  内容结构变更、导出就绪与导出结束、UI 忙闲变化与编辑器解绑）与注册给产品的 `wakeCallback`（渲染状态变化、
+  worker 与操作完成）——或来自 `job.cancel` 的取消请求（`ControlJobs::cancel()` 直接唤醒），随后 `tick()` 对
+  每个非终态作业推进一次。
 - 作业不在消息线程里跑长活：它把工作交给产品既有的线程（解码、F0 分析、渲染、保存 worker），自己的步骤
   读结果，并经产品命令提交状态（导入步骤、保存与打开的项目提交、偏好应用）。
 - `job.get` 与 `job.cancel` 是消息线程上的普通方法，**立即返回**：前者返回作业快照，后者返回
@@ -87,9 +88,12 @@
 - 连接线程：认证、帧、参数形状校验、回复发送。
 - 消息线程：唯一能读改产品状态的地方（`ControlOpContext` 强制），也是作业推进的地方。
 - 本目录自建的线程只有监听器与连接线程（`ControlServer`：一个 accept 线程，每条连接一个线程）和
-  `ControlMessageThread` 的 deadline worker。请求由连接线程经 `juce::MessageManager::callAsync` 投递到
-  消息线程；deadline worker 落实 `limits.dispatchTimeoutMs`（排队上限：未开始的工作被回答
-  `TIMEOUT/dispatch_timeout`，之后不再运行），并派发完成回调。解码、分析、渲染、保存的线程都属于产品。
+  `ControlMessageThread` 的 deadline worker。消息线程方法（schema `x-otcp.mainThread` 为 true）由连接线程
+  经 `juce::MessageManager::callAsync` 投递到消息线程，deadline worker 落实 `limits.dispatchTimeoutMs`
+  （排队上限：未开始的工作被回答 `TIMEOUT/dispatch_timeout`，之后不再运行），并派发完成回调；声明
+  `x-otcp.mainThread` 为 false 的读方法（`app.getLog`）不经消息线程，直接在连接线程上 `executeOffMainThread`
+  读取实例事实，不参与消息线程排队与 `TIMEOUT`；同一上限也用作连接线程等待实例脱敏信息就绪的上界，超期回
+  `INTERNAL`。解码、分析、渲染、保存的线程都属于产品。
 - `steady_clock` 计量本目录的一切期限：排队期限、作业保留期、握手的 `limits.helloTimeoutMs`、连接的
   `limits.idleTimeoutMs` 与关闭时的冲刷期限；作业对象里的时间是墙上时间。
 - 网络层按 `kPollIntervalMs` 有界轮询：accept 循环与每条连接的 socket 等待都以它醒来。作业前进的信号只有

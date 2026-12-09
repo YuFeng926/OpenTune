@@ -2,7 +2,6 @@
 #include "ControlFileIdentity.h"
 
 #include <cerrno>
-#include <utility>
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -164,23 +163,19 @@ ControlFileIdStatus controlFileIdentity(const std::string& utf8Path, ControlFile
 #endif
 }
 
-ControlSameFileProbe::ControlSameFileProbe(std::string utf8Target)
-    : target_(std::move(utf8Target))
-    , targetStatus_(controlFileIdentity(target_, targetId_))
-{}
-
-std::optional<bool> ControlSameFileProbe::sameAs(const std::string& utf8Other)
+std::optional<bool> controlSameFile(const std::string& utf8PathA, const std::string& utf8PathB)
 {
-    // The target identity must be readable before comparing paths.
-    if (targetStatus_ == ControlFileIdStatus::Failed || targetStatus_ == ControlFileIdStatus::Unavailable)
+    ControlFileId targetId;
+    const auto targetStatus = controlFileIdentity(utf8PathA, targetId);
+    if (targetStatus == ControlFileIdStatus::Failed || targetStatus == ControlFileIdStatus::Unavailable)
         return std::nullopt;
     ControlFileId otherId;
-    const auto otherStatus = controlFileIdentity(utf8Other, otherId);
+    const auto otherStatus = controlFileIdentity(utf8PathB, otherId);
     if (otherStatus == ControlFileIdStatus::Failed || otherStatus == ControlFileIdStatus::Unavailable)
         return std::nullopt;
-    if (targetStatus_ == ControlFileIdStatus::Found && otherStatus == ControlFileIdStatus::Found)
-        return targetId_ == otherId;
-    if (targetStatus_ != otherStatus)
+    if (targetStatus == ControlFileIdStatus::Found && otherStatus == ControlFileIdStatus::Found)
+        return targetId == otherId;
+    if (targetStatus != otherStatus)
         return false; // an existing file is never the file of a path where nothing exists
     // Neither exists: they name the same file when both parents exist and are the same directory and the
     // last segments are equal.
@@ -188,28 +183,19 @@ std::optional<bool> ControlSameFileProbe::sameAs(const std::string& utf8Other)
     std::string nameTarget;
     std::string parentOther;
     std::string nameOther;
-    if (!splitLastSegment(target_, parentTarget, nameTarget) || !splitLastSegment(utf8Other, parentOther, nameOther))
+    if (!splitLastSegment(utf8PathA, parentTarget, nameTarget) || !splitLastSegment(utf8PathB, parentOther, nameOther))
         return false;
-    if (!parentRead_) {
-        parentStatus_ = controlFileIdentity(parentTarget, parentId_);
-        parentRead_ = true;
-    }
-    if (parentStatus_ == ControlFileIdStatus::Failed || parentStatus_ == ControlFileIdStatus::Unavailable)
+    ControlFileId parentId;
+    const auto parentStatus = controlFileIdentity(parentTarget, parentId);
+    if (parentStatus == ControlFileIdStatus::Failed || parentStatus == ControlFileIdStatus::Unavailable)
         return std::nullopt;
     ControlFileId parentIdOther;
     const auto parentStatusOther = controlFileIdentity(parentOther, parentIdOther);
     if (parentStatusOther == ControlFileIdStatus::Failed || parentStatusOther == ControlFileIdStatus::Unavailable)
         return std::nullopt;
-    if (parentStatus_ != ControlFileIdStatus::Found || parentStatusOther != ControlFileIdStatus::Found)
+    if (parentStatus != ControlFileIdStatus::Found || parentStatusOther != ControlFileIdStatus::Found)
         return false;
-    return parentId_ == parentIdOther && sameName(nameTarget, nameOther);
+    return parentId == parentIdOther && sameName(nameTarget, nameOther);
 }
-
-std::optional<bool> controlSameFile(const std::string& utf8PathA, const std::string& utf8PathB)
-{
-    // Both paths must be readable here: the first is the target of the probe, the second is checked by it.
-    return ControlSameFileProbe(utf8PathA).sameAs(utf8PathB);
-}
-
 
 } // namespace OpenTune

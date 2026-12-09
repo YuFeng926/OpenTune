@@ -38,10 +38,6 @@ std::optional<Error> controlCheckBusy(ControlOpContext& context, ControlBusyScop
     without an editor, which has no project session. */
 bool controlProjectDirty(ControlOpContext& context);
 
-/** True when the instance reports the capability: a revert recipe whose method needs an unreported
-    capability cannot restore anything. */
-bool controlReportsCapability(ControlOpContext& context, std::string_view capability);
-
 /** A revert recipe. params must not carry consent members; requiresConsent says that the client adds
     them after the end user agreed. */
 JsonValue controlRevertRecipe(std::string method, JsonValue params, bool requiresConsent = false);

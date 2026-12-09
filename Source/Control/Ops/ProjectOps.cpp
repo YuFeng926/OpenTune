@@ -806,7 +806,7 @@ private:
         // were discarded.
         const bool discarded = wasDirty && policy_.discardUnsaved;
         JsonValue revert;
-        if (hadPath && !wasDirty && controlReportsCapability(context, "project.io")) {
+        if (hadPath && !wasDirty) {
             auto params = JsonValue::object();
             params.appendMember("path", controlJsonText(previousPath, kMaxPathCodePoints));
             revert = controlRevertRecipe("project.open", std::move(params));

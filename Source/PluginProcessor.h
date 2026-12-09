@@ -835,16 +835,16 @@ public:
         ContentKey key,
         std::vector<Note> notes,
         std::vector<PitchCorrectionSegment> segments,
-        const std::vector<ContentEditRangeFrames>& writes,
+        const std::vector<F0FrameRange>& writes,
         std::vector<NoteRangeSeconds> noteRanges);
     ContentCommitSnapshot commitContentNotesAndSegmentsWithOriginalF0(
         ContentKey key,
         std::vector<Note> notes,
         std::vector<PitchCorrectionSegment> segments,
-        ContentEditRangeFrames write,
+        F0FrameRange write,
         std::vector<NoteRangeSeconds> noteRanges,
         std::vector<float> originalF0InRange,
-        std::optional<std::vector<F0FrameRange>> erasedRanges = std::nullopt);
+        std::optional<std::vector<F0FrameRange>> erasedRanges);
     // Message-thread transaction for selected-note Retune/Vibrato parameter edits.
     SelectedNoteParameterEditResult editSelectedNoteParameter(
         ContentKey key,
@@ -1007,7 +1007,7 @@ private:
         ContentKey key,
         std::vector<Note> notes,
         std::vector<PitchCorrectionSegment> segments,
-        std::vector<ContentEditRangeFrames> writes,
+        std::vector<F0FrameRange> writes,
         std::vector<NoteRangeSeconds> noteRanges,
         std::vector<float> originalF0InRange,
         std::optional<std::vector<F0FrameRange>> erasedRanges);

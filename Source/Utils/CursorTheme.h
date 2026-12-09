@@ -36,8 +36,6 @@ public:
         cursors_ = buildCursors(style);
     }
 
-    CursorStyleId getStyle() const { return style_; }
-
     juce::MouseCursor resolveCursor(const juce::MouseCursor& cursor) const
     {
         if (style_ == CursorStyleId::System)

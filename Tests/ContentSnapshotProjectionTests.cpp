@@ -224,35 +224,6 @@ bool testStretcherHandleSurvivesPoolRemoval()
     return newHandle != nullptr && newHandle != oldHandle;
 }
 
-// Capture retire 重置 active content 为默认 bootstrap（revision 1、timeGrid 非空），
-// revive 恢复记录并推进一次 contentRevision。
-bool testCaptureRetireReviveKeepsTimeGridAndAdvancesRevision()
-{
-    OpenTune::CaptureSegmentContent segment(7);
-    if (segment.content().contentRevision != 1)
-        return false;
-
-    juce::AudioBuffer<float> buffer(1, 64);
-    buffer.clear();
-    segment.applyAudioBuffer(buffer, 48000.0);
-
-    const uint64_t revisionBeforeRetire = segment.content().contentRevision;
-    if (revisionBeforeRetire == 0 || !segment.content().timeGrid)
-        return false;
-
-    segment.retireContent(segment.contentKey());
-
-    if (!segment.content().timeGrid || !segment.content().timeGrid->isIdentity())
-        return false;
-    if (segment.content().contentRevision != 1)
-        return false;
-
-    segment.reviveContent(segment.contentKey());
-
-    return segment.content().timeGrid != nullptr
-        && segment.content().contentRevision == revisionBeforeRetire + 1;
-}
-
 // zero-sample（duration 非正）音频不得把 timeGrid 写成 nullptr；
 // bootstrap identity 保留且 timeGridRevision 不推进，真实 audio/content bump 保留。
 bool testZeroSampleAudioKeepsBootstrapTimeGrid()
@@ -1058,13 +1029,13 @@ public:
     int commitCount = 0;
     std::vector<OpenTune::Note> notesSeen;
     std::vector<OpenTune::NoteRangeSeconds> noteRangesSeen;
-    std::vector<OpenTune::ContentEditRangeFrames> writesSeen;
+    std::vector<OpenTune::F0FrameRange> writesSeen;
     std::vector<OpenTune::PitchCorrectionSegment> segmentsSeen;
 
     OpenTune::ContentEditCommitResult commitNotesAndSegmentsUndoableInRanges(
         OpenTune::ContentKey, std::vector<OpenTune::Note> notes,
         std::vector<OpenTune::PitchCorrectionSegment> segments,
-        const std::vector<OpenTune::ContentEditRangeFrames>& writes,
+        const std::vector<OpenTune::F0FrameRange>& writes,
         std::vector<OpenTune::NoteRangeSeconds> noteRanges,
         const juce::String&) override
     {
@@ -1502,12 +1473,6 @@ int main()
     if (!testStretcherHandleSurvivesPoolRemoval())
     {
         std::fputs("FAIL: stretcher handle lifetime across pool removal\n", stderr);
-        return 1;
-    }
-
-    if (!testCaptureRetireReviveKeepsTimeGridAndAdvancesRevision())
-    {
-        std::fputs("FAIL: Capture retire/revive TimeGrid and revision contract\n", stderr);
         return 1;
     }
 

@@ -48,7 +48,6 @@ struct Note {
 class NoteSequence {
 public:
     NoteSequence() = default;
-    ~NoteSequence() = default;
 
     void insertNoteSorted(const Note& note) {
         if (note.endTime <= note.startTime) {
@@ -69,18 +68,6 @@ public:
 
     const std::vector<Note>& getNotes() const {
         return notes_;
-    }
-
-    std::vector<Note>& getNotes() {
-        return notes_;
-    }
-
-    size_t size() const {
-        return notes_.size();
-    }
-
-    bool isEmpty() const {
-        return notes_.empty();
     }
 
     void eraseRange(double startTime, double endTime) {
@@ -184,16 +171,16 @@ struct NoteRangeSeconds {
 };
 
 // 粘贴事务的拓扑计划：合并原音符与已定位的粘贴音符并归一化，计算 affected range
-// 与 before/after patch 内容（与 ContentNoteRangePatch 同构的纯领域数据，不依赖 JUCE）。
+// 与 after patch 内容（与 ContentNoteRangePatch 同构的纯领域数据，不依赖 JUCE）；
+// 前像由调用方的内容快照配 affected range 给出。
 //
 // affected range 以粘贴包络（pastedNotes.front() 初始化）为种子，再纳入所有与包络
 // 严格相交的原音符完整 start/end：normalizeStoredNotes 会把相交原音符截短到包络边界
 // （如 A=[0,10] 遇粘贴 B=[5,8] → A'=[0,5]），range 必须覆盖截短前后的完整区间，
-// before/after patch 才对称，Undo/Redo 才可逆。原音符已标准化且互不重叠，
+// after patch 才能与快照给出的前像配对，Undo/Redo 才可逆。原音符已标准化且互不重叠，
 // 单遍折叠即可，无需迭代扩展。
 struct PasteTopologyPlan {
     NoteRangeSeconds affectedRange;
-    std::vector<Note> beforeNotesInRange;   // 原音符 ∩ affectedRange
     std::vector<Note> afterNotesInRange;    // 归一化合并结果 ∩ affectedRange
 };
 
@@ -217,10 +204,6 @@ inline PasteTopologyPlan planPasteTopology(const std::vector<Note>& originalNote
             plan.affectedRange.startSeconds = std::min(plan.affectedRange.startSeconds, n.startTime);
             plan.affectedRange.endSeconds = std::max(plan.affectedRange.endSeconds, n.endTime);
         }
-    }
-    for (const auto& n : originalNotes) {
-        if (n.endTime > plan.affectedRange.startSeconds && n.startTime < plan.affectedRange.endSeconds)
-            plan.beforeNotesInRange.push_back(n);
     }
     for (const auto& n : merged) {
         if (n.endTime > plan.affectedRange.startSeconds && n.startTime < plan.affectedRange.endSeconds)

@@ -81,7 +81,7 @@ private:
     static ProjectContentEntry::TimeGridEntry timeGridFromValueTree(const juce::ValueTree& tree);
     static std::vector<ProjectPlacementEntry> placementsFromValueTree(const juce::ValueTree& tree);
     static std::vector<ProjectContentEntry::SilentGapEntry> silentGapsFromValueTree(const juce::ValueTree& tree);
-    static ProjectContentEntry::ReferenceFeatureEntry referenceFeaturesFromValueTree(const juce::ValueTree& tree, int formatVersion);
+    static ProjectContentEntry::ReferenceFeatureEntry referenceFeaturesFromValueTree(const juce::ValueTree& tree);
     static AutomationLane volumeEnvelopeFromValueTree(const juce::ValueTree& tree);
 
     // 子节点序列化

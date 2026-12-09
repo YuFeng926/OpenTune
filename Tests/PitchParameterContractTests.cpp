@@ -117,7 +117,7 @@ static void testErasedRangesBlockGapFill()
 static void testOrdinaryGapsStillUseLogInterpolation()
 {
     std::vector<float> f0{440.0f, 0.0f, 660.0f};
-    OpenTune::fillF0GapsForVocoder(f0);
+    OpenTune::fillF0GapsForVocoder(f0, {});
     check(std::abs(f0[1] - std::sqrt(440.0f * 660.0f)) < 0.01f,
           "ordinary gap still uses log-domain interpolation");
 }

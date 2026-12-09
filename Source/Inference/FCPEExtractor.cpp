@@ -421,8 +421,6 @@ std::vector<float> FCPEExtractor::extractF0(
             if (v > f0Max_) v = f0Max_;
     }
 
-    AppLogger::debug("[FCPEExtractor] Extracted F0 frames: " + juce::String((int)f0.size()));
-
     return f0;
 }
 

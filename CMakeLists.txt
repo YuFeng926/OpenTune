@@ -76,6 +76,30 @@ if(MSVC)
 endif()
 
 # ==============================================================================
+# 并行构建：链接限流 + 增量链接
+# ==============================================================================
+# 一条链接内部已有代码生成线程（/CGTHREADS 默认 4），多条链接同时跑只是互相抢核。
+# 用 Ninja 链接池把并发链接压到 2 条，其余并行槽全部留给编译。
+if(CMAKE_GENERATOR MATCHES "Ninja")
+    set(OPENTUNE_LINK_JOBS 2 CACHE STRING "并行链接任务上限（Ninja 链接池大小）")
+    set_property(GLOBAL PROPERTY JOB_POOLS "opentune_link=${OPENTUNE_LINK_JOBS}")
+    set(CMAKE_JOB_POOL_LINK opentune_link)
+endif()
+
+if(MSVC)
+    # Release 链接改为增量：改一两个 TU 只补链，不再整程序重链。
+    # 增量数据库（.ilk）默认落在输出旁边，会把上百 MB 的中间文件塞进 .vst3 安装包，
+    # 统一挪到构建目录的 ilk/ 下。
+    foreach(_opentune_linker_flavor EXE SHARED MODULE)
+        string(REPLACE "/INCREMENTAL:NO" "/INCREMENTAL"
+            CMAKE_${_opentune_linker_flavor}_LINKER_FLAGS_RELEASE
+            "${CMAKE_${_opentune_linker_flavor}_LINKER_FLAGS_RELEASE}")
+    endforeach()
+    add_link_options("$<$<CONFIG:Release>:/ILK:${CMAKE_CURRENT_BINARY_DIR}/ilk/$<TARGET_PROPERTY:NAME>.ilk>")
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/ilk")
+endif()
+
+# ==============================================================================
 # ARA SDK Configuration (for VST3 ARA Extension support)
 # ==============================================================================
 set(OPENTUNE_ARA_SDK_VERSION "2.3.0" CACHE STRING "ARA SDK version")
@@ -625,9 +649,10 @@ endif()
 # ==============================================================================
 # Binary Data (Resources)
 # ==============================================================================
-file(GLOB OPENTUNE_UI_THEME_ASSETS CONFIGURE_DEPENDS
-    "Resources/UI/assets/*.png")
-list(SORT OPENTUNE_UI_THEME_ASSETS)
+set(OPENTUNE_UI_THEME_ASSETS
+    Resources/UI/assets/piano_key_atlas.png
+    Resources/UI/assets/piano_key_atlas@2x.png
+    Resources/UI/assets/piano_key_atlas@3x.png)
 
 file(GLOB OPENTUNE_CURSOR_ASSETS CONFIGURE_DEPENDS
     "Resources/UI/cursors/*.png")
@@ -904,7 +929,6 @@ set(OPENTUNE_COMMON_SOURCES
         Source/Utils/EqFilterEditOps.h
         Source/Utils/EqFilterEditOps.cpp
         Source/Utils/SpectrumDisplayData.h
-        Source/Utils/OnnxRuntimeDelayLoadHook.cpp
         Source/Utils/ModelPathResolver.h
         Source/Utils/CpuBudgetManager.cpp
         Source/Utils/CpuBudgetManager.h
@@ -1278,7 +1302,8 @@ foreach(_opentune_target IN LISTS OPENTUNE_SHARED_CODE_TARGETS)
 
         PUBLIC
             juce::juce_recommended_config_flags
-            juce::juce_recommended_lto_flags
+            # 不启用 LTO：/GL 让每次链接都要做整程序代码生成（单条 30s 级），
+            # 且与增量链接互斥。并发链接已由 opentune_link 池限流。
             juce::juce_recommended_warning_flags
     )
 endforeach()
@@ -1862,30 +1887,30 @@ if(OPENTUNE_BUILD_TESTS)
     add_test(NAME ComponentListenerSubscriptionTests
         COMMAND OpenTuneComponentListenerSubscriptionTests)
 
-    add_executable(OpenTuneAutoTuneTests
+    add_executable(OpenTuneAutoTunePitchShifterTests
         Tests/AutoTunePitchShifterTests.cpp
         Source/DSP/AutoTunePitchShifter.cpp
         Source/DSP/AutoTunePeriodDetector.cpp
     )
-    target_include_directories(OpenTuneAutoTuneTests
+    target_include_directories(OpenTuneAutoTunePitchShifterTests
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
     if(MSVC)
-        target_compile_options(OpenTuneAutoTuneTests PRIVATE /utf-8 /EHsc)
+        target_compile_options(OpenTuneAutoTunePitchShifterTests PRIVATE /utf-8 /EHsc)
     endif()
-    add_test(NAME AutoTunePitchShifterTests COMMAND OpenTuneAutoTuneTests)
+    add_test(NAME AutoTunePitchShifterTests COMMAND OpenTuneAutoTunePitchShifterTests)
 
-    add_executable(OpenTunePhaseVocoderTests
+    add_executable(OpenTunePhaseVocoderPitchShifterTests
         Tests/PhaseVocoderPitchShifterTests.cpp
         Source/DSP/PhaseVocoderPitchShifter.cpp
     )
-    target_include_directories(OpenTunePhaseVocoderTests
+    target_include_directories(OpenTunePhaseVocoderPitchShifterTests
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
-    target_link_libraries(OpenTunePhaseVocoderTests PRIVATE
+    target_link_libraries(OpenTunePhaseVocoderPitchShifterTests PRIVATE
         juce::juce_dsp)
     if(MSVC)
-        target_compile_options(OpenTunePhaseVocoderTests PRIVATE /utf-8 /EHsc)
+        target_compile_options(OpenTunePhaseVocoderPitchShifterTests PRIVATE /utf-8 /EHsc)
     endif()
-    add_test(NAME PhaseVocoderPitchShifterTests COMMAND OpenTunePhaseVocoderTests)
+    add_test(NAME PhaseVocoderPitchShifterTests COMMAND OpenTunePhaseVocoderPitchShifterTests)
 
     add_executable(OpenTuneNoteGeneratorTests
         Tests/NoteGeneratorTests.cpp
@@ -1917,15 +1942,15 @@ if(OPENTUNE_BUILD_TESTS)
     add_test(NAME NotePitchAuditionTests COMMAND OpenTuneNotePitchAuditionTests)
 
     # 真实 include 生产 Note/PitchControlConfig/PitchUtils/AudioEditingScheme 的契约测试（纯标准库）：字段/常量漂移即编译失败
-    add_executable(OpenTunePitchParameterTests
+    add_executable(OpenTunePitchParameterContractTests
         Tests/PitchParameterContractTests.cpp
     )
-    target_include_directories(OpenTunePitchParameterTests
+    target_include_directories(OpenTunePitchParameterContractTests
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
     if(MSVC)
-        target_compile_options(OpenTunePitchParameterTests PRIVATE /utf-8 /EHsc)
+        target_compile_options(OpenTunePitchParameterContractTests PRIVATE /utf-8 /EHsc)
     endif()
-    add_test(NAME PitchParameterContractTests COMMAND OpenTunePitchParameterTests)
+    add_test(NAME PitchParameterContractTests COMMAND OpenTunePitchParameterContractTests)
 
     add_executable(OpenTuneSelectedNoteParameterEditTests
         Tests/SelectedNoteParameterEditTests.cpp
@@ -2203,17 +2228,17 @@ if(OPENTUNE_BUILD_TESTS)
 
     # VST3 processor outer-state codec (OTST v11 / legacy v10/v9 skip) tests.
     # Links juce_core for MemoryBlock / stream I/O.
-    add_executable(OpenTuneVst3StateCodecTests
+    add_executable(OpenTuneVst3ProcessorStateCodecTests
         Tests/Vst3ProcessorStateCodecTests.cpp
         Source/Plugin/Vst3ProcessorStateCodec.cpp
     )
-    target_include_directories(OpenTuneVst3StateCodecTests
+    target_include_directories(OpenTuneVst3ProcessorStateCodecTests
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
-    target_link_libraries(OpenTuneVst3StateCodecTests PRIVATE juce::juce_core)
+    target_link_libraries(OpenTuneVst3ProcessorStateCodecTests PRIVATE juce::juce_core)
     if(MSVC)
-        target_compile_options(OpenTuneVst3StateCodecTests PRIVATE /utf-8 /EHsc)
+        target_compile_options(OpenTuneVst3ProcessorStateCodecTests PRIVATE /utf-8 /EHsc)
     endif()
-    add_test(NAME Vst3ProcessorStateCodecTests COMMAND OpenTuneVst3StateCodecTests)
+    add_test(NAME Vst3ProcessorStateCodecTests COMMAND OpenTuneVst3ProcessorStateCodecTests)
 
     add_executable(OpenTuneVisibleTrackCountTests
         Tests/VisibleTrackCountTests.cpp
@@ -2247,17 +2272,17 @@ if(OPENTUNE_BUILD_TESTS)
     add_test(NAME PianoRollNoteEntryTests COMMAND OpenTunePianoRollNoteEntryTests)
 
     # Standalone processor settings codec (OTSS v3 / legacy v2) tests.
-    add_executable(OpenTuneStandaloneStateCodecTests
+    add_executable(OpenTuneStandaloneProcessorStateCodecTests
         Tests/StandaloneProcessorStateCodecTests.cpp
         Source/Plugin/StandaloneProcessorStateCodec.cpp
     )
-    target_include_directories(OpenTuneStandaloneStateCodecTests
+    target_include_directories(OpenTuneStandaloneProcessorStateCodecTests
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
-    target_link_libraries(OpenTuneStandaloneStateCodecTests PRIVATE juce::juce_core)
+    target_link_libraries(OpenTuneStandaloneProcessorStateCodecTests PRIVATE juce::juce_core)
     if(MSVC)
-        target_compile_options(OpenTuneStandaloneStateCodecTests PRIVATE /utf-8 /EHsc)
+        target_compile_options(OpenTuneStandaloneProcessorStateCodecTests PRIVATE /utf-8 /EHsc)
     endif()
-    add_test(NAME StandaloneProcessorStateCodecTests COMMAND OpenTuneStandaloneStateCodecTests)
+    add_test(NAME StandaloneProcessorStateCodecTests COMMAND OpenTuneStandaloneProcessorStateCodecTests)
 
     # TransportBar External Edit slot availability (pure layout, links juce_gui_basics only).
     add_executable(OpenTuneTransportBarExternalEditLayoutTests
@@ -2470,6 +2495,10 @@ if(OPENTUNE_BUILD_TESTS)
         juce::juce_audio_basics
         juce::juce_gui_basics)
     target_compile_definitions(OpenTunePianoRollZoomRenderTests PRIVATE JucePlugin_Build_Standalone=1)
+    if(MSVC)
+        target_compile_options(OpenTunePianoRollZoomRenderTests PRIVATE /utf-8 /EHsc)
+    endif()
+    add_test(NAME PianoRollZoomRenderTests COMMAND OpenTunePianoRollZoomRenderTests)
 
     add_executable(OpenTunePianoRollLineAnchorInteractionTests
         Tests/PianoRollLineAnchorInteractionTests.cpp
@@ -2515,11 +2544,31 @@ if(OPENTUNE_BUILD_TESTS)
     target_include_directories(OpenTuneWaveformRangePeakTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
     target_link_libraries(OpenTuneWaveformRangePeakTests PRIVATE juce::juce_audio_basics)
     if(MSVC)
-        target_compile_options(OpenTunePianoRollZoomRenderTests PRIVATE /utf-8 /EHsc)
         target_compile_options(OpenTuneWaveformRangePeakTests PRIVATE /utf-8 /EHsc)
     endif()
-    add_test(NAME PianoRollZoomRenderTests COMMAND OpenTunePianoRollZoomRenderTests)
     add_test(NAME WaveformRangePeakTests COMMAND OpenTuneWaveformRangePeakTests)
+
+    # 测试运行时 DLL 落地：两个 render 契约测试共用同一个输出目录，推理运行时由
+    # 这一条自定义命令产出，构建图里只有唯一生产者，并行构建下不会两条 POST_BUILD
+    # 同时写同一个 DLL。
+    if(WIN32)
+        set(OPENTUNE_TEST_RUNTIME_DIR "${CMAKE_CURRENT_BINARY_DIR}")
+        add_custom_command(
+            OUTPUT
+                "${OPENTUNE_TEST_RUNTIME_DIR}/${OPENTUNE_ORT_DLL_NAME}"
+                "${OPENTUNE_TEST_RUNTIME_DIR}/DirectML.dll"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${ONNXRUNTIME_DLL}"
+                "${OPENTUNE_TEST_RUNTIME_DIR}/${OPENTUNE_ORT_DLL_NAME}"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${DIRECTML_DLL}"
+                "${OPENTUNE_TEST_RUNTIME_DIR}/DirectML.dll"
+            DEPENDS "${ONNXRUNTIME_DLL}" "${DIRECTML_DLL}"
+            COMMENT "Copying Windows test inference runtimes (ORT / DirectML)"
+            VERBATIM)
+        add_custom_target(OpenTuneTestRuntimes ALL
+            DEPENDS
+                "${OPENTUNE_TEST_RUNTIME_DIR}/${OPENTUNE_ORT_DLL_NAME}"
+                "${OPENTUNE_TEST_RUNTIME_DIR}/DirectML.dll")
+    endif()
 
     # Render/ARA contract tests use the production objects and their real worker
     # threads.  They intentionally link the application target instead of
@@ -2548,14 +2597,7 @@ if(OPENTUNE_BUILD_TESTS)
             WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
             ENVIRONMENT "OPENTUNE_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/ot-test-data/${render_contract};OPENTUNE_LIFECYCLE_TRACE_DIR=${CMAKE_CURRENT_BINARY_DIR}/lifecycle-traces")
         if(WIN32)
-            add_custom_command(TARGET ${render_contract} POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    "${ONNXRUNTIME_DLL}"
-                    "$<TARGET_FILE_DIR:${render_contract}>/${OPENTUNE_ORT_DLL_NAME}"
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    "${DIRECTML_DLL}"
-                    "$<TARGET_FILE_DIR:${render_contract}>/DirectML.dll"
-                COMMENT "Copying inference runtime DLLs to ${render_contract}...")
+            add_dependencies(${render_contract} OpenTuneTestRuntimes)
         endif()
     endforeach()
 

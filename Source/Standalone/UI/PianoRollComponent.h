@@ -108,7 +108,6 @@ public:
         virtual void playPauseToggleRequested() = 0;
         virtual void stopPlaybackRequested() = 0;
         virtual void pitchCurveEdited(int startFrame, int endFrame) { (void)startFrame; (void)endFrame; }
-        virtual void noteOffsetChanged(size_t noteIndex, float oldOffset, float newOffset) { (void)noteIndex; (void)oldOffset; (void)newOffset; }
         virtual void contentEdited() {}
         virtual void autoTuneRequested() {}
         virtual void escapeKeyPressed() {}
@@ -311,7 +310,6 @@ public:
         MissingCurveSnapshot,
         EmptyOriginalF0,
         EmptyTimeline,
-        NoTargetSelection,
         EmptyTargetRange
     };
 
@@ -715,8 +713,6 @@ private:
     float backgroundBrightness_ = 1.0f;
     juce::Colour correctedF0Colour_{0xFF1D6FC0};
     juce::Colour originalF0Colour_{0xFFC91B1E};
-    bool showOriginalF0_ = true;
-    bool showCorrectedF0_ = true;
     float currentRetuneSpeed_ = PitchControlConfig::kDefaultRetuneSpeedNormalized;
     float currentVibratoDepth_ = PitchControlConfig::kDefaultVibratoDepth;
     float currentVibratoRate_ = PitchControlConfig::kDefaultVibratoRateHz;

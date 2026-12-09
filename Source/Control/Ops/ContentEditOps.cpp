@@ -406,11 +406,7 @@ Result<JsonValue> runEditNotes(ControlOpContext& context, const EditNotesParams&
     }
 
     std::vector<Note> after = planning.notes;
-    std::vector<ContentEditRangeFrames> affectedRanges;
-    const auto mergedCorrectionRanges = mergeFrameRanges(std::move(correctionRanges));
-    affectedRanges.reserve(mergedCorrectionRanges.size());
-    for (const auto& range : mergedCorrectionRanges)
-        affectedRanges.push_back({range.startFrame, range.endFrameExclusive});
+    auto affectedRanges = mergeFrameRanges(std::move(correctionRanges));
 
     std::vector<PitchCorrectionSegment> segments;
     if (plannedOps != 0 && planning.pitchCurve != nullptr) {

@@ -88,8 +88,6 @@ public:
         NoteNameMode noteNameMode = NoteNameMode::COnly;
         bool labelsOnly = false;
         bool showUnvoicedFrames = false;
-        bool showOriginalF0 = true;
-        bool showCorrectedF0 = true;
         juce::Colour correctedF0Colour{0xFF1D6FC0};
         juce::Colour originalF0Colour{0xFFC91B1E};
 

@@ -13,31 +13,7 @@ namespace OpenTune {
 
 enum class UiAssetId
 {
-    BackgroundMain,
-    PanelEditorMain,
-    PanelParameterSidebar,
-    PanelTrackColumn,
-    PanelTrackCard,
-    PanelDisplayPanel,
-    ToolbarTopbarButtonIdle,
-    ToolbarTopbarButtonActive,
-    TransportButtonShell,
-    ToolbarTransportTimeField,
-    ToolbarBpmField,
-    ToolbarDropdownNarrowField,
-    ToolbarDropdownWideField,
-    ToolRightPanelButtonShell,
-    ToolRightPanelAutoButton,
-    ParameterSmallReadout,
-    SliderTrack,
-    SliderThumb,
-    ScrollbarTrack,
-    ScrollbarThumb,
-    TabSegmentTrack,
-    TabSegmentActiveShell,
-    PianoKeyAtlas,
-    KnobPrimaryFilmstrip,
-    KnobLargeParameterFilmstrip
+    PianoKeyAtlas
 };
 
 struct UiAssets
@@ -123,31 +99,7 @@ private:
     {
         switch (assetId)
         {
-            case UiAssetId::BackgroundMain:               return "background_main";
-            case UiAssetId::PanelEditorMain:              return "panel_editor_main";
-            case UiAssetId::PanelParameterSidebar:        return "panel_parameter_sidebar";
-            case UiAssetId::PanelTrackColumn:             return "panel_track_column";
-            case UiAssetId::PanelTrackCard:               return "panel_track_card";
-            case UiAssetId::PanelDisplayPanel:            return "panel_display_panel";
-            case UiAssetId::ToolbarTopbarButtonIdle:      return "toolbar_topbar_button_shell_idle";
-            case UiAssetId::ToolbarTopbarButtonActive:    return "toolbar_topbar_button_shell_active";
-            case UiAssetId::TransportButtonShell:         return "transport_button_shell";
-            case UiAssetId::ToolbarTransportTimeField:    return "toolbar_transport_time_field_shell";
-            case UiAssetId::ToolbarBpmField:              return "toolbar_bpm_field_shell";
-            case UiAssetId::ToolbarDropdownNarrowField:   return "toolbar_dropdown_narrow_field_shell";
-            case UiAssetId::ToolbarDropdownWideField:     return "toolbar_dropdown_wide_field_shell";
-            case UiAssetId::ToolRightPanelButtonShell:    return "tool_right_panel_button_shell";
-            case UiAssetId::ToolRightPanelAutoButton:     return "tool_right_panel_auto_button";
-            case UiAssetId::ParameterSmallReadout:        return "parameter_small_readout";
-            case UiAssetId::SliderTrack:                  return "slider_track";
-            case UiAssetId::SliderThumb:                  return "slider_thumb";
-            case UiAssetId::ScrollbarTrack:               return "scrollbar_track";
-            case UiAssetId::ScrollbarThumb:               return "scrollbar_thumb";
-            case UiAssetId::TabSegmentTrack:              return "tab_segment_track";
-            case UiAssetId::TabSegmentActiveShell:        return "tab_segment_active_shell";
             case UiAssetId::PianoKeyAtlas:                return "piano_key_atlas";
-            case UiAssetId::KnobPrimaryFilmstrip:         return "knob_primary_filmstrip";
-            case UiAssetId::KnobLargeParameterFilmstrip:  return "knob_large_parameter_filmstrip";
         }
 
         jassertfalse;

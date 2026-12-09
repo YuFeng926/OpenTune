@@ -1,7 +1,5 @@
 #pragma once
 
-#include "AudioEditingScheme.h"
-
 namespace OpenTune {
 
 struct ParameterPanelSyncContext {
@@ -37,14 +35,7 @@ inline ParameterPanelSyncDecision resolveParameterPanelSyncDecision(
     ParameterPanelSyncDecision decision;
     decision.nextShowingSelectionParameters = context.wasShowingSelectionParameters;
 
-    AudioEditingScheme::ParameterTargetContext targetContext;
-    targetContext.hasSelectedNotes = context.hasSelectedNoteParameters;
-    targetContext.hasFrameSelection = false;
-
-    const auto parameterTarget = AudioEditingScheme::resolveParameterTarget(targetContext);
-
-    if (parameterTarget == AudioEditingScheme::ParameterTarget::SelectedNotes
-        && context.hasSelectedNoteParameters) {
+    if (context.hasSelectedNoteParameters) {
         decision.shouldSetRetuneSpeed = true;
         decision.retuneSpeedPercent = context.selectedNoteRetuneSpeedPercent;
         decision.shouldSetVibratoDepth = true;

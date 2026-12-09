@@ -34,7 +34,6 @@ namespace OpenTune {
 // ============================================================================
 
 struct ProjectHeader {
-    int projectFormatVersion{4};
     juce::String appVersion;
     juce::String projectName{"Untitled"};
     juce::String projectId;
@@ -48,19 +47,11 @@ struct ProjectHeader {
 
 struct ProjectSettings {
     double bpm{120.0};
-    double sampleRate{0.0};
     int timeSignatureNumerator{4};
     int timeSignatureDenominator{4};
     int selectedTrackId{0};
-    uint64_t selectedPlacementId{0};
     // 0 = 旧工程未记录可见轨道头数量，加载时按占用轨道推断。
     int visibleTrackCount{0};
-    int activeTrackId{0};
-    double scrollX{0.0};
-    double scrollY{0.0};
-    double zoomLevel{1.0};
-    double verticalZoom{1.0};
-    double timelineOriginSeconds{0.0};
 };
 
 // ============================================================================
@@ -72,12 +63,6 @@ struct ProjectSourceEntry {
     juce::String displayName;
     juce::String originalImportPath;         // 用户导入时的原始路径
     juce::String relativeMediaPath;           // 工程目录下的相对媒体路径
-    double sampleRate{0.0};
-    int numChannels{0};
-    int64_t lengthSamples{0};
-    double lengthSeconds{0.0};
-    juce::String contentHash;                 // 文件内容哈希，用于去重
-    int64_t fileSizeBytes{0};
 };
 
 // ============================================================================
@@ -87,7 +72,6 @@ struct ProjectSourceEntry {
 struct ProjectContentEntry {
     ContentKey contentKey;
     uint64_t sourceId{0};
-    bool retired{false};
     ContentKey lineageParentContentKey;
 
     // Source window (provenance)
@@ -177,7 +161,6 @@ struct ProjectPlacementEntry {
 
 struct ProjectTrackEntry {
     int trackId{0};
-    juce::String name;
     float gain{1.0f};
     bool mute{false};
     bool solo{false};

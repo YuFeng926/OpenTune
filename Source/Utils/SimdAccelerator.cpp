@@ -16,17 +16,17 @@ SimdAccelerator& SimdAccelerator::getInstance() {
 
 // 构造时一次性绑定后端，之后只读——线程安全由 static local 保证
 SimdAccelerator::SimdAccelerator()
-#if defined(__APPLE__)
-    : dotProductFunc_(dotProduct_Accelerate)
-    , vectorLogFunc_(vectorLog_Accelerate)
-    , backendName_("Apple Accelerate")
-#else
-    : dotProductFunc_(dotProduct_Scalar)
-    , vectorLogFunc_(vectorLog_Scalar)
-    , backendName_("Scalar")
-#endif
 {
-    AppLogger::info("[SimdAccelerator] Backend: " + juce::String(backendName_));
+#if defined(__APPLE__)
+    dotProductFunc_ = dotProduct_Accelerate;
+    vectorLogFunc_ = vectorLog_Accelerate;
+    const char* const backendName = "Apple Accelerate";
+#else
+    dotProductFunc_ = dotProduct_Scalar;
+    vectorLogFunc_ = vectorLog_Scalar;
+    const char* const backendName = "Scalar";
+#endif
+    AppLogger::info("[SimdAccelerator] Backend: " + juce::String(backendName));
 }
 
 // ── 公共接口 ──────────────────────────────────────

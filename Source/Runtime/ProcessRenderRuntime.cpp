@@ -42,20 +42,19 @@ namespace OpenTune {
 namespace {
 void postApplicationRenderFailure(ContentKey key,
                                  uint64_t contentRevision,
-                                 uint64_t targetRevision,
                                  const juce::String& reason,
                                  std::shared_ptr<RenderCache> renderCache,
                                  std::shared_ptr<ProcessRenderRuntime::CompletionGate> gate)
 {
     const auto failureReason = reason;
     const bool posted = ProcessRenderRuntime::postAsyncCallback(
-        [key, contentRevision, targetRevision, failureReason,
+        [key, contentRevision, failureReason,
          renderCache = std::move(renderCache), gate]() mutable
     {
         ProcessRenderRuntime::CompletionCallbackLease callbackLease(std::move(gate));
         if (callbackLease)
             ProcessRenderRuntime::displayApplicationRenderFailure(
-                key, contentRevision, targetRevision, failureReason, std::move(renderCache));
+                key, contentRevision, failureReason, std::move(renderCache));
     });
     if (!posted)
         AppLogger::error("[ProcessRenderRuntime] render failure notification dispatcher rejected");
@@ -64,11 +63,9 @@ void postApplicationRenderFailure(ContentKey key,
 
 void ProcessRenderRuntime::displayApplicationRenderFailure(ContentKey key,
                                                            uint64_t contentRevision,
-                                                           uint64_t targetRevision,
                                                            const juce::String& reason,
                                                            std::shared_ptr<RenderCache> renderCache)
 {
-    juce::ignoreUnused(targetRevision);
     if (renderCache != nullptr
         && !renderCache->markFailureNotificationForContentRevision(contentRevision))
         return;
@@ -87,12 +84,11 @@ void ProcessRenderRuntime::displayApplicationRenderFailure(ContentKey key,
 
 void ProcessRenderRuntime::notifyApplicationRenderFailure(ContentKey key,
                                                            uint64_t contentRevision,
-                                                           uint64_t targetRevision,
                                                            const juce::String& reason,
                                                            std::shared_ptr<RenderCache> renderCache,
                                                            std::shared_ptr<CompletionGate> gate)
 {
-    postApplicationRenderFailure(key, contentRevision, targetRevision, reason,
+    postApplicationRenderFailure(key, contentRevision, reason,
                                  std::move(renderCache), std::move(gate));
 }
 
@@ -221,9 +217,7 @@ void notifyChunkSettled(const ProcessRenderRuntime::CompletionContext& completio
 
 void notifyChunkFailed(const ProcessRenderRuntime::CompletionContext& completion,
                        ContentKey key,
-                       uint64_t targetRevision,
-                       const juce::String& reason,
-                       bool notifyApplication = true)
+                       const juce::String& reason)
 {
     if (completion.gate != nullptr)
     {
@@ -233,9 +227,9 @@ void notifyChunkFailed(const ProcessRenderRuntime::CompletionContext& completion
     }
     // Application notification and owner completion each acquire the gate on
     // the message thread, so owner teardown suppresses both callbacks.
-    if (notifyApplication && completion.applicationFailure)
-        completion.applicationFailure(key, completion.contentRevision, targetRevision,
-                                      reason, completion.renderCache);
+    if (completion.applicationFailure)
+        completion.applicationFailure(key, completion.contentRevision, reason,
+                                      completion.renderCache);
 
     if (!completion.chunkFailed)
         return;
@@ -268,13 +262,13 @@ void failChunk(const ProcessRenderRuntime::CompletionContext& completion,
     if (cache == nullptr)
     {
         if (mode == FailureSettlement::Notify)
-            notifyChunkFailed(completion, key, revision, reason);
+            notifyChunkFailed(completion, key, reason);
         return;
     }
     if (!cache->completeChunkRenderFailure(startSample, revision))
         return;
     if (mode == FailureSettlement::Notify)
-        notifyChunkFailed(completion, key, revision, reason);
+        notifyChunkFailed(completion, key, reason);
 }
 
 
@@ -1565,24 +1559,6 @@ bool ProcessRenderRuntime::isVocoderReconfiguring() const noexcept
     return vocoderState_ == VocoderState::Loading;
 }
 
-std::size_t ProcessRenderRuntime::controlQueueDepth() const noexcept
-{
-    std::lock_guard<std::mutex> lock(controlMutex_);
-    return controlQueue_.size();
-}
-
-bool ProcessRenderRuntime::hasActiveTransaction() const noexcept
-{
-    std::lock_guard<std::mutex> lock(controlMutex_);
-    return activeTransaction_ != nullptr;
-}
-
-uint64_t ProcessRenderRuntime::vocoderEpoch() const noexcept
-{
-    std::lock_guard<std::mutex> lock(vocoderMutex_);
-    return vocoderEpoch_;
-}
-
 int ProcessRenderRuntime::ownerCount() const noexcept
 {
     std::lock_guard<std::mutex> lock(shutdownMutex_);
@@ -1638,8 +1614,6 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
     std::vector<float> vocoderF0;
     std::vector<float> vocoderUv;
 
-    const double relChunkStartSec = TimeCoordinate::samplesToSeconds(
-        job.startSample, RenderCache::kSampleRate);
     auto coreJob = std::move(job);
     FrozenRenderBoundaries boundaries;
     int numFrames = 0;
@@ -2059,11 +2033,6 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
         if (!retired)
             publishResult = completionTx.finish();
     }
-
-    if (route == RenderRoute::AutoTune)
-        AppLogger::debug("RenderWorker: AutoTune pitch-shift chunk objId="
-            + juce::String(static_cast<juce::int64>(coreJob.contentKey.objectId))
-            + " start=" + juce::String(relChunkStartSec, 3));
 
     if (retired)
     {

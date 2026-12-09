@@ -1874,7 +1874,7 @@ void OpenTuneDocumentController::installDocumentRenderExecution()
     };
     lease.renderFailureCallback = [reception, renderTerminalRelay](const RenderJob& job, const juce::String& reason) {
         OpenTuneDocumentController::postApplicationRenderFailure(
-            reception, job.contentKey, job.contentRevision, job.targetRevision,
+            reception, job.contentKey, job.contentRevision,
             reason, job.renderCache);
         // Queue rejection and worker-side failure both enter here; the signal
         // takes the one cross-thread delivery.
@@ -1922,19 +1922,18 @@ void OpenTuneDocumentController::postApplicationRenderFailure(
     const std::weak_ptr<DocumentReception>& reception,
     ContentKey key,
     uint64_t contentRevision,
-    uint64_t targetRevision,
     const juce::String& reason,
     std::shared_ptr<RenderCache> renderCache)
 {
     ProcessRenderRuntime::postAsyncCallback(
-        [reception, key, contentRevision, targetRevision, reason,
+        [reception, key, contentRevision, reason,
          renderCache = std::move(renderCache)]() mutable
     {
         if (auto alive = reception.lock(); alive == nullptr
             || !alive->alive.load(std::memory_order_acquire))
             return;
         ProcessRenderRuntime::displayApplicationRenderFailure(
-            key, contentRevision, targetRevision, reason, std::move(renderCache));
+            key, contentRevision, reason, std::move(renderCache));
     });
 }
 
@@ -1948,7 +1947,7 @@ void OpenTuneDocumentController::processDocumentRenderJob(
     {
         AppLogger::error("ARA-DIAG: render job dropped without cache");
         postApplicationRenderFailure(reception, job.contentKey, job.contentRevision,
-                                     job.targetRevision, "ARA render job has no RenderCache", {});
+                                     "ARA render job has no RenderCache", {});
         dispatchRenderSignal(reception, renderTerminalRelay, job.contentKey, RenderSignal::Failed);
         return;
     }
@@ -1958,7 +1957,6 @@ void OpenTuneDocumentController::processDocumentRenderJob(
         AppLogger::error("ARA-DIAG: render job failed without content snapshot");
         if (job.renderCache->completeChunkRenderFailure(job.startSample, job.targetRevision))
             postApplicationRenderFailure(reception, job.contentKey, job.contentRevision,
-                                         job.targetRevision,
                                          "Render job has no content snapshot", job.renderCache);
         dispatchRenderSignal(reception, renderTerminalRelay, job.contentKey, RenderSignal::Failed);
         return;
@@ -1966,9 +1964,9 @@ void OpenTuneDocumentController::processDocumentRenderJob(
 
     ProcessRenderRuntime::CompletionContext completion;
     completion.applicationFailure = [reception](
-        ContentKey key, uint64_t contentRevision, uint64_t targetRevision,
+        ContentKey key, uint64_t contentRevision,
         const juce::String& reason, std::shared_ptr<RenderCache> renderCache) {
-        postApplicationRenderFailure(reception, key, contentRevision, targetRevision,
+        postApplicationRenderFailure(reception, key, contentRevision,
                                      reason, std::move(renderCache));
     };
     const auto renderCache = job.renderCache;

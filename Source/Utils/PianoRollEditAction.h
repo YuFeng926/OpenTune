@@ -25,7 +25,7 @@ public:
                         std::vector<Note> afterNotesInRange,
                         std::vector<PitchCorrectionSegment> beforeSegments,
                         std::vector<PitchCorrectionSegment> afterSegments,
-                        std::vector<ContentEditRangeFrames> writes,
+                        std::vector<F0FrameRange> writes,
                         std::vector<NoteRangeSeconds> beforeNoteRanges,
                         std::vector<NoteRangeSeconds> afterNoteRanges,
                         std::vector<float> beforeOriginalF0InRange = {},
@@ -49,7 +49,7 @@ private:
     std::vector<float> beforeOriginalF0_, afterOriginalF0_;
     std::vector<F0FrameRange> beforeErasedRanges_, afterErasedRanges_;
     bool hasErasedRangePatch_ = false;
-    std::vector<ContentEditRangeFrames> writes_;
+    std::vector<F0FrameRange> writes_;
 };
 
 } // namespace OpenTune

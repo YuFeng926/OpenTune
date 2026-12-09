@@ -157,7 +157,7 @@ void addMemberChange(JsonValue& fields, const char* name, JsonValue before, Json
 /** Records the change from the device before the call to the device after it: the members that differ, the warning
     GLOBAL_PREFERENCE, and the undo descriptor (no undo entry; the revert recipe is the same call with the previous
     values, when a device ran before). */
-void recordChange(ControlOpContext& context, ControlWriteEnvelope& envelope,
+void recordChange(ControlWriteEnvelope& envelope,
                   const AudioDeviceSettings::DeviceState& before, const AudioDeviceSettings::DeviceState& after)
 {
     if (!before.running && !after.running)
@@ -217,9 +217,8 @@ void recordChange(ControlOpContext& context, ControlWriteEnvelope& envelope,
     auto data = JsonValue::object();
     data.appendMember("preferences", std::move(names));
     envelope.addWarning("GLOBAL_PREFERENCE", JsonValue(), std::move(data));
-    envelope.setNotUndoable("ui_parity", revertable && controlReportsCapability(context, "audio.device")
-                                             ? controlRevertRecipe("audio.set", std::move(revert))
-                                             : JsonValue());
+    envelope.setNotUndoable("ui_parity", revertable ? controlRevertRecipe("audio.set", std::move(revert))
+                                                    : JsonValue());
 }
 
 // ---- audio.set ------------------------------------------------------------------------------------------
@@ -337,7 +336,7 @@ Result<JsonValue> runAudioSet(ControlOpContext& context, const AudioSetRequest& 
             setAudioFailureData(context, *manager, request, outcome);
             return controlOpErrorAfterChange("IO_ERROR", "device_open_failed", applyFailureMessage(outcome));
     }
-    recordChange(context, envelope, outcome.before, outcome.after);
+    recordChange(envelope, outcome.before, outcome.after);
     // The sample rate of the ASIO device that was left stays where the device had put it; the switch itself went on.
     // The warning reports the device name and sample rate for audioDevice.
     if (outcome.asioRateRestoreFailed && asioRateNotRestored) {

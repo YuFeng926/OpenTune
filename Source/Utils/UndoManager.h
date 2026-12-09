@@ -96,12 +96,11 @@ public:
     };
 
     // Returns the id of the pushed entry; 0 when the action is refused (undo/redo running, or action is null).
-    // 不传 origin 时取执行期标记（UndoOriginScope），没有标记则为 Ui；显式传参优先。
+    // 来源取执行期标记（UndoOriginScope），没有标记则为 Ui。
     std::uint64_t addAction(std::unique_ptr<UndoAction> action);
     // 把 0..N 个动作作为一个撤销条目入栈，返回条目 id。
     // 空输入返回 0 且不改历史；N==1 时直接存该动作，N>1 时用一个 CompositeUndoAction 包裹。
     std::uint64_t addActions(std::vector<std::unique_ptr<UndoAction>> actions);
-    std::uint64_t addActions(std::vector<std::unique_ptr<UndoAction>> actions, UndoOrigin origin);
     UndoAction* undo();   // Returns the undone action, or nullptr
     UndoAction* redo();   // Returns the redone action, or nullptr
     bool canUndo() const;
@@ -137,12 +136,12 @@ private:
     static constexpr int maxSize_{500};  // 最大历史层数
     bool isPerformingUndoRedo_{false};  // 防止 undo/redo 执行期间递归 addAction
     std::uint64_t nextEntryId_{1};  // addAction 分配的下一个条目 id
-    // 执行期来源标记：addAction()/addActions() 未显式传 origin 时的默认值，由 UndoOriginScope 设置。
+    // 执行期来源标记：入栈条目的 origin 取 UndoOriginScope 设置的标记，未设置时为 Ui。
     std::optional<UndoOrigin> originTag_;
     std::function<void()> historyPrunedCallback_;
 };
 
-// 执行期来源标记（RAII，message thread）：作用域内未显式给 origin 的入栈条目取 origin，
+// 执行期来源标记（RAII，message thread）：作用域内入栈的条目取该 origin，
 // 离开作用域恢复进入前的标记（可嵌套）。
 class UndoOriginScope {
 public:

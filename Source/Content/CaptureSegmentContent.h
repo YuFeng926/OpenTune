@@ -17,11 +17,6 @@ public:
     ContentKey contentKey() const override;
     std::shared_ptr<const EditableContentSnapshot> snapshotContent() const override;
 
-    // 生命周期管理
-    void retireContent(ContentKey key) override;
-    void reviveContent(ContentKey key) override;
-    void releaseRetiredContent(ContentKey key) override;
-
     ContentState& content() { return content_; }
     const ContentState& content() const { return content_; }
 
@@ -46,15 +41,9 @@ public:
     void applyTimeGrid(std::shared_ptr<const TimeGridSnapshot> snapshot);
     bool applyPitchShiftState(const PitchShiftEditState& state);
 
-    struct CaptureRetiredRecord {
-        ContentKey key;
-        ContentState content;
-    };
-
 private:
     uint64_t id_;
     ContentState content_;
-    std::vector<CaptureRetiredRecord> captureRetired_;
 };
 
 } // namespace OpenTune

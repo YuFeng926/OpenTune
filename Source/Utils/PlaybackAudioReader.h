@@ -122,8 +122,8 @@ inline int readPlaybackAudio(const PlaybackReadRequest& request,
 }
 
 /** Stage2 reads the canonical input plus Stage1 edits in content-local indices. */
-inline int readSourceAudioWithStage1Overlay(const CanonicalReadRequest& request,
-                                            juce::AudioBuffer<float>& destination, int destinationStartSample)
+inline int readCanonicalAudio(const CanonicalReadRequest& request,
+                              juce::AudioBuffer<float>& destination, int destinationStartSample)
 {
     const int count = PlaybackReaderDetail::writableSamples(destination, destinationStartSample, request.numSamples);
     if (count == 0 || !request.audioBuffer)
@@ -133,12 +133,6 @@ inline int readSourceAudioWithStage1Overlay(const CanonicalReadRequest& request,
     if (wrote > 0 && request.renderCache)
         request.renderCache->overlayCanonicalAudio(destination, destinationStartSample, wrote, request.readStartSample);
     return wrote;
-}
-
-inline int readCanonicalAudio(const CanonicalReadRequest& request,
-                              juce::AudioBuffer<float>& destination, int destinationStartSample)
-{
-    return readSourceAudioWithStage1Overlay(request, destination, destinationStartSample);
 }
 
 /** Offline export reads native PCM on the export grid and applies canonical edits.

@@ -58,7 +58,7 @@ bool controlBpmDiffers(double a, double b);
  * Used by ui.setWorkspace and ui.setSelection: the window's view switch moves the keyboard focus, and the focus that
  * the transport bar's BPM field loses then commits the field, which shows the tempo with one decimal. Message thread.
  */
-void controlReportTempoRounded(ControlOpContext& context, ControlWriteEnvelope& envelope, double fromBpm, double toBpm);
+void controlReportTempoRounded(ControlWriteEnvelope& envelope, double fromBpm, double toBpm);
 
 /**
  * The error of a call that asked the editor to switch the view (StandaloneUiControl::setWorkspace(), or select() with

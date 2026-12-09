@@ -180,11 +180,8 @@ struct PianoRollComponentTestProbe
     }
     // 经生产 drawContent 真实绘制一遍内容层，只取 strokePath 传入的 F0 中心线路径。
     static std::vector<juce::Path> captureF0Strokes(PianoRollComponent& roll,
-                                                    const PianoRollRenderer::ContentRenderItems& items,
-                                                    bool showOriginal, bool showCorrected)
+                                                    const PianoRollRenderer::ContentRenderItems& items)
     {
-        roll.showOriginalF0_ = showOriginal;
-        roll.showCorrectedF0_ = showCorrected;
         juce::Image canvas(juce::Image::ARGB, roll.getWidth(), roll.getHeight(), true);
         juce::LowLevelGraphicsSoftwareRenderer software(canvas);
         F0StrokeRecordingContext recorder(software);
@@ -193,8 +190,6 @@ struct PianoRollComponentTestProbe
             roll.drawContent(g, roll.viewportState(), roll.getTimelineViewportBounds(),
                              PianoRollComponent::ContentLayer::Notes, items);
         }
-        roll.showOriginalF0_ = true;
-        roll.showCorrectedF0_ = true;
         return std::move(recorder.strokes);
     }
 };
@@ -458,10 +453,9 @@ std::vector<SegmentExpectation> expectedSegments(const F0FixtureModel& model, Fr
 }
 
 std::vector<std::vector<PathElement>> recordedSegments(PianoRollComponent& roll,
-                                                       const PianoRollRenderer::ContentRenderItems& items,
-                                                       bool showOriginal, bool showCorrected)
+                                                       const PianoRollRenderer::ContentRenderItems& items)
 {
-    const auto strokes = Probe::captureF0Strokes(roll, items, showOriginal, showCorrected);
+    const auto strokes = Probe::captureF0Strokes(roll, items);
     std::vector<juce::Path> unique;
     for (const auto& stroke : strokes)
         if (unique.empty() || !(unique.back() == stroke))
@@ -652,50 +646,33 @@ bool verifyF0ZoomGeometry(const std::shared_ptr<const EditableContentSnapshot>& 
     if (!check(baseCorrected.size() == 2, "fixture should gap two correction spans"))
         return false;
 
-    const auto baseRecordedOriginal = recordedSegments(roll, items, true, false);
-    const auto baseRecordedCorrected = recordedSegments(roll, items, false, true);
-    if (notesPrimary) {
-        if (!check(baseRecordedOriginal.empty(), "OpenDyne must not stroke a separate original curve"))
-            return false;
-        if (!check(centerlineMatches(baseRecordedCorrected, elementsOf(baseEffective)),
-                   "effective F0 centerline diverges from per-frame forward projection"))
-            return false;
-    } else {
-        if (!check(centerlineMatches(baseRecordedOriginal, elementsOf(baseOriginal)),
-                   "original F0 centerline diverges from per-frame forward projection"))
-            return false;
-        if (!check(centerlineMatches(baseRecordedCorrected, elementsOf(baseCorrected)),
-                   "corrected F0 centerline diverges from per-frame forward projection"))
-            return false;
-    }
+    // 一次生产 drawContent pass 的 F0 描边顺序：原始曲线（OpenDyne 不画）在前，
+    // 校正曲线（OpenDyne 即有效 F0）在后，两段中心线各自独立比对。
+    const auto expectedStrokes = [&](const auto& original, const auto& corrected, const auto& effective) {
+        std::vector<std::vector<PathElement>> expected;
+        if (!notesPrimary)
+            expected = elementsOf(original);
+        const auto correctedExpected = elementsOf(notesPrimary ? effective : corrected);
+        expected.insert(expected.end(), correctedExpected.begin(), correctedExpected.end());
+        return expected;
+    };
+
+    const auto baseRecorded = recordedSegments(roll, items);
+    if (!check(centerlineMatches(baseRecorded, expectedStrokes(baseOriginal, baseCorrected, baseEffective)),
+               notesPrimary
+                   ? "OpenDyne must not stroke a separate original curve"
+                   : "original and corrected F0 centerlines diverge from per-frame forward projection"))
+        return false;
 
     setCamera(basePixelsPerSecond * zoomRatio);
     const auto [zoomOriginal, zoomCorrected, zoomEffective] = expectation();
-    const auto zoomRecordedOriginal = recordedSegments(roll, items, true, false);
-    const auto zoomRecordedCorrected = recordedSegments(roll, items, false, true);
-    if (notesPrimary) {
-        if (!check(zoomRecordedOriginal.empty(), "OpenDyne must not stroke a separate original curve"))
-            return false;
-        if (!check(centerlineMatches(zoomRecordedCorrected, elementsOf(zoomEffective)),
-                   "effective F0 centerline diverges at 1.25x camera"))
-            return false;
-        if (!check(crossCameraConsistent(baseRecordedCorrected, zoomRecordedCorrected, zoomRatio, contentStartX),
-                   "1.25x camera changed F0 vertical geometry or broke sequence"))
-            return false;
-    } else {
-        if (!check(centerlineMatches(zoomRecordedOriginal, elementsOf(zoomOriginal)),
-                   "original F0 centerline diverges at 1.25x camera"))
-            return false;
-        if (!check(centerlineMatches(zoomRecordedCorrected, elementsOf(zoomCorrected)),
-                   "corrected F0 centerline diverges at 1.25x camera"))
-            return false;
-        if (!check(crossCameraConsistent(baseRecordedOriginal, zoomRecordedOriginal, zoomRatio, contentStartX),
-                   "1.25x camera changed original F0 vertical geometry or broke sequence"))
-            return false;
-        if (!check(crossCameraConsistent(baseRecordedCorrected, zoomRecordedCorrected, zoomRatio, contentStartX),
-                   "1.25x camera changed corrected F0 vertical geometry or broke sequence"))
-            return false;
-    }
+    const auto zoomRecorded = recordedSegments(roll, items);
+    if (!check(centerlineMatches(zoomRecorded, expectedStrokes(zoomOriginal, zoomCorrected, zoomEffective)),
+               "F0 centerline diverges at 1.25x camera"))
+        return false;
+    if (!check(crossCameraConsistent(baseRecorded, zoomRecorded, zoomRatio, contentStartX),
+               "1.25x camera changed F0 vertical geometry or broke sequence"))
+        return false;
     return true;
 }
 

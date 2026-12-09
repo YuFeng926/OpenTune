@@ -165,10 +165,7 @@ juce::PopupMenu MenuBarComponent::getMenuForIndex(int topLevelMenuIndex, const j
             menu.addItem(ShowUnvoicedFrames, LOC(kShowUnvoicedFrames), true, showUnvoicedFrames_);
 
             juce::PopupMenu themeMenu;
-            // themeMenu.addItem(ThemeBlueBreeze, LOC(kThemeBlueBreeze), true, UIColors::currentThemeId() == ThemeId::BlueBreeze);  // 临时隐藏
-            // themeMenu.addItem(ThemeDarkBlueGrey, LOC(kThemeDarkBlueGrey), true, UIColors::currentThemeId() == ThemeId::DarkBlueGrey); // 临时隐藏
             themeMenu.addItem(ThemeAurora, LOC(kThemeAurora), true, UIColors::currentThemeId() == ThemeId::Aurora);
-            // themeMenu.addItem(ThemeOverdose, LOC(kThemeOverdose), true, UIColors::currentThemeId() == ThemeId::Overdose);  // "升天" 暂时隐藏
             menu.addSeparator();
             menu.addSubMenu(LOC(kTheme), themeMenu);
 
@@ -307,23 +304,11 @@ void MenuBarComponent::menuItemSelected(int menuItemID, int topLevelMenuIndex)
             menuItemsChanged();
             break;
         }
-        case ThemeBlueBreeze:
-            listeners_.call([](Listener& l) { l.themeChanged(ThemeId::BlueBreeze); });
-            menuItemsChanged();
-            break;
-        case ThemeDarkBlueGrey:
-            listeners_.call([](Listener& l) { l.themeChanged(ThemeId::DarkBlueGrey); });
-            menuItemsChanged();
-            break;
         case ThemeAurora:
             listeners_.call([](Listener& l) { l.themeChanged(ThemeId::Aurora); });
             menuItemsChanged();
             break;
-        // case ThemeOverdose:  // "升天" 暂时隐藏
-        //     listeners_.call([](Listener& l) { l.themeChanged(ThemeId::Overdose); });
-        //     menuItemsChanged();
-        //     break;
-            
+
         case MouseTrailNone:
             listeners_.call([](Listener& l) { l.mouseTrailThemeChanged(MouseTrailConfig::TrailTheme::None); });
             menuItemsChanged();

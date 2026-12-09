@@ -150,12 +150,6 @@ private:
 
 namespace Loc {
 
-template<typename... Args>
-juce::String tr(const char* key, Args... args)
-{
-    return juce::String::fromUTF8(key);
-}
-
 namespace Keys {
 
 constexpr const char* kFile = "File";
@@ -205,10 +199,7 @@ constexpr const char* kRandomColor = "Random Color";
 constexpr const char* kTrackColor = "Track Color";
 constexpr const char* kDeleteTrack = "Delete Track";
 constexpr const char* kTheme = "Theme";
-constexpr const char* kThemeBlueBreeze = "Blue Breeze";
-constexpr const char* kThemeDarkBlueGrey = "Dark Blue-Grey";
 constexpr const char* kThemeAurora = "Aurora Glass";
-constexpr const char* kThemeOverdose = "升天 / Overdose";
 constexpr const char* kMouseTrail = "Mouse Trail";
 constexpr const char* kOff = "Off";
 constexpr const char* kClassic = "Classic";
@@ -320,11 +311,7 @@ constexpr const char* kToolLineAnchor = "Tool: Line Anchor";
 constexpr const char* kToolHandDraw = "Tool: Hand Draw";
 constexpr const char* kToolAutoTune = "Tool: AutoTune";
 constexpr const char* kToolTimeTool = "Tool: Time";
-constexpr const char* kToolPitch = "Tool: Pitch";
-constexpr const char* kToolModulation = "Tool: Modulation";
-constexpr const char* kToolDrift = "Tool: Drift";
 constexpr const char* kToolVolumeEnvelope = "Tool: Volume Envelope";
-constexpr const char* kToolScissors = "Tool: Scissors";
 constexpr const char* kCancelSelection = "Cancel Selection";
 constexpr const char* kToolODSelect = "Select";
 constexpr const char* kToolODPitch = "Pitch";
@@ -340,11 +327,6 @@ constexpr const char* kVibratoDepth = "Vib. Depth";
 constexpr const char* kVibratoRate = "Vib. Rate";
 constexpr const char* kNoteSplit = "Note Split";
 constexpr const char* kTools = "Tools";
-constexpr const char* kAuto = "Auto";
-constexpr const char* kSelect = "Select";
-constexpr const char* kDrawNotes = "Draw notes";
-constexpr const char* kLineAnchor = "Line anchor";
-constexpr const char* kHandDraw = "Hand draw pitch";
 
 constexpr const char* kPlay = "Play";
 constexpr const char* kPause = "Pause";
@@ -368,7 +350,6 @@ constexpr const char* kPitchShift = "Pitch Shift";
 constexpr const char* kPreferences = "Preferences";
 constexpr const char* kUntitled = "Untitled";
 constexpr const char* kTrackPrefix = "Track ";
-constexpr const char* kClip = "Clip";
 constexpr const char* kImportAudioDialog = "Import Audio";
 constexpr const char* kImportFailed = "Import Failed";
 constexpr const char* kExportFailed = "Export Failed";
@@ -425,7 +406,6 @@ constexpr const char* kAutoOriginalF0NotReady = "AUTO needs OriginalF0 to be rea
 constexpr const char* kAutoCannotReadCurveSnapshot = "AUTO cannot read the current pitch-curve snapshot.";
 constexpr const char* kAutoNeedsOriginalF0 = "AUTO needs non-empty OriginalF0 data.";
 constexpr const char* kAutoCannotMapF0Timeline = "AUTO cannot map this clip to an F0 timeline.";
-constexpr const char* kAutoNeedsSelection = "AUTO needs a selected note, F0 range, or selection area.";
 constexpr const char* kAutoTargetRangeEmpty = "AUTO target range is empty.";
 constexpr const char* kAutoCouldNotApply = "AUTO could not be applied.";
 constexpr const char* kRenderFailure = "Render Failure";
@@ -445,8 +425,6 @@ constexpr const char* kProjectNoMediaDirectory = "Cannot copy media: no media di
 constexpr const char* kProjectMediaDirectoryCreateFailed = "Failed to create media directory: {0}";
 constexpr const char* kProjectSourceFileNotFoundForCopy = "Source file not found for copy: {0}";
 constexpr const char* kProjectMediaCopyFailed = "Failed to copy media file: {0} -> {1}";
-constexpr const char* kPitchEditing = "Pitch editing";
-constexpr const char* kSplitNotes = "Split notes";
 constexpr const char* kEraser = "Eraser";
 
         constexpr const char* kClose = "Close";
@@ -455,11 +433,6 @@ constexpr const char* kEraser = "Eraser";
         constexpr const char* kReplayOnboarding = "Replay onboarding";
         constexpr const char* kUserGuide = "User Guide...";
         constexpr const char* kAbout = "About OpenTune";
-
-constexpr const char* kMouseSelectTool = "Mouse Select Tool";
-constexpr const char* kDrawNoteTool = "Draw Note Tool";
-constexpr const char* kLineAnchorTool = "Line Anchor Tool";
-constexpr const char* kHandDrawTool = "Hand Draw Tool";
 
 // Tooltip descriptions (with shortcuts where applicable)
 constexpr const char* kTooltipPlay = "Play";
@@ -490,14 +463,6 @@ constexpr const char* kTooltipRetuneSpeed = "Retune Speed - Controls how fast pi
 constexpr const char* kTooltipVibratoDepth = "Vibrato Depth - Controls vibrato amplitude";
 constexpr const char* kTooltipVibratoRate = "Vibrato Rate - Controls vibrato speed";
 constexpr const char* kTooltipNoteSplit = "Note Split - Threshold for splitting notes";
-constexpr const char* kTooltipPitchModulation = "Modulation - Vibrato Depth";
-constexpr const char* kTooltipPitchDrift = "Drift - Pitch Drift Correction";
-
-constexpr const char* kTooltipEqMaximize = "Expand EQ Editor";
-constexpr const char* kTooltipEqMinimize = "Collapse to Preview";
-constexpr const char* kTooltipEqBypass = "Toggle EQ Bypass";
-constexpr const char* kTooltipEqRemove = "Remove EQ from Note";
-constexpr const char* kTooltipEqClose = "Close EQ Editor";
 
 }
 
@@ -557,10 +522,7 @@ inline juce::String get(Language lang, const char* key)
         { Keys::kTrackColor, "Track Color", "轨道颜色", "トラック色", "Цвет дорожки", "Color pista" },
         { Keys::kDeleteTrack, "Delete Track", "删除轨道", "トラックを削除", "Удалить дорожку", "Eliminar pista" },
         { Keys::kTheme, "Theme", "主题", "テーマ", "Тема", "Tema" },
-        { Keys::kThemeBlueBreeze, "Blue Breeze", "蓝色清风", "ブルーブリーズ", "Голубой бриз", "Brisa azul" },
-        { Keys::kThemeDarkBlueGrey, "Dark Blue-Grey", "深蓝灰", "ダークブルーグレー", "Тёмно-синий серый", "Azul-gris oscuro" },
         { Keys::kThemeAurora, "Aurora Glass", "极光玻璃", "オーロラグラス", "Аврора", "Aurora cristal" },
-        { Keys::kThemeOverdose, "Overdose", "升天", "オーバードーズ", "Передозировка", "Sobredosis" },
         { Keys::kMouseTrail, "Mouse Trail", "鼠标轨迹", "マウストレイル", "След мыши", "Ratón" },
         { Keys::kOff, "Off", "关闭", "オフ", "Выкл", "Apagado" },
         { Keys::kClassic, "Classic", "经典", "クラシック", "Классика", "Clásico" },
@@ -685,11 +647,6 @@ inline juce::String get(Language lang, const char* key)
         { Keys::kVibratoRate, "Vib. Rate", "颤音速率", "ビブラート速度", "Скор. вибрато", "Tasa vibrato" },
         { Keys::kNoteSplit, "Note Split", "音符分割", "ノート分割", "Разд. нот", "Div. notas" },
         { Keys::kTools, "Tools", "工具", "ツール", "Инструменты", "Herram." },
-        { Keys::kAuto, "Auto", "自动", "オート", "Авто", "Auto" },
-        { Keys::kSelect, "Select", "选择", "選択", "Выбор", "Selec." },
-        { Keys::kDrawNotes, "Draw notes", "绘制音符", "ノートを描画", "Рисовать ноты", "Dib. notas" },
-        { Keys::kLineAnchor, "Line anchor", "锚点", "ラインアンカー", "Якорь", "Ancla línea" },
-        { Keys::kHandDraw, "Hand draw pitch", "手绘音高", "手描きピッチ", "Рисование высоты", "Dib. tono" },
         
         { Keys::kPlay, "Play", "播放", "再生", "Старт", "Reprod." },
         { Keys::kPause, "Pause", "暂停", "一時停止", "Пауза", "Pausar" },
@@ -711,7 +668,6 @@ inline juce::String get(Language lang, const char* key)
         { Keys::kKeyScale, "Key Scale", "调式音阶", "キースケール", "Гамма тональности", "Escala tonal" },
         { Keys::kUntitled, "Untitled", "未命名", "無題", "Без названия", "Sin título" },
         { Keys::kTrackPrefix, "Track ", "轨道 ", "トラック ", "Дорожка ", "Pista " },
-        { Keys::kClip, "Clip", "片段", "クリップ", "Клип", "Clip" },
         { Keys::kImportAudioDialog, "Import Audio", "导入音频", "オーディオをインポート", "Импорт аудио", "Importar audio" },
         { Keys::kOpenProjectDialog, "Open Project", "打开工程", "プロジェクトを開く", "Открыть проект", "Abrir proyecto" },
         { Keys::kAutoDialog, "AUTO", "AUTO", "AUTO", "AUTO", "AUTO" },
@@ -754,7 +710,6 @@ inline juce::String get(Language lang, const char* key)
         { Keys::kAutoCannotReadCurveSnapshot, "AUTO cannot read the current pitch-curve snapshot.", "AUTO 无法读取当前音高曲线快照。", "AUTOは現在のピッチカーブスナップショットを読み込めません。", "AUTO не может прочитать текущий снимок кривой высоты тона.", "AUTO no puede leer la instantánea actual de la curva de tono." },
         { Keys::kAutoNeedsOriginalF0, "AUTO needs non-empty original pitch data.", "AUTO 需要非空的原始音高数据。", "AUTOには空でない元のピッチデータが必要です。", "Для AUTO нужны непустые данные исходной высоты тона.", "AUTO necesita datos de tono original no vacíos." },
         { Keys::kAutoCannotMapF0Timeline, "AUTO cannot map this clip to an F0 timeline.", "AUTO 无法将此片段映射到 F0 时间线。", "AUTOはこのクリップをF0タイムラインにマッピングできません。", "AUTO не может сопоставить этот клип с временной шкалой F0.", "AUTO no puede asignar este clip a una línea de tiempo F0." },
-        { Keys::kAutoNeedsSelection, "AUTO needs a selected note, F0 range, or selection area.", "AUTO 需要选中的音符、F0 范围或选区。", "AUTOには選択したノート、F0範囲、または選択領域が必要です。", "Для AUTO нужна выбранная нота, диапазон F0 или область выделения.", "AUTO necesita una nota, un rango F0 o un área seleccionada." },
         { Keys::kAutoTargetRangeEmpty, "AUTO target range is empty.", "AUTO 目标范围为空。", "AUTOの対象範囲が空です。", "Целевой диапазон AUTO пуст.", "El rango objetivo de AUTO está vacío." },
         { Keys::kAutoCouldNotApply, "AUTO could not be applied.", "无法应用 AUTO。", "AUTOを適用できませんでした。", "Не удалось применить AUTO.", "No se pudo aplicar AUTO." },
         
@@ -764,20 +719,13 @@ inline juce::String get(Language lang, const char* key)
         { Keys::kReplayOnboarding, "Replay onboarding", "重新进入上手引导", "オンボーディングを再表示", "Повторить обучение", "Repetir introducción" },
         { Keys::kAbout, "About OpenTune", "关于", "OpenTune について", "О программе", "Acerca de OpenTune" },
         { Keys::kUserGuide, "User Guide...", "用户手册...", "ユーザーガイド...", "Руководство пользователя...", "Manual de usuario..." },
-        
-        { Keys::kMouseSelectTool, "Mouse Select Tool", "鼠标选择工具", "マウス選択ツール", "Инструмент выбора", "Herram. selec." },
-        { Keys::kDrawNoteTool, "Draw Note Tool", "绘制音符工具", "ノート描画ツール", "Рисование нот", "Herram. dibujo" },
-        { Keys::kLineAnchorTool, "Line Anchor Tool", "锚点工具", "ラインアンカーツール", "Инструмент якоря", "Herram. ancla" },
-        { Keys::kHandDrawTool, "Hand Draw Tool", "手绘工具", "手描きツール", "Рисование", "Herram. libre" },
 
         { Keys::kTooltipPlay, "Play", "播放", "再生", "Воспроизведение", "Reproducir" },
         { Keys::kTooltipPause, "Pause", "暂停", "一時停止", "Пауза", "Pausar" },
         { Keys::kTooltipStop, "Stop", "停止", "停止", "Стоп", "Detener" },
         { Keys::kTooltipLoop, "Loop", "循环", "ループ", "Цикл", "Bucle" },
         { Keys::kTooltipRecord, "Read Audio", "读取音频", "オーディオ読み込み", "Загрузить аудио", "Leer audio" },
-        { Keys::kTooltipTrackView, "Track View", "轨道视图", "トラックビュー", "Вид дорожек", "Vista de pistas" },
         { Keys::kTooltipPianoRollView, "Piano Roll View", "钢琴卷帘视图", "ピアノロールビュー", "Пианоролл", "Vista piano roll" },
-        { Keys::kTooltipTapTempo, "Tap Tempo", "敲击节拍", "タップテンポ", "Тап-темп", "Tap tempo" },
         { Keys::kTooltipFile, "File Menu", "文件菜单", "ファイルメニュー", "Меню Файл", "Menú Archivo" },
         { Keys::kTooltipEdit, "Edit Menu", "编辑菜单", "編集メニュー", "Меню Правка", "Menú Editar" },
         { Keys::kTooltipView, "View Menu", "视图菜单", "表示メニュー", "Меню Вид", "Menú Ver" },
@@ -798,18 +746,7 @@ inline juce::String get(Language lang, const char* key)
         { Keys::kTooltipVibratoDepth, "Vibrato Depth - Controls vibrato amplitude", "颤音深度 - 控制颤音幅度", "ビブラート深さ - ビブラートの振幅を制御", "Глубина вибрато - амплитуда вибрато", "Prof. vibrato - Controla la amplitud" },
         { Keys::kTooltipVibratoRate, "Vibrato Rate - Controls vibrato speed", "颤音速率 - 控制颤音频率", "ビブラート速度 - ビブラートの速さを制御", "Скорость вибрато - частота вибрато", "Tasa vibrato - Controla la velocidad" },
         { Keys::kTooltipNoteSplit, "Note Split - Threshold for splitting notes", "音符分割 - 控制音符分割阈值", "ノート分割 - ノート分割の閾値を制御", "Разделение нот - порог разделения", "Div. notas - Umbral de división" },
-        { Keys::kTooltipPitchModulation, "Modulation - Vibrato Depth", "颤音深度调制", "モジュレーション - ビブラート深度", "Модуляция - глубина вибрато", "Modulación - profundidad de vibrato" },
-        { Keys::kTooltipPitchDrift, "Drift - Pitch Drift Correction", "漂移修正", "ドリフト - ピッチドリフト補正", "Дрейф - коррекция дрейфа", "Deriva - corrección de deriva" },
-        { Keys::kTooltipEqMaximize, "Expand EQ Editor", "展开EQ编辑器", "EQエディタを展開", "Развернуть редактор EQ", "Expandir editor EQ" },
-        { Keys::kTooltipEqMinimize, "Collapse to Preview", "收起为预览", "プレビューに折りたたむ", "Свернуть в предпросмотр", "Colapsar a vista previa" },
-        { Keys::kTooltipEqBypass, "Toggle EQ Bypass", "切换EQ旁通", "EQバイパス切替", "Переключить обход EQ", "Alternar bypass EQ" },
-        { Keys::kTooltipEqRemove, "Remove EQ from Note", "删除音符的EQ处理", "ノートからEQを削除", "Удалить EQ из ноты", "Eliminar EQ de la nota" },
-        { Keys::kTooltipEqClose, "Close EQ Editor", "关闭EQ编辑器", "EQエディタを閉じる", "Закрыть редактор EQ", "Cerrar editor EQ" },
-        { Keys::kToolPitch, "Pitch", "音高", "ピッチ", "Высота тона", "Tono" },
-        { Keys::kToolModulation, "Modulation", "调制", "モジュレーション", "Модуляция", "Modulación" },
-        { Keys::kToolDrift, "Drift", "漂移", "ドリフト", "Дрейф", "Deriva" },
         { Keys::kToolVolumeEnvelope, "Volume Envelope", "音量包络", "ボリュームエンベロープ", "Огибающая громкости", "Sobre volumen" },
-        { Keys::kToolScissors, "Scissors", "剪刀", "ハサミ", "Ножницы", "Tijeras" },
         { "Choose your editing workflow", "Choose your editing workflow", "选择编辑工作流", "編集ワークフローを選択", "Выберите рабочий процесс редактирования", "Elige tu flujo de edición" },
         { "OpenTune edits notes; OpenDyne edits waveform blobs. The choice really switches the editor, and you can change it later in Options > Editing.", "OpenTune edits notes; OpenDyne edits waveform blobs. The choice really switches the editor, and you can change it later in Options > Editing.", "OpenTune 编辑音符；OpenDyne 编辑波形块。此选择会切换编辑器，之后可在“选项 > 编辑”中更改。", "OpenTuneはノートを編集し、OpenDyneは波形ブロブを編集します。この選択でエディターが実際に切り替わり、後から「オプション > 編集」で変更できます。", "OpenTune редактирует ноты, а OpenDyne — волновые блоки. Выбор действительно переключает редактор, и позже его можно изменить в разделе «Настройки > Редактирование».", "OpenTune edita notas; OpenDyne edita bloques de forma de onda. La elección cambia realmente el editor y puedes cambiarla después en Opciones > Edición." },
         { "Not now", "Not now", "暂不选择", "今は選択しない", "Не сейчас", "Ahora no" },
@@ -896,8 +833,6 @@ inline juce::String get(Language lang, const char* key)
         { "AUTO corrects pitch by snapping to nearby scale notes.", "AUTO corrects pitch by snapping to nearby scale notes.", "自动修音（吸附到临近音阶）", "AUTOで近くの音階にスナップしてピッチを補正", "AUTO корректирует высоту тона, привязывая её к ближайшим ступеням гаммы.", "AUTO corrige el tono ajustándolo a las notas cercanas de la escala." },
         { Keys::kPitchShift, "Pitch Shift", "整体移调", "全体のピッチを移調", "Транспонирование", "Transposición" },
         { Keys::kPreferences, "Preferences", "偏好设置", "環境設定", "Настройки", "Preferencias" },
-        { Keys::kPitchEditing, "Pitch editing", "音高编辑", "ピッチ編集", "Редактирование высоты тона", "Edición de tono" },
-        { Keys::kSplitNotes, "Split notes", "切割音符", "ノートを分割", "Разделить ноты", "Dividir notas" },
         { "EQ frequency equalizer", "EQ frequency equalizer", "EQ 频率均衡", "EQ周波数イコライザー", "Частотный эквалайзер EQ", "Ecualizador de frecuencia EQ" },
         { "Collapse to preview", "Collapse to preview", "收起为预览", "プレビューに折りたたむ", "Свернуть в предпросмотр", "Contraer a vista previa" },
         { "Expand EQ editor", "Expand EQ editor", "展开EQ编辑器", "EQエディターを展開", "Развернуть редактор EQ", "Expandir editor EQ" },

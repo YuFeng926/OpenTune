@@ -58,8 +58,6 @@ public:
         }
     }
 
-    bool isActive() const { return active_; }
-
 private:
     using Coefficients = juce::ReferenceCountedObjectPtr<juce::dsp::IIR::Coefficients<float>>;
 

@@ -38,28 +38,11 @@ namespace {
 constexpr std::string_view kErrorContextPrefix = "otcp:";
 constexpr std::string_view kErrorAfterChangePrefix = "otcp!";
 
-/** A feature capability without methods of its own, reported with the capability it extends:
-    ui.onboardingClose says that ui.dismiss can close an onboarding overlay that is already
-    showing, which UiOps does wherever it can reach the editor. */
-struct FeatureCapability
-{
-    const char* capability;
-    const char* extends;
-};
-
-constexpr FeatureCapability kFeatureCapabilities[] = {
-    {"ui.onboardingClose", "ui.bridge"},
-};
-
 Error makeOpError(std::string_view prefix, std::string_view kind, std::string_view reason, std::string detail)
 {
-    const ErrorCode code = kind == "INVALID_ARGUMENT" || kind == "NOT_FOUND" || kind == "REVISION_CONFLICT"
-                               ? ErrorCode::InvalidParameter
-                           : kind == "NOT_READY" ? ErrorCode::NotInitialized
-                                                 : ErrorCode::UnknownError;
     std::string context(prefix);
     context.append(kind).append(":").append(reason);
-    return Error(code, std::move(detail), std::move(context));
+    return Error(ErrorCode::UnknownError, std::move(detail), std::move(context));
 }
 
 } // namespace
@@ -67,8 +50,7 @@ Error makeOpError(std::string_view prefix, std::string_view kind, std::string_vi
 void registerControlMethods(ControlMethodTable& table)
 {
     // One line per group. The order matters: session.hello and session.info list the capabilities in the order
-    // of the first method registered for each (session.v1 first; a feature capability such as ui.onboardingClose
-    // follows the capability it extends). A method that is not registered is answered with
+    // of the first method registered for each (session.v1 first). A method that is not registered is answered with
     // UNSUPPORTED(capability_missing).
     registerSessionOps(table);        // session.info (ControlServer answers session.hello itself)
     registerProjectReadOps(table);    // project.get, transport.get
@@ -237,24 +219,15 @@ std::vector<std::string> ControlMethodTable::capabilities() const
     std::vector<std::string> out{"session.v1"};
     for (const auto& method : methods_) {
         const char* capability = controlMethodCapability(method.name);
-        if (capability != nullptr && std::find(out.begin(), out.end(), capability) == out.end()
-            && !controlCapabilityIsIncomplete(capability))
+        if (capability != nullptr && std::find(out.begin(), out.end(), capability) == out.end()) {
             out.emplace_back(capability);
-    }
-    for (const auto& feature : kFeatureCapabilities) {
-        const auto extended = std::find(out.begin(), out.end(), feature.extends);
-        if (extended != out.end())
-            out.insert(extended + 1, feature.capability);
+            // ui.dismiss with target=onboarding rides with the editor bridge and carries no method of its own:
+            // clients gate the call on this advertised capability, so it is listed right after its base.
+            if (std::string_view(capability) == "ui.bridge")
+                out.emplace_back("ui.onboardingClose");
+        }
     }
     return out;
-}
-
-bool controlCapabilityIsIncomplete(std::string_view capability)
-{
-    // Every capability of which this build registers a method has all its methods registered. A capability
-    // whose methods are registered in several steps names itself here until the last step.
-    juce::ignoreUnused(capability);
-    return false;
 }
 
 } // namespace OpenTune

@@ -1,6 +1,7 @@
 #include "Utils/ManualCorrectionEdit.h"
 #include "Utils/PitchCurve.h"
 #include "PluginProcessor.h"
+#include "ProcessorFixture.h"
 #include "Utils/NoteDraftEdit.h"
 #include "Utils/UndoManager.h"
 #include <algorithm>
@@ -9,11 +10,10 @@
 #include <memory>
 #include <vector>
 
-#include <juce_gui_basics/juce_gui_basics.h>
-
 namespace {
 
 using namespace OpenTune;
+using OpenTune::TestSupport::ProcessorFixture;
 
 bool near(float actual, float expected, float tolerance = 0.001f)
 {
@@ -319,17 +319,6 @@ bool checkLineAnchorOpsSameFrameIsSingleFrame()
 }
 
 // ── 处理器级事务（纯曲线提交 / 写区段撤销回写）────────────────────────────────
-
-struct ProcessorFixture
-{
-    juce::ScopedJuceInitialiser_GUI juceInitialiser;
-    OpenTuneAudioProcessor processor;
-
-    ProcessorFixture()
-    {
-        processor.prepareToPlay(44100.0, 512);
-    }
-};
 
 ContentKey createCurveClip(OpenTuneAudioProcessor& processor,
                            int hopSize, double sampleRate, int frameCount,

@@ -31,8 +31,6 @@ PasteNotesEditPlan planPasteNotesEdit(
     }
 
     const auto topology = planPasteTopology(snapshot.notes, plan.pastedNotes);
-    plan.beforePatch.affectedRange = topology.affectedRange;
-    plan.beforePatch.afterNotesInRange = topology.beforeNotesInRange;
     plan.afterPatch.affectedRange = topology.affectedRange;
     plan.afterPatch.afterNotesInRange = topology.afterNotesInRange;
     plan.status = PasteNotesStatus::Ready;

@@ -157,20 +157,6 @@ bool checkStatuses()
     return true;
 }
 
-class RecordingCommands final : public ContentEditCommandsStub
-{
-public:
-    ContentKey lastKey;
-    std::vector<AutomationLane> committed;
-
-    ContentCommitSnapshot commitVolumeEnvelope(ContentKey key, AutomationLane envelope) override
-    {
-        lastKey = key;
-        committed.push_back(envelope);
-        return {};
-    }
-};
-
 bool checkUndoRedoUsesBoundContentKey()
 {
     const ContentKey key{ DomainKind::StandaloneClip, 91, 4 };

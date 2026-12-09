@@ -59,15 +59,12 @@ namespace BlueBreeze {
         static const juce::uint32 KeyBedDivider     = 0xFFD9E2E9;
         static const juce::uint32 KeyBlackTop       = 0xFF111418;
         static const juce::uint32 KeyBlackBottom    = 0xFF020304;
-        static const juce::uint32 KeyPressedGlow    = 0x5562B0EA;
 
         // Interaction States
-        static const juce::uint32 ActiveWhite   = ControlTop;
         static const juce::uint32 ShadowColor   = 0xFF5F6D7B;
 
         // Accent / Nodes
         static const juce::uint32 NodeRed       = 0xFFE07A7A; // Soft Red
-        static const juce::uint32 NodeYellow    = 0xFFC88426; // Warm gold
         static const juce::uint32 AccentBlue    = 0xFF63B1EA; // Clear note blue
         static const juce::uint32 AccentBlueSoft = 0xFFA7D8F7;
         static const juce::uint32 AccentGlow    = 0x3463B1EA;
@@ -83,13 +80,10 @@ namespace BlueBreeze {
     {
         static constexpr float PanelRadius      = 16.0f; // Increased from 8.0f
         static constexpr float ControlRadius    = 10.0f; // Increased from 6.0f
-        static constexpr float KnobRadius       = 999.0f; // Circle
         
         static constexpr float StrokeThin       = 1.0f;
         static constexpr float StrokeThick      = 2.0f;
-        
-        static constexpr float ShadowAlpha      = 0.13f;
-        static constexpr int   ShadowRadius     = 16;
+
     };
 
 } // namespace BlueBreeze

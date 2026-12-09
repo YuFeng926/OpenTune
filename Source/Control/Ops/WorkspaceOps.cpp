@@ -60,12 +60,9 @@ const char* workspaceName(const std::string& reported)
     return reported == kPianoRoll ? kPianoRoll : kArrangement;
 }
 
-/** ui.setWorkspace back to the workspace the window showed before the call, only where the instance reports
-    ui.workspace. */
-JsonValue revertRecipe(ControlOpContext& context, const char* before)
+/** ui.setWorkspace back to the workspace the window showed before the call. */
+JsonValue revertRecipe(const char* before)
 {
-    if (!controlReportsCapability(context, "ui.workspace"))
-        return JsonValue();
     auto params = JsonValue::object();
     params.appendMember("workspace", JsonValue::string(before));
     return controlRevertRecipe("ui.setWorkspace", std::move(params));
@@ -120,9 +117,9 @@ Result<JsonValue> runSetWorkspace(ControlOpContext& context, const WorkspacePara
     // Upstream behaviour that the call reports as it happened: the project's tempo changed (the change of the singleton
     // tempo, as transport.setTempo reports it, and the side effect tempoRounded with the way back).
     if (controlBpmDiffers(bpmBefore, bpmAfter))
-        controlReportTempoRounded(context, envelope, bpmBefore, bpmAfter);
+        controlReportTempoRounded(envelope, bpmBefore, bpmAfter);
 
-    envelope.setNotUndoable("not_persisted_state", revertRecipe(context, before));
+    envelope.setNotUndoable("not_persisted_state", revertRecipe(before));
     return envelope.committed(context);
 }
 

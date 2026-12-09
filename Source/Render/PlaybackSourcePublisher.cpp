@@ -52,11 +52,8 @@ void PlaybackSourcePublisher::recomputePreparedBytes()
 
     const int64_t delta = static_cast<int64_t>(newTotal) - static_cast<int64_t>(totalPreparedBytes_);
     if (delta > 0) {
-        const size_t newCurrent = RenderCache::globalCacheCurrentBytes().fetch_add(
-            static_cast<size_t>(delta), std::memory_order_relaxed) + static_cast<size_t>(delta);
-        size_t peak = RenderCache::globalCachePeakBytes().load(std::memory_order_relaxed);
-        while (newCurrent > peak && !RenderCache::globalCachePeakBytes().compare_exchange_weak(
-            peak, newCurrent, std::memory_order_relaxed)) {}
+        RenderCache::globalCacheCurrentBytes().fetch_add(
+            static_cast<size_t>(delta), std::memory_order_relaxed);
     } else if (delta < 0) {
         RenderCache::globalCacheCurrentBytes().fetch_sub(
             static_cast<size_t>(-delta), std::memory_order_relaxed);

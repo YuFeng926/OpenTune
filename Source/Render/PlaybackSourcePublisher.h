@@ -48,7 +48,7 @@ private:
     mutable std::vector<std::shared_ptr<const std::map<ContentKey, PlaybackReadSource>>> retiredMaps_;
 
     // Active and retired prepared dry byte tracking in global cache.
-    // Updated atomically against RenderCache::globalCacheCurrentBytes/globalCachePeakBytes.
+    // Updated atomically against RenderCache::globalCacheCurrentBytes.
     size_t totalPreparedBytes_{0};
 };
 

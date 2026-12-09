@@ -70,33 +70,4 @@ ControlFileIdStatus controlFileIdentity(const std::string& utf8Path, ControlFile
  */
 std::optional<bool> controlSameFile(const std::string& utf8PathA, const std::string& utf8PathB);
 
-/**
- * Compares one target path with many other paths, reading the identity of the target (and of its parent
- * directory) at most once. The decisions are those of controlSameFile.
- *
- * Any thread; an object is used by one thread.
- */
-class ControlSameFileProbe
-{
-public:
-    /** The identity of the target is read here, once. */
-    explicit ControlSameFileProbe(std::string utf8Target);
-
-    /**
-     * Whether `utf8Other` names the same file as the target. nullopt when an identity that the decision
-     * needs cannot be determined, and always when the identity of the target cannot. A path whose
-     * volume is not available (ControlFileIdStatus::Unavailable) is such a case too: the same share can be
-     * reachable through another name, so it is never taken as a different file.
-     */
-    std::optional<bool> sameAs(const std::string& utf8Other);
-
-private:
-    std::string target_;
-    ControlFileId targetId_;
-    ControlFileIdStatus targetStatus_;
-    bool parentRead_ = false;
-    ControlFileId parentId_;
-    ControlFileIdStatus parentStatus_ = ControlFileIdStatus::Failed;
-};
-
 } // namespace OpenTune

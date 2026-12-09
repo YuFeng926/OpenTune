@@ -1,5 +1,6 @@
 #include "AccelerationDetector.h"
 #include "AppLogger.h"
+#include "ModelPathResolver.h"
 #include <juce_core/juce_core.h>
 
 #ifdef _WIN32
@@ -83,11 +84,6 @@ bool AccelerationDetector::enumerateGpuDevices(std::vector<GpuDeviceInfo>& gpuDe
         // 检查是否为真正的 GPU（排除软件渲染器和无效设备）
         if (info.vendorId != 0 && !info.name.empty() && info.name != "Microsoft Basic Render Driver") {
             gpuDevices.push_back(info);
-            
-            // 格式化显存大小
-            float vramGB = static_cast<float>(info.dedicatedVideoMemory) / (1024.0f * 1024.0f * 1024.0f);
-            AppLogger::debug("[AccelerationDetector] Found GPU: " + juce::String(info.name) 
-                      + " (" + juce::String(vramGB, 1) + " GB VRAM)");
         }
         
         pAdapter->Release();
@@ -107,6 +103,14 @@ bool AccelerationDetector::enumerateGpuDevices(std::vector<GpuDeviceInfo>& gpuDe
 
 bool AccelerationDetector::detectDirectML(GpuDeviceInfo& selectedGpu, int& adapterIndex) {
 #ifdef _WIN32
+    // 检测要触碰 ORT 导入（下方 Ort::InitApi），DLL 驻留是本次调用的前置条件。
+    std::string onnxLoadReport;
+    if (!ModelPathResolver::ensureOnnxRuntimeLoaded(&onnxLoadReport)) {
+        AppLogger::error("[AccelerationDetector] ensureOnnxRuntimeLoaded failed: "
+                         + juce::String(onnxLoadReport));
+        return false;
+    }
+
     std::vector<GpuDeviceInfo> gpuDevices;
     if (!enumerateGpuDevices(gpuDevices)) {
         AppLogger::warn("[AccelerationDetector] No DirectX 12 compatible GPU found");
@@ -122,6 +126,7 @@ bool AccelerationDetector::detectDirectML(GpuDeviceInfo& selectedGpu, int& adapt
     adapterIndex = static_cast<int>(selectedGpu.adapterIndex);
 
     // 用 ORT API 判断 DML EP 是否编译进当前 OpenTuneOnnxRuntime_1_24_4.dll
+    // 前置不变量：调用点必须已确保 ORT DLL 驻留，Ort::InitApi 首次解析 ORT 导入。
     Ort::InitApi();
     auto& api = Ort::GetApi();
     const OrtDmlApi* dmlApi = nullptr;
@@ -157,7 +162,6 @@ bool AccelerationDetector::detectCoreML() {
     AppLogger::info("[AccelerationDetector] CoreML available (macOS system framework)");
     return true;
 #else
-    AppLogger::debug("[AccelerationDetector] CoreML only available on macOS");
     return false;
 #endif
 }
@@ -193,8 +197,6 @@ void AccelerationDetector::publishSelection(BackendSelection selection) noexcept
 
 AccelerationDetector::BackendSelection AccelerationDetector::detectSelection(bool forceCpu) {
     BackendSelection selection;
-
-    AppLogger::debug("[AccelerationDetector] Detecting acceleration capabilities...");
 
     if (forceCpu) {
         AppLogger::info("[AccelerationDetector] CPU forced by user preference");

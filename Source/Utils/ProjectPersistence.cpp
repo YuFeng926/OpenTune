@@ -204,7 +204,6 @@ Result<ProjectSnapshot> ProjectPersistence::fromValueTree(const juce::ValueTree&
     ProjectSnapshot snapshot;
 
     // Header
-    snapshot.header.projectFormatVersion = kCurrentProjectFormatVersion;
     snapshot.header.appVersion = getOptionalProperty(tree, juce::Identifier(kAppVersionAttr), "");
     snapshot.header.projectName = getOptionalProperty(tree, "projectName", Loc::get(language_, Loc::Keys::kUntitled));
     snapshot.header.projectId = getOptionalProperty(tree, "projectId", "");
@@ -307,17 +306,9 @@ juce::ValueTree ProjectPersistence::settingsToValueTree(const ProjectSettings& s
 {
     juce::ValueTree tree("ProjectSettings");
     tree.setProperty("bpm", settings.bpm, nullptr);
-    tree.setProperty("sampleRate", settings.sampleRate, nullptr);
     tree.setProperty("timeSignatureNumerator", settings.timeSignatureNumerator, nullptr);
     tree.setProperty("timeSignatureDenominator", settings.timeSignatureDenominator, nullptr);
     tree.setProperty("selectedTrackId", settings.selectedTrackId, nullptr);
-    tree.setProperty("selectedPlacementId", static_cast<int64_t>(settings.selectedPlacementId), nullptr);
-    tree.setProperty("activeTrackId", settings.activeTrackId, nullptr);
-    tree.setProperty("scrollX", settings.scrollX, nullptr);
-    tree.setProperty("scrollY", settings.scrollY, nullptr);
-    tree.setProperty("zoomLevel", settings.zoomLevel, nullptr);
-    tree.setProperty("verticalZoom", settings.verticalZoom, nullptr);
-    tree.setProperty("timelineOriginSeconds", settings.timelineOriginSeconds, nullptr);
     tree.setProperty("visibleTrackCount", settings.visibleTrackCount, nullptr);
     return tree;
 }
@@ -326,17 +317,9 @@ ProjectSettings ProjectPersistence::settingsFromValueTree(const juce::ValueTree&
 {
     ProjectSettings s;
     s.bpm = tree.getProperty("bpm", 120.0);
-    s.sampleRate = tree.getProperty("sampleRate", 44100.0);
     s.timeSignatureNumerator = static_cast<int>(tree.getProperty("timeSignatureNumerator", 4));
     s.timeSignatureDenominator = static_cast<int>(tree.getProperty("timeSignatureDenominator", 4));
     s.selectedTrackId = static_cast<int>(tree.getProperty("selectedTrackId", 0));
-    s.selectedPlacementId = static_cast<uint64_t>(static_cast<int64_t>(tree.getProperty("selectedPlacementId", 0)));
-    s.activeTrackId = static_cast<int>(tree.getProperty("activeTrackId", 0));
-    s.scrollX = tree.getProperty("scrollX", 0.0);
-    s.scrollY = tree.getProperty("scrollY", 0.0);
-    s.zoomLevel = tree.getProperty("zoomLevel", 1.0);
-    s.verticalZoom = tree.getProperty("verticalZoom", 1.0);
-    s.timelineOriginSeconds = tree.getProperty("timelineOriginSeconds", 0.0);
     s.visibleTrackCount = static_cast<int>(tree.getProperty("visibleTrackCount", 0));
     return s;
 }
@@ -352,12 +335,6 @@ juce::ValueTree ProjectPersistence::sourceToValueTree(const ProjectSourceEntry& 
     setOptionalProperty(tree, "displayName", source.displayName);
     setOptionalProperty(tree, "originalImportPath", source.originalImportPath);
     setOptionalProperty(tree, "relativeMediaPath", source.relativeMediaPath);
-    tree.setProperty("sampleRate", source.sampleRate, nullptr);
-    tree.setProperty("numChannels", source.numChannels, nullptr);
-    tree.setProperty("lengthSamples", static_cast<int64_t>(source.lengthSamples), nullptr);
-    tree.setProperty("lengthSeconds", source.lengthSeconds, nullptr);
-    setOptionalProperty(tree, "contentHash", source.contentHash);
-    tree.setProperty("fileSizeBytes", static_cast<int64_t>(source.fileSizeBytes), nullptr);
     return tree;
 }
 
@@ -368,12 +345,6 @@ ProjectSourceEntry ProjectPersistence::sourceFromValueTree(const juce::ValueTree
     s.displayName = getOptionalProperty(tree, "displayName", "");
     s.originalImportPath = getOptionalProperty(tree, "originalImportPath", "");
     s.relativeMediaPath = getOptionalProperty(tree, "relativeMediaPath", "");
-    s.sampleRate = tree.getProperty("sampleRate", 0.0);
-    s.numChannels = static_cast<int>(tree.getProperty("numChannels", 0));
-    s.lengthSamples = static_cast<int64_t>(tree.getProperty("lengthSamples", 0));
-    s.lengthSeconds = tree.getProperty("lengthSeconds", 0.0);
-    s.contentHash = getOptionalProperty(tree, "contentHash", "");
-    s.fileSizeBytes = static_cast<int64_t>(tree.getProperty("fileSizeBytes", 0));
     return s;
 }
 
@@ -388,7 +359,6 @@ juce::ValueTree ProjectPersistence::contentToValueTree(const ProjectContentEntry
     tree.setProperty("contentObjectId", static_cast<int64_t>(mat.contentKey.objectId), nullptr);
     tree.setProperty("contentDiscriminator", static_cast<int64_t>(mat.contentKey.sourceWindowDiscriminator), nullptr);
     tree.setProperty("sourceId", static_cast<int64_t>(mat.sourceId), nullptr);
-    tree.setProperty("retired", mat.retired ? 1 : 0, nullptr);
     tree.setProperty("lineageParentDomain", static_cast<int>(mat.lineageParentContentKey.domainKind), nullptr);
     tree.setProperty("lineageParentObjectId", static_cast<int64_t>(mat.lineageParentContentKey.objectId), nullptr);
     tree.setProperty("lineageParentDiscriminator", static_cast<int64_t>(mat.lineageParentContentKey.sourceWindowDiscriminator), nullptr);
@@ -457,7 +427,6 @@ ProjectContentEntry ProjectPersistence::contentFromValueTree(const juce::ValueTr
     m.contentKey.objectId = static_cast<uint64_t>(static_cast<int64_t>(tree.getProperty("contentObjectId", 0)));
     m.contentKey.sourceWindowDiscriminator = static_cast<uint64_t>(static_cast<int64_t>(tree.getProperty("contentDiscriminator", 0)));
     m.sourceId = static_cast<uint64_t>(static_cast<int64_t>(tree.getProperty("sourceId", 0)));
-    m.retired = static_cast<int>(tree.getProperty("retired", 0)) != 0;
     m.lineageParentContentKey.domainKind = static_cast<DomainKind>(static_cast<int>(tree.getProperty("lineageParentDomain", 0)));
     m.lineageParentContentKey.objectId = static_cast<uint64_t>(static_cast<int64_t>(tree.getProperty("lineageParentObjectId", 0)));
     m.lineageParentContentKey.sourceWindowDiscriminator = static_cast<uint64_t>(static_cast<int64_t>(tree.getProperty("lineageParentDiscriminator", 0)));
@@ -525,7 +494,7 @@ ProjectContentEntry ProjectPersistence::contentFromValueTree(const juce::ValueTr
     // ReferenceFeatures
     auto rfTree = tree.getChildWithName("ReferenceFeatures");
     if (rfTree.isValid()) {
-        m.referenceFeatures = referenceFeaturesFromValueTree(rfTree, formatVersion);
+        m.referenceFeatures = referenceFeaturesFromValueTree(rfTree);
     }
 
     return m;
@@ -850,7 +819,6 @@ juce::ValueTree ProjectPersistence::trackToValueTree(const ProjectTrackEntry& tr
 {
     juce::ValueTree tree("Track");
     tree.setProperty("trackId", track.trackId, nullptr);
-    setOptionalProperty(tree, "name", track.name);
     tree.setProperty("gain", track.gain, nullptr);
     tree.setProperty("mute", track.mute ? 1 : 0, nullptr);
     tree.setProperty("solo", track.solo ? 1 : 0, nullptr);
@@ -867,7 +835,6 @@ ProjectTrackEntry ProjectPersistence::trackFromValueTree(const juce::ValueTree& 
 {
     ProjectTrackEntry t;
     t.trackId = static_cast<int>(tree.getProperty("trackId", 0));
-    t.name = getOptionalProperty(tree, "name", "");
     t.gain = static_cast<float>(tree.getProperty("gain", 1.0));
     t.mute = static_cast<int>(tree.getProperty("mute", 0)) != 0;
     t.solo = static_cast<int>(tree.getProperty("solo", 0)) != 0;
@@ -982,7 +949,7 @@ juce::ValueTree ProjectPersistence::referenceFeaturesToValueTree(const ProjectCo
     return tree;
 }
 
-ProjectContentEntry::ReferenceFeatureEntry ProjectPersistence::referenceFeaturesFromValueTree(const juce::ValueTree& tree, int /*formatVersion*/)
+ProjectContentEntry::ReferenceFeatureEntry ProjectPersistence::referenceFeaturesFromValueTree(const juce::ValueTree& tree)
 {
     ProjectContentEntry::ReferenceFeatureEntry rf;
     if (!tree.isValid()) { return rf; }

@@ -91,6 +91,6 @@ DeviceState readDevice(juce::AudioDeviceManager& manager);
 int findSampleRateIndex(const juce::Array<double>& sampleRates, double sampleRateHz);
 bool sameSampleRate(double firstHz, double secondHz);
 ApplyResult apply(juce::AudioDeviceManager& manager, const Request& request,
-                  const AsioRateRestore& restoreAsioRate = {});
+                  const AsioRateRestore& restoreAsioRate);
 
 } // namespace OpenTune::AudioDeviceSettings

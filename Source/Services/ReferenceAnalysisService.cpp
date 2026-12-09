@@ -64,7 +64,6 @@ void ReferenceAnalysisService::submitAnalysis(ContentKey key,
     jobKey.analysis = std::move(analysis);
     jobKey.completion = std::move(completion);
 
-    bool notifyWorker = false;
     ReferenceJob discardedJob;
     std::map<ContentKey, ReferenceJob>::node_type discardedNode;
     {
@@ -81,11 +80,8 @@ void ReferenceAnalysisService::submitAnalysis(ContentKey key,
             discardedJob = std::move(discardedNode.mapped());
         }
         state_->pendingJobs.emplace(key, std::move(jobKey));
-        notifyWorker = true;
     }
-    if (notifyWorker) {
-        state_->cv.notify_one();
-    }
+    state_->cv.notify_one();
 }
 
 void ReferenceAnalysisService::workerLoop(std::shared_ptr<SharedState> state)

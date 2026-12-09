@@ -11,7 +11,7 @@ PianoRollEditAction::PianoRollEditAction(std::shared_ptr<ContentEditCommands> co
                                          std::vector<Note> afterNotesInRange,
                                          std::vector<PitchCorrectionSegment> beforeSegments,
                                          std::vector<PitchCorrectionSegment> afterSegments,
-                                         std::vector<ContentEditRangeFrames> writes,
+                                         std::vector<F0FrameRange> writes,
                                          std::vector<NoteRangeSeconds> beforeNoteRanges,
                                          std::vector<NoteRangeSeconds> afterNoteRanges,
                                          std::vector<float> beforeOriginalF0InRange,

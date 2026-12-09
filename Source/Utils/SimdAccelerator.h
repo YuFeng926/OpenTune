@@ -39,8 +39,6 @@ private:
     // ── 绑定的函数指针（构造后不可变） ──
     DotProductFunc       dotProductFunc_;
     VectorLogFunc        vectorLogFunc_;
-
-    const char* backendName_;
 };
 
 } // namespace OpenTune

@@ -78,9 +78,6 @@ public:
 
     ~OpenTuneDocumentController() override;
 
-    // Per ARA2 spec: ARA object persistence uses doStoreObjectsToStream/doRestoreObjectsFromStream,
-    // NOT VST3 processor state. Legacy getContentSnapshot/restoreContentPayloadInto removed.
-
     AppPreferences& getAppPreferences() noexcept { return appPreferences_; }
     juce::ChangeBroadcaster& presentationChanges() noexcept { return presentationChanges_; }
     bool generateNotesOnly(ContentKey key, const NoteGeneratorParams& params);
@@ -373,7 +370,6 @@ private:
     static void postApplicationRenderFailure(const std::weak_ptr<DocumentReception>& reception,
                                              ContentKey key,
                                              uint64_t contentRevision,
-                                             uint64_t targetRevision,
                                              const juce::String& reason,
                                              std::shared_ptr<RenderCache> renderCache);
     static void processDocumentRenderJob(std::shared_ptr<ContentRenderService> contentRenderService,

@@ -60,7 +60,7 @@ bool restoreToPrior(juce::AudioDeviceManager& manager, const juce::String& type,
                     const AsioRateRestore& restoreAsioRate, bool& asioRateRestoreFailed, juce::String& error)
 {
     const auto restoreAsio = [&](const char* reason) {
-        if (restoreAsioRate && !restoreAsioRate(reason))
+        if (!restoreAsioRate(reason))
             asioRateRestoreFailed = true;
     };
 
@@ -211,7 +211,7 @@ ApplyResult apply(juce::AudioDeviceManager& manager, const Request& request, con
     bool changed = false;
     bool asioRateRestoreFailed = false;
     const auto restoreAsio = [&](const char* reason) {
-        if (restoreAsioRate && !restoreAsioRate(reason))
+        if (!restoreAsioRate(reason))
             asioRateRestoreFailed = true;
     };
     const auto fail = [&](ApplyKind kind, RejectedSetting setting, const juce::String& deviceError) {

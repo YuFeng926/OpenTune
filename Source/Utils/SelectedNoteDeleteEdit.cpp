@@ -8,15 +8,13 @@ namespace OpenTune {
 namespace {
 
 SelectedNoteTopologyDelete makeTopologyDelete(
-    const std::vector<Note>& beforeNotes,
     const std::vector<Note>& afterNotes,
     double startSeconds,
     double endSeconds)
 {
     SelectedNoteTopologyDelete edit;
-    edit.beforePatch.affectedRange = { startSeconds, endSeconds };
-    edit.afterPatch.affectedRange = edit.beforePatch.affectedRange;
-    edit.beforePatch.afterNotesInRange = filterNotesToRange(beforeNotes, startSeconds, endSeconds);
+    const NoteRangeSeconds affectedRange{ startSeconds, endSeconds };
+    edit.afterPatch.affectedRange = affectedRange;
     edit.afterPatch.afterNotesInRange = filterNotesToRange(afterNotes, startSeconds, endSeconds);
     return edit;
 }
@@ -135,7 +133,7 @@ SelectedNoteDeletePlan planSelectedNoteDelete(
             afterNotes.push_back(snapshot.notes[index]);
     }
 
-    plan.edit = makeTopologyDelete(snapshot.notes, afterNotes, startSeconds, endSeconds);
+    plan.edit = makeTopologyDelete(afterNotes, startSeconds, endSeconds);
     plan.status = SelectedNoteDeleteStatus::Ready;
 
     if (snapshot.pitchCurve == nullptr

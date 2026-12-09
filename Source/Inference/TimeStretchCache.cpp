@@ -16,12 +16,7 @@ std::shared_ptr<const std::vector<float>> makeTrackedPcm(std::vector<float>&& au
 {
     auto* pcm = new std::vector<float>(std::move(audio));
     const size_t bytes = pcm->size() * sizeof(float);
-    auto& current = RenderCache::globalCacheCurrentBytes();
-    const size_t currentBytes = current.fetch_add(bytes, std::memory_order_relaxed) + bytes;
-    auto& peak = RenderCache::globalCachePeakBytes();
-    size_t observed = peak.load(std::memory_order_relaxed);
-    while (currentBytes > observed
-           && !peak.compare_exchange_weak(observed, currentBytes, std::memory_order_relaxed)) {}
+    RenderCache::globalCacheCurrentBytes().fetch_add(bytes, std::memory_order_relaxed);
 
     return std::shared_ptr<const std::vector<float>>(
         pcm, [bytes](const std::vector<float>* value) {

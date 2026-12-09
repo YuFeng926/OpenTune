@@ -285,17 +285,16 @@ bool record(ControlOpContext& context, ControlWriteEnvelope& envelope, const Tar
     // then commits the field, which shows the tempo with one decimal: upstream rewrites a tempo with more decimals. The
     // change and the side effect are those of ui.setWorkspace (see WorkspaceOps.cpp).
     if (controlBpmDiffers(before.bpm, after.bpm)) {
-        controlReportTempoRounded(context, envelope, before.bpm, after.bpm);
+        controlReportTempoRounded(envelope, before.bpm, after.bpm);
         recorded = true;
     }
     return recorded;
 }
 
-/** ui.setSelection of the active track and its selected clip from before the call; null when no track was active or
-    the instance does not report ui.bridge. */
+/** ui.setSelection of the active track and its selected clip from before the call; null when no track was active. */
 JsonValue revertRecipe(ControlOpContext& context, const SelectionState& before)
 {
-    if (before.activeTrack < 0 || !controlReportsCapability(context, "ui.bridge"))
+    if (before.activeTrack < 0)
         return JsonValue();
     auto params = JsonValue::object();
     if (!before.selected.empty())

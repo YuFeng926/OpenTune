@@ -51,14 +51,7 @@ ContentState contentStateFromSnapshot(const EditableContentSnapshot& snapshot)
     // contentRevision 不随投影复制：反向投影构造的是新 ContentState（新内容身份），
     // 运行时 revision 从默认 1 开始，这不是运行时 revision restore。
     state.audioRevision = snapshot.audioRevision;
-    if (auto curve = PitchCurve::fromSnapshot(snapshot.pitchCurve))
-    {
-        state.analysis.pitchCurve = std::move(curve);
-    }
-    else
-    {
-        state.analysis.pitchCurve = nullptr;
-    }
+    state.analysis.pitchCurve = PitchCurve::fromSnapshot(snapshot.pitchCurve);
     state.analysis.setOriginalF0State(snapshot.originalF0State);
     state.analysis.originalF0FailureReason = snapshot.originalF0FailureReason;
     state.analysis.detectedKey = snapshot.detectedKey;

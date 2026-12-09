@@ -18,10 +18,9 @@
 namespace OpenTune {
 
 enum class LogLevel {
-    Debug,    
-    Info,     
-    Warning,  
-    Error     
+    Info,
+    Warning,
+    Error
 };
 
 class AppLogger {
@@ -30,7 +29,6 @@ public:
     
     static void log(const juce::String& message);
     
-    static void debug(const juce::String& message);
     static void info(const juce::String& message);
     static void warn(const juce::String& message);
     static void error(const juce::String& message);
@@ -44,8 +42,6 @@ public:
      */
     static void emergencyError(const juce::String& message) noexcept;
 
-    static LogLevel getLogLevel();
-    
     static juce::File getCurrentLogFile();
     static juce::String makeDiagnosticText(const juce::String& stage,
                                            const juce::String& summary);

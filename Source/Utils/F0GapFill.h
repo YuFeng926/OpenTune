@@ -7,7 +7,7 @@
 
 namespace OpenTune {
 inline void fillF0GapsForVocoder(std::vector<float>& f0,
-                                          const std::vector<F0FrameRange>& erasedRanges = {})
+                                 const std::vector<F0FrameRange>& erasedRanges)
 {
     const int n = static_cast<int>(f0.size());
     std::vector<bool> erased(static_cast<size_t>(n), false);

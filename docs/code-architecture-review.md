@@ -34,7 +34,7 @@ VST3 和 Standalone 使用各自的 SharedCode target。公共源码分别编译
 | `ContentRenderService` / `RenderWorker` | 按 `ContentKey` 管理 render job、RenderCache 和 playback source；Standalone/Capture 的非恒等 TimeGrid 由 Stage2 使用 `TimeStretchCache` |
 | `ProcessF0Runtime` / `ProcessRenderRuntime` | 进程级 F0 和 render 执行资源 |
 | `OpenTuneDocumentController` | ARA document-scoped content、宿主通知、ARA mutation、CRS 和 ARA F0 生命周期 |
-| Editor / PianoRoll | UI 状态、交互、视图投影和格式特有接线；PianoRoll 不直接依赖 Processor |
+| Editor / PianoRoll | UI 状态、交互、视图投影和格式特有接线；PianoRoll 经 `PianoRollComponent.cpp:40` 直接 include `PluginProcessor.h` |
 
 `PluginProcessor` 仍是最大的协调点。它保留格式边界、RT 音频处理和跨模块调度，不应再承担新的数据模型或通用 Router 职责。
 
@@ -147,7 +147,7 @@ PianoRoll 的 source、output、timeline、pixel 映射集中在 `PianoRollTimeM
 
 Standalone、Capture、ARA 保留各自的 archive/container 格式，但内容字段都恢复到对应 owner 的 `ContentState`。`contentRevision` 和 `audioRevision` 不从归档恢复，新内容身份从 1 开始；ARA 另外保存并恢复 `notesRevision`、`pitchRevision`、`timeGridRevision` 及分析相关 revision，Standalone 也恢复 `referenceFeatures.analysisRevision`。不额外生成运行时 revision 账本。跨采样率 buffer 长度由源 sample 数和源/目标采样率一次投影得到；不得从投影后的 buffer 长度反算源内容秒数。
 
-当前启用测试默认关闭；打开 `OPENTUNE_BUILD_TESTS` 后有 7 个测试目标：`AutoTunePitchShifterTests`、`PitchParameterContractTests`、`PitchLaneVisualPolicyTests`、`Vst3ProcessorStateCodecTests`、`StandaloneProcessorStateCodecTests`、`CapturePersistenceTests` 和 `ContentSnapshotProjectionTests`。最近一次 VS/CMake/Ninja 构建中，VST3/Standalone target 和 7/7 CTest 均通过。
+当前启用测试默认关闭；打开 `OPENTUNE_BUILD_TESTS` 后有 49 个 CTest 用例（如 `AutoTunePitchShifterTests`、`PitchParameterContractTests`、`ContentSnapshotProjectionTests` 等）。最近一次 Ninja 构建中，VST3/Standalone target 与 49/49 CTest 均通过。
 
 ## 3. 已完成的边界收敛
 
