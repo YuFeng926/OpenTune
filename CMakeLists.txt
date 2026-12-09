@@ -1887,6 +1887,35 @@ if(OPENTUNE_BUILD_TESTS)
     endif()
     add_test(NAME PhaseVocoderPitchShifterTests COMMAND OpenTunePhaseVocoderTests)
 
+    add_executable(OpenTuneNoteGeneratorTests
+        Tests/NoteGeneratorTests.cpp
+        Source/Utils/NoteGenerator.cpp
+        Source/Utils/TimeCoordinate.cpp
+    )
+    target_include_directories(OpenTuneNoteGeneratorTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
+    target_link_libraries(OpenTuneNoteGeneratorTests PRIVATE juce::juce_core)
+    if(MSVC)
+        target_compile_options(OpenTuneNoteGeneratorTests PRIVATE /utf-8 /EHsc)
+    endif()
+    add_test(NAME NoteGeneratorTests COMMAND OpenTuneNoteGeneratorTests)
+
+    add_executable(OpenTuneNotePitchAuditionTests
+        Tests/NotePitchAuditionTests.cpp
+        Source/Audio/NotePitchAudition.cpp
+        Source/DSP/PhaseVocoderPitchShifter.cpp
+        Source/Utils/TimeCoordinate.cpp
+    )
+    target_include_directories(OpenTuneNotePitchAuditionTests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/Source
+        ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/r8brain-free-src-master
+    )
+    target_link_libraries(OpenTuneNotePitchAuditionTests PRIVATE
+        juce::juce_audio_basics juce::juce_dsp juce::juce_events)
+    if(MSVC)
+        target_compile_options(OpenTuneNotePitchAuditionTests PRIVATE /utf-8 /EHsc)
+    endif()
+    add_test(NAME NotePitchAuditionTests COMMAND OpenTuneNotePitchAuditionTests)
+
     # 真实 include 生产 Note/PitchControlConfig/PitchUtils/AudioEditingScheme 的契约测试（纯标准库）：字段/常量漂移即编译失败
     add_executable(OpenTunePitchParameterTests
         Tests/PitchParameterContractTests.cpp

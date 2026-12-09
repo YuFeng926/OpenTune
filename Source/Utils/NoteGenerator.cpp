@@ -28,6 +28,7 @@ void NoteGenerator::commitNote(
     std::vector<Note>&  out,
     Note&               current,
     std::vector<float>& pitches,
+    double              frameSpanSeconds,
     double              endTime,
     double              minNoteDuration,
     double              tailExtendDuration)
@@ -36,7 +37,9 @@ void NoteGenerator::commitNote(
 
     current.endTime = endTime + tailExtendDuration;
 
-    if (current.getDuration() >= minNoteDuration) {
+    // 绝对端点携带原点相位，平移后相减可能落到阈值下一 ULP，丢掉临界音符。
+    // 最短时长按整数帧跨度 × 步长 + 尾延判定。
+    if (frameSpanSeconds + tailExtendDuration >= minNoteDuration) {
         std::sort(pitches.begin(), pitches.end());
         const float rep = pitches[pitches.size() / 2];
 
@@ -89,6 +92,7 @@ std::vector<Note> NoteGenerator::generate(
     bool               inNote            = false;
     int                trailingUnvoiced  = 0;
     int                lastVoicedFrame   = -1;
+    int                noteStartFrame    = 0;
     double             segmentPitchSum   = 0.0;
     int                segmentPitchCount = 0;
     std::vector<float> pitches;
@@ -101,6 +105,7 @@ std::vector<Note> NoteGenerator::generate(
         if (voiced) {
             if (!inNote) {
                 current                 = Note{};
+                noteStartFrame          = i;
                 current.startTime       = secondsAtFrame(i);
                 current.isVoiced        = true;
                 current.retuneSpeed     = params.retuneSpeed;
@@ -123,10 +128,12 @@ std::vector<Note> NoteGenerator::generate(
 
                 if (diffFromAvg >= params.policy.transitionThresholdCents) {
                     commitNote(out, current, pitches,
+                               (i - noteStartFrame) * secondsPerFrame,
                                secondsAtFrame(i),
                                minNoteDuration, tailExtendDuration);
 
                     current                 = Note{};
+                    noteStartFrame          = i;
                     current.startTime       = secondsAtFrame(i);
                     current.isVoiced        = true;
                     current.retuneSpeed     = params.retuneSpeed;
@@ -147,6 +154,7 @@ std::vector<Note> NoteGenerator::generate(
                 ++trailingUnvoiced;
                 if (trailingUnvoiced > gapBridgeFrames) {
                     commitNote(out, current, pitches,
+                               (lastVoicedFrame + 1 - noteStartFrame) * secondsPerFrame,
                                secondsAtFrame(lastVoicedFrame + 1),
                                minNoteDuration, tailExtendDuration);
                     inNote            = false;
@@ -161,6 +169,7 @@ std::vector<Note> NoteGenerator::generate(
 
     if (inNote && !pitches.empty() && lastVoicedFrame >= 0) {
         commitNote(out, current, pitches,
+                   (lastVoicedFrame + 1 - noteStartFrame) * secondsPerFrame,
                    secondsAtFrame(lastVoicedFrame + 1),
                    minNoteDuration, tailExtendDuration);
     }

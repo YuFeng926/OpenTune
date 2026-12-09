@@ -47,6 +47,7 @@ private:
         std::vector<Note>&  out,
         Note&               current,
         std::vector<float>& pitches,
+        double              frameSpanSeconds,
         double              endTime,
         double              minNoteDuration,
         double              tailExtendDuration);

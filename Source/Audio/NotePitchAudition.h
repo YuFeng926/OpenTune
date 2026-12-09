@@ -23,8 +23,10 @@ struct NotePitchPreview {
 ///
 /// Reads channel 0 of @p source between @p startSeconds and @p endSeconds
 /// (source/content seconds at @p sourceSampleRate). @p originalF0 with
-/// @p numOriginalF0Frames at @p originalF0FrameRate is the complete source F0
-/// track; its time origin is zero, matching @p source. The preview range is
+/// @p numOriginalF0Frames at @p originalF0HopSize / @p originalF0SampleRate is
+/// the complete source F0 track. Its frame grid is
+/// origin + k × hop / sampleRate, so frame lookup takes
+/// @p originalF0OriginSeconds phase into account. The preview range is
 /// shifted to a constant @p targetHz by PhaseVocoderPitchShifter on the native
 /// source rate, while all frames outside the range keep their original F0 as
 /// neutral phase context. The result is resampled to @p outputSampleRate.
@@ -41,7 +43,9 @@ NotePitchPreview renderNotePitchPreview(
     double outputSampleRate,
     const float* originalF0,
     int numOriginalF0Frames,
-    double originalF0FrameRate,
+    int originalF0HopSize,
+    double originalF0SampleRate,
+    double originalF0OriginSeconds,
     const std::atomic<bool>* stopRequested = nullptr);
 
 /**

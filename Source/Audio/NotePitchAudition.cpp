@@ -110,7 +110,9 @@ NotePitchPreview renderNotePitchPreview(
     double outputSampleRate,
     const float* originalF0,
     int numOriginalF0Frames,
-    double originalF0FrameRate,
+    int originalF0HopSize,
+    double originalF0SampleRate,
+    double originalF0OriginSeconds,
     const std::atomic<bool>* stopRequested)
 {
     NotePitchPreview preview;
@@ -130,7 +132,7 @@ NotePitchPreview renderNotePitchPreview(
     if (source.getNumSamples() <= 0)
         return preview;
     if (originalF0 == nullptr || numOriginalF0Frames <= 0
-        || !(originalF0FrameRate > 0.0))
+        || originalF0HopSize <= 0 || !(originalF0SampleRate > 0.0))
         return preview;
 
     const int64_t sourceNumSamples = source.getNumSamples();
@@ -169,12 +171,19 @@ NotePitchPreview renderNotePitchPreview(
         startSample, sourceSampleRate);
     const double shiftEndSeconds = TimeCoordinate::samplesToSeconds(
         endSample, sourceSampleRate);
+    // F0 帧网格是 origin + k × step，帧归属判定走 TimeCoordinate 的索引谓词，
+    // 与 F0Timeline::frameAtOrBefore / exclusiveFrameAt 是同一判据。夹取到
+    // [0, numOriginalF0Frames]：起点越过 F0 轨道末端时窗口为空，末端多覆盖一帧。
+    const double secondsPerF0Frame = TimeCoordinate::secondsPerFrameFor(
+        originalF0HopSize, originalF0SampleRate);
     const int firstFrame = static_cast<int>(std::clamp<int64_t>(
-        TimeCoordinate::secondsToSamplesFloor(shiftStartSeconds, originalF0FrameRate),
+        TimeCoordinate::stepIndexAtOrBefore(shiftStartSeconds, secondsPerF0Frame,
+                                            originalF0OriginSeconds),
         0, numOriginalF0Frames));
     const int lastFrame = static_cast<int>(std::clamp<int64_t>(
-        TimeCoordinate::secondsToSamplesCeil(shiftEndSeconds, originalF0FrameRate) + 1,
-        firstFrame, numOriginalF0Frames));
+        TimeCoordinate::stepIndexAtOrAfter(shiftEndSeconds, secondsPerF0Frame,
+                                           originalF0OriginSeconds) + 1,
+        0, numOriginalF0Frames));
     bool hasVoicedFrame = false;
     for (int i = firstFrame; i < lastFrame; ++i)
     {
@@ -205,7 +214,7 @@ NotePitchPreview renderNotePitchPreview(
         originalF0,
         targetF0.data(),
         numOriginalF0Frames,
-        originalF0FrameRate,
+        TimeCoordinate::framesPerSecondFor(originalF0HopSize, originalF0SampleRate),
         stopRequested);
     if (shifted.size() != static_cast<size_t>(outputCount))
         return preview;
@@ -487,28 +496,11 @@ void NotePitchAudition::run()
 
         const auto& source = request.source;
         NotePitchPreview preview;
-        if (source.hasAudio()) {
-            // The immutable snapshot's complete originalF0 track shares the
-            // source/content time origin; no slicing loses frame phase.
-            const float* originalF0 = nullptr;
-            int numOriginalF0Frames = 0;
-            double originalF0FrameRate = 0.0;
-            if (source.contentSnapshot != nullptr
-                    && source.contentSnapshot->pitchCurve != nullptr) {
-                const auto& curve = *source.contentSnapshot->pitchCurve;
-                if (curve.getHopSize() > 0 && curve.getSampleRate() > 0.0) {
-                    const double frameRate =
-                        TimeCoordinate::framesPerSecondFor(curve.getHopSize(), curve.getSampleRate());
-                    const auto& track = curve.getOriginalF0();
-                    if (frameRate > 0.0 && !track.empty()) {
-                        originalF0 = track.data();
-                        numOriginalF0Frames = static_cast<int>(track.size());
-                        originalF0FrameRate = frameRate;
-                    }
-                }
-            }
-
-            // 音高试听 DSP 以内容本地请求时间读取 canonical 编辑输入。
+        if (source.hasAudio() && source.contentSnapshot != nullptr
+                && source.contentSnapshot->pitchCurve != nullptr) {
+            // 快照保留完整的 F0 曲线，试听范围由 F0Timeline 按曲线原点相位定位。
+            const auto& curve = *source.contentSnapshot->pitchCurve;
+            const auto& track = curve.getOriginalF0();
             preview = renderNotePitchPreview(
                 *source.canonicalBuffer,
                 source.canonicalSampleRate,
@@ -516,7 +508,8 @@ void NotePitchAudition::run()
                 request.endSeconds,
                 request.targetHz,
                 request.outputSampleRate,
-                originalF0, numOriginalF0Frames, originalF0FrameRate,
+                track.data(), static_cast<int>(track.size()),
+                curve.getHopSize(), curve.getSampleRate(), curve.getOriginSeconds(),
                 &stopRequested_);
         }
 
