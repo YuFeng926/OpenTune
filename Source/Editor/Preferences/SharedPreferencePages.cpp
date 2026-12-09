@@ -98,15 +98,11 @@ public:
         initialiseLabel(themeLabel_, LOC(kTheme));
         addAndMakeVisible(themeLabel_);
 
-        themeSelector_.addItem(LOC(kThemeAurora), 3);
-        const int themeIdx = static_cast<int>(state.shared.theme);
-        // 主题下拉只有 Aurora 一项（id 3）；已保存的 BlueBreeze/DarkBlueGrey 等 id 一律落到可见项
-        const int selectedId = (themeIdx <= static_cast<int>(ThemeId::DarkBlueGrey)) ? 3 : themeIdx + 1;
-        themeSelector_.setSelectedId(selectedId, juce::dontSendNotification);
-        themeSelector_.onChange = [this] {
-            appPreferences_.setTheme(static_cast<ThemeId>(themeSelector_.getSelectedId() - 1));
-            notifyChanged();
-        };
+        // 主题只有 Aurora 一项，且状态真源在 AppPreferences 读入时已归一到可见集合：
+        // 下拉只展示当前主题，没有第二个可选值，因此不挂 onChange。
+        constexpr int kThemeItemId = 1;
+        themeSelector_.addItem(LOC(kThemeAurora), kThemeItemId);
+        themeSelector_.setSelectedId(kThemeItemId, juce::dontSendNotification);
         initialiseComboBox(themeSelector_);
         addAndMakeVisible(themeSelector_);
 

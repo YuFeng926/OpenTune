@@ -147,9 +147,9 @@ const char* toThemeToken(ThemeId theme)
 
 ThemeId themeFromToken(const juce::String& token)
 {
-    if (token == "blue-breeze") return ThemeId::BlueBreeze;
-    if (token == "dark-blue-grey") return ThemeId::DarkBlueGrey;
-    if (token == "overdose") return ThemeId::Overdose;
+    // 主题 UI 仅提供 Aurora；历史持久化的隐藏主题（blue-breeze / dark-blue-grey / overdose）
+    // 与任何未知值都在此解析入口一次性归一到 Aurora，令状态真源始终落在可见集合内。
+    juce::ignoreUnused(token);
     return ThemeId::Aurora;
 }
 
