@@ -159,6 +159,12 @@ void CaptureSegmentContent::applyDetectedKey(const DetectedKey& key)
     content_.analysis.detectedKey = key;
 }
 
+void CaptureSegmentContent::applySilentGaps(std::vector<SilentGap> silentGaps)
+{
+    content_.analysis.silentGaps = std::move(silentGaps);
+    ++content_.analysis.analysisRevision;
+}
+
 void CaptureSegmentContent::applyContent(std::optional<std::vector<Note>> notes,
                                          std::shared_ptr<PitchCurve> curve)
 {

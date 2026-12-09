@@ -35,6 +35,7 @@ public:
     void applyOriginalF0State(OriginalF0State state);
     void applyOriginalF0FailureReason(std::string reason);
     void applyDetectedKey(const DetectedKey& key);
+    void applySilentGaps(std::vector<SilentGap> silentGaps);
     // 一次编辑提交：音符/曲线同进同出，contentRevision 只前进一次。
     void applyContent(std::optional<std::vector<Note>> notes, std::shared_ptr<PitchCurve> curve);
     void applyNotes(std::vector<Note> notes);

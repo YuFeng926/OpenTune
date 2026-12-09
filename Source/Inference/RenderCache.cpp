@@ -531,11 +531,42 @@ void RenderCache::overlayPreparedAudio(juce::AudioBuffer<float>& destination,
         if (chunkSrcOffset < 0 || copyLen <= 0) continue;
         if (chunkSrcOffset + copyLen > static_cast<int>(chunk.audio->size())) continue;
 
+        auto isChunkValid = [expectedContentRevision](const PublishedPreparedChunk& c) {
+            return c.sourceRevision == expectedContentRevision && c.audio && !c.audio->empty();
+        };
+        const bool needFadeLeft = it != snap->chunks.begin()
+            && (std::prev(it)->endSampleExclusive != chunk.startSample
+                || !isChunkValid(*std::prev(it)));
+        const bool needFadeRight = std::next(it) != snap->chunks.end()
+            && (std::next(it)->startSample != chunk.endSampleExclusive
+                || !isChunkValid(*std::next(it)));
+
         const float* srcData = chunk.audio->data() + chunkSrcOffset;
-        for (int ch = 0; ch < destinationChannels; ++ch) {
-            float* dst = destination.getWritePointer(ch);
-            for (int i = 0; i < copyLen; ++i) {
-                dst[destOffset + i] = srcData[i];
+        if (!needFadeLeft && !needFadeRight) {
+            for (int ch = 0; ch < destinationChannels; ++ch) {
+                float* dst = destination.getWritePointer(ch);
+                for (int i = 0; i < copyLen; ++i)
+                    dst[destOffset + i] = srcData[i];
+            }
+        } else {
+            const int fadeSamples = std::max(1, static_cast<int>(targetSampleRate * 0.008 + 0.5));
+            for (int ch = 0; ch < destinationChannels; ++ch) {
+                float* dst = destination.getWritePointer(ch);
+                for (int i = 0; i < copyLen; ++i) {
+                    const int64_t globalSample = overlapStart + i;
+                    float wetMix = 1.0f;
+                    if (needFadeLeft) {
+                        const int64_t distFromStart = globalSample - chunk.startSample;
+                        if (distFromStart < fadeSamples)
+                            wetMix = std::min(wetMix, static_cast<float>(distFromStart) / static_cast<float>(fadeSamples));
+                    }
+                    if (needFadeRight) {
+                        const int64_t distFromEnd = (chunk.endSampleExclusive - 1) - globalSample;
+                        if (distFromEnd < fadeSamples)
+                            wetMix = std::min(wetMix, static_cast<float>(distFromEnd) / static_cast<float>(fadeSamples));
+                    }
+                    dst[destOffset + i] = dst[destOffset + i] + (srcData[i] - dst[destOffset + i]) * wetMix;
+                }
             }
         }
     }

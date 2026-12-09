@@ -1197,6 +1197,19 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
                 canonicalAudio = std::move(derived);
             }
 
+            if (snapshot->silentGaps.empty()
+                && canonicalAudio != nullptr
+                && canonicalAudio->getNumSamples() > 0)
+            {
+                auto silentGaps = SilentGapDetector::detectAllGapsAdaptive(*canonicalAudio);
+                if (auto* session = getCaptureSession())
+                {
+                    session->applySilentGaps(key, std::move(silentGaps));
+                    if (auto updatedSnapshot = getContentSnapshot(key))
+                        snapshot = std::move(updatedSnapshot);
+                }
+            }
+
             auto readSource = makePlaybackReadSource(
                 key, std::move(snapshot), std::move(native), std::move(canonicalAudio),
                 canonicalRate, canonicalFirstSample,
@@ -1412,6 +1425,19 @@ void OpenTuneAudioProcessor::handleSharedBackendChanged()
         contentRenderService_->getTimeStretchCache().clear();
     }
 #endif
+#if !JucePlugin_Build_Standalone
+    if (contentRenderService_ && captureSession_) {
+        const auto segments = captureSession_->listEditedSegments();
+        for (const auto& seg : segments) {
+            if (!seg.contentKey.isValid())
+                continue;
+            if (auto cache = contentRenderService_->getRenderCache(seg.contentKey))
+                cache->clear();
+            requestFullContentRender(seg.contentKey);
+        }
+        contentRenderService_->getTimeStretchCache().clear();
+    }
+#endif
 }
 
 void OpenTuneAudioProcessor::invalidateAllContentCaches()
@@ -1423,6 +1449,19 @@ void OpenTuneAudioProcessor::invalidateAllContentCaches()
             if (auto cache = contentRenderService_->getRenderCache(key))
                 cache->clear();
             requestFullContentRender(key);
+        }
+        contentRenderService_->getTimeStretchCache().clear();
+    }
+#endif
+#if !JucePlugin_Build_Standalone
+    if (contentRenderService_ && captureSession_) {
+        const auto segments = captureSession_->listEditedSegments();
+        for (const auto& seg : segments) {
+            if (!seg.contentKey.isValid())
+                continue;
+            if (auto cache = contentRenderService_->getRenderCache(seg.contentKey))
+                cache->clear();
+            requestFullContentRender(seg.contentKey);
         }
         contentRenderService_->getTimeStretchCache().clear();
     }

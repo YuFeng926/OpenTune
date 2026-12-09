@@ -682,6 +682,17 @@ bool CaptureSession::applyDetectedKey(ContentKey segmentContentKey, const Detect
     return true;
 }
 
+bool CaptureSession::applySilentGaps(ContentKey segmentContentKey, std::vector<SilentGap> silentGaps)
+{
+    std::lock_guard<std::mutex> lock(mutableMutex_);
+    auto* seg = findMutableSegmentByContentKey(mutableSegments_, segmentContentKey);
+    if (seg == nullptr || !seg->content)
+        return false;
+
+    seg->content->applySilentGaps(std::move(silentGaps));
+    return true;
+}
+
 bool CaptureSession::applyPitchShiftState(ContentKey segmentContentKey, const PitchShiftEditState& state)
 {
     std::lock_guard<std::mutex> lock(mutableMutex_);

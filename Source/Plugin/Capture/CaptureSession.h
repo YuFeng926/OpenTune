@@ -207,6 +207,7 @@ public:
     // 内容/TimeGrid 发布后重建已发布替换条目（冻结来源 + 固定几何，消息线程）。
     void refreshPublishedReplacementGeometry();
     bool applyDetectedKey(ContentKey segmentContentKey, const DetectedKey& detectedKey);
+    bool applySilentGaps(ContentKey segmentContentKey, std::vector<SilentGap> silentGaps);
     bool applyPitchShiftState(ContentKey segmentContentKey, const PitchShiftEditState& state);
 
     /** Combined external-edit return commit (message thread). Applies notes, pitch
