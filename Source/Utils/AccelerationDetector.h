@@ -26,9 +26,7 @@ namespace OpenTune {
 struct GpuDeviceInfo {
     std::string name;                   // GPU名称
     size_t dedicatedVideoMemory = 0;    // 专用显存（字节）
-    size_t sharedSystemMemory = 0;      // 共享系统内存（字节）
     size_t vendorId = 0;                // 厂商ID（0x10DE = NVIDIA, 0x1002 = AMD, 0x8086 = Intel）
-    size_t deviceId = 0;                // 设备ID
     uint32_t adapterIndex = 0;          // DXGI枚举索引（Windows）
     bool isIntegrated = false;          // 是否为集成显卡
 };

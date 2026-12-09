@@ -60,8 +60,7 @@ public:
             double outputSeconds;
         };
         std::vector<Anchor> anchors;       // ascending; endpoints (Clip Start/End) included
-        double totalSourceSeconds = 0.0;
-        double totalOutputSeconds = 0.0;    // == totalSourceSeconds (端点不变量)
+        double totalOutputSeconds = 0.0;    // == anchors.back().sourceSeconds (端点不变量)
         bool   identity = false;            // every segment ratio == 1.0
 
         /// Locate the segment index containing sourceSeconds (0-based; clamped to last).
@@ -88,8 +87,8 @@ public:
      * Convert a TimeGridSnapshot to a TempoSchedule for SoundTouch consumption.
      *
      * Each handle's (source_seconds, output_seconds) becomes an anchor.  The schedule
-     * has totalSourceSeconds = anchors.back().sourceSeconds and totalOutputSeconds =
-     * anchors.back().outputSeconds.  Endpoints invariant guarantees the two are equal.
+     * has totalOutputSeconds = anchors.back().outputSeconds.  Endpoints invariant
+     * guarantees the last output time equals the last source time.
      */
     TempoSchedule buildTempoScheduleFromTimeGrid(const TimeGridSnapshot& grid) const;
 
@@ -141,10 +140,8 @@ public:
      */
     enum class Phase : uint8_t { Idle, Pushing, Drained };
 
-    Phase phase() const noexcept { return phase_; }
-
     /// Expected output frames for the active schedule (only meaningful after
-    /// beginRebuild).  Equals totalSourceSeconds × sampleRate (endpoints invariant).
+    /// beginRebuild).  Equals the last source time × sampleRate (endpoints invariant).
     size_t expectedOutputSamples() const noexcept { return expectedOutputSamples_; }
 
 private:

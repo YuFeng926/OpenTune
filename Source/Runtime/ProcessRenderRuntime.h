@@ -207,9 +207,9 @@ public:
 private:
     friend struct ProcessRenderRuntimeTestAccess;
 
-    // Production code reads only controlQueueDepth/hasActiveTransaction
-    // (Control PrefsModels). The remaining probes exist for the runtime
-    // contract tests and stay reachable through ProcessRenderRuntimeTestAccess.
+    // The probes below exist for the runtime contract tests: controlQueueDepth and
+    // hasActiveTransaction are read directly, the rest only through
+    // ProcessRenderRuntimeTestAccess.
     uint64_t vocoderEpoch() const noexcept;
     int ownerCount() const noexcept;
     bool isControlWorkerJoinable() const noexcept;

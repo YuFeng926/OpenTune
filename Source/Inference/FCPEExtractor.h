@@ -27,23 +27,15 @@ public:
         const float* audio,
         size_t length,
         int sampleRate,
-        Ort::RunOptions& runOptions,
-        std::function<void(float)> progressCallback = nullptr,
-        std::function<void(const std::vector<float>&, int)> partialCallback = nullptr
+        Ort::RunOptions& runOptions
     ) override;
 
     int getHopSize() const override { return HOP; }
     int getTargetSampleRate() const override { return SAMPLE_RATE; }
-    F0ModelType getModelType() const override { return F0ModelType::FCPE; }
-    std::string getName() const override { return "FCPE"; }
-    size_t getModelSize() const override { return 43 * 1024 * 1024; }
 
     void setConfidenceThreshold(float threshold) override { confidenceThreshold_ = threshold; }
     void setF0Min(float minHz) override { f0Min_ = minHz; }
     void setF0Max(float maxHz) override { f0Max_ = maxHz; }
-    float getConfidenceThreshold() const override { return confidenceThreshold_; }
-    float getF0Min() const override { return f0Min_; }
-    float getF0Max() const override { return f0Max_; }
 
     // True if a DirectML Session::Run() failed this lifetime and the CPU
     // fallback path was engaged (regardless of whether the retry succeeded).

@@ -39,7 +39,6 @@ public:
     struct PlaybackRegionRenderItem
     {
         juce::ARAPlaybackRegion* playbackRegion{nullptr};
-        ContentKey contentKey;
         double startInPlaybackTime{0.0};
         double endInPlaybackTime{0.0};
         double startInModificationTime{0.0};
@@ -53,7 +52,6 @@ public:
         // Slices with a real predecessor share its fixed D. Predecessors are
         // resolved by source provenance and exact shared boundaries, not by
         // adjacency in the sorted plan.
-        uint32_t continuityGroup{0};
         PlaybackSampleGeometry::Placement placement;
         PlaybackReadSource source;
     };
@@ -73,8 +71,8 @@ public:
     void collectPlaybackSnapshots();
 
     // Message-thread pure projection: orders items by playback position,
-    // resolves each item's actual predecessor, assigns continuity groups, and
-    // derives the fixed mapping at targetSampleRate. Exposed for contract tests.
+    // resolves each item's actual predecessor, and derives the fixed mapping at
+    // targetSampleRate. Exposed for contract tests.
     static void assignContinuityAndPlacements(
         std::vector<PlaybackRegionRenderItem>& items,
         double targetSampleRate);
@@ -157,8 +155,6 @@ private:
 
     std::atomic<double> hostSampleRate_{0.0};
     std::atomic<double> pendingRenderPlanSampleRate_{0.0};
-    int numChannels_ = 2;
-    int maximumSamplesPerBlock_ = 512;
     juce::AudioBuffer<float> playbackScratch_;
 
     OpenTuneDocumentController* documentController_ = nullptr;

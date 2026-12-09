@@ -1071,16 +1071,6 @@ AudioModification* OpenTuneDocumentController::findAudioModification(const juce:
     return it != audioModifications_.end() ? &*it : nullptr;
 }
 
-const AudioModification* OpenTuneDocumentController::findAudioModification(const juce::String& persistentId) const
-{
-    const auto it = std::find_if(audioModifications_.begin(), audioModifications_.end(),
-                                 [&persistentId](const AudioModification& modification)
-                                 {
-                                     return modification.persistentId == persistentId;
-                                 });
-    return it != audioModifications_.end() ? &*it : nullptr;
-}
-
 ContentKey OpenTuneDocumentController::makeAudioModificationContentKey(const juce::String& persistentId)
 {
     if (persistentId.isEmpty())
@@ -1111,20 +1101,20 @@ ContentKey OpenTuneDocumentController::makeAudioModificationContentKey(const juc
     return {DomainKind::ARAAudioModification, objectId, 0};
 }
 
-ContentKey OpenTuneDocumentController::bindAudioModificationIdentity(AudioModification& modification,
-                                                                   const juce::String& previousPersistentId)
+void OpenTuneDocumentController::bindAudioModificationIdentity(AudioModification& modification,
+                                                               const juce::String& previousPersistentId)
 {
     if (!modification.contentIdentity.isValid())
     {
         modification.contentIdentity = makeAudioModificationContentKey(modification.persistentId);
-        return modification.contentIdentity;
+        return;
     }
 
     // Mint once. The host may rewrite a live object's persistentId inside the
     // document (ARAInterface.h updateAudioSourceProperties / …Modification…), so
     // the identity stays with the object and only the alias tables move.
     if (previousPersistentId == modification.persistentId)
-        return modification.contentIdentity;
+        return;
 
     if (previousPersistentId.isNotEmpty())
         araObjectIdsByPersistentId_.erase(previousPersistentId);
@@ -1140,7 +1130,6 @@ ContentKey OpenTuneDocumentController::bindAudioModificationIdentity(AudioModifi
         araObjectIdsByPersistentId_[modification.persistentId] = modification.contentIdentity.objectId;
     }
     araPersistentIdsByObjectId_[modification.contentIdentity.objectId] = modification.persistentId;
-    return modification.contentIdentity;
 }
 
 const AudioModification* OpenTuneDocumentController::findAudioModification(juce::ARAAudioModification* audioModification) const

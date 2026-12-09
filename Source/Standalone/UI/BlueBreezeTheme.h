@@ -90,7 +90,6 @@ namespace BlueBreeze {
         
         static constexpr float ShadowAlpha      = 0.13f;
         static constexpr int   ShadowRadius     = 16;
-        static constexpr float HoverGlowAmount  = 0.28f;
     };
 
 } // namespace BlueBreeze

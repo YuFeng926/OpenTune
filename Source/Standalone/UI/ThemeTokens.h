@@ -129,18 +129,6 @@ struct ThemeStyle
     juce::Point<int> shadowOffset { 0, 4 }; // Unified with BlueBreeze
 
     float glowAlpha = 0.0f;
-    float glowRadius = 0.0f;
-
-    float bevelWidth = 2.0f;
-    float bevelIntensity = 0.3f;
-
-    float animationDurationMs = 150.0f;
-    float hoverGlowIntensity = 0.8f;
-
-    juce::Colour vuLow;
-    juce::Colour vuMid;
-    juce::Colour vuHigh;
-    juce::Colour vuClip;
 
     juce::Colour timeActive;
     juce::Colour timeInactive;
@@ -203,18 +191,6 @@ private:
             { 0, 5 },
 
             0.0f,
-            0.0f,
-
-            0.0f,
-            0.0f,
-
-            150.0f,
-            BlueBreeze::Style::HoverGlowAmount,
-
-            juce::Colour { BlueBreeze::Colors::AccentBlue },
-            juce::Colour { BlueBreeze::Colors::NodeYellow },
-            juce::Colour { BlueBreeze::Colors::NodeRed },
-            juce::Colour { 0xFFFF4A4A },
 
             juce::Colour { BlueBreeze::Colors::AccentBlue },
             juce::Colour { BlueBreeze::Colors::TextDim }.withAlpha(0.2f),
@@ -242,18 +218,6 @@ private:
             { DarkBlueGrey::Style::ShadowOffsetX, DarkBlueGrey::Style::ShadowOffsetY },
 
             DarkBlueGrey::Style::GlowAlpha,
-            DarkBlueGrey::Style::GlowRadius,
-
-            DarkBlueGrey::Style::BevelWidth,
-            DarkBlueGrey::Style::BevelIntensity,
-
-            DarkBlueGrey::Style::AnimationDurationMs,
-            DarkBlueGrey::Style::HoverGlowIntensity,
-
-            juce::Colour { DarkBlueGrey::Colors::VULow },
-            juce::Colour { DarkBlueGrey::Colors::VUMid },
-            juce::Colour { DarkBlueGrey::Colors::VUHigh },
-            juce::Colour { DarkBlueGrey::Colors::VUClip },
 
             juce::Colour { DarkBlueGrey::Colors::TimeActive },
             juce::Colour { DarkBlueGrey::Colors::TimeInactive },
@@ -483,18 +447,6 @@ private:
             { Aurora::Style::ShadowOffsetX, Aurora::Style::ShadowOffsetY },
 
             Aurora::Style::GlowAmount,
-            12.0f, // Glow radius
-
-            0.0f, // Bevel width (flat/glass)
-            0.0f, // Bevel intensity
-
-            200.0f, // Animation duration
-            1.0f,   // Hover glow intensity
-
-            juce::Colour { Aurora::Colors::Cyan },
-            juce::Colour { Aurora::Colors::Warning },
-            juce::Colour { Aurora::Colors::Error },
-            juce::Colour { Aurora::Colors::Magenta },
 
             juce::Colour { Aurora::Colors::Cyan },
             juce::Colour { Aurora::Colors::TextDim },
@@ -521,18 +473,6 @@ private:
             { Overdose::Style::ShadowOffsetX, Overdose::Style::ShadowOffsetY },
 
             Overdose::Style::GlowAlpha,
-            Overdose::Style::GlowRadius,
-
-            Overdose::Style::BevelWidth,
-            Overdose::Style::BevelIntensity,
-
-            Overdose::Style::AnimationDurationMs,
-            Overdose::Style::HoverGlowIntensity,
-
-            juce::Colour { Overdose::Colors::VULow },
-            juce::Colour { Overdose::Colors::VUMid },
-            juce::Colour { Overdose::Colors::VUHigh },
-            juce::Colour { Overdose::Colors::VUClip },
 
             juce::Colour { Overdose::Colors::TextHighlight },
             juce::Colour { Overdose::Colors::TextSecondary },

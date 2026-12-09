@@ -2,7 +2,6 @@
 
 #include <vector>
 #include <string>
-#include <functional>
 
 namespace Ort { struct RunOptions; }
 
@@ -16,7 +15,6 @@ struct F0ModelInfo {
     F0ModelType type;
     std::string name;
     std::string displayName;
-    size_t modelSizeBytes;
     bool isAvailable;
 };
 
@@ -47,9 +45,7 @@ public:
         const float* audio,
         size_t length,
         int sampleRate,
-        Ort::RunOptions& runOptions,
-        std::function<void(float)> progressCallback = nullptr,
-        std::function<void(const std::vector<float>&, int)> partialCallback = nullptr
+        Ort::RunOptions& runOptions
     ) = 0;
 
     /**
@@ -63,23 +59,6 @@ public:
      * @return Target sample rate in Hz (typically 16000 for F0 extraction)
      */
     virtual int getTargetSampleRate() const = 0;
-
-    /**
-     * @brief Get model type identifier
-     */
-    virtual F0ModelType getModelType() const = 0;
-
-    /**
-     * @brief Get human-readable model name
-     * @return Model name (e.g., "FCPE")
-     */
-    virtual std::string getName() const = 0;
-
-    /**
-     * @brief Get estimated model size in bytes
-     * @return Model size (used for VRAM management and display)
-     */
-    virtual size_t getModelSize() const = 0;
 
     /**
      * @brief Set confidence threshold for voiced/unvoiced detection
@@ -98,10 +77,6 @@ public:
      * @param maxHz Maximum frequency in Hz (default typically 1000-2000Hz)
      */
     virtual void setF0Max(float maxHz) = 0;
-
-    virtual float getConfidenceThreshold() const = 0;
-    virtual float getF0Min() const = 0;
-    virtual float getF0Max() const = 0;
 };
 
 } // namespace OpenTune

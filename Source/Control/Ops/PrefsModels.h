@@ -28,8 +28,6 @@ struct ControlVocoderState
     bool ready = false;
     /** The runtime is replacing the vocoder (session.info vocoderReconfiguring). */
     bool reconfiguring = false;
-    /** The runtime's control worker has no queued command and none in progress. */
-    bool controlIdle = true;
 };
 
 /**

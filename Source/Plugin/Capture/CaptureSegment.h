@@ -211,13 +211,6 @@ struct CaptureSegment
             offset += capacity;
         return static_cast<int>(offset);
     }
-
-    /** Test if host_t is in [T_start, T_start + duration). UI/display path only. */
-    bool containsTime(double host_t) const noexcept
-    {
-        const double start = T_start.load(std::memory_order_acquire);
-        return host_t >= start && host_t < start + durationSeconds;
-    }
 };
 
 }  // namespace OpenTune::Capture

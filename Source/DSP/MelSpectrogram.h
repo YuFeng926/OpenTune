@@ -140,7 +140,6 @@ private:
     // 工作缓冲区
     std::vector<float> paddedAudio_;    // 填充后的音频
     std::vector<float> fftBuffer_;      // FFT缓冲区 (实部+虚部交错)
-    std::vector<float> magnitudeBuffer_; // 幅度谱缓冲区
 
     int lastNumSamples_ = 0;  // 用于缓冲区复用判断
     int padLeft_ = 0;         // 左侧 reflect padding 样本数

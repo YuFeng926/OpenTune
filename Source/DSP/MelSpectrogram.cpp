@@ -104,9 +104,6 @@ Result<void> MelSpectrogramProcessor::initFftAndWindow()
     const int fftSize = config_.nFft * 2;
     fftBuffer_.resize((size_t) fftSize);
 
-    const int nFftBins = config_.nFft / 2 + 1;
-    magnitudeBuffer_.resize((size_t) nFftBins);
-
     return Result<void>::success();
 }
 

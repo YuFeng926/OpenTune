@@ -168,7 +168,6 @@ std::vector<F0ModelInfo> ModelFactory::getAvailableF0Models(const std::string& m
     fcpe.type = F0ModelType::FCPE;
     fcpe.name = "fcpe";
     fcpe.displayName = "FCPE (Fast)";
-    fcpe.modelSizeBytes = 43 * 1024 * 1024;
     fcpe.isAvailable = isModelAvailable(F0ModelType::FCPE, modelDir);
     models.push_back(fcpe);
 

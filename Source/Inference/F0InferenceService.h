@@ -91,17 +91,13 @@ public:
      * @param length Number of samples
      * @param sampleRate Sample rate
      * @param ownerState Owner identity for run termination
-     * @param progressCallback Optional progress callback (0.0 to 1.0)
-     * @param partialCallback Optional partial result callback
      * @return Result containing F0 vector
      */
     Result<std::vector<float>> extractF0(
         const float* audio,
         size_t length,
         int sampleRate,
-        std::shared_ptr<F0RunOwnerState> ownerState,
-        std::function<void(float)> progressCallback = nullptr,
-        std::function<void(const std::vector<float>&, int)> partialCallback = nullptr);
+        std::shared_ptr<F0RunOwnerState> ownerState);
 
     F0ExtractionConfigSnapshot snapshotExtractionConfig() const;
     Result<std::vector<float>> extractF0ForAnalysis(

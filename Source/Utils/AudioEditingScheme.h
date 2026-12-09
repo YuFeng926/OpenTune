@@ -43,28 +43,6 @@ struct ParameterTargetContext
     bool hasFrameSelection = false;
 };
 
-enum class AutoTuneTarget
-{
-    None = 0,
-    SelectedNotes,
-    FrameSelection,
-    WholeClip
-};
-
-struct AutoTuneTargetContext
-{
-    int totalFrameCount = 0;
-    FrameRange selectedNotesRange;
-    FrameRange selectionAreaRange;
-    FrameRange f0SelectionRange;
-};
-
-struct AutoTuneDecision
-{
-    AutoTuneTarget target = AutoTuneTarget::None;
-    FrameRange range;
-};
-
 enum class ParameterEditStatus
 {
     NoTarget = 0,

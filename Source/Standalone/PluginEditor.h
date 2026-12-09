@@ -296,7 +296,6 @@ private:
     // Custom LookAndFeel
     OpenTuneLookAndFeel openTuneLookAndFeel_;
     AuroraLookAndFeel auroraLookAndFeel_;
-    juce::MouseCursor techCursor_;
 
     // 唯一 content root，承载全部主 UI；editor 本体绝不 transform（§7.3）。
     juce::Component contentRoot_;

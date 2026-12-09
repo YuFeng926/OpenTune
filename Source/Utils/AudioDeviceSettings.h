@@ -14,7 +14,6 @@ struct DeviceState
     bool running = false;
     juce::String deviceType;
     juce::String outputDevice;
-    juce::String configuredOutputDevice;
     double sampleRateHz = 0.0;
     int bufferSizeFrame = 0;
     std::optional<int> outputChannelPair;

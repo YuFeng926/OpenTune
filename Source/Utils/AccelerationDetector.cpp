@@ -52,9 +52,7 @@ bool AccelerationDetector::enumerateGpuDevices(std::vector<GpuDeviceInfo>& gpuDe
         info.name = nameBuf;
         
         info.dedicatedVideoMemory = desc.DedicatedVideoMemory;
-        info.sharedSystemMemory = desc.SharedSystemMemory;
         info.vendorId = desc.VendorId;
-        info.deviceId = desc.DeviceId;
         info.adapterIndex = i;
         
         // 先检查是否为软件渲染器（跳过，不是真实GPU）

@@ -35,10 +35,8 @@ enum class SessionState : int
 /** Snapshot of one segment for GUI consumption (returned by listSegments). */
 struct SegmentInfo
 {
-    uint64_t id = 0;
     double T_start = 0.0;
     double durationSeconds = 0.0;
-    SegmentState state = SegmentState::Capturing;
     ContentKey contentKey;
 };
 
@@ -77,10 +75,8 @@ using RetireSegmentFn = std::function<void(ContentKey segmentContentKey)>;
 using RefreshSegmentFn = std::function<void(ContentKey segmentContentKey)>;
 
 /** Publish PlaybackReadSource to ContentRenderService with segment.id as ContentKey. */
-using PublishPlaybackSourceFn = std::function<void(const ContentKey& key,
-                                                     std::shared_ptr<const EditableContentSnapshot> snapshot,
-                                                     std::shared_ptr<const juce::AudioBuffer<float>> audio,
-                                                     double sampleRate)>;
+using PublishPlaybackSourceFn = std::function<void(
+    const ContentKey& key, std::shared_ptr<const EditableContentSnapshot> snapshot)>;
 
 /** Enqueue a full-content render to rebuild render cache from restored owner truth.
  *  Called by CapturePersistence::deserialize immediately after CRS publish;
@@ -201,14 +197,12 @@ public:
                                std::shared_ptr<PitchCurve> pitchCurve,
                                OriginalF0State state,
                                std::string failureReason = {});
-    bool applyNotes(ContentKey segmentContentKey, std::vector<Note> notes);
     // 一次编辑提交：音符/曲线同进同出。
     bool applyContent(ContentKey segmentContentKey,
                       std::optional<std::vector<Note>> notes,
                       std::shared_ptr<PitchCurve> pitchCurve);
     // Volume envelope 编辑不触发神经渲染。
     bool applyVolumeEnvelope(ContentKey segmentContentKey, AutomationLane envelope);
-    bool applyPitchCurve(ContentKey segmentContentKey, std::shared_ptr<PitchCurve> pitchCurve);
     bool applyTimeGrid(ContentKey segmentContentKey, std::shared_ptr<const TimeGridSnapshot> grid);
     // 内容/TimeGrid 发布后重建已发布替换条目（冻结来源 + 固定几何，消息线程）。
     void refreshPublishedReplacementGeometry();
@@ -238,7 +232,6 @@ public:
     /** GUI snapshot (message thread). */
     std::vector<SegmentInfo> listSegments() const;
     std::vector<SegmentInfo> listEditedSegments() const;
-    bool resolveDisplaySegment(double hostTimeSeconds, SegmentInfo& out) const;
     /** 当前显示片段 id（与 listEditedSegments 同一快照缓存使用，消息线程）。 */
     uint64_t getActiveDisplaySegmentId() const;
 
@@ -320,7 +313,6 @@ private:
 
     // Configured at prepareToPlay
     double currentSampleRate_ = 0.0;
-    int currentMaxBlockSize_ = 0;
 
     // Mutable owners (message thread).
     mutable std::mutex mutableMutex_;  // guards mutableSegments_, activeDisplaySegmentId_ + idCounter_

@@ -27,10 +27,8 @@ using OpenTune::Capture::SegmentState;
 
 struct Counters
 {
-    int publish = 0;
     int refresh = 0;
     int fullRender = 0;
-    int retire = 0;
     std::map<uint64_t, int> publishPerId;
 };
 
@@ -38,16 +36,12 @@ ProcessorBindings countingBindings(Counters& c)
 {
     ProcessorBindings b;
     b.publishPlaybackSource =
-        [&c](const ContentKey& key,
-             const std::shared_ptr<const OpenTune::EditableContentSnapshot>&,
-             const std::shared_ptr<const juce::AudioBuffer<float>>&,
-             double) {
-            ++c.publish;
+        [&c](const ContentKey& key, const std::shared_ptr<const OpenTune::EditableContentSnapshot>&) {
             ++c.publishPerId[key.objectId];
         };
     b.refreshSegment = [&c](ContentKey) { ++c.refresh; };
     b.requestFullRender = [&c](ContentKey) { ++c.fullRender; };
-    b.retireSegment = [&c](ContentKey) { ++c.retire; };
+    b.retireSegment = [](ContentKey) {};
     return b;
 }
 
@@ -59,10 +53,7 @@ struct TestBindings
     {
         ProcessorBindings b;
         b.publishPlaybackSource =
-            [this](const ContentKey&,
-                   const std::shared_ptr<const OpenTune::EditableContentSnapshot>&,
-                   const std::shared_ptr<const juce::AudioBuffer<float>>&,
-                   double) {
+            [this](const ContentKey&, const std::shared_ptr<const OpenTune::EditableContentSnapshot>&) {
                 ++publishCount;
             };
         return b;
@@ -654,10 +645,7 @@ bool testRetireCoalescedPendingSegmentAfterReaderExit()
     std::vector<ContentKey> retired;
     ProcessorBindings bindings;
     bindings.publishPlaybackSource =
-        [&](const ContentKey& key,
-            const std::shared_ptr<const OpenTune::EditableContentSnapshot>&,
-            const std::shared_ptr<const juce::AudioBuffer<float>>&,
-            double) {
+        [&](const ContentKey& key, const std::shared_ptr<const OpenTune::EditableContentSnapshot>&) {
             published.push_back(key);
         };
     bindings.retireSegment = [&](ContentKey key) { retired.push_back(key); };
@@ -1044,10 +1032,12 @@ bool testActiveDisplayFollowsTrimmedPiece()
                               0.0, 128.0 / 48000.0, 1, 48000.0);
     runTake(session, 64, 64, 0.9f, 48000.0);
 
-    OpenTune::Capture::SegmentInfo info;
-    // 回退分支：hostTimeSeconds 不命中任何 Edited 段（用远未来时刻）。
-    return session.resolveDisplaySegment(1e9, info)
-        && info.T_start == 0.0;
+    // 回退语义：活动显示片段指向保留的头部片段，起点仍为 0。
+    const auto activeId = session.getActiveDisplaySegmentId();
+    for (const auto& info : session.listEditedSegments())
+        if (info.contentKey.objectId == activeId)
+            return info.T_start == 0.0;
+    return false;
 }
 
 bool testApplyExternalEditCombinesAllOwners()

@@ -616,16 +616,6 @@ OpenTuneAudioProcessorEditor::OpenTuneAudioProcessorEditor(OpenTuneAudioProcesso
 
     UIColors::applyTheme(resolveEffectiveTheme(appPreferences_.getState().shared.theme));
 
-    // Create Tech Cursor
-    juce::Image cursorImg(juce::Image::ARGB, 32, 32, true);
-    juce::Graphics g(cursorImg);
-    g.setColour(UIColors::accent);
-    g.drawLine(16.0f, 4.0f, 16.0f, 28.0f, 2.0f);
-    g.drawLine(4.0f, 16.0f, 28.0f, 16.0f, 2.0f);
-    g.drawEllipse(10.0f, 10.0f, 12.0f, 12.0f, 2.0f);
-    g.fillEllipse(14.0f, 14.0f, 4.0f, 4.0f);
-    techCursor_ = juce::MouseCursor(cursorImg, 16, 16);
-    
     // Setup Menu Bar
     menuBar_.addListener(this);
 

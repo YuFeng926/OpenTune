@@ -30,7 +30,6 @@ public:
     void prepare(double sampleRate, const EqSettings& settings)
     {
         active_ = settings.active && !settings.filters.empty();
-        sampleRate_ = sampleRate;
         activeSectionCount_ = 0;
 
         designAndBind(sampleRate, settings);
@@ -132,7 +131,6 @@ private:
     }
 
     bool active_ = false;
-    double sampleRate_ = 0.0;
     int activeSectionCount_ = 0;
     std::array<ChannelState, kMaxChannels> channels_;
 };

@@ -92,7 +92,6 @@ SoundTouchStretcher::buildTempoScheduleFromTimeGrid(const TimeGridSnapshot& grid
         schedule.anchors.push_back({h.source_seconds, h.output_seconds});
     }
     if (!schedule.anchors.empty()) {
-        schedule.totalSourceSeconds = schedule.anchors.back().sourceSeconds;
         schedule.totalOutputSeconds = schedule.anchors.back().outputSeconds;
     }
     schedule.identity = grid.isIdentity();

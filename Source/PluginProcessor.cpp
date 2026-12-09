@@ -1140,11 +1140,8 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
         // canonical 全局原点由 snapshot.sourceWindow 决定；同率时共享原生 PCM，
         // 异率从 native 到 44.1kHz 一次范围转换。采样率使用实际 double 值。
         bindings.publishPlaybackSource = [this](const ContentKey& key,
-                                                 std::shared_ptr<const EditableContentSnapshot> snapshot,
-                                                 std::shared_ptr<const juce::AudioBuffer<float>> audio,
-                                                 double sampleRate) {
+                                                 std::shared_ptr<const EditableContentSnapshot> snapshot) {
             jassert(contentRenderService_ != nullptr);
-            juce::ignoreUnused(audio, sampleRate);
             if (snapshot == nullptr || !key.isValid())
                 return;
 

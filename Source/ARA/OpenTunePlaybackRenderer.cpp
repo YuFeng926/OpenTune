@@ -198,7 +198,6 @@ std::shared_ptr<OpenTunePlaybackRenderer::RenderPlan> OpenTunePlaybackRenderer::
 
         PlaybackRegionRenderItem item;
         item.playbackRegion = projection.playbackRegion;
-        item.contentKey = projection.contentKey;
         item.startInPlaybackTime = projection.startInPlaybackTime;
         item.endInPlaybackTime = projection.endInPlaybackTime;
         item.startInModificationTime = projection.startInModificationTime;
@@ -228,7 +227,6 @@ void OpenTunePlaybackRenderer::assignContinuityAndPlacements(
                   return lhs.startInModificationTime < rhs.startInModificationTime;
               });
 
-    uint32_t nextContinuityGroup = 1;
     for (size_t index = 0; index < items.size(); ++index)
     {
         auto& item = items[index];
@@ -254,7 +252,6 @@ void OpenTunePlaybackRenderer::assignContinuityAndPlacements(
                     != item.startInPlaybackTime)
                 continue;
 
-            item.continuityGroup = predecessor.continuityGroup;
             item.placement = PlaybackSampleGeometry::makeContiguousSlice(
                 predecessor.placement,
                 item.startInPlaybackTime,
@@ -266,7 +263,6 @@ void OpenTunePlaybackRenderer::assignContinuityAndPlacements(
         if (inheritedFromPredecessor)
             continue;
 
-        item.continuityGroup = nextContinuityGroup++;
         item.placement = PlaybackSampleGeometry::makePlacement(
             targetSampleRate,
             item.startInPlaybackTime,
@@ -301,10 +297,8 @@ void OpenTunePlaybackRenderer::prepareToPlay(double sampleRate,
     juce::ignoreUnused(precision, alwaysNonRealtime);
 
     hostSampleRate_.store(sampleRate, std::memory_order_release);
-    numChannels_ = numChannels;
-    maximumSamplesPerBlock_ = maximumSamplesPerBlock;
-    playbackScratch_.setSize(juce::jmax(1, numChannels_),
-                              juce::jmax(1, maximumSamplesPerBlock_),
+    playbackScratch_.setSize(juce::jmax(1, numChannels),
+                              juce::jmax(1, maximumSamplesPerBlock),
                               false,
                               true,
                               true);

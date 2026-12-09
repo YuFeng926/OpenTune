@@ -243,14 +243,13 @@ private:
     AudioSource* findAudioSource(juce::ARAAudioSource* audioSource);
     AudioSource& ensureAudioSource(juce::ARAAudioSource* audioSource);
     AudioModification* findAudioModification(const juce::String& persistentId);
-    const AudioModification* findAudioModification(const juce::String& persistentId) const;
     AudioModification* findAudioModification(juce::ARAAudioModification* audioModification);
     const AudioModification* findAudioModification(juce::ARAAudioModification* audioModification) const;
     // Mints the content identity once per wrapper and afterwards only moves the
     // alias bookkeeping: a host may rewrite a live object's persistentId, and
     // every keyed artifact stays with the object.
-    ContentKey bindAudioModificationIdentity(AudioModification& modification,
-                                             const juce::String& previousPersistentId);
+    void bindAudioModificationIdentity(AudioModification& modification,
+                                       const juce::String& previousPersistentId);
     ContentKey makeAudioModificationContentKey(const juce::String& persistentId);
 
 private:

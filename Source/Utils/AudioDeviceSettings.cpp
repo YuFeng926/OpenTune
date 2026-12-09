@@ -100,7 +100,6 @@ DeviceState readDevice(juce::AudioDeviceManager& manager)
 {
     DeviceState state;
     state.deviceType = manager.getCurrentAudioDeviceType();
-    state.configuredOutputDevice = manager.getAudioDeviceSetup().outputDeviceName;
 
     auto* device = manager.getCurrentAudioDevice();
     if (device == nullptr)

@@ -130,10 +130,6 @@ namespace Overdose {
         static const juce::uint32 StatusReady        = 0xFF7CDCCC;
         static const juce::uint32 StatusError        = 0xFFFF4F77;
 
-        static const juce::uint32 VULow              = 0xFF7CDCCC;
-        static const juce::uint32 VUMid              = 0xFFFF2097;
-        static const juce::uint32 VUHigh             = 0xFFFFB030;
-        static const juce::uint32 VUClip             = 0xFFFF4F77;
 
         // 玻璃效果（暗色底适配）
         static const juce::uint32 GlassSurface       = 0xDDD1C5E5;
@@ -160,13 +156,8 @@ namespace Overdose {
         static constexpr int   ShadowOffsetY      = 4;
 
         static constexpr float GlowAlpha          = 0.28f;
-        static constexpr float GlowRadius         = 12.0f;
 
-        static constexpr float BevelWidth         = 1.0f;
-        static constexpr float BevelIntensity     = 0.18f;
 
-        static constexpr float AnimationDurationMs = 180.0f;
-        static constexpr float HoverGlowIntensity  = 0.55f;
 
         static constexpr float CornerRadius        = 14.0f;
     };

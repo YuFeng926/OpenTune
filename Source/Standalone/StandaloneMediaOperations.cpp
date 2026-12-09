@@ -202,7 +202,6 @@ struct ImportOperation::State {
         const auto sourceFilePath = file.getFullPathName();
         loader.loadAudioFile(
             file,
-            {},
             [this, current](AsyncAudioLoader::LoadResult result) {
                 current->completed = true;
                 if (!result.success
@@ -217,8 +216,7 @@ struct ImportOperation::State {
             },
             // prepareImport 是静态产品命令，故本 lambda 不引用 State：解码线程不触碰编排状态。
             [current, fileName, sourceFilePath](juce::AudioBuffer<float>&& buffer,
-                                                double sampleRate,
-                                                juce::String& errorMessage) {
+                                                double sampleRate) {
                 current->channelCount = buffer.getNumChannels();
                 current->sampleRateHz = sampleRate;
                 if (OpenTuneAudioProcessor::prepareImport(std::move(buffer), sampleRate, fileName,
@@ -230,7 +228,6 @@ struct ImportOperation::State {
                 const char* const detail = tooManyChannels
                                                ? "the file has more channels than an import accepts"
                                                : "the decoded audio could not be prepared";
-                errorMessage = detail;
                 current->loadError = makeImportError("UNSUPPORTED", reason, detail);
                 return false;
             });

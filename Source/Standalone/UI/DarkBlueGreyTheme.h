@@ -86,10 +86,6 @@ namespace DarkBlueGrey {
         static const juce::uint32 KnobIndicator = 0xFFE6EDF5;
 
         // VU表颜色 - 深色背景下更清晰（尽量克制饱和度）
-        static const juce::uint32 VULow  = 0xFF2DD4BF; // 轻青绿
-        static const juce::uint32 VUMid  = 0xFF60A5FA; // 柔和蓝
-        static const juce::uint32 VUHigh = 0xFFFBBF24; // 暖黄
-        static const juce::uint32 VUClip = 0xFFF87171; // 柔红
 
         // 时间显示颜色 - 深色底上的高可读
         static const juce::uint32 TimeActive   = 0xFFE6EDF5;
@@ -117,15 +113,10 @@ namespace DarkBlueGrey {
 
         // 发光效果（深蓝灰主题不使用发光）
         static constexpr float GlowAlpha  = 0.0f;
-        static constexpr float GlowRadius = 0.0f;
 
         // 3D Bevel 设置
-        static constexpr float BevelWidth     = 1.0f;  // 轻微倒角（用于少量控件）
-        static constexpr float BevelIntensity = 0.12f; // 更克制的浮雕强度
 
         // 动画设置
-        static constexpr float AnimationDurationMs = 120.0f;
-        static constexpr float HoverGlowIntensity  = 0.3f;
 
         // 全局圆角 - Unified with BlueBreeze
         static constexpr float CornerRadius = 16.0f; // Unified with BlueBreeze

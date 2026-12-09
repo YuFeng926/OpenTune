@@ -32,8 +32,6 @@ public:
     /** Release the underlying buffer. Message thread only. */
     void release();
 
-    int getNumChannels() const noexcept { return numChannels_; }
-
     /** Audio-thread-safe window write at 'windowOffset', wrapping at the end. */
     void writeAt(int windowOffset, const float* const* srcChannels, int numSourceChannels,
                  int numSamples) noexcept;

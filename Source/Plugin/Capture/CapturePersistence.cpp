@@ -551,11 +551,7 @@ bool CapturePersistence::deserialize(CaptureSession& session, const juce::Memory
             if (!seg) continue;
             const auto snap = seg->content->snapshotContent();
             if (snap->audioBuffer) {
-                session.bindings_.publishPlaybackSource(
-                    seg->contentKey,
-                    snap,
-                    snap->audioBuffer,
-                    snap->audioSampleRate);
+                session.bindings_.publishPlaybackSource(seg->contentKey, snap);
             }
         }
     }

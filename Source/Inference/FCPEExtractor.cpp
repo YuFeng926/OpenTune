@@ -255,9 +255,7 @@ std::vector<float> FCPEExtractor::extractF0(
     const float* audio,
     size_t length,
     int sampleRate,
-    Ort::RunOptions& runOptions,
-    std::function<void(float)> progressCallback,
-    std::function<void(const std::vector<float>&, int)> partialCallback)
+    Ort::RunOptions& runOptions)
 {
     if (!audio || length == 0)
         throw std::invalid_argument("[FCPE] audio is null or empty");
@@ -271,8 +269,6 @@ std::vector<float> FCPEExtractor::extractF0(
     PreflightResult preflight = preflightCheck(length, sampleRate);
     if (!preflight.success)
         throw std::runtime_error(preflight.errorMessage);
-
-    if (progressCallback) progressCallback(0.1f);
 
     std::vector<float> audio16k;
     if (sampleRate != SAMPLE_RATE)
@@ -305,13 +301,9 @@ std::vector<float> FCPEExtractor::extractF0(
         if (std::abs(sample) < kNoiseGateThreshold)
             sample = 0.0f;
 
-    if (progressCallback) progressCallback(0.3f);
-
     auto mel = extractMel(audio16k);
     if (mel.empty())
         throw std::runtime_error("[FCPE] Mel extraction produced no frames");
-
-    if (progressCallback) progressCallback(0.5f);
 
     // ---- 帧数规整：对齐官方 torchfcpe Wav2MelModule 的输出长度契约 ----
     // 官方 Mel 模块同为 center=False，规整发生在 Wav2MelModule：目标行数为
@@ -343,8 +335,6 @@ std::vector<float> FCPEExtractor::extractF0(
     const char* outputNames[] = {"latent"};
     std::vector<Ort::Value> inputTensors;
     inputTensors.push_back(std::move(inputTensor));
-
-    if (progressCallback) progressCallback(0.6f);
 
     const auto runWithDiagnostics = [&](const char* attempt) {
         const auto tag = " worker="
@@ -409,8 +399,6 @@ std::vector<float> FCPEExtractor::extractF0(
 #endif
     }
 
-    if (progressCallback) progressCallback(0.8f);
-
     float* outputData = outputTensors[0].GetTensorMutableData<float>();
     const int outFrames = static_cast<int>(
         outputTensors[0].GetTensorTypeAndShapeInfo().GetElementCount() / OUT_DIMS);
@@ -432,11 +420,6 @@ std::vector<float> FCPEExtractor::extractF0(
         for (auto& v : f0)
             if (v > f0Max_) v = f0Max_;
     }
-
-    if (partialCallback && !f0.empty())
-        partialCallback(f0, 0);
-
-    if (progressCallback) progressCallback(1.0f);
 
     AppLogger::debug("[FCPEExtractor] Extracted F0 frames: " + juce::String((int)f0.size()));
 
