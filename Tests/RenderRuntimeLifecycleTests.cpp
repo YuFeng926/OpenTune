@@ -842,6 +842,23 @@ bool runChunkCompletionTransactionContract()
     return passed;
 }
 
+// RenderCache::clear() 自身的状态契约：清空后既不 settled，也不残留任何 Pending /
+// Running chunk 或待渲染请求。「失效后是否排队重算」由 owner 决定（见
+// OpenTuneAudioProcessor::invalidateAllContentCaches），不在 cache 层，本用例不涉及。
+bool runClearDropsPcmWithoutQueueingContract()
+{
+    OpenTune::RenderCache cache;
+    cache.reconcileFullPlanAndRequest({{0, 256}, {256, 512}}, {{0, 512}}, 1);
+    const bool pendingBeforeClear = cache.getPendingJobs().size() == 2;
+    cache.clear();
+    const auto state = cache.getStateSnapshot();
+    return checkRenderContract(pendingBeforeClear, "clear_setup_failed")
+        && checkRenderContract(!state.canonicalSettled, "clear_left_canonical_settled")
+        && checkRenderContract(cache.getPendingJobs().empty(), "clear_left_pending_requests")
+        && checkRenderContract(state.chunkStats.pending == 0 && state.chunkStats.running == 0,
+                               "clear_left_pending_or_running_chunks");
+}
+
 int runChild(int argc, char** argv)
 {
     juce::ignoreUnused(argc, argv);
@@ -867,6 +884,8 @@ int runChild(int argc, char** argv)
     if (!runBoundaryIdentityPublishesRawContract())
         return 1;
     if (!runClaimBeyondAudioSettlesFailureContract())
+        return 1;
+    if (!runClearDropsPcmWithoutQueueingContract())
         return 1;
     OpenTuneTest::trace("RenderRuntimeLifecycleTests", "render_cache_capacity_passed", {
         {"renderCacheBytes", OpenTuneTest::jsonNumber(static_cast<long long>(
@@ -922,7 +941,7 @@ int runChild(int argc, char** argv)
             failureReason = reason;
             OpenTuneTest::trace("RenderRuntimeLifecycleTests", "message_completion_failed");
         };
-        runtime.processChunkRenderJob(std::move(strongService), job, false, std::move(completion));
+        runtime.processChunkRenderJob(std::move(strongService), job, std::move(completion));
         OpenTuneTest::trace("RenderRuntimeLifecycleTests", "job_completion_posted");
     }});
     OpenTune::PlaybackReadSource initialSource;
@@ -932,7 +951,8 @@ int runChild(int argc, char** argv)
     initialSource.canonicalBuffer = audio;
     initialSource.canonicalSampleRate = 44100.0;
     service->pauseRenderWorker();
-    service->submitRenderRequest(key, initialSource, snapshot, {{0, audio->getNumSamples()}});
+    service->submitRenderRequest(key, initialSource, snapshot, {{0, audio->getNumSamples()}},
+                                 true);
     const auto pending = cache->getPendingJobs();
     const bool initialRenderPending = pending.size() == 1;
     service->resumeRenderWorker();

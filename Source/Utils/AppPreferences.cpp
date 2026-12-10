@@ -533,7 +533,7 @@ void writeStateToProperties(juce::PropertiesFile& properties, const AppPreferenc
 
 bool ProcessingPreferenceDelta::any() const noexcept
 {
-    return tuning || scheme || hybrid || experimental || priority || f0 || accessibilityMode;
+    return tuning || scheme || lightPitch || experimental || priority || f0 || accessibilityMode;
 }
 
 bool ProcessingPreferenceDelta::needsJob() const noexcept
@@ -566,7 +566,7 @@ ProcessingPreferenceDelta computeProcessingPreferenceDelta(const ProcessingPrefe
     ProcessingPreferenceDelta delta;
     delta.tuning = patch.tuningHz && *patch.tuningHz != state.tuningHz;
     delta.scheme = patch.audioEditingScheme && *patch.audioEditingScheme != state.audioEditingScheme;
-    delta.hybrid = patch.lightPitchCorrectionEnabled
+    delta.lightPitch = patch.lightPitchCorrectionEnabled
                    && *patch.lightPitchCorrectionEnabled != state.lightPitchCorrectionEnabled;
     delta.experimental = patch.experimentalFeaturesEnabled
                          && *patch.experimentalFeaturesEnabled != state.experimentalFeaturesEnabled;
@@ -583,7 +583,7 @@ ProcessingPreferenceDelta diffProcessingPreferenceStates(const ProcessingPrefere
     ProcessingPreferenceDelta delta;
     delta.tuning = before.tuningHz != after.tuningHz;
     delta.scheme = before.audioEditingScheme != after.audioEditingScheme;
-    delta.hybrid = before.lightPitchCorrectionEnabled != after.lightPitchCorrectionEnabled;
+    delta.lightPitch = before.lightPitchCorrectionEnabled != after.lightPitchCorrectionEnabled;
     delta.experimental = before.experimentalFeaturesEnabled != after.experimentalFeaturesEnabled;
     delta.priority = before.renderingPriority != after.renderingPriority;
     delta.f0 = before.f0ModelType != after.f0ModelType;
@@ -649,8 +649,10 @@ ProcessingPreferenceApplyResult applyProcessingPreferencePatch(
     }
     if (result.delta.scheme)
         preferences.setAudioEditingScheme(*patch.audioEditingScheme);
-    if (result.delta.hybrid) {
+    if (result.delta.lightPitch) {
         preferences.setLightPitchCorrectionEnabled(*patch.lightPitchCorrectionEnabled);
+        // 开关改变路由参数：旧 PCM 立即作废、播放退回干声，并立即排队整段重算，
+        // 重算完成后恢复湿声。入队瞬间的开关值随 RenderJob 一起定型。
         runtimeOperations.invalidateAllContentCaches();
     }
     if (result.delta.experimental)

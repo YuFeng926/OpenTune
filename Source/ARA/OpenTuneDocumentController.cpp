@@ -1860,7 +1860,8 @@ void OpenTuneDocumentController::installDocumentRenderExecution()
     {
         if (auto contentRenderService = weakContentRenderService.lock())
             OpenTuneDocumentController::processDocumentRenderJob(
-                std::move(contentRenderService), job, reception, renderTerminalRelay);
+                std::move(contentRenderService), job,
+                reception, renderTerminalRelay);
     };
     lease.renderFailureCallback = [reception, renderTerminalRelay](const RenderJob& job, const juce::String& reason) {
         OpenTuneDocumentController::postApplicationRenderFailure(
@@ -1870,6 +1871,8 @@ void OpenTuneDocumentController::installDocumentRenderExecution()
         // takes the one cross-thread delivery.
         dispatchRenderSignal(reception, renderTerminalRelay, job.contentKey, RenderSignal::Failed);
     };
+    // `this` 在下一次 detach 之前一直有效：析构函数先 detachExecutionLease
+    // （撤租并等 inFlight_ 归零）再销毁成员，worker 不会在外层对象死后进入回调。
     lease.backendChangedCallback = [this, reception]() {
         if (auto alive = reception.lock(); alive == nullptr
             || !alive->alive.load(std::memory_order_acquire))
@@ -1979,8 +1982,7 @@ void OpenTuneDocumentController::processDocumentRenderJob(
         dispatchRenderSignal(reception, renderTerminalRelay, key, RenderSignal::Failed);
     };
     ProcessRenderRuntime::getInstance().processChunkRenderJob(
-        std::move(contentRenderService), job,
-        false, std::move(completion));
+        std::move(contentRenderService), job, std::move(completion));
 }
 
 std::shared_ptr<const EditableContentSnapshot> OpenTuneDocumentController::snapshotAudioModification(ContentKey key) const
@@ -2022,7 +2024,9 @@ void OpenTuneDocumentController::submitModificationRenderRanges(
 
     // Only a reconcile that really moved the work state is a badge event;
     // queue rejections are already surfaced by the Failed signal.
-    if (contentRenderService_->submitRenderRequest(key, readSource, std::move(snapshot), requestRanges))
+    if (contentRenderService_->submitRenderRequest(
+            key, readSource, std::move(snapshot), requestRanges,
+            appPreferences_.getState().shared.lightPitchCorrectionEnabled))
         dispatchRenderSignal(documentReception_, renderTerminalRelay_, key, RenderSignal::WorkChanged);
 }
 
@@ -2079,6 +2083,8 @@ void OpenTuneDocumentController::requestFullModificationRender(
     publishDocumentChanges();
 }
 
+// 失效 + 立即排队整段重算：重算完成前播放退回干声。两段各走一遍 modification 列表，
+// 中间不交错，避免重算请求先于失效落地。
 void OpenTuneDocumentController::invalidateAllModificationCaches()
 {
     if (contentRenderService_ == nullptr)
@@ -2092,7 +2098,13 @@ void OpenTuneDocumentController::invalidateAllModificationCaches()
         if (!key.isValid())
             continue;
         if (auto cache = contentRenderService_->getRenderCache(key))
+        {
             cache->clear();
+            // clear() 本身不产生工作态事件；ARA 的渲染工作态只走 RenderSignal 中继
+            // （editor 侧据此把 RenderWork 打脏），不补这一条徽章会停在旧进度。
+            dispatchRenderSignal(documentReception_, renderTerminalRelay_, key,
+                                 RenderSignal::WorkChanged);
+        }
     }
     for (const auto& mod : audioModifications_)
     {

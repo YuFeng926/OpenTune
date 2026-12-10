@@ -172,6 +172,7 @@ constexpr const char* kSaveAndReturn = "Save and Return";
 constexpr const char* kExternalEditNeedsAudio = "Read audio before opening the external editor.";
 constexpr const char* kExternalEditUnavailable = "The OpenTune standalone editor was not found.";
 constexpr const char* kExternalEditCurveCorrupt = "The returned curve file is corrupt. The external edit session stays open — fix or save the curve in the standalone editor and try again.";
+constexpr const char* kExternalEditEqCorrupt = "The returned EQ settings are corrupt. The external edit session stays open — fix or save the EQ in the standalone editor and try again.";
 
 constexpr const char* kUndo = "Undo";
 constexpr const char* kRedo = "Redo";
@@ -259,7 +260,7 @@ constexpr const char* kRenderingPriority = "Rendering Priority";
 constexpr const char* kRendering = "Rendering";
 constexpr const char* kGpuFirst = "GPU First";
 constexpr const char* kCpuFirst = "CPU First";
-constexpr const char* kHybridMode = "Hybrid Mode";
+constexpr const char* kLightPitchMode = "Light Pitch Mode";
 
 constexpr const char* kSetShortcut = "Set Shortcut";
 constexpr const char* kPressNewKeyCombination = "Press the new key combination";
@@ -491,6 +492,7 @@ inline juce::String get(Language lang, const char* key)
         { Keys::kExternalEditNeedsAudio, "Read audio before opening the external editor.", "请先读取音频，再打开外部编辑器。", "外部エディタを開く前にオーディオを読み込んでください。", "Сначала загрузите аудио.", "Lee el audio antes de abrir el editor externo." },
         { Keys::kExternalEditUnavailable, "The OpenTune standalone editor was not found.", "没有找到 OpenTune 独立编辑器。", "OpenTune スタンドアロンが見つかりません。", "Автономный редактор OpenTune не найден.", "No se encontró el editor independiente de OpenTune." },
         { Keys::kExternalEditCurveCorrupt, "The returned curve file is corrupt. The external edit session stays open — fix or save the curve in the standalone editor and try again.", "返回的曲线文件已损坏。外部编辑会话保持打开，请在独立编辑器中修复或重新保存曲线后重试。", "返されたカーブファイルが破損しています。外部編集セッションは開いたままです。スタンドアロンエディターで曲線を修復または保存し直して、再試行してください。", "Файл кривой повреждён. Сессия внешнего редактирования остаётся открытой — исправьте или сохраните кривую заново в автономном редакторе и повторите попытку.", "El archivo de curva devuelto está dañado. La sesión de edición externa permanece abierta: corrija o vuelva a guardar la curva en el editor independiente e inténtelo de nuevo." },
+        { Keys::kExternalEditEqCorrupt, "The returned EQ settings are corrupt. The external edit session stays open — fix or save the EQ in the standalone editor and try again.", "返回的 EQ 设置已损坏。外部编辑会话保持打开，请在独立编辑器中修复或重新保存 EQ 后重试。", "返された EQ 設定が破損しています。外部編集セッションは開いたままです。スタンドアロンエディターで EQ を修復または保存し直して、再試行してください。", "Настройки EQ повреждены. Сессия внешнего редактирования остаётся открытой — исправьте или сохраните EQ заново в автономном редакторе и повторите попытку.", "La configuración de EQ devuelta está dañada. La sesión de edición externa permanece abierta: corrija o vuelva a guardar el EQ en el editor independiente e inténtelo de nuevo." },
         { Keys::kUndo, "Undo", "撤销", "元に戻す", "Отменить", "Deshacer" },
         { Keys::kRedo, "Redo", "重做", "やり直す", "Повтор", "Rehacer" },
         { Keys::kRegenerateNotes, "Regenerate Notes", "重新生成音符", "ノートを再生成", "Создать ноты заново", "Regenerar notas" },
@@ -577,7 +579,7 @@ inline juce::String get(Language lang, const char* key)
         { Keys::kRendering, "Rendering", "渲染中", "レンダリング中", "Рендеринг", "Renderizando" },
         { Keys::kGpuFirst, "GPU First", "GPU 优先", "GPU 優先", "GPU приоритет", "GPU primero" },
         { Keys::kCpuFirst, "CPU First", "CPU 优先", "CPU 優先", "CPU приоритет", "CPU primero" },
-        { Keys::kHybridMode, "Hybrid Mode: Small corrections use DSP, large corrections use vocoder", "混合模式:小修用dsp，大修用声码器", "ハイブリッドモード：小さな修正はDSP、大きな修正はボコーダー", "Гибридный режим: небольшие коррекции через DSP, большие через вокодер", "Modo híbrido: correcciones pequeñas con DSP, grandes con vocoder" },
+        { Keys::kLightPitchMode, "Light Pitch Mode: keeps timbre for small offsets and formants for large offsets", "轻量修音模式：偏移量小时保持音质，偏移量大时保持共振峰", "ライトピッチモード：オフセットが小さいときは音質を保ち、大きいときはフォルマントを保ちます", "Режим лёгкой коррекции высоты: малое смещение сохраняет тембр, большое сохраняет форманты", "Modo de tono ligero: con desviaciones pequeñas conserva el timbre y con desviaciones grandes los formantes" },
 
         { Keys::kSetShortcut, "Set Shortcut", "设置快捷键", "ショートカットを設定", "Назначить сочетание", "Atajo" },
         { Keys::kPressNewKeyCombination, "Press a key, wheel, middle or side button", "按下按键、滚动滚轮或点击鼠标中键/侧键", "キー、ホイール、中央またはサイドボタンを操作してください", "Нажмите клавишу, прокрутите колесо или нажмите среднюю/боковую кнопку", "Pulse una tecla, la rueda o un botón central/lateral" },

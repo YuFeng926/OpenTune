@@ -354,7 +354,7 @@ private:
         const auto runtime = controlProcessingRuntime();
         const auto full = controlProcessingJson(preferences, &runtime);
         auto json = JsonValue::object();
-        for (const char* name : {"hybridMode", "backend", "tuningHz"})
+        for (const char* name : {"lightPitchMode", "backend", "tuningHz"})
             if (const JsonValue* value = full.find(name))
                 json.appendMember(name, *value);
         return json;

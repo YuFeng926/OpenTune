@@ -119,7 +119,7 @@
     <tr><td><strong>Recent Projects</strong></td><td>The File menu remembers recently opened projects; open one or clear the list with a single click.</td></tr>
     <tr><td><strong>Two Batch Import Modes</strong></td><td>When you choose several audio files at once, you can Import Sequentially To Current Track or Import To Separate Tracks.</td></tr>
     <tr><td><strong>Time Tool (Experimental)</strong></td><td>The Time Tool is now experimental and appears in the tool area only after you turn on Enable Experimental Features in Preferences → Audio.</td></tr>
-    <tr><td><strong>Hybrid Mode</strong></td><td>With Hybrid Mode enabled in Preferences → Audio, small corrections use lightweight processing and only large corrections use AI resynthesis.</td></tr>
+    <tr><td><strong>Light Pitch Mode</strong></td><td>Light Pitch Mode in Preferences → Audio is on by default: small offsets keep the timbre, large offsets keep the formants.</td></tr>
     <tr><td><strong>Read Audio in the Plugin</strong></td><td>In the plugin, audio is read through the red round button at the top: ARA hosts read the currently selected region, and other hosts record it with a start/end capture.</td></tr>
     <tr><td><strong>External Edit</strong></td><td>Inside the plugin you can hand the current pitch curve to the standalone app for detailed work, then save and return it to the plugin automatically.</td></tr>
     <tr><td><strong>macOS 12 or Later</strong></td><td>The minimum macOS version is 12.0, and both Intel and Apple silicon run it; macOS also gets an AU component.</td></tr>
@@ -160,7 +160,7 @@
     <tr><td><strong>AI Resynthesis</strong></td><td>Large changes: hand drawing, anchors, whole-clip pitch shift, and corrections beyond about 75 cents</td><td>Regenerates the vocal with consistent quality and a short render wait</td></tr>
 </table>
 
-<p>With Hybrid Mode enabled in Preferences → Audio, the software picks between these two methods based on correction size. With it off, all corrections use AI resynthesis.</p>
+<p>With Light Pitch Mode enabled in Preferences → Audio (it is on by default), the software picks between these two methods based on offset size: small offsets keep the timbre, large offsets keep the formants. With it off, all corrections use AI resynthesis.</p>
 
 <h3>Core Advantages</h3>
 <table>
@@ -377,7 +377,7 @@
 <h3>6.4 Pitch Correction and Resynthesis</h3>
 <ul>
     <li>After a pitch edit, the app chooses lightweight processing or AI resynthesis based on the size of the change, then produces playable audio.</li>
-    <li>Small corrections (up to about 75 cents) use lightweight processing when Hybrid Mode is on, which is fast and keeps the original detail.</li>
+    <li>Small corrections (up to about 75 cents) use lightweight correction when Light Pitch Mode is on, which is fast and keeps the original detail.</li>
     <li>Hand drawing, anchors, whole-clip pitch shifts, and corrections beyond about 75 cents always use AI resynthesis, preserving formants so wide transpositions stay clean.</li>
     <li>The output sample rate is 44.1 kHz, with natural, clear sound.</li>
     <li>Rendering runs in segments, so long audio can be edited while it renders; the top-right badge shows progress.</li>
@@ -599,7 +599,7 @@
     <tr><td>Rendering Priority</td><td>GPU First or CPU First, which decides whether pitch analysis and resynthesis use the GPU or the CPU</td><td>GPU First</td></tr>
     <tr><td>Pitch Detection Model</td><td>Selects the pitch analysis model; currently FCPE</td><td>FCPE</td></tr>
     <tr><td>Enable Experimental Features (Time Stretch Tool)</td><td>Shows the Time Tool in the tool area. Standalone only</td><td>Off</td></tr>
-    <tr><td>Hybrid Mode</td><td>Small corrections use lightweight processing and large corrections use AI resynthesis</td><td>On</td></tr>
+    <tr><td>Light Pitch Mode</td><td>Small offsets use lightweight correction to keep the timbre, large offsets use AI resynthesis to keep the formants</td><td>On</td></tr>
 </table>
 
 <h3>10.2 Theme</h3>
@@ -855,7 +855,7 @@
 
 <div class="warning">
     <div class="warning-title">What Happens After a Switch</div>
-    <p>Switching Rendering Priority reloads the processing engine; switching Hybrid Mode resynthesizes existing clips the new way with progress in the top-right badge; switching Pitch Detection Model affects later pitch analysis and leaves analyzed clips as they are.</p>
+    <p>Switching Rendering Priority reloads the processing engine; switching Light Pitch Mode immediately discards the rendered correction results of every existing clip and resynthesizes them the new way, playback stays on the dry signal while that resynthesis runs and returns to the corrected sound once the whole span is done, with progress in the top-right badge; switching Pitch Detection Model affects later pitch analysis and leaves analyzed clips as they are.</p>
 </div>
 
 <div class="page-break"></div>
@@ -969,7 +969,7 @@
     <li>Use a low Retune Speed (10%–30%)</li>
     <li>Keep the original vibrato and add no artificial vibrato</li>
     <li>Use the Line Anchor tool to fine-tune key moments and change only what needs changing</li>
-    <li>Turn on Hybrid Mode so small corrections keep the original texture</li>
+    <li>Turn on Light Pitch Mode so small corrections keep the original texture</li>
 </ul>
 
 <h3>Q7: The plugin does not load in my DAW?</h3>

@@ -325,8 +325,7 @@ ReferenceFeatureSet OpenTuneAudioProcessor::buildStandardAutoReferenceFeatureSet
 
     NoteGeneratorParams params;
     auto notes = NoteGenerator::generate(
-        makeNoteGeneratorInput(*pitchSnapshot, 0, static_cast<int>(originalF0.size())),
-        params);
+        *pitchSnapshot, 0, static_cast<int>(originalF0.size()), params);
 
     const double sourceDurationSeconds = TimeCoordinate::framesToSeconds(
         static_cast<int>(originalF0.size()), hopSize, sampleRate);
@@ -566,10 +565,8 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
                 juce::ignoreUnused(key);
 #endif
             };
-            const bool lightPitchEnabled = appPreferences_->getState().shared.lightPitchCorrectionEnabled;
             ProcessRenderRuntime::getInstance().processChunkRenderJob(
-                contentRenderService_, job,
-                lightPitchEnabled, std::move(completion));
+                contentRenderService_, job, std::move(completion));
         };
         const auto renderFailureGate = completionGate_;
         lease.renderFailureCallback = [this, renderFailureGate](
@@ -1421,6 +1418,7 @@ void OpenTuneAudioProcessor::handleSharedBackendChanged()
 #endif
 }
 
+// 旧 PCM 立即作废并排队整段重算：重算完成前播放退回干声，恢复湿声由重算承担。
 void OpenTuneAudioProcessor::invalidateAllContentCaches()
 {
 #if JucePlugin_Build_Standalone
@@ -1451,6 +1449,10 @@ void OpenTuneAudioProcessor::invalidateAllContentCaches()
     if (auto* dc = getDocumentController())
         dc->invalidateAllModificationCaches();
 #endif
+    // clear() 本身不产生 worker 工作态事件，但 PCM 已全部作废：徽章、导出就绪与
+    // 控制侧都靠这一条事件读到「渲染工作态变了」，否则开关切换后停在旧进度。
+    if (contentRenderService_)
+        contentRenderService_->notifyWorkStateChanged();
 }
 
 bool OpenTuneAudioProcessor::setF0ModelType(F0ModelType type, juce::String* failureReason)
@@ -1746,6 +1748,7 @@ bool OpenTuneAudioProcessor::externalEditLaunchRequested(ContentKey key, const E
     externalEditSessionDir_ = directory;
     externalEditContentKey_ = key;
     externalEditCorruptCurveShown_ = false;
+    externalEditEqCorruptShown_ = false;
     AppLogger::log("External edit launched " + directory.getFullPathName());
     return true;
 }
@@ -3189,6 +3192,24 @@ void OpenTuneAudioProcessor::pollReturnedExternalEdit()
         return;
     }
 
+    if (check.result == ExternalCurveCheckResult::CorruptEq) {
+        // 一次性提示：返回的 edit.xml 里 EQ 非法（空链 / slot 缺失或非法 / type 越界）。
+        // 整份外部编辑退回，会话保持打开，外部修复后重试；与曲线损坏各用自己的一次性
+        // 标志，两类损坏不会互相压制提示。
+        if (!externalEditEqCorruptShown_) {
+            externalEditEqCorruptShown_ = true;
+            AppLogger::log("External edit: returned EQ settings are corrupt "
+                           + externalEditSessionDir_.getFullPathName());
+            juce::AlertWindow::showAsync(
+                juce::MessageBoxOptions()
+                    .withIconType(juce::MessageBoxIconType::WarningIcon)
+                    .withTitle(LOC(kExternalEdit))
+                    .withMessage(LOC(kExternalEditEqCorrupt)),
+                nullptr);
+        }
+        return;
+    }
+
     // Ok：应用返回结果；成功后清理会话状态。
     const bool applied = applyReturnedExternalEdit(externalEditContentKey_, check.document);
     if (applied) {
@@ -3197,6 +3218,7 @@ void OpenTuneAudioProcessor::pollReturnedExternalEdit()
         externalEditSessionDir_ = juce::File();
         externalEditContentKey_ = {};
         externalEditCorruptCurveShown_ = false;
+        externalEditEqCorruptShown_ = false;
         ++externalEditAppliedCount_;
         // 外部编辑应用完成：编辑器心跳的唯一播报读取点。
         markEditorDiscreteDirty(EditorDiscrete::ExternalEdit);
@@ -3738,7 +3760,9 @@ void OpenTuneAudioProcessor::requestRenderForLocalMutationRanges(
     }
     if (requestRanges.empty()) return;
 
-    crs->submitRenderRequest(key, readSource, snap, requestRanges);
+    // 路由参数在入队瞬间定型：此后即使开关翻转，本批 job 仍按入队时的偏好渲染。
+    crs->submitRenderRequest(key, readSource, snap, requestRanges,
+                             appPreferences_->getState().shared.lightPitchCorrectionEnabled);
 }
 
 void OpenTuneAudioProcessor::enqueueStage2WhenCanonicalSettled(

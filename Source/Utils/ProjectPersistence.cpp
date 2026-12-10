@@ -605,6 +605,7 @@ std::vector<Note> ProjectPersistence::notesFromValueTree(const juce::ValueTree& 
                     f.paletteSlot = fTree.hasProperty("slot")
                         ? static_cast<int>(fTree.getProperty("slot", fi))
                         : fi;
+                    f.bypassed = static_cast<int>(fTree.getProperty("bypassed", 0)) != 0;
                     eq.filters.push_back(f);
                 }
             } else if (eqTree.hasProperty("lowCutFrequencyHz")

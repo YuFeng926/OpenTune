@@ -38,7 +38,7 @@ struct PrefsRequest
     std::optional<float> tuningHz;
     /** editingScheme: true for openDyne (notes primary), false for openTune. */
     std::optional<bool> notesPrimary;
-    std::optional<bool> hybridMode;
+    std::optional<bool> lightPitchMode;
     std::optional<bool> experimentalFeatures;
     /** renderingPriority: true for cpuFirst, false for gpuFirst. */
     std::optional<bool> cpuFirst;
@@ -96,7 +96,7 @@ bool parsePrefsSet(const JsonValue& params, PrefsRequest& out, std::string& why)
 {
     ControlParamReader reader(params);
     std::optional<double> tuning;
-    if (!reader.onlyMembers({"tuningHz", "editingScheme", "hybridMode", "experimentalFeatures",
+    if (!reader.onlyMembers({"tuningHz", "editingScheme", "lightPitchMode", "experimentalFeatures",
                              "renderingPriority", "f0Model", "accessibilityModeEnabled"})
         || !reader.optionalNumber("tuningHz", static_cast<double>(TuningConfig::kMinTuningHz),
                                   static_cast<double>(TuningConfig::kMaxTuningHz), tuning)) {
@@ -110,7 +110,7 @@ bool parsePrefsSet(const JsonValue& params, PrefsRequest& out, std::string& why)
         }
         out.notesPrimary = scheme->text() == "openDyne";
     }
-    if (!readBoolean(reader, "hybridMode", out.hybridMode)
+    if (!readBoolean(reader, "lightPitchMode", out.lightPitchMode)
         || !readBoolean(reader, "experimentalFeatures", out.experimentalFeatures)
         || !readEnumPair(reader, "renderingPriority", "gpuFirst", "cpuFirst", out.cpuFirst)
         || !readOptionName(reader, "f0Model", out.f0Model)
@@ -120,7 +120,7 @@ bool parsePrefsSet(const JsonValue& params, PrefsRequest& out, std::string& why)
     }
     if (tuning)
         out.tuningHz = roundedTuning(*tuning);
-    if (!out.tuningHz && !out.notesPrimary && !out.hybridMode
+    if (!out.tuningHz && !out.notesPrimary && !out.lightPitchMode
         && !out.experimentalFeatures && !out.cpuFirst && !out.f0Model && !out.accessibilityModeEnabled) {
         why = "params must have at least one member";
         return false;
@@ -137,7 +137,7 @@ ProcessingPreferencePatch preferencePatch(const PrefsRequest& request)
     if (request.notesPrimary)
         patch.audioEditingScheme = *request.notesPrimary ? AudioEditingScheme::Scheme::NotesPrimary
                                                          : AudioEditingScheme::Scheme::CorrectedF0Primary;
-    patch.lightPitchCorrectionEnabled = request.hybridMode;
+    patch.lightPitchCorrectionEnabled = request.lightPitchMode;
     patch.experimentalFeaturesEnabled = request.experimentalFeatures;
     if (request.cpuFirst)
         patch.renderingPriority = *request.cpuFirst ? RenderingPriority::CpuFirst : RenderingPriority::GpuFirst;
@@ -233,12 +233,12 @@ void recordDelta(ControlOpContext& context, ControlWriteEnvelope& envelope,
         names.append(JsonValue::string("editingScheme"));
         revert.appendMember("editingScheme", JsonValue::string(controlEditingSchemeName(before.audioEditingScheme)));
     }
-    if (delta.hybrid) {
-        addPreferenceChange(envelope, "hybridMode", "Hybrid mode",
+    if (delta.lightPitch) {
+        addPreferenceChange(envelope, "lightPitchMode", "Light pitch mode",
                             JsonValue::boolean(before.lightPitchCorrectionEnabled),
                             JsonValue::boolean(after.lightPitchCorrectionEnabled), nullptr);
-        names.append(JsonValue::string("hybridMode"));
-        revert.appendMember("hybridMode", JsonValue::boolean(before.lightPitchCorrectionEnabled));
+        names.append(JsonValue::string("lightPitchMode"));
+        revert.appendMember("lightPitchMode", JsonValue::boolean(before.lightPitchCorrectionEnabled));
     }
     if (delta.experimental) {
         addPreferenceChange(envelope, "experimentalFeatures", "Experimental features",
@@ -284,7 +284,7 @@ void recordDelta(ControlOpContext& context, ControlWriteEnvelope& envelope,
         fallback.appendMember("actual", JsonValue::string("cpu"));
         envelope.addWarning("BACKEND_FALLBACK", JsonValue(), std::move(fallback));
     }
-    if (delta.hybrid || runtimeCompletion.backendChanged) {
+    if (delta.lightPitch || runtimeCompletion.backendChanged) {
         auto ids = JsonValue::array();
         for (const auto& key : controlLiveContents(context))
             ids.append(JsonValue::string(controlContentId(context, key)));

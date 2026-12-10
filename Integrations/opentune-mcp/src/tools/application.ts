@@ -16,7 +16,7 @@ export const applicationTools = [
   tool('project.clearRecent', 'project.io', obj({}), 'Clear the application’s recent-project list.', { idempotent: true, open: true }),
   tool('project.saveCopy', 'project.copy', obj({ path: filePath }), 'Write a project copy to an absolute .otproj path while retaining current project identity. Returns a job.', { open: true }),
   tool('prefs.set', 'prefs.write', obj({ tuningHz: z.number().min(400).max(500).optional(),
-    editingScheme: z.enum(['openTune', 'openDyne']).optional(), hybridMode: bool, experimentalFeatures: bool,
+    editingScheme: z.enum(['openTune', 'openDyne']).optional(), lightPitchMode: bool, experimentalFeatures: bool,
     renderingPriority: z.enum(['gpuFirst', 'cpuFirst']).optional(),
     f0Model: text(64).optional(), accessibilityModeEnabled: bool,
   }).refine(v => Object.keys(v).some(k => k !== 'instanceId'), 'Supply at least one preference.'),

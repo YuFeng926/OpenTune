@@ -119,7 +119,7 @@
     <tr><td><strong>Proyectos recientes</strong></td><td>El menú Archivo recuerda los proyectos abiertos recientemente y los abre o limpia la lista con un solo clic.</td></tr>
     <tr><td><strong>Dos modos de importación por lotes</strong></td><td>Al seleccionar varios archivos de audio a la vez se elige «Importar secuencialmente en la pista actual» o «Importar en pistas separadas».</td></tr>
     <tr><td><strong>Herramienta de tiempo (experimental)</strong></td><td>La herramienta de tiempo pasa a ser una función experimental: aparece en la zona de herramientas al activar «Activar funciones experimentales (herramienta de estiramiento temporal)» en Preferencias → Audio.</td></tr>
-    <tr><td><strong>Modo híbrido</strong></td><td>Con «Modo híbrido» activado en Preferencias → Audio, las correcciones pequeñas usan el procesamiento ligero y solo las correcciones grandes recurren a la resíntesis por IA.</td></tr>
+    <tr><td><strong>Modo de tono ligero</strong></td><td>Con «Modo de tono ligero» activado en Preferencias → Audio, las correcciones pequeñas usan el procesamiento ligero y solo las correcciones grandes recurren a la resíntesis por IA.</td></tr>
     <tr><td><strong>Leer audio en el plugin</strong></td><td>En el plugin, la lectura de audio se hace siempre con el botón circular rojo de la barra superior: en los hosts con ARA se lee el segmento seleccionado y en los demás hosts se graba con inicio y fin de captura.</td></tr>
     <tr><td><strong>Edición externa</strong></td><td>Desde el plugin, la curva de tono actual se envía a la versión independiente para un ajuste fino; al guardar y volver, el resultado llega automáticamente al plugin.</td></tr>
     <tr><td><strong>Compatibilidad desde macOS 12</strong></td><td>La versión mínima de macOS es 12.0 y funciona en Intel y en Apple Silicon; macOS dispone además del componente AU.</td></tr>
@@ -160,7 +160,7 @@
     <tr><td><strong>Resíntesis por IA</strong></td><td>Cambios grandes: dibujo a mano, anclas, transposición completa y correcciones de más de unos 75 cents</td><td>Regenera la voz con una calidad uniforme y requiere una breve espera de renderizado</td></tr>
 </table>
 
-<p>Con «Modo híbrido» activado en Preferencias → Audio, el software elige automáticamente una de las dos formas según la magnitud de la corrección. Con la opción desactivada, todas las correcciones usan la resíntesis por IA.</p>
+<p>Con «Modo de tono ligero» activado en Preferencias → Audio, el software elige automáticamente una de las dos formas según la magnitud de la corrección. Con la opción desactivada, todas las correcciones usan la resíntesis por IA.</p>
 
 <h3>Ventajas principales</h3>
 <table>
@@ -377,7 +377,7 @@
 <h3>6.4 Corrección de tono y resíntesis</h3>
 <ul>
     <li>Tras modificar el tono, el software elige el procesamiento ligero o la resíntesis por IA según la magnitud del cambio y genera el audio reproducible.</li>
-    <li>Las correcciones pequeñas (de hasta unos 75 cents) usan el procesamiento ligero con el modo híbrido activado; el resultado es rápido y fiel al detalle original.</li>
+    <li>Las correcciones pequeñas (de hasta unos 75 cents) usan el procesamiento ligero con el modo de tono ligero activado; el resultado es rápido y fiel al detalle original.</li>
     <li>El dibujo libre, las anclas, la transposición y las modificaciones de más de unos 75 cents usan siempre la resíntesis por IA, que preserva los formantes y evita la distorsión en transposiciones amplias.</li>
     <li>La frecuencia de muestreo de salida es de 44.1 kHz, con un sonido natural y nítido.</li>
     <li>El renderizado se hace por segmentos, de modo que con audio largo se edita mientras se renderiza; la insignia de la esquina superior derecha muestra el progreso.</li>
@@ -599,7 +599,7 @@
     <tr><td>Prioridad de renderizado</td><td>GPU primero / CPU primero: decide si el análisis de tono y la resíntesis usan la tarjeta gráfica o el procesador</td><td>GPU primero</td></tr>
     <tr><td>Modelo de detección de tono</td><td>Selecciona el modelo de análisis de tono, actualmente FCPE</td><td>FCPE</td></tr>
     <tr><td>Activar funciones experimentales (herramienta de estiramiento temporal)</td><td>Con la opción activa aparece la herramienta de tiempo en la zona de herramientas. Solo en la versión independiente</td><td>Apagado</td></tr>
-    <tr><td>Modo híbrido</td><td>Las correcciones pequeñas usan el procesamiento ligero y las grandes la resíntesis por IA</td><td>Encendido</td></tr>
+    <tr><td>Modo de tono ligero</td><td>Las correcciones pequeñas usan el procesamiento ligero y las grandes la resíntesis por IA</td><td>Encendido</td></tr>
 </table>
 
 <h3>10.2 Tema</h3>
@@ -855,7 +855,7 @@
 
 <div class="warning">
     <div class="warning-title">Qué ocurre al cambiar</div>
-    <p>Cambiar la prioridad de renderizado recarga el motor de procesamiento; cambiar el modo híbrido resintetiza los clips existentes con el nuevo método y la insignia de la esquina superior derecha muestra el progreso; cambiar el modelo de detección de tono afecta solo a los análisis posteriores y los clips ya analizados no cambian.</p>
+    <p>Cambiar la prioridad de renderizado recarga el motor de procesamiento; cambiar el modo de tono ligero descarta de inmediato los resultados de corrección ya renderizados de todos los clips existentes y los resintetiza con el nuevo método, la reproducción usa la señal seca mientras dura esa resíntesis y vuelve al sonido corregido cuando termina el tramo completo, con el progreso en la insignia de la esquina superior derecha; cambiar el modelo de detección de tono afecta solo a los análisis posteriores y los clips ya analizados no cambian.</p>
 </div>
 
 <div class="page-break"></div>
@@ -969,7 +969,7 @@
     <li>Usa una velocidad de afinación baja (10%–30%)</li>
     <li>Conserva el vibrato original y no añadas vibrato artificial</li>
     <li>Ajusta los puntos clave con la herramienta de ancla y cambia solo lo necesario</li>
-    <li>Activa el modo híbrido para que las correcciones pequeñas conserven la textura original</li>
+    <li>Activa el modo de tono ligero para que las correcciones pequeñas conserven la textura original</li>
 </ul>
 
 <h3>Q7: ¿El plugin no se carga en el DAW?</h3>

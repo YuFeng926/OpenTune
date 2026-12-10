@@ -30,11 +30,14 @@ struct ExternalEditDocument
 
 // 曲线读取三态：Pending = 会话未返回/未就绪；Ok = 返回且曲线可读（或无曲线）；
 // CorruptCurve = edit.xml 已返回但 curve.bin 存在却无法解析（可在外部修复后重试）。
+// CorruptEq = edit.xml 已返回但其中的 EQ 设置非法（空链 / slot 缺失或非法 / type 越界），
+// 同样是整份退回、可在外部修复后重试，与曲线损坏分开上报。
 enum class ExternalCurveCheckResult
 {
     Pending,
     Ok,
-    CorruptCurve
+    CorruptCurve,
+    CorruptEq
 };
 
 struct ExternalEditCheckResult
@@ -54,7 +57,7 @@ public:
     static bool writeReturn(const juce::File& directory,
                             const EditableContentSnapshot& snapshot);
     static std::optional<ExternalEditDocument> readDocument(const juce::File& directory);
-    // 单线程（消息线程）调用的返回检查：区分 Pending / Ok / CorruptCurve，
+    // 单线程（消息线程）调用的返回检查：区分 Pending / Ok / CorruptCurve / CorruptEq，
     // 不改变会话目录内容，失败会话保持打开以便外部修复后重试。
     static ExternalEditCheckResult checkReturned(const juce::File& directory);
 

@@ -893,12 +893,12 @@ bool runRenderWorkSignalRegression(OpenTune::OpenTuneDocumentController& control
         const std::vector<OpenTune::PlaybackSampleGeometry::SampleSpan> ranges{{0, hopSize}};
 
         const auto snapshot = makeSnapshot(hopSize, 1);
-        expect(submitService->submitRenderRequest(requestKey, source, snapshot, ranges),
+        expect(submitService->submitRenderRequest(requestKey, source, snapshot, ranges, true),
                "render_request_entry_missed_its_state_change");
-        expect(!submitService->submitRenderRequest(requestKey, source, snapshot, ranges),
+        expect(!submitService->submitRenderRequest(requestKey, source, snapshot, ranges, true),
                "render_request_entry_reported_a_noop_as_a_change");
         expect(submitService->submitRenderRequest(
-                   requestKey, source, makeSnapshot(hopSize, 2), ranges),
+                   requestKey, source, makeSnapshot(hopSize, 2), ranges, true),
                "render_request_entry_missed_a_content_revision_change");
         submitService->detachExecutionLease(&owner);
     }

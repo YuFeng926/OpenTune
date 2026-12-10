@@ -518,6 +518,46 @@ bool testMacShortcutDefaultMigration()
     return migrated;
 }
 
+// 轻量修音开关只走缓存失效这一条路径：必须恰好调用一次 invalidateAllContentCaches
+// （它自己负责丢 PCM 并排队整段重算），且不重置推理后端（切换开关不是后端切换）。
+bool testLightPitchPatchQueuesFullReRender()
+{
+    const auto temporaryDirectory = juce::File::getCurrentWorkingDirectory()
+        .getChildFile("OpenTuneLightPitchPreference-" + juce::Uuid().toString());
+    OpenTune::AppPreferences::StorageOptions storageOptions;
+    storageOptions.settingsDirectory = temporaryDirectory;
+    temporaryDirectory.createDirectory();
+
+    bool appliedAsExpected = false;
+    {
+        OpenTune::AppPreferences preferences(storageOptions);
+        const bool initial = preferences.getState().shared.lightPitchCorrectionEnabled;
+
+        OpenTune::ProcessingPreferencePatch patch;
+        patch.lightPitchCorrectionEnabled = !initial;
+
+        int invalidateCalls = 0;
+        int backendCalls = 0;
+        OpenTune::ProcessingPreferenceRuntimeOperations operations;
+        operations.invalidateAllContentCaches = [&invalidateCalls] { ++invalidateCalls; };
+        operations.resetInferenceBackend =
+            [&backendCalls](bool, OpenTune::ProcessingPreferenceRuntimeCallback) {
+                ++backendCalls;
+                return true;
+            };
+
+        const auto result = OpenTune::applyProcessingPreferencePatch(preferences, patch, operations);
+        appliedAsExpected = result.succeeded()
+            && result.delta.lightPitch
+            && invalidateCalls == 1
+            && backendCalls == 0
+            && preferences.getState().shared.lightPitchCorrectionEnabled == !initial;
+    }
+
+    temporaryDirectory.deleteRecursively();
+    return appliedAsExpected;
+}
+
 } // namespace
 
 int main()
@@ -549,6 +589,11 @@ int main()
 
     if (!testMacShortcutDefaultMigration()) {
         std::fputs("FAIL: targeted shortcut default migration\n", stderr);
+        return 1;
+    }
+
+    if (!testLightPitchPatchQueuesFullReRender()) {
+        std::fputs("FAIL: light pitch patch invalidation effect\n", stderr);
         return 1;
     }
 

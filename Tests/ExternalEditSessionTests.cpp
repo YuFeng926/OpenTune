@@ -5,10 +5,12 @@
 
 #include "TestAssert.h"
 
-// ExternalEditSession 三态检查契约：
-//   Pending   — 无 edit.xml / 未标记 returned / curve.bin 缺失以外的失败；
+// ExternalEditSession 四态检查契约：
+//   Pending      — 无 edit.xml / 未标记 returned / 其它非解析失败；
 //   CorruptCurve — edit.xml 已返回但 curve.bin 存在且损坏（可修复后重试）；
-//   Ok        — 返回且曲线可读，读取结果与写入内容一致。
+//   CorruptEq    — edit.xml 已返回但其中 EQ 非法：空链 / slot 缺失或越界 / type 越界
+//                  （同样可修复后重试，整份退回）；
+//   Ok           — 返回且曲线可读、EQ 合法，读取结果与写入内容一致。
 //
 // 纯文件契约测试：不实例化 Processor，不依赖消息线程。
 
@@ -40,10 +42,14 @@ OpenTune::EditableContentSnapshot makeSnapshot(std::shared_ptr<OpenTune::PitchCu
 
 juce::File makeTempDirectory()
 {
-    return juce::File::getSpecialLocation(juce::File::tempDirectory)
-        .getChildFile("OpenTune")
-        .getChildFile("ExternalEditSessionTests")
+    // 临时目录落在进程工作目录（构建目录）下，不写系统 %TEMP%：受限环境下系统
+    // 临时目录不可写，用例会在后续文件操作上崩溃而不是给出干净的失败。
+    auto directory = juce::File::getCurrentWorkingDirectory()
+        .getChildFile("external-edit-test-tmp")
         .getChildFile(juce::Uuid().toDashedString());
+    if (!directory.createDirectory())
+        return {};
+    return directory;
 }
 
 ContentKey testKey()
@@ -54,9 +60,30 @@ ContentKey testKey()
     return key;
 }
 
+// 手写 returned 文档：第一个音符带指定 EQ 形态；第二个音符与包络点是“其它字段”，
+// 用来确认坏 EQ 只让整份退回，不会局部吞掉音符/曲线/包络。
+juce::String returnedXmlWithEq(const juce::String& eqXml)
+{
+    const juce::String domain = juce::String(static_cast<int>(DomainKind::RegularVST3Capture));
+    return juce::String("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+        + "<ExternalEdit status=\"returned\" domain=\"" + domain + "\" objectId=\"42\""
+          " semitone=\"0\" cents=\"0\">\n"
+        + "  <Note start=\"0.0\" end=\"0.5\" pitch=\"220.0\" originalPitch=\"220.0\" pitchOffset=\"0.0\""
+          " retuneSpeed=\"0.5\" pitchDriftScale=\"1.0\" vibratoDepth=\"0.0\" vibratoRate=\"6.0\""
+          " outputGainDb=\"0.0\" isVoiced=\"1\">\n"
+        + eqXml
+        + "\n  </Note>\n"
+        + "  <Note start=\"0.5\" end=\"1.0\" pitch=\"440.0\" originalPitch=\"440.0\" pitchOffset=\"0.0\""
+          " retuneSpeed=\"0.5\" pitchDriftScale=\"1.0\" vibratoDepth=\"0.0\" vibratoRate=\"6.0\""
+          " outputGainDb=\"0.0\" isVoiced=\"1\"/>\n"
+        + "  <EnvelopePoint time=\"0.0\" gainDb=\"0.0\"/>\n"
+        + "</ExternalEdit>\n";
+}
+
 void testPendingWithoutReturn()
 {
     const auto directory = makeTempDirectory();
+    if (!directory.isDirectory()) { check(false, "temp directory unavailable"); return; }
     const auto snapshot = makeSnapshot(makeCurve());
     check(ExternalEditSession::writeSession(directory, testKey(), snapshot),
           "session written");
@@ -70,6 +97,7 @@ void testPendingWithoutReturn()
 void testOkResultRoundTrip()
 {
     const auto directory = makeTempDirectory();
+    if (!directory.isDirectory()) { check(false, "temp directory unavailable"); return; }
     const auto snapshot = makeSnapshot(makeCurve());
     check(ExternalEditSession::writeSession(directory, testKey(), snapshot),
           "session written");
@@ -96,6 +124,7 @@ void testOkResultRoundTrip()
 void testCorruptCurveDetected()
 {
     const auto directory = makeTempDirectory();
+    if (!directory.isDirectory()) { check(false, "temp directory unavailable"); return; }
     const auto snapshot = makeSnapshot(makeCurve());
     check(ExternalEditSession::writeSession(directory, testKey(), snapshot),
           "session written");
@@ -120,9 +149,63 @@ void testCorruptCurveDetected()
     directory.deleteRecursively();
 }
 
+// 坏 EQ 形态（空链 / slot=-1 / slot 缺失 / type=260）：整份外部编辑退回并报 CorruptEq。
+// 修复该音符的 EQ 后同一次检查立刻回到 Ok，说明其它音符、包络与曲线原样保留。
+void testCorruptEqRejectsWholeEdit()
+{
+    const juce::String validEq =
+        "<EqSettings active=\"1\">"
+        "<Filter type=\"1\" frequencyHz=\"500.0\" gainDb=\"0.0\" q=\"2.0\" slot=\"0\" bypassed=\"0\"/>"
+        "</EqSettings>";
+
+    struct EqShape
+    {
+        const char* label;
+        const char* eqXml;
+    };
+    const EqShape shapes[] = {
+        { "empty filter chain", "<EqSettings active=\"1\"/>" },
+        { "slot=-1", "<EqSettings active=\"1\"><Filter type=\"2\" frequencyHz=\"3000.0\" gainDb=\"0.0\" q=\"2.0\" slot=\"-1\" bypassed=\"0\"/></EqSettings>" },
+        { "slot missing", "<EqSettings active=\"1\"><Filter type=\"2\" frequencyHz=\"3000.0\" gainDb=\"0.0\" q=\"2.0\" bypassed=\"0\"/></EqSettings>" },
+        { "type=260", "<EqSettings active=\"1\"><Filter type=\"260\" frequencyHz=\"3000.0\" gainDb=\"0.0\" q=\"2.0\" slot=\"2\" bypassed=\"0\"/></EqSettings>" },
+    };
+
+    for (const auto& shape : shapes) {
+        const auto directory = makeTempDirectory();
+    if (!directory.isDirectory()) { check(false, "temp directory unavailable"); return; }
+        check(ExternalEditSession::writeSession(directory, testKey(), makeSnapshot(makeCurve())),
+              "session written");
+        const auto editXml = directory.getChildFile("edit.xml");
+        check(editXml.replaceWithText(returnedXmlWithEq(shape.eqXml)), "returned XML written");
+
+        const auto corrupt = ExternalEditSession::checkReturned(directory);
+        check(corrupt.result == ExternalCurveCheckResult::CorruptEq,
+              (juce::String("corrupt EQ (") + shape.label + ") fails the whole edit").toRawUTF8());
+        check(ExternalEditSession::audioFile(directory).existsAsFile(),
+              "session audio preserved for retry");
+        check(directory.getChildFile("curve.bin").existsAsFile(),
+              "session curve preserved for retry");
+
+        // 只改该音符的 EQ，其余内容一字未动。
+        check(editXml.replaceWithText(returnedXmlWithEq(validEq)), "repaired XML written");
+        const auto repaired = ExternalEditSession::checkReturned(directory);
+        check(repaired.result == ExternalCurveCheckResult::Ok,
+              (juce::String("fixed EQ (") + shape.label + ") becomes Ok").toRawUTF8());
+        check(repaired.document.notes.size() == 2, "both notes survive the retry");
+        check(repaired.document.notes.front().eq.has_value(), "repaired note keeps its EQ");
+        check(repaired.document.pitchCurve != nullptr, "curve survives the retry");
+        if (repaired.document.pitchCurve != nullptr) {
+            check(repaired.document.pitchCurve->getSnapshot()->getOriginalF0().size() == 2,
+                  "curve F0 frames survive the retry");
+        }
+        directory.deleteRecursively();
+    }
+}
+
 void testMalformedReturnedXmlIsPending()
 {
     const auto directory = makeTempDirectory();
+    if (!directory.isDirectory()) { check(false, "temp directory unavailable"); return; }
     const auto snapshot = makeSnapshot(makeCurve());
     check(ExternalEditSession::writeSession(directory, testKey(), snapshot),
           "session written");
@@ -146,6 +229,7 @@ int main()
     testPendingWithoutReturn();
     testOkResultRoundTrip();
     testCorruptCurveDetected();
+    testCorruptEqRejectsWholeEdit();
     testMalformedReturnedXmlIsPending();
 
     if (failures == 0)

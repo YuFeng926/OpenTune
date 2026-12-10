@@ -36,6 +36,10 @@ struct RenderJob
     uint64_t contentRevision{0};
     uint64_t targetRevision{0};
 
+    // 入队瞬间的渲染参数快照。路由只能读这里：worker 线程不持有偏好对象，
+    // 也不得在渲染中回读全局开关，否则同一批 job 会按后到的偏好改路由。
+    bool lightPitchEnabled{true};
+
     // 领取瞬间的 lane 代际：撤租后到达的旧 job 不能用撤租后的新代际冒充合法发布。
     uint64_t leaseEpochAtClaim{0};
 

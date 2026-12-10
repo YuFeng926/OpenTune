@@ -368,6 +368,8 @@ bool CapturePersistence::deserialize(CaptureSession& session, const juce::Memory
                 eq.active = stream.readInt() != 0;
 
                 // v9+: filter count + per-filter type/frequency/gain/q [+ v10 slot]
+                // 数量上限是格式契约（写端最多 kMaxFilters 个），不是 isValid() 的重复：
+                // 损坏档声明 1e9 个滤波器时，这里挡住 reserve 的巨量申请与空转读流。
                 const int filterCount = stream.readInt();
                 if (filterCount <= 0 || filterCount > EqSettings::kMaxFilters)
                     return false;
@@ -386,8 +388,6 @@ bool CapturePersistence::deserialize(CaptureSession& session, const juce::Memory
                     f.gainDb = gain;
                     f.q = q;
                     f.paletteSlot = stream.readInt();
-                    if (f.paletteSlot < 0 || f.paletteSlot >= EqSettings::kMaxFilters)
-                        return false;
                     f.bypassed = stream.readInt() != 0;
                     eq.filters.push_back(f);
                 }

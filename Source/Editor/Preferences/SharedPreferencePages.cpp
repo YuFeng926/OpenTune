@@ -278,7 +278,7 @@ public:
         }
 
         initialiseToggleButton(lightPitchCorrectionToggle_);
-        lightPitchCorrectionToggle_.setButtonText(LOC(kHybridMode));
+        lightPitchCorrectionToggle_.setButtonText(LOC(kLightPitchMode));
         lightPitchCorrectionToggle_.setToggleState(state.shared.lightPitchCorrectionEnabled,
                                                    juce::dontSendNotification);
         lightPitchCorrectionToggle_.onClick = [this] {

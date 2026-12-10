@@ -90,7 +90,8 @@ bool ContentRenderService::submitRenderRequest(
     ContentKey key,
     const PlaybackReadSource& source,
     std::shared_ptr<const EditableContentSnapshot> snapshot,
-    const std::vector<PlaybackSampleGeometry::SampleSpan>& ranges)
+    const std::vector<PlaybackSampleGeometry::SampleSpan>& ranges,
+    bool lightPitchEnabled)
 {
     RenderJob job;
     job.contentKey = key;
@@ -99,6 +100,7 @@ bool ContentRenderService::submitRenderRequest(
     job.audioSampleRate = source.canonicalSampleRate;
     job.contentSnapshot = std::move(snapshot);
     job.contentRevision = job.contentSnapshot->contentRevision;
+    job.lightPitchEnabled = lightPitchEnabled;
 
     return enqueueRender(std::move(job), ranges);
 }

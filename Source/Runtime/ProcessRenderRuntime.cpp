@@ -1553,7 +1553,6 @@ bool ProcessRenderRuntime::isControlWorkerJoinable() const noexcept
 
 void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderService> crs,
                                                   RenderJob& job,
-                                                  bool lightPitchEnabled,
                                                   CompletionContext completion)
 {
     completion.contentRevision = job.contentRevision;
@@ -1645,7 +1644,7 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
         return;
     }
 
-    const auto decision = decideRoute(*contentSnap, boundaries, lightPitchEnabled);
+    const auto decision = decideRoute(*contentSnap, boundaries, coreJob.lightPitchEnabled);
     if (decision.failureReason.isNotEmpty())
     {
         failFrozen(decision.failureReason);

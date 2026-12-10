@@ -169,7 +169,6 @@ public:
 
     void processChunkRenderJob(std::shared_ptr<ContentRenderService> crs,
                                RenderJob& job,
-                               bool lightPitchEnabled,
                                CompletionContext completion);
 
     /**

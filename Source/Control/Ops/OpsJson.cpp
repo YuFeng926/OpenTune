@@ -85,8 +85,8 @@ JsonValue controlProcessingJson(const SharedPreferencesState& preferences, const
     // TuningConfig::currentTuningHz(): the A4 frequency every *Midi value of this API refers to.
     json.appendMember("tuningHz", controlJsonNumber(TuningConfig::currentTuningHz(), 3));
     json.appendMember("editingScheme", JsonValue::string(controlEditingSchemeName(preferences.audioEditingScheme)));
-    // The "hybrid" (light pitch correction) switch of the processing preferences.
-    json.appendMember("hybridMode", JsonValue::boolean(preferences.lightPitchCorrectionEnabled));
+    // The light pitch correction switch of the processing preferences.
+    json.appendMember("lightPitchMode", JsonValue::boolean(preferences.lightPitchCorrectionEnabled));
     json.appendMember("f0Model", JsonValue::string("fcpe")); // F0ModelType has FCPE only
     json.appendMember("renderingPriority",
                       JsonValue::string(controlRenderingPriorityName(preferences.renderingPriority)));

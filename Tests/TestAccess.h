@@ -38,7 +38,7 @@ struct ProcessRenderRuntimeTestAccess
                 *failureReason = reason;
             };
         }
-        runtime.processChunkRenderJob(crs, job, false, std::move(completion));
+        runtime.processChunkRenderJob(crs, job, std::move(completion));
     }
 };
 }

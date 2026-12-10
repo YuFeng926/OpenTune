@@ -60,7 +60,7 @@ juce::String probeWavContainer(const juce::File& file)
     int offset = 12;
     while (offset + 8 <= bytesRead) {
         const auto chunkId = decodeFourCC(header + offset);
-        const auto chunkSize = static_cast<int>(readLittleEndian32(header + offset + 4));
+        const auto chunkSize = static_cast<int64_t>(readLittleEndian32(header + offset + 4));
         offset += 8;
 
         if (chunkId == "fmt " && offset + 16 <= bytesRead) {
@@ -88,7 +88,12 @@ juce::String probeWavContainer(const juce::File& file)
             break;
         }
 
-        offset += chunkSize + (chunkSize & 1);
+        const auto paddedSize = chunkSize + (chunkSize & 1);
+        if (paddedSize > static_cast<int64_t>(bytesRead) - offset) {
+            break;
+        }
+
+        offset += static_cast<int>(paddedSize);
     }
 
     return detail;
@@ -113,10 +118,9 @@ juce::String buildFormatDiagnostics(const juce::File& file, juce::AudioFormatMan
             streamOpened = (stream != nullptr);
 
             if (streamOpened) {
-                if (auto* reader = format->createReaderFor(stream.get(), false)) {
-                    readerCreated = true;
-                    delete reader;
-                }
+                std::unique_ptr<juce::AudioFormatReader> reader(
+                    format->createReaderFor(stream.release(), true));
+                readerCreated = (reader != nullptr);
             }
         }
 

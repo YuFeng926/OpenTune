@@ -472,6 +472,7 @@ private:
     juce::File externalEditSessionDir_;
     ContentKey externalEditContentKey_;
     bool externalEditCorruptCurveShown_ = false;
+    bool externalEditEqCorruptShown_ = false;
     int externalEditAppliedCount_ = 0;
 #endif
 

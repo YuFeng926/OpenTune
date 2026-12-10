@@ -217,7 +217,7 @@ struct ProcessingPreferenceDelta
 {
     bool tuning = false;
     bool scheme = false;
-    bool hybrid = false;
+    bool lightPitch = false;
     bool experimental = false;
     bool priority = false;
     bool f0 = false;
@@ -252,6 +252,7 @@ struct ProcessingPreferenceRuntimeOperations
 {
     std::function<bool(F0ModelType, juce::String&)> setF0ModelType;
     std::function<bool(bool, ProcessingPreferenceRuntimeCallback)> resetInferenceBackend;
+    // 轻量修音开关：旧 PCM 立即作废并排队整段重算，重算完成后恢复湿声。
     std::function<void()> invalidateAllContentCaches;
 };
 

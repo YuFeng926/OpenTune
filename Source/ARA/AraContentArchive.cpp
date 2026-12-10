@@ -344,10 +344,16 @@ std::optional<RestoredModificationContent> restoreAudioModificationContent(
                                     fEl->getDoubleAttribute("gainDb", 0.0));
                                 f.q = static_cast<float>(
                                     fEl->getDoubleAttribute("q", 2.0));
-                                // v7: paletteSlot 属性；v6 旧数据按索引确定性补 slot
-                                f.paletteSlot = fEl->hasAttribute("slot")
-                                    ? fEl->getIntAttribute("slot", filterIndex)
-                                    : filterIndex;
+                                // v7 起 Filter 必须带 slot（缺失即损坏档）；v6 旧档无此属性，按索引确定性补
+                                if (archiveVersion >= 7) {
+                                    if (!fEl->hasAttribute("slot")) {
+                                        parsedEq = false;
+                                        break;
+                                    }
+                                    f.paletteSlot = fEl->getIntAttribute("slot");
+                                } else {
+                                    f.paletteSlot = filterIndex;
+                                }
                                 f.bypassed = fEl->getIntAttribute("bypassed", 0) != 0;
                                 eq.filters.push_back(f);
                             }

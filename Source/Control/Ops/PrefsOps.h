@@ -9,7 +9,7 @@ class ControlMethodTable;
  * Registers prefs.set (capability prefs.write).
  *
  * prefs.set changes the processing preferences that OpenTune's preferences window changes: the frequency of A4
- * (tuningHz), the editing scheme, the hybrid (light pitch correction) switch, the experimental features, the rendering
+ * (tuningHz), the editing scheme, the light pitch correction switch, the experimental features, the rendering
  * priority and the pitch model. It also changes the user-global accessibilityModeEnabled UI preference. Both entry
  * points use applyProcessingPreferencePatch(), which owns change detection, runtime admission, persistence, cache effects
  * and the editor's onPreferencesChanged() synchronization.
@@ -25,8 +25,9 @@ class ControlMethodTable;
  *   was queued. It reports the persisted state and completed backend effects. A runtime completion failure returns
  *   MODEL_UNAVAILABLE(vocoder_load_failed) with the committed envelope and executed true. Switching to openDyne can make
  *   the editor generate notes for the clip open in the piano roll; the job reports sideEffects.notesGenerated with
- *   SCHEME_GENERATED_NOTES and IRREVERSIBLE, and marks the project as changed. A completed backend change reports
- *   sideEffects.reRenderQueued for the contents it actually queued.
+ *   SCHEME_GENERATED_NOTES and IRREVERSIBLE, and marks the project as changed. A completed processing-preference change
+ *   reports sideEffects.reRenderQueued for the contents it actually queued; the light pitch correction switch queues a
+ *   full re-render, so it reports that side effect too.
  *
  * accessibilityModeEnabled is the one UI preference exposed by prefs.set; other UI preferences remain outside the
  * closed params schema.

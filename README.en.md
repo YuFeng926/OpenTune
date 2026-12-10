@@ -19,7 +19,7 @@ OpenTune is an open-source pitch correction tool based on neural vocoders. Unlik
 
 **Per-note EQ processing: convenient, fine-grained editing that other DAW plugins can't deliver**
 
-**Hybrid pitch shifting: By combining with DSP algorithms, it achieves more natural transposition within one octave — first-tier sound quality for small corrections, and industry-leading natural results for large shifts.**
+**Light pitch mode: By combining with DSP algorithms, it achieves more natural transposition within one octave — first-tier sound quality for small corrections, and industry-leading natural results for large shifts.**
 
 Formants preserved: Changing pitch barely affects the timbre — a difference you can hear instantly
 
