@@ -466,7 +466,14 @@ bool testTimeCoordinateSampleRateProjectBoundaries()
         return false;
 
     // 非整数比率走 round 语义：44100 -> 48000 的 100 号样本 = 108.84 -> 109。
-    return TC::sampleRateProject(100, 44100.0, 48000.0) == 109;
+    if (TC::sampleRateProject(100, 44100.0, 48000.0) != 109)
+        return false;
+
+    // 通用长度/诊断投影保持 1.8.3 的先除后乘，不允许被渲染边界修复带偏。
+    if (TC::sampleRateProject(8001, 32000.0, 16000.0) != 4000) return false;
+    if (TC::sampleRateProject(15, 44100.0, 22050.0) != 7) return false;
+
+    return true;
 }
 
 // F0Timeline: 负/超范围 clamp、rangeForTimes 的 floor 起点 + ceil 排他终点、半开区间。

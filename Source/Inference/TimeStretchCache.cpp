@@ -2,7 +2,6 @@
 #include "RenderCache.h"
 #include "../DSP/ResamplingManager.h"
 #include "../Utils/PlaybackSampleGeometry.h"
-#include "../Utils/TimeCoordinate.h"
 
 #include <algorithm>
 #include <cmath>
@@ -49,10 +48,10 @@ void TimeStretchCache::prepareEntry(Entry& entry, double targetSr)
 
     const int64_t canonicalLength = static_cast<int64_t>(entry.canonicalAudio->size());
     const int64_t canonicalEnd = entry.firstCanonicalOutputSample + canonicalLength;
-    const int64_t preparedBegin = TimeCoordinate::sampleRateProject(
+    const int64_t preparedBegin = PlaybackSampleGeometry::projectRenderBoundary(
         entry.firstCanonicalOutputSample, entry.sampleRate, targetSr);
     const int64_t preparedEnd =
-        TimeCoordinate::sampleRateProject(canonicalEnd, entry.sampleRate, targetSr);
+        PlaybackSampleGeometry::projectRenderBoundary(canonicalEnd, entry.sampleRate, targetSr);
     const int64_t outputLength = preparedEnd - preparedBegin;
     if (outputLength <= 0
         || outputLength > static_cast<int64_t>(std::numeric_limits<int>::max()))

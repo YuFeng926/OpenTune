@@ -223,10 +223,11 @@ inline int64_t secondsToSamplesCeil(double seconds, double sampleRate) {
     return sample;
 }
 
-/** 将样本位置从一个采样率投影到另一个采样率（唯一的跨率投影）。
- *  timeSeconds = samples / fromSr 是精确量（不取整），
- *  目标样本 = Q(timeSeconds * toSr)，Q 是半样本朝 +∞ 的取整，
- *  保证相邻 chunk 投影后边界连续无缝隙，接缝两侧取同一个值。
+/** 将样本位置从一个采样率投影到另一个采样率（时间量投影）。
+ *  timeSeconds = samples / fromSr 是未量化的浮点秒数，
+ *  目标样本 = Q(timeSeconds * toSr)，Q 是半样本朝 +∞ 的取整。
+ *  该先除后乘的顺序服务长度、诊断与换率游标；渲染/播放块边界用
+ *  PlaybackSampleGeometry::projectRenderBoundary 的先乘后除，二者不可互换。
  *  返回值只用于目标采样率的离散访问，不回写绝对时间。
  */
 inline int64_t sampleRateProject(int64_t sample, double fromSr, double toSr) {
