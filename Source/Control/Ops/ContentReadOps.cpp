@@ -431,7 +431,7 @@ Result<JsonValue> runSegmentNotes(ControlOpContext& context, const SegmentParams
         // NoteGenerator::generate() over the whole original F0: the same segmentation
         // OpenTune makes for AUTO and for initial note generation.
         const auto notes = NoteGenerator::generate(
-            makeNoteGeneratorInput(curve, 0, static_cast<int>(f0.size())), generator);
+            curve, 0, static_cast<int>(f0.size()), generator);
         for (const auto& note : notes) {
             if (params.range && !(note.endTime > params.range->start && note.startTime < params.range->end))
                 continue;

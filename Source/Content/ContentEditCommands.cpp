@@ -75,7 +75,7 @@ std::optional<ContentNoteRangePatch> ContentEditCommands::planGenerateNotesOnly(
     const auto& curve = *snapshot.pitchCurve;
     const auto& f0 = curve.getOriginalF0();
     const int count = static_cast<int>(f0.size());
-    auto generated = NoteGenerator::generate(makeNoteGeneratorInput(curve, 0, count), params);
+    auto generated = NoteGenerator::generate(curve, 0, count, params);
 
     const F0Timeline timeline = F0Timeline::forCurve(curve);
     ContentNoteRangePatch patch;
@@ -458,8 +458,7 @@ std::optional<ContentAutoTuneRangesPlan> ContentEditCommands::planAutoTuneRanges
             continue;
         // 生成器请求段用请求帧界。
         auto generated = NoteGenerator::generate(
-            makeNoteGeneratorInput(curve, request.startFrame, request.endFrameExclusive),
-            params);
+            curve, request.startFrame, request.endFrameExclusive, params);
 
         // 生成音端点裁到请求段秒区：生成器末音 tailExtend 会越过段尾。
         const double requestEndSeconds = timeline.timeAtFrame(request.endFrameExclusive);

@@ -7,23 +7,6 @@
 
 namespace OpenTune {
 
-NoteGeneratorInput makeNoteGeneratorInput(
-    const PitchCurveSnapshot& curve,
-    int startFrame,
-    int endFrameExclusive)
-{
-    NoteGeneratorInput input;
-    const auto& f0 = curve.getOriginalF0();
-    input.f0 = f0.data();
-    input.f0Count = static_cast<int>(f0.size());
-    input.startFrame = startFrame;
-    input.endFrameExclusive = endFrameExclusive;
-    input.hopSize = curve.getHopSize();
-    input.f0SampleRate = curve.getSampleRate();
-    input.originSeconds = curve.getOriginSeconds();
-    return input;
-}
-
 void NoteGenerator::commitNote(
     std::vector<Note>&  out,
     Note&               current,
@@ -58,23 +41,30 @@ double NoteGenerator::tailExtendSeconds(double tailExtendMs)
 }
 
 std::vector<Note> NoteGenerator::generate(
-    const NoteGeneratorInput&  input,
+    const PitchCurveSnapshot&  curve,
+    int                        startFrame,
+    int                        endFrameExclusive,
     const NoteGeneratorParams& params)
 {
     std::vector<Note> out;
 
-    if (input.f0 == nullptr || input.f0Count <= 0 || input.hopSize <= 0 || input.f0SampleRate <= 0.0)
+    const auto& f0            = curve.getOriginalF0();
+    const int   f0Count       = static_cast<int>(f0.size());
+    const int   hopSize       = curve.getHopSize();
+    const double f0SampleRate = curve.getSampleRate();
+    const double originSeconds = curve.getOriginSeconds();
+
+    if (f0Count <= 0 || hopSize <= 0 || f0SampleRate <= 0.0)
         return out;
 
-    const int startFrame        = std::max(0, input.startFrame);
-    const int endFrameExclusive = std::min(input.endFrameExclusive, input.f0Count);
+    startFrame        = std::max(0, startFrame);
+    endFrameExclusive = std::min(endFrameExclusive, f0Count);
     if (startFrame >= endFrameExclusive) return out;
 
-    const double secondsPerFrame = TimeCoordinate::secondsPerFrameFor(input.hopSize, input.f0SampleRate);
+    const double secondsPerFrame = TimeCoordinate::secondsPerFrameFor(hopSize, f0SampleRate);
     // 音符端点是绝对时间点：帧 → 秒统一带原点相位。
-    const auto secondsAtFrame = [&input](int frame) {
-        return TimeCoordinate::framesToSeconds(frame, input.hopSize, input.f0SampleRate,
-                                               input.originSeconds);
+    const auto secondsAtFrame = [hopSize, f0SampleRate, originSeconds](int frame) {
+        return TimeCoordinate::framesToSeconds(frame, hopSize, f0SampleRate, originSeconds);
     };
 
     const float effectiveMinDurationMs = std::max(0.0f, params.policy.minDurationMs);
@@ -99,7 +89,7 @@ std::vector<Note> NoteGenerator::generate(
     pitches.reserve(512);
 
     for (int i = startFrame; i < endFrameExclusive; ++i) {
-        const float f0val  = input.f0[i];
+        const float f0val  = f0[i];
         const bool  voiced = (f0val > 0.0f);
 
         if (voiced) {

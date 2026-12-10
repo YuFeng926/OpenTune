@@ -1901,6 +1901,7 @@ if(OPENTUNE_BUILD_TESTS)
     add_executable(OpenTuneNoteGeneratorTests
         Tests/NoteGeneratorTests.cpp
         Source/Utils/NoteGenerator.cpp
+        Source/Utils/PitchCurve.cpp
         Source/Utils/TimeCoordinate.cpp
     )
     target_include_directories(OpenTuneNoteGeneratorTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)

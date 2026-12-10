@@ -1,7 +1,7 @@
 #include "Utils/NoteGenerator.h"
+#include "Utils/PitchCurve.h"
 #include "Utils/TimeCoordinate.h"
 
-#include <array>
 #include <cstdio>
 
 namespace {
@@ -22,15 +22,16 @@ void expect(bool condition, const char* message)
 
 std::vector<Note> generate(double origin, float minimumMs, float tailMs, int voicedFrame = 5)
 {
-    std::array<float, 16> f0{};
-    f0[voicedFrame] = 200.0f;
+    std::vector<float> f0(16, 0.0f);
+    f0[static_cast<size_t>(voicedFrame)] = 200.0f;
     const int frames = static_cast<int>(f0.size());
-    const NoteGeneratorInput input{f0.data(), frames, 0, frames, kHop, kSampleRate, origin};
+    const PitchCurveSnapshot curve(f0, std::vector<float>(f0.size(), 0.0f), {},
+                                   kHop, kSampleRate, 0, {}, origin);
     NoteGeneratorParams params;
     params.policy.minDurationMs = minimumMs;
     params.policy.tailExtendMs = tailMs;
     params.policy.gapBridgeMs = 0;
-    return NoteGenerator::generate(input, params);
+    return NoteGenerator::generate(curve, 0, frames, params);
 }
 
 double endpoint(int frame, double origin)

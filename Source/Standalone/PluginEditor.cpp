@@ -296,8 +296,7 @@ static bool runDebugSelfTests(OpenTuneAudioProcessor& processor, juce::AudioProc
         params.policy.transitionThresholdCents = 512.0f;
         params.policy.minDurationMs = 100.0f;
         auto notes = NoteGenerator::generate(
-            makeNoteGeneratorInput(*curve.getSnapshot(), 0, static_cast<int>(f0.size())),
-            params);
+            *curve.getSnapshot(), 0, static_cast<int>(f0.size()), params);
         if (notes.empty()) {
             return false;
         }
