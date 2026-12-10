@@ -44,6 +44,7 @@ int main()
     using OpenTune::TimeCoordinate::MusicalGrid;
     using OpenTune::TimeCoordinate::sixteenthNoteSecondsFor;
     using OpenTune::PlaybackSampleGeometry::projectBoundaryToGrid;
+    using OpenTune::PlaybackSampleGeometry::projectRenderBoundary;
     using OpenTune::TimeCoordinate::wholeNoteSecondsFor;
 
     // 1. 典型拍长（严格相等，无容差）。
@@ -167,6 +168,26 @@ int main()
                    "grid-round-up", 48000.0, 0);
         expectTrue(projectBoundaryToGrid(1, 44100.0, 48000.0) == 1,
                    "grid-round-down", 44100.0, 0);
+    }
+
+    // 9b. 渲染/播放块边界：先乘后除，半样本 tie 仍朝 +∞；与采集覆盖边界分属两式。
+    {
+        expectTrue(projectRenderBoundary(15, 44100.0, 22050.0) == 8,
+                   "render-half-up", 44100.0, 0);
+        expectTrue(projectRenderBoundary(1840, 48000.0, 44100.0) == 1691,
+                   "render-48k-to-44k1", 48000.0, 0);
+        expectTrue(projectRenderBoundary(27, 96000.0, 48000.0) == 14,
+                   "render-96k-to-48k", 96000.0, 0);
+        expectTrue(projectRenderBoundary(22050, 44100.0, 48000.0) == 24000,
+                   "render-44k1-to-48k", 44100.0, 0);
+        // 同一用例两端分工：渲染边界先乘后除得 2001，采集覆盖比率先算得 2000。
+        expectTrue(projectRenderBoundary(12000, 48000.0, 8002.0) == 2001,
+                   "render-product-first", 48000.0, 0);
+        // 比率先算：12000 × (8002 ÷ 48000) 落到 2000.4999…，先乘后除会得 2001。
+        expectTrue(projectBoundaryToGrid(12000, 48000.0, 8002.0) == 2000,
+                   "grid-ratio-first", 48000.0, 0);
+        expectTrue(projectBoundaryToGrid(1840, 48000.0, 44100.0) == 1691,
+                   "grid-48k-to-44k1-half", 48000.0, 0);
     }
 
     // 10. F0 帧时间：唯一入口与原点相位。

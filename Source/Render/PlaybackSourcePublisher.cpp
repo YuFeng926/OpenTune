@@ -1,6 +1,5 @@
 #include "PlaybackSourcePublisher.h"
 #include "../Inference/RenderCache.h"
-#include "../Utils/TimeCoordinate.h"
 #include "../Utils/PlaybackSampleGeometry.h"
 #include <algorithm>
 #include <set>
@@ -206,9 +205,9 @@ PlaybackPreparedDry PlaybackSourcePublisher::prepareDry(const NativePcmSource& n
         return dry;
     }
 
-    dry.firstPreparedSample =
-        TimeCoordinate::sampleRateProject(native.firstSourceSample, native.sampleRate, targetSr);
-    const int64_t end = TimeCoordinate::sampleRateProject(
+    dry.firstPreparedSample = PlaybackSampleGeometry::projectRenderBoundary(
+        native.firstSourceSample, native.sampleRate, targetSr);
+    const int64_t end = PlaybackSampleGeometry::projectRenderBoundary(
         native.firstSourceSample + native.buffer->getNumSamples(), native.sampleRate, targetSr);
     const int outputLength = static_cast<int>(end - dry.firstPreparedSample);
     auto preparedBuf = std::make_shared<juce::AudioBuffer<float>>(

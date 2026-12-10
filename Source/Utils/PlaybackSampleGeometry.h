@@ -18,16 +18,29 @@
  */
 namespace OpenTune::PlaybackSampleGeometry {
 
-/** 半开样本区间 [begin, end)。 */
+/** 渲染/播放块边界的跨率投影：Q(n × toRate ÷ fromRate)，先乘后除。
+ *  这是 1.8.3 渲染块边界的既有算式；采集覆盖的 projectBoundaryToGrid
+ *  保留比率先算，二者不可互换。 */
+inline int64_t projectRenderBoundary(int64_t boundarySample, double fromRate, double toRate) noexcept
+{
+    if (fromRate <= 0.0 || toRate <= 0.0) return 0;
+    return TimeCoordinate::roundHalfUpToInt64(
+        static_cast<double>(boundarySample) * toRate / fromRate);
+}
+
 /** 把一个网格上的边界样本投影到另一个网格，只用于访问坐标。
- *  同网格原样返回；异网格按 Q 取整一次，禁止把结果回填为时间。 */
+ *  同网格原样返回；异网格按 Q 取整一次，禁止把结果回填为时间。
+ *  采集覆盖边界保留比率先算：Q(n × (toRate ÷ fromRate))，与上面的
+ *  projectRenderBoundary 是两种运算顺序。 */
 inline int64_t projectBoundaryToGrid(int64_t boundarySample, double fromRate, double toRate) noexcept
 {
     if (fromRate == toRate || fromRate <= 0.0 || toRate <= 0.0)
         return boundarySample;
-    return TimeCoordinate::sampleRateProject(boundarySample, fromRate, toRate);
+    return TimeCoordinate::roundHalfUpToInt64(
+        static_cast<double>(boundarySample) * (toRate / fromRate));
 }
 
+/** 半开样本区间 [begin, end)。 */
 struct SampleSpan
 {
     int64_t begin{0};

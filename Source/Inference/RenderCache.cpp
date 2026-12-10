@@ -329,8 +329,8 @@ bool RenderCache::rebuildPrepared(double requestedSampleRate)
                 pc.startSample = globalBegin;
                 pc.endSampleExclusive = globalEnd;
             } else {
-                pc.startSample = TimeCoordinate::sampleRateProject(globalBegin, kSampleRate, targetSr);
-                pc.endSampleExclusive = TimeCoordinate::sampleRateProject(globalEnd, kSampleRate, targetSr);
+                pc.startSample = PlaybackSampleGeometry::projectRenderBoundary(globalBegin, kSampleRate, targetSr);
+                pc.endSampleExclusive = PlaybackSampleGeometry::projectRenderBoundary(globalEnd, kSampleRate, targetSr);
             }
             if (pc.endSampleExclusive <= pc.startSample)
                 continue;

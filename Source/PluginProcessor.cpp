@@ -327,8 +327,8 @@ ReferenceFeatureSet OpenTuneAudioProcessor::buildStandardAutoReferenceFeatureSet
     auto notes = NoteGenerator::generate(
         *pitchSnapshot, 0, static_cast<int>(originalF0.size()), params);
 
-    const double sourceDurationSeconds = TimeCoordinate::framesToSeconds(
-        static_cast<int>(originalF0.size()), hopSize, sampleRate);
+    const double sourceDurationSeconds = TimeCoordinate::samplesToSeconds(
+        static_cast<int64_t>(originalF0.size()) * static_cast<int64_t>(hopSize), sampleRate);
     return makeReferenceFeatureSetFromNotes(
         static_cast<int64_t>(snapshot.audioRevision),
         sourceDurationSeconds,
