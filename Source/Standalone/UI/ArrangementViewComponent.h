@@ -105,7 +105,7 @@ public:
     void paint(juce::Graphics& g) override;
     void resized() override;
     void onHeartbeatTick();
-    // 命令提交当次把呈现秒写入播放头缓存并重绘：暂停 seek 的首个新帧提前一帧。
+    // 构造时建立初始呈现：一次一致快照写入播放头缓存并重绘。
     void commitPresentedPlayhead();
 
     void mouseDown(const juce::MouseEvent& e) override;

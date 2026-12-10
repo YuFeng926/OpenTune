@@ -199,7 +199,7 @@ int main()
         return 1;
     }
     std::puts("ArrangementPlayheadCommitTests passed (single playhead presentation commit point, "
-              "dirty-ledger bookkeeping, pause seek first-new-frame advance, bidirectional dirty rect, "
+              "dirty-ledger bookkeeping, explicit presented-playhead commit advance, bidirectional dirty rect, "
               "paused per-frame camera/tile/pixel baseline).");
     return 0;
 }

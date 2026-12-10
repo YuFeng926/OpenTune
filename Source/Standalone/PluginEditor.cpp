@@ -3577,14 +3577,12 @@ void OpenTuneAudioProcessorEditor::applyTransportSeek(double timeSeconds)
 {
     processorRef_.setPosition(timeSeconds);
     processorRef_.recordControlCall(OpenTuneAudioProcessor::DiagnosticControlCall::Seek);
-    arrangementView_.commitPresentedPlayhead();
 }
 
 void OpenTuneAudioProcessorEditor::applyTransportPlayFromLastStart()
 {
     processorRef_.playFromLastStart();
     processorRef_.recordControlCall(OpenTuneAudioProcessor::DiagnosticControlCall::Play);
-    arrangementView_.commitPresentedPlayhead();
     transportBar_.setPlaying(processorRef_.isPlaying());
 }
 

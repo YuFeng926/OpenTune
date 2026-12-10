@@ -1737,7 +1737,7 @@ void ArrangementViewComponent::commitPlayheadPresentation(double seconds, bool p
 
 void ArrangementViewComponent::commitPresentedPlayhead()
 {
-    // 显式命令提交（seek/起停边沿）：一次取一致快照，位置与投影块起点成对提交。
+    // 初始呈现：一次取一致快照，位置与投影块起点成对提交。
     const auto presented = playHeadState_.getPresentedSnapshot(
         OpenTune::TimeCoordinate::monotonicSeconds());
     lastDisplayedPlayheadSeconds_ = presented.positionSeconds;
