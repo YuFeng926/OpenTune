@@ -18,7 +18,17 @@
 namespace OpenTune::Capture {
 
 namespace {
-    // CAPz v18: per-segment fixed bytes + embedded PCM audio + unified VolumeEnvelope
+    // CAPz archive. The writer always emits the current v18 layout; the reader
+    // accepts v12–v18 and reads each version's payload per fileVersion:
+    //   v12: no erased ranges, no baseF0Data.
+    //   v13: adds erased F0 ranges.
+    //   v14: adds correction-segment baseF0Data (written before `source`).
+    //   v15: adds per-segment i64 takeOriginHostSample after hostSampleCount.
+    //   v16: adds f64 originSeconds after sampleRate.
+    //   v17: transient layout with neither baseF0Data nor the four segment parameters.
+    //   v18: baseF0Data after `source`; parameters ordered retuneSpeed, vibratoDepth,
+    //        vibratoRate, pitchDriftScale.
+    // Per-segment fixed bytes + embedded PCM audio + unified VolumeEnvelope
     // + erased F0 ranges + correction base/parameter snapshot.
     // Audio travels with CaptureSegmentContent.
     constexpr uint32_t kCaptureMagic    = 0x4341507A;  // 'CAPz' little-endian
@@ -76,7 +86,7 @@ namespace {
         }
     }
 
-    std::shared_ptr<PitchCurve> readPitchCurve(juce::MemoryInputStream& stream)
+    std::shared_ptr<PitchCurve> readPitchCurve(juce::MemoryInputStream& stream, int fileVersion)
     {
         if (stream.readInt() == 0)
             return nullptr;
@@ -84,7 +94,8 @@ namespace {
         auto curve = std::make_shared<PitchCurve>();
         curve->setHopSize(stream.readInt());
         curve->setSampleRate(stream.readDouble());
-        const double originSeconds = stream.readDouble();
+        // v16+ carries the F0 frame-0 origin; earlier versions read as 0.
+        const double originSeconds = fileVersion >= 16 ? stream.readDouble() : 0.0;
         curve->setOriginalF0(readFloatVector(stream));
         curve->setOriginalEnergy(readFloatVector(stream));
 
@@ -96,19 +107,34 @@ namespace {
             segment.startFrame = stream.readInt();
             segment.endFrame = stream.readInt();
             segment.f0Data = readFloatVector(stream);
+            // v14–v16 write baseF0Data before `source`; v17 has none; v18 writes it after.
+            if (fileVersion >= 14 && fileVersion <= 16)
+                segment.baseF0Data = readFloatVector(stream);
             segment.source = static_cast<PitchCorrectionSegment::Source>(stream.readInt());
-            segment.baseF0Data = readFloatVector(stream);
-            segment.parameterSnapshot.retuneSpeed = stream.readFloat();
-            segment.parameterSnapshot.vibratoDepth = stream.readFloat();
-            segment.parameterSnapshot.vibratoRate = stream.readFloat();
-            segment.parameterSnapshot.pitchDriftScale = stream.readFloat();
+            if (fileVersion >= 18)
+                segment.baseF0Data = readFloatVector(stream);
+            // Four segment parameters: absent in v17; old order through v16, new in v18.
+            if (fileVersion != 17) {
+                segment.parameterSnapshot.retuneSpeed = stream.readFloat();
+                if (fileVersion >= 18) {
+                    segment.parameterSnapshot.vibratoDepth = stream.readFloat();
+                    segment.parameterSnapshot.vibratoRate = stream.readFloat();
+                    segment.parameterSnapshot.pitchDriftScale = stream.readFloat();
+                } else {
+                    segment.parameterSnapshot.pitchDriftScale = stream.readFloat();
+                    segment.parameterSnapshot.vibratoDepth = stream.readFloat();
+                    segment.parameterSnapshot.vibratoRate = stream.readFloat();
+                }
+            }
             segments.push_back(std::move(segment));
         }
         std::vector<F0FrameRange> erasedRanges;
-        const int erasedRangeCount = stream.readInt();
-        erasedRanges.reserve(static_cast<size_t>(juce::jmax(0, erasedRangeCount)));
-        for (int i = 0; i < erasedRangeCount; ++i)
-            erasedRanges.push_back({stream.readInt(), stream.readInt()});
+        if (fileVersion >= 13) {
+            const int erasedRangeCount = stream.readInt();
+            erasedRanges.reserve(static_cast<size_t>(juce::jmax(0, erasedRangeCount)));
+            for (int i = 0; i < erasedRangeCount; ++i)
+                erasedRanges.push_back({stream.readInt(), stream.readInt()});
+        }
         // 加载边界的一次性归一：恢复 f0Data 与帧跨度的不变量。原轨无声但修正
         // 有声的段数据原样保留，由声码器掩码的来源前置判断路由到声码器。
         normalizeLoadedCorrectionSegmentLengths(segments);
@@ -263,7 +289,8 @@ bool CapturePersistence::deserialize(CaptureSession& session, const juce::Memory
         ChannelLayoutLog::logPersistenceDeserializeReject(magic);
         return false;
     }
-    if (stream.readInt() != CapturePersistence::kArchiveVersion)
+    const int fileVersion = stream.readInt();
+    if (fileVersion < 12 || fileVersion > CapturePersistence::kArchiveVersion)
         return false;
 
     // ── 1. Read metadata XML and parse ValueTree ────────────────────────
@@ -326,7 +353,8 @@ bool CapturePersistence::deserialize(CaptureSession& session, const juce::Memory
         p.segmentState      = static_cast<SegmentState>(stream.readInt());
         p.hostStartSample   = stream.readInt64();
         p.hostSampleCount   = stream.readInt64();
-        p.takeOriginHostSample = stream.readInt64();
+        // v15+ writes the take origin explicitly; v12–v14 read as the root segment origin.
+        p.takeOriginHostSample = fileVersion >= 15 ? stream.readInt64() : p.hostStartSample;
 
         const int numAudioSamples  = stream.readInt();
         const int numAudioChannels = stream.readInt();
@@ -342,7 +370,7 @@ bool CapturePersistence::deserialize(CaptureSession& session, const juce::Memory
         p.detectedKey.scale = static_cast<Scale>(stream.readInt());
         p.detectedKey.confidence = stream.readFloat();
         p.detectedKey.origin = static_cast<Origin>(stream.readInt());
-        p.pitchCurve = readPitchCurve(stream);
+        p.pitchCurve = readPitchCurve(stream, fileVersion);
 
         const int noteCount = stream.readInt();
         if (noteCount < 0)

@@ -63,7 +63,16 @@ class CaptureSession;
  * CaptureSegmentContent is the persisted content owner. ContentRenderService is
  * republished from the restored owner snapshot; it is not persistence state.
  *
- * The archive carries only the current payload layout; every other version is rejected.
+ * The writer always emits the current (v18) payload layout. The reader accepts
+ * CAPz versions 12 through 18. Per-segment payload differences by version:
+ *   v12: no erased ranges, no baseF0Data.
+ *   v13: adds erased F0 ranges.
+ *   v14: adds correction baseF0Data, written before `source`.
+ *   v15: adds i64 takeOriginHostSample after hostSampleCount.
+ *   v16: adds f64 originSeconds after sampleRate.
+ *   v17: transient layout without baseF0Data or the four segment parameters.
+ *   v18: baseF0Data after `source`; parameters ordered retuneSpeed,
+ *        vibratoDepth, vibratoRate, pitchDriftScale.
  */
 class CapturePersistence
 {

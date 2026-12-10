@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <vector>
 
 #include "TestAssert.h"
@@ -210,6 +211,235 @@ bool testOutOfRangeNoteEqSlotRejected()
     return !restored.deserialize(archiveWithNoteEq(eq));
 }
 
+// ── v12–v18 档案兼容 ────────────────────────────────────────────────────
+// 手写每个版本的真实字节布局（字段集合与次序按该版本），验证 deserialize 全部
+// 可读，且 takeOrigin / pitch curve 的各版本差异字段按正确顺序落位。
+
+constexpr uint64_t kCompatId = 900;
+constexpr int64_t kCompatHostStart = 44100;
+constexpr int64_t kCompatTakeOriginWritten = 22050;
+constexpr int kCompatPcmSamples = 2048;
+constexpr int kCompatPcmChannels = 1;
+constexpr double kCompatOriginSeconds = 0.123;
+constexpr float kCompatRetuneSpeed = 0.11f;
+constexpr float kCompatVibratoDepth = 0.22f;
+constexpr float kCompatVibratoRate = 0.33f;
+constexpr float kCompatPitchDriftScale = 0.44f;
+
+std::vector<float> compatOriginalF0() { return {110.0f, 220.0f}; }
+std::vector<float> compatOriginalEnergy() { return {0.5f, 0.6f}; }
+std::vector<float> compatF0Data() { return {120.0f, 240.0f}; }
+std::vector<float> compatBaseF0Data() { return {130.0f, 260.0f}; }
+
+void writeFloatVectorTo(juce::MemoryOutputStream& stream, const std::vector<float>& values)
+{
+    stream.writeInt(static_cast<int>(values.size()));
+    if (!values.empty())
+        stream.write(values.data(), sizeof(float) * values.size());
+}
+
+juce::MemoryBlock buildSyntheticArchive(int fileVersion)
+{
+    juce::MemoryBlock out;
+    juce::MemoryOutputStream stream(out, false);
+
+    const juce::String xml =
+        "<CaptureSession><Segment id=\"" + juce::String(static_cast<juce::int64>(kCompatId))
+        + "\" creationOrder=\"" + juce::String(static_cast<juce::int64>(kCompatId))
+        + "\"/></CaptureSession>";
+    const auto xmlUtf8 = xml.toRawUTF8();
+    const int xmlLen = static_cast<int>(std::strlen(xmlUtf8));
+
+    stream.writeInt(static_cast<int>(0x4341507A));  // 'CAPz'
+    stream.writeInt(fileVersion);
+    stream.writeInt(xmlLen);
+    stream.write(xmlUtf8, static_cast<size_t>(xmlLen));
+
+    // 段固定字节（v12–v18 共用，除 takeOrigin 仅 v15+ 写入）
+    stream.writeInt64(static_cast<juce::int64>(kCompatId));
+    stream.writeInt64(static_cast<juce::int64>(kCompatId));
+    stream.writeDouble(0.0);    // T_start
+    stream.writeDouble(0.1);    // durationSeconds
+    stream.writeDouble(44100.0);
+    stream.writeInt(kCompatPcmChannels);
+    stream.writeInt(static_cast<int>(OpenTune::Capture::SegmentState::Edited));
+    stream.writeInt64(kCompatHostStart);
+    stream.writeInt64(kCompatPcmSamples);  // hostSampleCount == PCM 样本数
+    if (fileVersion >= 15)
+        stream.writeInt64(kCompatTakeOriginWritten);
+
+    stream.writeInt(kCompatPcmSamples);
+    stream.writeInt(kCompatPcmChannels);
+    for (int s = 0; s < kCompatPcmSamples; ++s)
+        stream.writeFloat(0.25f);
+
+    stream.writeInt(static_cast<int>(OpenTune::OriginalF0State::Ready));
+    stream.writeInt(0);  // detectedKey.root
+    stream.writeInt(0);  // detectedKey.scale
+    stream.writeFloat(0.0f);
+    stream.writeInt(0);  // detectedKey.origin
+
+    // pitch curve：v16+ 有 originSeconds；段字段按版本
+    stream.writeInt(1);            // hasCurve
+    stream.writeInt(512);          // hopSize
+    stream.writeDouble(44100.0);   // sampleRate
+    if (fileVersion >= 16)
+        stream.writeDouble(kCompatOriginSeconds);
+    writeFloatVectorTo(stream, compatOriginalF0());
+    writeFloatVectorTo(stream, compatOriginalEnergy());
+
+    stream.writeInt(1);            // 一个修正段
+    stream.writeInt(0);            // startFrame
+    stream.writeInt(2);            // endFrame
+    writeFloatVectorTo(stream, compatF0Data());
+    if (fileVersion >= 14 && fileVersion <= 16)   // v14–v16：baseF0Data 在 source 之前
+        writeFloatVectorTo(stream, compatBaseF0Data());
+    stream.writeInt(static_cast<int>(OpenTune::PitchCorrectionSegment::Source::HandDraw));
+    if (fileVersion >= 18)                        // v18：baseF0Data 在 source 之后
+        writeFloatVectorTo(stream, compatBaseF0Data());
+    if (fileVersion != 17) {                      // v17 无段参数
+        stream.writeFloat(kCompatRetuneSpeed);
+        if (fileVersion >= 18) {                  // v18 新序
+            stream.writeFloat(kCompatVibratoDepth);
+            stream.writeFloat(kCompatVibratoRate);
+            stream.writeFloat(kCompatPitchDriftScale);
+        } else {                                  // v12–v16 旧序
+            stream.writeFloat(kCompatPitchDriftScale);
+            stream.writeFloat(kCompatVibratoDepth);
+            stream.writeFloat(kCompatVibratoRate);
+        }
+    }
+
+    if (fileVersion >= 13) {                      // v13+ 有 erasedRanges；v12 无
+        stream.writeInt(1);
+        stream.writeInt(0);
+        stream.writeInt(1);
+    }
+
+    // 一个音符
+    stream.writeInt(1);
+    stream.writeDouble(0.0);
+    stream.writeDouble(0.1);
+    stream.writeFloat(220.0f);   // pitch
+    stream.writeFloat(220.0f);   // originalPitch
+    stream.writeFloat(0.0f);     // pitchOffset
+    stream.writeFloat(0.5f);     // retuneSpeed
+    stream.writeFloat(1.0f);     // pitchDriftScale
+    stream.writeFloat(0.0f);     // vibratoDepth
+    stream.writeFloat(5.0f);     // vibratoRate
+    stream.writeFloat(0.0f);     // outputGainDb
+    stream.writeInt(1);          // isVoiced
+    stream.writeInt(0);          // hasEq
+
+    stream.writeInt(0);          // envelope point count
+    stream.writeInt(0);          // pitchShiftSemitone
+    stream.writeInt(0);          // pitchShiftCents
+
+    stream.writeInt(static_cast<int>(0x78434150));  // 'xCAP'
+    stream.flush();
+    return out;
+}
+
+bool checkCompatRestore(int fileVersion)
+{
+    CaptureSession restored({});
+    if (!restored.deserialize(buildSyntheticArchive(fileVersion)))
+        return false;
+
+    auto* seg = restored.findSegmentByContentKey(
+        ContentKey{DomainKind::RegularVST3Capture, kCompatId, 0});
+    if (seg == nullptr || !seg->content)
+        return false;
+
+    const int64_t expectedTakeOrigin =
+        fileVersion >= 15 ? kCompatTakeOriginWritten : kCompatHostStart;
+    if (seg->takeOriginHostSample != expectedTakeOrigin)
+        return false;
+
+    const auto snap = seg->content->snapshotContent();
+    if (!snap || snap->audioBuffer == nullptr
+        || snap->audioBuffer->getNumSamples() != kCompatPcmSamples)
+        return false;
+
+    if (snap->notes.size() != 1)
+        return false;
+    const auto& note = snap->notes.front();
+    if (!nearlyEqual(note.startTime, 0.0) || !nearlyEqual(note.endTime, 0.1)
+        || !nearlyEqual(note.pitch, 220.0))
+        return false;
+
+    if (!snap->pitchCurve)
+        return false;
+    const auto& pc = *snap->pitchCurve;
+
+    if (pc.getOriginalF0().size() != 2
+        || !nearlyEqual(pc.getOriginalF0()[0], 110.0)
+        || !nearlyEqual(pc.getOriginalF0()[1], 220.0))
+        return false;
+
+    const auto& segments = pc.getCorrectionSegments();
+    if (segments.size() != 1)
+        return false;
+    const auto& cs = segments.front();
+    if (cs.f0Data.size() != 2
+        || !nearlyEqual(cs.f0Data[0], 120.0) || !nearlyEqual(cs.f0Data[1], 240.0))
+        return false;
+    // source 是 baseF0Data 位置的界标：v14–v16 写在 base 之后，v18 写在 base 之前。
+    if (cs.source != OpenTune::PitchCorrectionSegment::Source::HandDraw)
+        return false;
+
+    const bool expectBase = (fileVersion >= 14 && fileVersion <= 16) || fileVersion >= 18;
+    if (expectBase) {
+        if (cs.baseF0Data.size() != 2
+            || !nearlyEqual(cs.baseF0Data[0], 130.0)
+            || !nearlyEqual(cs.baseF0Data[1], 260.0))
+            return false;
+    } else if (!cs.baseF0Data.empty()) {
+        return false;
+    }
+
+    if (fileVersion == 17) {
+        if (!nearlyEqual(cs.parameterSnapshot.retuneSpeed,
+                         OpenTune::PitchControlConfig::kDefaultRetuneSpeedNormalized)
+            || !nearlyEqual(cs.parameterSnapshot.vibratoDepth,
+                            OpenTune::PitchControlConfig::kDefaultVibratoDepth)
+            || !nearlyEqual(cs.parameterSnapshot.vibratoRate,
+                            OpenTune::PitchControlConfig::kDefaultVibratoRateHz)
+            || !nearlyEqual(cs.parameterSnapshot.pitchDriftScale, 1.0))
+            return false;
+    } else {
+        if (!nearlyEqual(cs.parameterSnapshot.retuneSpeed, kCompatRetuneSpeed)
+            || !nearlyEqual(cs.parameterSnapshot.vibratoDepth, kCompatVibratoDepth)
+            || !nearlyEqual(cs.parameterSnapshot.vibratoRate, kCompatVibratoRate)
+            || !nearlyEqual(cs.parameterSnapshot.pitchDriftScale, kCompatPitchDriftScale))
+            return false;
+    }
+
+    const auto& erased = pc.getErasedRanges();
+    if (fileVersion >= 13) {
+        if (erased.size() != 1 || erased[0].startFrame != 0
+            || erased[0].endFrameExclusive != 1)
+            return false;
+    } else if (!erased.empty()) {
+        return false;
+    }
+
+    const double expectedOrigin = fileVersion >= 16 ? kCompatOriginSeconds : 0.0;
+    if (!nearlyEqual(pc.getOriginSeconds(), expectedOrigin))
+        return false;
+
+    return true;
+}
+
+bool testCrossVersionArchiveCompatibility()
+{
+    for (int version = 12; version <= 18; ++version) {
+        if (!checkCompatRestore(version))
+            return false;
+    }
+    return true;
+}
+
 } // namespace
 
 int main()
@@ -247,6 +477,12 @@ int main()
     if (!testOutOfRangeNoteEqSlotRejected())
     {
         std::fputs("FAIL: capture restore must reject an out-of-range note EQ slot\n", stderr);
+        return 1;
+    }
+
+    if (!testCrossVersionArchiveCompatibility())
+    {
+        std::fputs("FAIL: capture restore must accept v12-v18 archives with correct field layout\n", stderr);
         return 1;
     }
 

@@ -340,6 +340,18 @@ void CaptureSession::processBlock(juce::AudioBuffer<float>& buffer,
         seg->minHostSample = newMin;
         seg->maxHostSampleExclusive = newMax;
 
+        float blockPeak = 0.0f;
+        for (int ch = 0; ch < chCount; ++ch) {
+            const float* src = srcPtrs[ch];
+            for (int s = 0; s < numSamples; ++s) {
+                const float a = std::abs(src[s]);
+                if (a > blockPeak)
+                    blockPeak = a;
+            }
+        }
+        if (blockPeak > seg->observedPeak.load(std::memory_order_relaxed))
+            seg->observedPeak.store(blockPeak, std::memory_order_relaxed);
+
         seg->releaseWriter();
 
         break;  // single-Capturing invariant
@@ -998,6 +1010,7 @@ bool CaptureSession::finalizePendingCapture(CaptureSegment& pending)
         return false;  // tick() reclaims the whole take
 
     const int numSpans = pending.numSpans.load(std::memory_order_acquire);
+    const float observedPeak = pending.observedPeak.load(std::memory_order_relaxed);
     const bool windowFull = pending.windowExhausted.load(std::memory_order_acquire);
     const int64_t hostSpan = pending.hasWritten
         ? pending.maxHostSampleExclusive - pending.minHostSample
@@ -1010,7 +1023,9 @@ bool CaptureSession::finalizePendingCapture(CaptureSegment& pending)
                    + " durationSec=" + juce::String(
                          TimeCoordinate::samplesToSeconds(
                             hostSpan, juce::jmax(1.0, pending.captureSampleRate)), 3)
-                   + (windowFull ? " [WARNING: host window exhausted; publishing content up to the limit]" : ""));
+                   + " observedPeak=" + juce::String(observedPeak, 6)
+                   + (windowFull ? " [WARNING: host window exhausted; publishing content up to the limit]" : "")
+                   + (observedPeak < 1e-4f ? " [WARNING: near-silent buffer; host may not be routing audio to plugin]" : ""));
 
     auto dropPending = [this, &pending]() {
         pending.window.release();
