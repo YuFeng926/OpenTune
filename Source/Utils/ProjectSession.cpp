@@ -146,6 +146,7 @@ ProjectSnapshot ProjectSession::captureSnapshot(SaveTask::Mode mode) const
                 segEntry.vibratoDepth = seg.parameterSnapshot.vibratoDepth;
                 segEntry.vibratoRate = seg.parameterSnapshot.vibratoRate;
                 segEntry.pitchDriftScale = seg.parameterSnapshot.pitchDriftScale;
+                segEntry.retuneSpeedAuthored = seg.parameterSnapshot.retuneSpeedAuthored;
                 entry.correctionSegments.push_back(segEntry);
             }
             entry.erasedRanges = pcSnap->getErasedRanges();
@@ -518,6 +519,7 @@ Result<ProjectSession::OpenedProjectFacts> ProjectSession::commitPreparedOpen(Pr
                 snapshot.vibratoDepth = seg.vibratoDepth;
                 snapshot.vibratoRate = seg.vibratoRate;
                 snapshot.pitchDriftScale = seg.pitchDriftScale;
+                snapshot.retuneSpeedAuthored = seg.retuneSpeedAuthored;
                 pitchCurve->setManualCorrectionRange(
                     seg.startFrame, seg.endFrame, seg.f0Data,
                     static_cast<PitchCorrectionSegment::Source>(seg.source), snapshot);

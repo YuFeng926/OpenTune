@@ -415,6 +415,10 @@ bool checkCompatRestore(int fileVersion)
             return false;
     }
 
+    // v12–v18 没有授权源字段：读回 false，段的 retuneSpeed 由音符派生。
+    if (cs.parameterSnapshot.retuneSpeedAuthored)
+        return false;
+
     const auto& erased = pc.getErasedRanges();
     if (fileVersion >= 13) {
         if (erased.size() != 1 || erased[0].startFrame != 0
@@ -429,6 +433,48 @@ bool checkCompatRestore(int fileVersion)
         return false;
 
     return true;
+}
+
+// 段 retuneSpeed 授权源往返：显式覆写的段读回仍为 true，派生段保持 false
+// （缺省 = 音符权威）。
+bool testSegmentRetuneSpeedAuthoredRoundTrips()
+{
+    OpenTune::PitchCorrectionSegment authored(
+        0, 1, {120.0f}, OpenTune::PitchCorrectionSegment::Source::NoteBased);
+    authored.parameterSnapshot.retuneSpeed = 0.7f;
+    authored.parameterSnapshot.retuneSpeedAuthored = true;
+    OpenTune::PitchCorrectionSegment derived(
+        1, 2, {240.0f}, OpenTune::PitchCorrectionSegment::Source::NoteBased);
+    derived.parameterSnapshot.retuneSpeed = 0.3f;
+
+    const auto snapshot = std::make_shared<const OpenTune::PitchCurveSnapshot>(
+        std::vector<float>{110.0f, 220.0f},
+        std::vector<float>{0.5f, 0.6f},
+        std::vector<OpenTune::PitchCorrectionSegment>{authored, derived}, 512, 44100.0);
+
+    OpenTune::ContentState state;
+    state.audioBuffer = makeAudio(kEqPcmSamples);
+    state.sampleRate = 44100.0;
+    state.analysis.pitchCurve = OpenTune::PitchCurve::fromSnapshot(snapshot);
+
+    CaptureSession source({});
+    source.testInjectSegment(std::move(state), OpenTune::Capture::SegmentState::Edited,
+                             0.0, 0.1, kEqSegmentId, 44100.0);
+
+    CaptureSession restored({});
+    if (!restored.deserialize(source.serialize()))
+        return false;
+    auto* seg = restored.findSegmentByContentKey(
+        ContentKey{DomainKind::RegularVST3Capture, kEqSegmentId, 0});
+    if (seg == nullptr || !seg->content)
+        return false;
+    const auto restoredSnapshot = seg->content->snapshotContent();
+    if (!restoredSnapshot->pitchCurve)
+        return false;
+    const auto& segments = restoredSnapshot->pitchCurve->getCorrectionSegments();
+    return segments.size() == 2
+        && segments[0].parameterSnapshot.retuneSpeedAuthored
+        && !segments[1].parameterSnapshot.retuneSpeedAuthored;
 }
 
 bool testCrossVersionArchiveCompatibility()
@@ -459,6 +505,12 @@ int main()
     if (!testRestoreCarriesTakeOriginIntoPcmOrigin())
     {
         std::fputs("FAIL: capture restore must carry take origin into PCM origin\n", stderr);
+        return 1;
+    }
+
+    if (!testSegmentRetuneSpeedAuthoredRoundTrips())
+    {
+        std::fputs("FAIL: capture segment retuneSpeed authored flag must round-trip\n", stderr);
         return 1;
     }
 

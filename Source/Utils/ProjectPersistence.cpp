@@ -703,6 +703,7 @@ juce::ValueTree ProjectPersistence::segmentsToValueTree(
         st.setProperty("vibratoDepth", seg.vibratoDepth, nullptr);
         st.setProperty("vibratoRate", seg.vibratoRate, nullptr);
         st.setProperty("pitchDriftScale", seg.pitchDriftScale, nullptr);
+        st.setProperty("retuneSpeedAuthored", seg.retuneSpeedAuthored, nullptr);
         tree.addChild(st, -1, nullptr);
     }
     return tree;
@@ -743,6 +744,8 @@ std::vector<ProjectContentEntry::SegmentEntry> ProjectPersistence::segmentsFromV
         seg.vibratoDepth = static_cast<float>(child.getProperty("vibratoDepth", 0.0));
         seg.vibratoRate = static_cast<float>(child.getProperty("vibratoRate", 5.5));
         seg.pitchDriftScale = static_cast<float>(child.getProperty("pitchDriftScale", 1.0));
+        // 缺字段的旧工程读回 false：段的 retuneSpeed 由音符派生，音频域读音符。
+        seg.retuneSpeedAuthored = static_cast<bool>(child.getProperty("retuneSpeedAuthored", false));
         segments.push_back(seg);
     }
     return segments;

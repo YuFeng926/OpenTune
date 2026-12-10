@@ -149,7 +149,7 @@ bool writeCurve(const juce::File& file, const PitchCurveSnapshot& snapshot)
         return false;
     stream.setPosition(0);
     stream.truncate();
-    if (!stream.write("OTC1", 4))
+    if (!stream.write("OTC2", 4))
         return false;
     if (!stream.writeInt(snapshot.getHopSize()))
         return false;
@@ -182,7 +182,8 @@ bool writeCurve(const juce::File& file, const PitchCurveSnapshot& snapshot)
         if (!stream.writeFloat(segment.parameterSnapshot.retuneSpeed)
             || !stream.writeFloat(segment.parameterSnapshot.vibratoDepth)
             || !stream.writeFloat(segment.parameterSnapshot.vibratoRate)
-            || !stream.writeFloat(segment.parameterSnapshot.pitchDriftScale))
+            || !stream.writeFloat(segment.parameterSnapshot.pitchDriftScale)
+            || !stream.writeBool(segment.parameterSnapshot.retuneSpeedAuthored))
             return false;
     }
     return stream.getStatus().wasOk();
@@ -194,7 +195,12 @@ std::shared_ptr<PitchCurve> readCurve(const juce::File& file)
     if (!stream.openedOk())
         return nullptr;
     char magic[4] = {};
-    if (stream.read(magic, 4) != 4 || std::memcmp(magic, "OTC1", 4) != 0)
+    if (stream.read(magic, 4) != 4)
+        return nullptr;
+    // OTC2 每段多写一位 retuneSpeedAuthored；OTC1 没有该位，读回 false（音符权威）。
+    // 外部编辑器可来自另一个安装版本（见 findStandaloneExecutable），两个魔数都要认。
+    const bool hasAuthoredFlag = std::memcmp(magic, "OTC2", 4) == 0;
+    if (!hasAuthoredFlag && std::memcmp(magic, "OTC1", 4) != 0)
         return nullptr;
 
     if (stream.getNumBytesRemaining() < 12)
@@ -242,6 +248,8 @@ std::shared_ptr<PitchCurve> readCurve(const juce::File& file)
         segment.parameterSnapshot.vibratoDepth = stream.readFloat();
         segment.parameterSnapshot.vibratoRate = stream.readFloat();
         segment.parameterSnapshot.pitchDriftScale = stream.readFloat();
+        if (hasAuthoredFlag)
+            segment.parameterSnapshot.retuneSpeedAuthored = stream.readBool();
     }
     if (stream.getNumBytesRemaining() != 0 || originalF0.size() != energy.size())
         return nullptr;

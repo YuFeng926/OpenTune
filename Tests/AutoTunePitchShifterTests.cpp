@@ -2626,7 +2626,7 @@ void testSnapModeTrackLocksFullRetuneNoteBesideSlowNote()
         makeNote(1.31, 1.99, 0.15f),
     };
     const auto track = OpenTune::buildSnapModeTrack(
-        notes, kSecondsPerFrame, kChunkStartFrame, kChunkFrameCount, 0.0);
+        notes, {}, kSecondsPerFrame, kChunkStartFrame, kChunkFrameCount, 0.0);
 
     int fullRetuneFrames = 0;
     int slowFrames = 0;
@@ -2656,7 +2656,7 @@ void testSnapModeTrackLocksFullRetuneNoteBesideSlowNote()
     // left inside the block.
     constexpr int kOffsetChunkStartFrame = 100;
     const auto offsetTrack = OpenTune::buildSnapModeTrack(
-        notes, kSecondsPerFrame, kOffsetChunkStartFrame, kChunkFrameCount, 0.0);
+        notes, {}, kSecondsPerFrame, kOffsetChunkStartFrame, kChunkFrameCount, 0.0);
     int offsetSlowFrames = 0;
     for (int frame = 0; frame < kChunkFrameCount; ++frame) {
         const double time = static_cast<double>(kOffsetChunkStartFrame + frame)
@@ -2707,7 +2707,7 @@ void testSnapModeTrackKeepsRemoteChunkBitExact()
             makeNote(10.0, 11.0, remoteRetuneSpeed),
         };
         const auto track = OpenTune::buildSnapModeTrack(
-            notes, kSecondsPerFrame, 0, kNumF0Frames, 0.0);
+            notes, {}, kSecondsPerFrame, 0, kNumF0Frames, 0.0);
         for (int frame = 0; frame < kNumF0Frames; ++frame)
             expectTrue(track[frame],
                        "remote chunk: 100% note frames stay locked");
@@ -2854,7 +2854,7 @@ void testSnapModeTrackFramePredicateMatchesTargetF0()
         makeNote(0.955, 1.2, 0.15f),
     };
     const auto track = OpenTune::buildSnapModeTrack(
-        notes, kSecondsPerFrame, 0, kChunkFrameCount, 0.0);
+        notes, {}, kSecondsPerFrame, 0, kChunkFrameCount, 0.0);
 
     int hitFrames = 0;
     for (int frame = 0; frame < kChunkFrameCount; ++frame) {
@@ -2885,7 +2885,7 @@ void testSnapModeTrackFramePredicateMatchesTargetF0()
     // would unlock the first twenty entries instead.
     constexpr int kOffsetChunkStartFrame = 100;
     const auto offsetTrack = OpenTune::buildSnapModeTrack(
-        notes, kSecondsPerFrame, kOffsetChunkStartFrame, kChunkFrameCount, 0.0);
+        notes, {}, kSecondsPerFrame, kOffsetChunkStartFrame, kChunkFrameCount, 0.0);
     int offsetHitFrames = 0;
     for (int frame = 0; frame < kChunkFrameCount; ++frame) {
         const double time = static_cast<double>(kOffsetChunkStartFrame + frame)
@@ -2897,6 +2897,102 @@ void testSnapModeTrackFramePredicateMatchesTargetF0()
     }
     expectTrue(offsetHitFrames > 0 && offsetHitFrames < kChunkFrameCount,
                "frame predicate: offset setup keeps one Note inside the block");
+}
+
+// 授权覆写区间只改被音符覆盖帧的 retune 取值，不改覆盖范围：100% 音符被 0.15
+// 的区间覆盖时该帧走 EMA；0.15 的音符被 1.0 的区间覆盖时该帧锁定；没有音符覆盖
+// 的帧即使落在区间内也保持锁定；没有区间的 0.15 音符帧由音符自己解锁。
+// 区间端点按帧坐标半开：起点帧在区间内，终点帧不在。
+void testSnapModeTrackFollowsAuthoredRetuneSpan()
+{
+    constexpr double kSecondsPerFrame = 0.01;
+    constexpr int kChunkFrameCount = 200; // 0.00 s .. 1.99 s
+    const std::vector<Note> notes = {
+        makeNote(0.10, 0.50, 1.0f),
+        makeNote(0.60, 0.90, 0.15f),
+    };
+    const std::vector<OpenTune::RetuneSpan> authoredSpans = {
+        {10, 30, 0.15f},   // 覆盖第一个音符的帧 10..29
+        {60, 80, 1.0f},    // 覆盖第二个音符的帧 60..79
+        {100, 120, 0.15f}, // 落在没有音符覆盖的帧 100..119
+    };
+    const auto track = OpenTune::buildSnapModeTrack(
+        notes, authoredSpans, kSecondsPerFrame, 0, kChunkFrameCount, 0.0);
+
+    // (a) 音符 1.0 + 覆盖它的授权区间 0.15：该帧走 EMA。
+    for (int frame = 10; frame < 30; ++frame)
+        expectTrue(!track[frame],
+                   "authored span: a 100% note under a 0.15 span applies the EMA");
+    // 区间只改值不改覆盖：同一音符没被区间覆盖的帧仍锁定。
+    for (int frame = 30; frame < 50; ++frame)
+        expectTrue(track[frame],
+                   "authored span: 100% note frames outside the span stay locked");
+
+    // (b) 音符 0.15 + 覆盖它的授权区间 1.0：该帧锁定。
+    for (int frame = 60; frame < 80; ++frame)
+        expectTrue(track[frame],
+                   "authored span: a slow note under a 1.0 span stays locked");
+    // (d) 同一音符没被区间覆盖的帧由音符决定：0.15 解锁。
+    for (int frame = 80; frame < 90; ++frame)
+        expectTrue(!track[frame],
+                   "authored span: slow note frames without a span apply the EMA");
+
+    // (c) 没有音符覆盖的帧即使落在授权区间内也保持锁定。
+    for (int frame = 100; frame < 120; ++frame)
+        expectTrue(track[frame],
+                   "authored span: a span never unlocks frames without a note");
+    for (int frame = 0; frame < 10; ++frame)
+        expectTrue(track[frame],
+                   "authored span: frames without a note stay locked");
+    for (int frame = 90; frame < 100; ++frame)
+        expectTrue(track[frame],
+                   "authored span: note gaps stay locked");
+
+    // 端点断言：区间起点的帧在区间内，终点的帧不在。
+    expectTrue(!track[10] && track[9],
+               "authored span: the span start frame is inside the half-open span");
+    expectTrue(!track[29] && track[30],
+               "authored span: the span end frame is outside the half-open span");
+    expectTrue(track[59] && track[60],
+               "authored span: the locking span starts at frame 60");
+    expectTrue(track[79] && !track[80],
+               "authored span: the locking span ends before frame 80");
+    expectTrue(track[99] && track[100] && track[119] && track[120],
+               "authored span: frames without a note stay locked across the span");
+}
+
+// 重叠音符且无授权区间：按 1.8.3 的音符权威规则，任一覆盖该帧的慢音符即解锁，
+// 重叠不因归属顺序改变未编辑内容的 PCM。授权区间覆盖重叠帧时由区间取值决定。
+void testSnapModeTrackKeepsNoteAuthorityOnOverlappingNotes()
+{
+    constexpr double kSecondsPerFrame = 0.01;
+    constexpr int kChunkFrameCount = 120;
+    const std::vector<Note> notes = {
+        makeNote(0.10, 0.80, 1.0f),
+        makeNote(0.60, 1.10, 0.15f),
+    };
+
+    const auto noteTrack = OpenTune::buildSnapModeTrack(
+        notes, {}, kSecondsPerFrame, 0, kChunkFrameCount, 0.0);
+    for (int frame = 10; frame < 60; ++frame)
+        expectTrue(noteTrack[frame],
+                   "overlap baseline: a lone 100% note stays locked");
+    for (int frame = 60; frame < 110; ++frame)
+        expectTrue(!noteTrack[frame],
+                   "overlap baseline: any slow covering note applies the EMA");
+    for (int frame = 110; frame < kChunkFrameCount; ++frame)
+        expectTrue(noteTrack[frame],
+                   "overlap baseline: frames past every note stay locked");
+
+    const std::vector<OpenTune::RetuneSpan> authoredSpans = {{60, 80, 1.0f}};
+    const auto spanTrack = OpenTune::buildSnapModeTrack(
+        notes, authoredSpans, kSecondsPerFrame, 0, kChunkFrameCount, 0.0);
+    for (int frame = 60; frame < 80; ++frame)
+        expectTrue(spanTrack[frame],
+                   "authored span: the span value decides overlapping frames");
+    for (int frame = 80; frame < 110; ++frame)
+        expectTrue(!spanTrack[frame],
+                   "authored span: frames outside the span follow the notes");
 }
 
 } // namespace
@@ -2952,6 +3048,8 @@ int main()
     testSnapModeTrackKeepsRemoteChunkBitExact();
     testSnapModeTrackDrivesPerFrameSwitch();
     testSnapModeTrackFramePredicateMatchesTargetF0();
+    testSnapModeTrackFollowsAuthoredRetuneSpan();
+    testSnapModeTrackKeepsNoteAuthorityOnOverlappingNotes();
 
     if (g_failures == 0) {
         std::printf("All AutoTunePitchShifter tests passed.\n");

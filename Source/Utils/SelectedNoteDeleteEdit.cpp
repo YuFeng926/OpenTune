@@ -29,7 +29,8 @@ bool sameSegment(const PitchCorrectionSegment& left, const PitchCorrectionSegmen
         && left.parameterSnapshot.retuneSpeed == right.parameterSnapshot.retuneSpeed
         && left.parameterSnapshot.vibratoDepth == right.parameterSnapshot.vibratoDepth
         && left.parameterSnapshot.vibratoRate == right.parameterSnapshot.vibratoRate
-        && left.parameterSnapshot.pitchDriftScale == right.parameterSnapshot.pitchDriftScale;
+        && left.parameterSnapshot.pitchDriftScale == right.parameterSnapshot.pitchDriftScale
+        && left.parameterSnapshot.retuneSpeedAuthored == right.parameterSnapshot.retuneSpeedAuthored;
 }
 
 bool hasSupportAtFrame(int frame,

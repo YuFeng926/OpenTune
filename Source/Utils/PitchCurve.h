@@ -28,6 +28,13 @@ struct PitchCorrectionSegment {
         float vibratoDepth = PitchControlConfig::kDefaultVibratoDepth;
         float vibratoRate = PitchControlConfig::kDefaultVibratoRateHz;
         float pitchDriftScale = 1.0f;
+        // retuneSpeed 的授权源。false：本段该值由覆盖该帧的音符派生，快照只是记录，
+        // 音频域的 retune 门控必须读音符；true：本段该值来自显式覆写（F0 选区参数编辑），
+        // 该帧的 retune 由本段决定，覆盖它的音符值不参与。
+        // 数值本身不能承载这一位：存档记录的段值可以来自重算入参而不是音符解析值，
+        // 用「值不等」猜来源会把历史工程的派生值当成覆写。
+        // 其余三个字段只通过 F0 曲线生效，音频域没有谓词读它们，不需要来源标记。
+        bool retuneSpeedAuthored = false;
     };
     ParameterSnapshot parameterSnapshot;
 

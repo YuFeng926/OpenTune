@@ -129,6 +129,7 @@ void serializeAudioModificationContent(const ContentState& content,
             s->setAttribute("vibratoDepth", seg.parameterSnapshot.vibratoDepth);
             s->setAttribute("vibratoRate", seg.parameterSnapshot.vibratoRate);
             s->setAttribute("pitchDriftScale", seg.parameterSnapshot.pitchDriftScale);
+            s->setAttribute("retuneSpeedAuthored", seg.parameterSnapshot.retuneSpeedAuthored);
             editable->addChildElement(s);
         }
     }
@@ -470,6 +471,8 @@ std::optional<RestoredModificationContent> restoreAudioModificationContent(
             seg.parameterSnapshot.vibratoDepth = static_cast<float>(s->getDoubleAttribute("vibratoDepth", 0.0));
             seg.parameterSnapshot.vibratoRate = static_cast<float>(s->getDoubleAttribute("vibratoRate", 5.5));
             seg.parameterSnapshot.pitchDriftScale = static_cast<float>(s->getDoubleAttribute("pitchDriftScale", 1.0));
+            // 缺属性的旧档读回 false：段的 retuneSpeed 由音符派生，音频域读音符。
+            seg.parameterSnapshot.retuneSpeedAuthored = s->getBoolAttribute("retuneSpeedAuthored", false);
 
             restoredCorrectionSegments.push_back(std::move(seg));
         }

@@ -1736,14 +1736,20 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
                 originalF0Full.data(), originalF0Size, f0FrameRate,
                 static_cast<double>(f0StartFrame) + firstSampleFramePhase);
 
-        // snapMode 逐帧轨道：默认锁定（DSP 跳过 EMA 直接锁目标），只有
-        // retuneSpeed < 1.0 的音符命中其时间区间的帧才切到 EMA。远处慢速
-        // 音符不再改变本块 100% 修音音符的音频。
+        // snapMode 逐帧轨道：默认锁定（DSP 跳过 EMA 直接锁目标）。音符覆盖的帧取
+        // 显式覆写区间的值，其余读音符：只有段快照标记为显式覆写的段（F0 选区参数
+        // 编辑写下的 retuneSpeed）以帧坐标进入授权区间，覆盖它的音符值不参与。
         const double f0SecondsPerFrame = OpenTune::TimeCoordinate::secondsPerFrameFor(
             pitchCurve->getHopSize(), pitchCurve->getSampleRate());
+        std::vector<OpenTune::RetuneSpan> authoredRetuneSpans;
+        for (const auto& segment : pitchCurve->getCorrectionSegments())
+            if (segment.parameterSnapshot.retuneSpeedAuthored)
+                authoredRetuneSpans.push_back(OpenTune::RetuneSpan{
+                    segment.startFrame, segment.endFrame,
+                    segment.parameterSnapshot.retuneSpeed});
         const std::unique_ptr<bool[]> snapModeFrames = OpenTune::buildSnapModeTrack(
-            contentSnap->notes, f0SecondsPerFrame, f0StartFrame, safeNumF0Frames,
-            pitchCurve->getOriginSeconds());
+            contentSnap->notes, authoredRetuneSpans, f0SecondsPerFrame, f0StartFrame,
+            safeNumF0Frames, pitchCurve->getOriginSeconds());
 
         auto repair = autoTuneShifter.shiftChunkWithOctaveRepair(
             monoAudio.data(),

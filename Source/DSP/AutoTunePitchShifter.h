@@ -129,54 +129,83 @@ private:
                         bool snapMode = false);
 };
 
-/// Per-frame snap-mode track for one render chunk: entry true means the
-/// resampler locks the target directly (no EMA), entry false applies the EMA.
+/// 带授权源的逐帧 retune 区间：帧坐标，半开区间 [startFrame, endFrame)。
+/// 授权区间只改该帧取的 retune 值，不动音符的覆盖范围。
+struct RetuneSpan { int startFrame = 0; int endFrame = 0; float retuneSpeed = 1.0f; };
+
+/// 一段渲染块的逐帧 snap 轨道：entry true 表示重采样直接锁目标（跳过 EMA），
+/// entry false 走 EMA。
 ///
-/// Contract:
-/// - Every frame defaults to locked (true). Frames that no Note covers stay
-///   locked; a gap between Notes is locked, not a reason to smooth.
-/// - A frame is unlocked only by a Note whose retuneSpeed < 1.0 covers it. The
-///   decision is binary per hit Note: retuneSpeed == 1.0 keeps the frame
-///   locked, any retuneSpeed < 1.0 unlocks it, and the amount is not scaled.
-/// - Overlapping Notes: any covering Note with retuneSpeed < 1.0 unlocks the
-///   frame, so a slow Note wins over a fully retuned Note on the same frame
-///   (the slowest covering Note decides).
-/// - A frame is hit when frame * secondsPerFrame falls inside the Note's
-///   half-open interval [startTime, endTime). Frame numbers are never derived
-///   from seconds, so no seconds -> frame rounding can move a boundary.
-/// - Candidates are collected once per chunk: only retuneSpeed < 1.0 Notes
-///   overlapping the chunk's frame window are tested against frames, so the
-///   content timeline is never walked frame by frame.
+/// 契约：
+/// - 每帧默认锁定（true）。没有被任何音符覆盖的帧保持锁定；音符之间的空隙也锁定，
+///   空隙不是平滑的理由。
+/// - 只有覆盖该帧的音符才让帧解锁：retuneSpeed < 1.0 解锁，retuneSpeed == 1.0
+///   保持锁定。判据是二值，平滑深度不按数值缩放。
+/// - 无授权覆写区间时按 1.8.3 的音符权威规则判定：任一覆盖该帧的音符
+///   retuneSpeed < 1.0 即解锁。重叠音符不引入新规则，未编辑内容的 PCM 逐采样不变。
+/// - 有授权覆写区间时（首个满足 frame >= startFrame && frame < endFrame 的区间），
+///   该帧取值只由区间决定，音符的 retuneSpeed 不参与，音符只提供覆盖判定：
+///   区间与音符都不覆盖的帧保持锁定。区间只改值不改覆盖范围。
+/// - 帧命中用 frame × secondsPerFrame 落在音符半开区间 [startTime, endTime) 判定，
+///   帧号不由秒数反推，秒到帧的取整不移动任何边界。
+/// - 候选每块收集一次：只有与块帧窗口相交的音符和授权区间进入候选，
+///   内容时间线不逐帧遍历。
 inline std::unique_ptr<bool[]> buildSnapModeTrack(
-    const std::vector<Note>& notes, double secondsPerFrame,
-    int chunkStartFrame, int chunkFrameCount, double originSeconds)
+    const std::vector<Note>& notes, const std::vector<RetuneSpan>& authoredSpans,
+    double secondsPerFrame, int chunkStartFrame, int chunkFrameCount, double originSeconds)
 {
-    // Both window bounds use the same multiplication as the hit predicate, so
-    // a Note skipped here could not have won any frame comparison below.
+    // 两个窗口边界与命中谓词用同一个乘法，这里筛掉的音符和区间不可能命中下方任何帧。
     const double firstFrameTime =
         TimeCoordinate::stepsToSeconds(chunkStartFrame, secondsPerFrame, originSeconds);
     const double lastFrameTime = TimeCoordinate::stepsToSeconds(
         chunkStartFrame + chunkFrameCount - 1, secondsPerFrame, originSeconds);
 
-    std::vector<const Note*> candidates;
+    std::vector<const Note*> noteCandidates;
     for (const auto& note : notes) {
-        if (!(note.retuneSpeed < 1.0f))
-            continue;
         if (note.endTime <= firstFrameTime || note.startTime > lastFrameTime)
             continue;
-        candidates.push_back(&note);
+        noteCandidates.push_back(&note);
+    }
+
+    const int chunkEndFrame = chunkStartFrame + chunkFrameCount;
+    std::vector<const RetuneSpan*> spanCandidates;
+    for (const auto& span : authoredSpans) {
+        if (span.endFrame <= chunkStartFrame || span.startFrame >= chunkEndFrame)
+            continue;
+        spanCandidates.push_back(&span);
     }
 
     std::unique_ptr<bool[]> track(new bool[chunkFrameCount]);
     std::fill_n(track.get(), chunkFrameCount, true);
     for (int i = 0; i < chunkFrameCount; ++i) {
+        const int frame = chunkStartFrame + i;
         const double time =
-            TimeCoordinate::stepsToSeconds(chunkStartFrame + i, secondsPerFrame, originSeconds);
-        for (const Note* note : candidates) {
-            if (time >= note->startTime && time < note->endTime) {
-                track[i] = false;
+            TimeCoordinate::stepsToSeconds(frame, secondsPerFrame, originSeconds);
+        bool covered = false;
+        bool anySlowNote = false;
+        for (const Note* note : noteCandidates) {
+            if (time < note->startTime || time >= note->endTime)
+                continue;
+            covered = true;
+            if (note->retuneSpeed < 1.0f) {
+                anySlowNote = true;
                 break;
             }
+        }
+
+        // 授权覆写区间优先：该帧的 F0 目标是按区间值重算出来的，音频门控取同一个值。
+        const RetuneSpan* span = nullptr;
+        for (const RetuneSpan* candidate : spanCandidates) {
+            if (frame >= candidate->startFrame && frame < candidate->endFrame) {
+                span = candidate;
+                break;
+            }
+        }
+        if (span != nullptr) {
+            if (covered)
+                track[i] = !(span->retuneSpeed < 1.0f);
+        } else if (anySlowNote) {
+            track[i] = false;
         }
     }
     return track;

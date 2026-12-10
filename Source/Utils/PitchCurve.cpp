@@ -740,11 +740,12 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToRange(
     }
 
     // 段参数快照就是该音符自己的参数：按音符归属切分后每片单音符，
-    // 快照随片写入；只有显式覆盖的字段用覆盖值。
+    // 快照随片写入；只有显式覆盖的字段用覆盖值。retuneSpeed 的授权源随覆盖一起记录。
     const auto snapshotForNote = [&](size_t noteIndex) {
         PitchCorrectionSegment::ParameterSnapshot snapshot;
         const auto& note = notes[noteIndex];
         snapshot.retuneSpeed = effectiveRetuneSpeed(note);
+        snapshot.retuneSpeedAuthored = params.retuneSpeed.has_value();
         snapshot.vibratoDepth = effectiveVibratoDepth(note);
         snapshot.vibratoRate = effectiveVibratoRate(note);
         snapshot.pitchDriftScale = effectivePitchDriftScale(note);

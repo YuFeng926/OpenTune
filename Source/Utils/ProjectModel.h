@@ -98,6 +98,8 @@ struct ProjectContentEntry {
         float vibratoDepth{0.0f};
         float vibratoRate{5.5f};
         float pitchDriftScale{1.0f};
+        // retuneSpeed 的授权源；缺省 false = 由音符派生（1.8.3 音符权威行为）。
+        bool retuneSpeedAuthored{false};
     };
     std::vector<SegmentEntry> correctionSegments;
     std::vector<F0FrameRange> erasedRanges;
