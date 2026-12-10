@@ -1908,34 +1908,6 @@ void PianoRollToolHandler::handleSelectTool(const juce::MouseEvent& e)
     bool isOpenDyne = AudioEditingScheme::usesNotesPrimaryScheme(ctx_.getAudioEditingScheme());
     bool isShiftDown = e.mods.isShiftDown();
 
-    // OpenTune：显式 F0 曲线命中优先于音符主体，曲线选区不被视觉标记抢占。
-    // 音符边缘仍是 resize 命中，避免失去拓扑编辑入口。
-    int f0PriorityFrame = -1;
-    if (!isOpenDyne && hit.noteIndex >= 0 && hit.edge == NoteResizeEdge::None
-        && hitTestF0Curve(e, f0PriorityFrame)) {
-        int segStart = 0, segEnd = 0;
-        if (findF0ContiguousStretch(f0PriorityFrame, segStart, segEnd)) {
-            auto& sel = ctx_.getState().selection;
-            auto& fs = ctx_.getState().frameSelection;
-            beginMouseParameterTargetChange();
-            if (isCtrlDown) {
-                fs.addRange(segStart, segEnd);
-            } else {
-                ctx_.getState().noteSelection.clear();
-                ctx_.getState().noteDrag.clear();
-                ctx_.getState().noteResize.clear();
-                fs.clear();
-                fs.addRange(segStart, segEnd);
-                sel.isSelectingArea = false;
-                sel.isSelectingF0 = true;
-                sel.f0SelectionAnchorFrame = f0PriorityFrame;
-                sel.f0SelectionCurrentFrame = f0PriorityFrame;
-            }
-            if (ctx_.invalidateSelectionFeedback) ctx_.invalidateSelectionFeedback();
-            return;
-        }
-    }
-
     if (hit.noteIndex >= 0)
         beginMouseParameterTargetChange();
 
