@@ -9,6 +9,8 @@
 #include <cstdio>
 #include <cstring>
 
+#include "TestAssert.h"
+
 using namespace OpenTune;
 
 namespace {
@@ -16,12 +18,6 @@ namespace {
 constexpr int kOtstMagic = 0x4F545354;
 constexpr int kLegacyTrackCount = 12;
 
-int failures = 0;
-
-void check(bool ok, const char* message)
-{
-    if (!ok) { std::fprintf(stderr, "FAIL: %s\n", message); ++failures; }
-}
 
 bool blocksEqual(const juce::MemoryBlock& a, const juce::MemoryBlock& b)
 {

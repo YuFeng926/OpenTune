@@ -30,6 +30,9 @@ const char* controlLanguageTag(Language language);
 /** The wire name of an editing scheme: openDyne for the notes-primary scheme, openTune otherwise. */
 const char* controlEditingSchemeName(AudioEditingScheme::Scheme scheme);
 
+/** The wire name of a rendering priority: cpuFirst or gpuFirst. */
+const char* controlRenderingPriorityName(RenderingPriority priority);
+
 /** The members of the processing object that only session.info reports: the state of the inference
     runtime, which the caller reads. */
 struct ControlProcessingRuntime

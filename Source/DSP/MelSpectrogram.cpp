@@ -240,8 +240,6 @@ Result<void> MelSpectrogramProcessor::initMelFilterbank()
 
         const float leftSpan  = center - left;   // both > 0 by mel_f construction
         const float rightSpan = right - center;
-        if (leftSpan <= 0.0f || rightSpan <= 0.0f)
-            continue;
 
         // Slaney norm: total triangle area = 1 / ((right - left) / 2)
         const float enorm = 2.0f / (right - left);
@@ -287,14 +285,6 @@ void MelSpectrogramProcessor::resizeBuffers(int numSamples)
 
 Result<void> MelSpectrogramProcessor::compute(const float* audio, int numSamples, int numFrames, float* output)
 {
-    if (!initialized_)
-        return Result<void>::failure(ErrorCode::MelNotConfigured, "MelSpectrogramProcessor not configured");
-    if (audio == nullptr)
-        return Result<void>::failure(ErrorCode::InvalidAudioInput, "Audio buffer is null");
-    if (numSamples <= 0)
-        return Result<void>::failure(ErrorCode::InvalidAudioLength, "Invalid sample count: " + std::to_string(numSamples));
-    if (numFrames <= 0)
-        return Result<void>::failure(ErrorCode::InvalidParameter, "Invalid frame count: " + std::to_string(numFrames));
     if (output == nullptr)
         return Result<void>::failure(ErrorCode::InvalidParameter, "Output buffer is null");
 

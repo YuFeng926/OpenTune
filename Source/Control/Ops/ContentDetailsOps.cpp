@@ -162,7 +162,7 @@ Result<JsonValue> runGetDetails(ControlOpContext& context, const DetailsParams& 
     const ControlPlacementRef via = named ? *named : showing.front();
 
     auto& processor = context.processor();
-    const auto versions = controlContentVersions(context, content.contentId, snapshot);
+    const auto versions = controlContentVersions(content.contentId, snapshot);
     const auto preferences = processor.getAppPreferences().getState().shared;
     std::vector<std::string> derived{"durationSec",
                                      "timeGrid.seeded",
@@ -182,10 +182,8 @@ Result<JsonValue> runGetDetails(ControlOpContext& context, const DetailsParams& 
     if (key.isNull())
         nullReasons.appendMember("key", JsonValue::string("not_analyzed"));
 
-    // The mode the AUTO button in the window runs now: snapping in the openDyne scheme, regeneration in the
-    // openTune scheme. OpenTune no longer has the reference alignment (AUTO Ref), so the button never runs it
-    // and uiButtonRuns is never "reference" (that value stays in the specification for builds whose window
-    // still offers it). It is no mode of content.autoTune either, so autoModes.available never lists it.
+    // The mode the AUTO button in the window runs: snapping in the openDyne scheme, regeneration in the
+    // openTune scheme.
     const bool notesPrimary = AudioEditingScheme::usesNotesPrimaryScheme(preferences.audioEditingScheme);
     auto available = JsonValue::array();
     if (snapshot.originalF0State == OriginalF0State::Ready && snapshot.hasUsableOriginalF0())

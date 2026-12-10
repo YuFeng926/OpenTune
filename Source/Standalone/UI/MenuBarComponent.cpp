@@ -18,11 +18,6 @@ MenuBarComponent::~MenuBarComponent()
     menuBar_.setModel(nullptr);
 }
 
-void MenuBarComponent::paint(juce::Graphics& g)
-{
-    juce::ignoreUnused(g);
-}
-
 void MenuBarComponent::resized()
 {
     menuBar_.setBounds(getLocalBounds());

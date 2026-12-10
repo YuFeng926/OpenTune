@@ -83,11 +83,7 @@ JsonValue handleLabel(std::size_t index, double contentSec)
 
 JsonValue secondsField(double before, double after)
 {
-    auto field = JsonValue::object();
-    field.appendMember("before", controlJsonSeconds(before));
-    field.appendMember("after", controlJsonSeconds(after));
-    field.appendMember("unit", JsonValue::string("sec"));
-    return field;
+    return controlFieldJson(controlJsonSeconds(before), controlJsonSeconds(after), "sec");
 }
 
 /** REVISION_CONFLICT(grid_changed) when the grid is not the one the client read. */
@@ -113,7 +109,7 @@ Result<ControlContentRef> checkGridEdit(ControlOpContext& context, const Control
     if (auto notReady = controlCheckContentReady(context, ref))
         return *notReady;
     if (auto conflict =
-            checkGridRevision(controlContentVersions(context, ref.contentId, *ref.snapshot), expectedGridRevision))
+            checkGridRevision(controlContentVersions(ref.contentId, *ref.snapshot), expectedGridRevision))
         return *conflict;
     if (!TimeGridOps::isSeeded(ref.snapshot->timeGrid.get()))
         return controlOpError("NOT_READY", "grid_not_seeded",
@@ -159,15 +155,9 @@ Result<JsonValue> applyPlan(ControlOpContext& context, const ControlContentRef& 
 
     JsonValue result;
     if (dryRun) {
-        if (plan.after != nullptr) {
-            // What a commit reports: setContentTimeGrid() advances the grid revision, an input of the render.
-            auto effect = JsonValue::object();
-            auto ids = JsonValue::array();
-            ids.append(JsonValue::string(ref.contentId));
-            effect.appendMember("contentIds", std::move(ids));
-            effect.appendMember("revert", JsonValue());
-            envelope.addSideEffect("reRenderQueued", std::move(effect));
-        }
+        // What a commit reports: setContentTimeGrid() advances the grid revision, an input of the render.
+        if (plan.after != nullptr)
+            controlAddPredictedReRenderQueued(envelope, ref.contentId);
         result = envelope.predicted(context);
     } else if (plan.after != nullptr) {
         const auto description = TimeGridOps::moveDescription();

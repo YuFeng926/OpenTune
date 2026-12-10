@@ -60,7 +60,7 @@ struct CapturedSpan
  *
  * Audio thread writes (holding writerActive):
  *   - window PCM at host-addressed offsets
- *   - spans / numSpans, observedPeak
+ *   - spans / numSpans
  *   - minHostSample, maxHostSampleExclusive, anchorHostSample, hasWritten
  *   - windowExhausted / spanBudgetExhausted latches
  *
@@ -190,11 +190,6 @@ struct CaptureSegment
      *  避免渲染窗口内（渲染耗时 > 33ms，大于 30Hz tick 间隔）重复提交取消并重启
      *  Running chunk。首次观察即可用时归一化为 Ready 并提交一次渲染。 */
     OriginalF0State lastObservedF0State = OriginalF0State::NotRequested;
-
-    /** Diagnostic: peak absolute sample value seen during capture. Audio thread writes,
-     *  message thread reads in finalize log. Helps distinguish "host sends silence"
-     *  from "window write path broken". */
-    std::atomic<float> observedPeak { 0.0f };
 
     /** Host-addressed PCM window: audio writes, message reads at finalize. */
     CaptureRingBuffer window;

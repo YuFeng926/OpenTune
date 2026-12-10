@@ -1145,7 +1145,7 @@ void EqPopupComponent::mouseDrag(const juce::MouseEvent& event)
             return;
         if (!interaction_.hasDragThreshold(pendingDragStartPos_, event.position))
             return;
-        interaction_.startDrag(pendingDragBand_, pendingDragStartPos_, settings_);
+        interaction_.startDrag(pendingDragBand_, settings_);
         dragCommitted_ = false;
         wasDragging_ = true;
     }

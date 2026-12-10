@@ -6,7 +6,6 @@
 #include "ControlProtocol.h"
 #include "ControlSocket.h"
 
-#include <atomic>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -34,17 +33,17 @@ struct ControlSessionChannel;
 class ControlCompletion
 {
 public:
-    ControlCompletion() = default;
-
-    enum class SendResult { Written, Failed, Closed };
-    using SendCallback = std::function<void(SendResult)>;
+    /** Called exactly once, after the final response's whole line including LF left the connection, or
+        when sending ended early because the send failed or the connection closed. */
+    using SendCallback = std::function<void()>;
 
     /** Sends {"result": result}; result must be an object. */
     void respondResult(const JsonValue& result) const;
 
-    /** Final response of the connection. Calls sent once after the whole line including LF is written,
-        or with Failed/Closed when sending ends. Runs outside the channel mutex. The connection uses
-        its existing bounded final flush and closes, including when the peer stops reading. */
+    /** Final response of the connection. Calls sent once its own terminal state is reached (written for
+        the whole line including LF, or when sending ends by failure or closure), and never twice. Runs
+        outside the channel mutex. The connection uses its existing bounded final flush and closes,
+        including when the peer stops reading. */
     void respondFinalResult(const JsonValue& result, SendCallback sent) const;
 
     /** Sends an error response (see controlErrorResponse for the rules on detail). */
@@ -60,8 +59,7 @@ private:
 
 /**
  * Runs the requests that passed the server's framing and session rules. ControlDispatcher implements
- * this interface in OpenTune; without a handler the server answers every request other than
- * session.hello with UNSUPPORTED(capability_missing).
+ * this interface in OpenTune.
  *
  * Threading: called on connection threads, concurrently for different sessions; implementations
  * must be thread-safe and must not block a connection thread for long. ControlDispatcher submits
@@ -90,7 +88,7 @@ public:
         handleRequest() may still run concurrently with, or just after, this call for a request that
         passed the stop check before the flag was set; the handler must answer such requests itself
         (for example with SHUTTING_DOWN) instead of starting a wait that nothing will end. */
-    virtual void serverStopping() {}
+    virtual void serverStopping() = 0;
 };
 
 /** Configuration of a ControlServer. */
@@ -106,12 +104,12 @@ struct ControlServerConfig
     ControlBuildIdentity build;
     /** Protocol limits and their defaults. */
     ControlLimits limits;
-    /** Request handler; nullptr selects the built-in one that implements only session.hello. */
+    /** Request handler; required, and it must report session.v1. */
     std::shared_ptr<ControlRequestHandler> handler;
-    /** Diagnostic sink. Never receives the token, the server proof or request content. Called from
-        the start/stop thread and from network threads, concurrently. A connection thread that stop()
-        had to detach can still call it after stop() returned and after the server is destroyed, so
-        what it captures must stay valid, or the sink must turn into a no-op before its captures go
+    /** Diagnostic sink; required. Never receives the token, the server proof or request content. Called
+        from the start/stop thread and from network threads, concurrently. A connection thread that
+        stop() had to detach can still call it after stop() returned and after the server is destroyed,
+        so what it captures must stay valid, or the sink must turn into a no-op before its captures go
         away (ControlService passes a sink that captures only a gate it closes in stop()). */
     std::function<void(const std::string&)> log;
 };
@@ -180,8 +178,7 @@ private:
     bool started_ = false;
     bool stopped_ = false;
     bool networkingAcquired_ = false;
-    std::atomic<bool> running_{false};
-    std::atomic<int> port_{0};
+    bool running_ = false;
     std::thread acceptThread_;
     std::vector<std::shared_ptr<Connection>> connections_;
 };

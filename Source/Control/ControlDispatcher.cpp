@@ -169,8 +169,7 @@ void ControlDispatcher::execute(const ControlMethod& method, const void* parsed,
     }
     const auto facts = currentFacts();
     try {
-        ControlOpContext context(*setup_.processor, setup_.uiBridge ? setup_.uiBridge() : nullptr, *facts,
-                                 setup_.jobs, setup_.uiBridge);
+        ControlOpContext context(*setup_.processor, setup_.uiBridge(), *facts, setup_.jobs, setup_.uiBridge);
         auto result = method.run(context, parsed);
         if (result.ok()) {
             outcome.result = std::move(result).value();
@@ -201,10 +200,6 @@ void ControlDispatcher::execute(const ControlMethod& method, const void* parsed,
 
 void ControlDispatcher::executeOffMainThread(const ControlMethod& method, const void* parsed, Outcome& outcome)
 {
-    if (!method.runOffMainThread) {
-        outcome.error = {"INTERNAL", "", "the method is not available"};
-        return;
-    }
     std::shared_ptr<const ControlInstanceFacts> facts;
     {
         // ControlService sets the secrets right after ControlServer::start() returned, so a request can
@@ -244,9 +239,9 @@ void ControlDispatcher::respond(Outcome& outcome, const ControlCompletion& compl
                                 ControlMessageThread::Handle messageThread)
 {
     if (outcome.result) {
-        std::function<void(ControlCompletion::SendResult)> sent;
+        ControlCompletion::SendCallback sent;
         if (outcome.afterReply) {
-            sent = [messageThread, action = std::move(outcome.afterReply)](ControlCompletion::SendResult) mutable {
+            sent = [messageThread, action = std::move(outcome.afterReply)]() mutable {
                 messageThread.post(std::move(action));
             };
         }

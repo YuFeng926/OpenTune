@@ -14,6 +14,9 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include "TestAssert.h"
+#include "ProcessorFixture.h"
+
 namespace {
 
 using OpenTune::DomainKind;
@@ -32,7 +35,7 @@ StandaloneArrangement::Placement makePlacement(uint64_t contentId, double start)
 
 bool near(double lhs, double rhs)
 {
-    return std::abs(lhs - rhs) < 1.0e-9;
+    return OpenTune::TestSupport::nearlyEqual(lhs, rhs, 1.0e-9);
 }
 
 bool expect(bool condition, const char* message)
@@ -42,17 +45,7 @@ bool expect(bool condition, const char* message)
     return condition;
 }
 
-struct ProcessorFixture
-{
-    juce::ScopedJuceInitialiser_GUI juceInitialiser;
-    OpenTune::OpenTuneAudioProcessor processor;
-
-    ProcessorFixture()
-    {
-        processor.prepareToPlay(44100.0, 512);
-        processor.getStandaloneArrangement()->setVisibleTrackCount(4);
-    }
-};
+using OpenTune::TestSupport::ProcessorFixture;
 
 bool insertTestPlacement(OpenTune::OpenTuneAudioProcessor& processor, int trackId, double start,
                          StandaloneArrangement::Placement& placement)
@@ -176,7 +169,7 @@ bool testUnchangedMoveDoesNotPublish()
 // 显轨在产品命令内部：移动到隐藏轨时可见轨数增长到目标轨 + 1，返回值列出新显示的轨号。
 bool testMoveRevealsTheTargetTrack()
 {
-    ProcessorFixture fixture;
+    ProcessorFixture fixture(4);
     auto& processor = fixture.processor;
     auto* arrangement = processor.getStandaloneArrangement();
     if (!expect(arrangement != nullptr, "reveal fixture arrangement unavailable"))
@@ -274,7 +267,7 @@ bool testSelectionSnapshotFollowsTrackIdentityAfterDelete()
 
 bool testTrackDeletionReconcilesPlacementHistory()
 {
-    ProcessorFixture fixture;
+    ProcessorFixture fixture(4);
     auto& processor = fixture.processor;
     auto* arrangement = processor.getStandaloneArrangement();
     auto* repository = processor.getStandaloneContentRepository();
@@ -337,7 +330,7 @@ bool testTrackDeletionReconcilesPlacementHistory()
 
 bool testDeletedMoveSourceClipsGainHistory()
 {
-    ProcessorFixture fixture;
+    ProcessorFixture fixture(4);
     auto& processor = fixture.processor;
     auto* arrangement = processor.getStandaloneArrangement();
     if (!expect(arrangement != nullptr, "move-source fixture arrangement unavailable"))
@@ -378,7 +371,7 @@ bool testDeletedMoveSourceClipsGainHistory()
 
 bool testMoveHistorySurvivesSweepAcrossUndoRedoCursor()
 {
-    ProcessorFixture fixture;
+    ProcessorFixture fixture(4);
     auto& processor = fixture.processor;
     auto* arrangement = processor.getStandaloneArrangement();
     if (!expect(arrangement != nullptr, "move replay fixture arrangement unavailable"))
@@ -437,7 +430,7 @@ bool testMoveHistorySurvivesSweepAcrossUndoRedoCursor()
 
 bool testDeleteRevivalRetainsPriorGainHistory()
 {
-    ProcessorFixture fixture;
+    ProcessorFixture fixture(4);
     auto& processor = fixture.processor;
     auto* arrangement = processor.getStandaloneArrangement();
     auto* repository = processor.getStandaloneContentRepository();
@@ -484,7 +477,7 @@ bool testDeleteRevivalRetainsPriorGainHistory()
 
 bool testSplitMergeHistorySurvivesBothReplayDirections()
 {
-    ProcessorFixture fixture;
+    ProcessorFixture fixture(4);
     auto& processor = fixture.processor;
     auto* arrangement = processor.getStandaloneArrangement();
     auto* repository = processor.getStandaloneContentRepository();
@@ -622,7 +615,7 @@ std::vector<float> correctionValues(const OpenTune::PitchCurveSnapshot& curve,
 // 段参数快照镜像主导音符的存储值（而非全局默认）。
 bool testNoteCorrectionUsesStoredVibratoParameters()
 {
-    ProcessorFixture fixture;
+    ProcessorFixture fixture(4);
     auto& processor = fixture.processor;
     const OpenTune::F0Timeline timeline(10, 1000.0, 200);
     auto note = makeCurveNote(timeline, 60, 140, 220.0f);
@@ -691,7 +684,7 @@ bool testNoteCorrectionUsesStoredVibratoParameters()
 // 不得进入别的写区的提交段。
 bool testSegmentSnapshotsFollowOwningNote()
 {
-    ProcessorFixture fixture;
+    ProcessorFixture fixture(4);
     auto& processor = fixture.processor;
     const OpenTune::F0Timeline timeline(10, 1000.0, 200);
     auto noteA = makeCurveNote(timeline, 20, 24, 220.0f);
@@ -774,7 +767,7 @@ bool testSegmentSnapshotsFollowOwningNote()
 
 bool testDisjointWritesPreserveContextFrames()
 {
-    ProcessorFixture fixture;
+    ProcessorFixture fixture(4);
     auto& processor = fixture.processor;
     const OpenTune::F0Timeline timeline(10, 1000.0, 200);
     auto noteA = makeCurveNote(timeline, 100, 120, 220.0f);
@@ -830,7 +823,7 @@ bool testDisjointWritesPreserveContextFrames()
 
 bool testProtectedNeighborUsesRealSecondBoundary()
 {
-    ProcessorFixture fixture;
+    ProcessorFixture fixture(4);
     auto& processor = fixture.processor;
     const OpenTune::F0Timeline timeline(10, 1000.0, 240);
     // 邻居旧音符 [0.955, 1.2)：帧体起点 96 正好压在写区末端上。
@@ -890,7 +883,7 @@ bool testProtectedNeighborUsesRealSecondBoundary()
 
 bool testRegenerateKeepsInteriorShortNote()
 {
-    ProcessorFixture fixture;
+    ProcessorFixture fixture(4);
     auto& processor = fixture.processor;
     const OpenTune::F0Timeline timeline(10, 1000.0, 100);
     OpenTune::Note shortNote;
@@ -954,7 +947,7 @@ bool testRegenerateKeepsInteriorShortNote()
 
 bool testShortNoteDeleteKeepsNeighborFrames()
 {
-    ProcessorFixture fixture;
+    ProcessorFixture fixture(4);
     auto& processor = fixture.processor;
     const OpenTune::F0Timeline timeline(10, 1000.0, 100);
     OpenTune::Note shortNote;
@@ -1026,7 +1019,7 @@ bool commitSnapPlan(OpenTune::OpenTuneAudioProcessor& processor, OpenTune::Conte
 // 音高未变、区间已铺满：显式请求的参数仍要进入 F0 计算并写回存储字段。
 bool testSnapAppliesExplicitParametersToStoredFields()
 {
-    ProcessorFixture fixture;
+    ProcessorFixture fixture(4);
     auto& processor = fixture.processor;
     const OpenTune::F0Timeline timeline(10, 1000.0, 200);
     auto note = makeCurveNote(timeline, 20, 100, 220.0f);
@@ -1070,7 +1063,7 @@ bool testSnapAppliesExplicitParametersToStoredFields()
 // 存储字段是哨兵（< 0）时保持原值；>= 0 的字段写成本次请求值。曲线由存储字段派生。
 bool testSnapKeepsSentinelFields()
 {
-    ProcessorFixture fixture;
+    ProcessorFixture fixture(4);
     auto& processor = fixture.processor;
     const OpenTune::F0Timeline timeline(10, 1000.0, 200);
     auto note = makeCurveNote(timeline, 20, 100, 220.0f);
@@ -1109,7 +1102,7 @@ bool testSnapKeepsSentinelFields()
 // 存储与请求一致也重算目标区：覆盖段的存在不证明 F0 等于目标，不能提前 NoChange。
 bool testSnapRecomputesEvenWhenStoredFieldsMatch()
 {
-    ProcessorFixture fixture;
+    ProcessorFixture fixture(4);
     auto& processor = fixture.processor;
     const OpenTune::F0Timeline timeline(10, 1000.0, 200);
     auto note = makeCurveNote(timeline, 20, 100, 220.0f);
@@ -1139,7 +1132,7 @@ bool testSnapRecomputesEvenWhenStoredFieldsMatch()
 // 音符派生曲线草稿：提交前记录变动帧体，撤销与重做按同一条路径重放音符与曲线。
 bool testNoteBasedCorrectionDraftTransaction()
 {
-    ProcessorFixture fixture;
+    ProcessorFixture fixture(4);
     auto& processor = fixture.processor;
     auto& repository = *processor.getStandaloneContentRepository();
     auto& history = processor.getUndoManager();

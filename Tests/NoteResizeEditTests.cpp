@@ -3,6 +3,8 @@
 #include <iostream>
 #include <vector>
 
+#include "TestAssert.h"
+
 namespace {
 
 using namespace OpenTune;
@@ -18,7 +20,7 @@ Note note(double start, double end, bool dirty = false)
 
 bool near(double left, double right)
 {
-    return std::abs(left - right) < 0.000001;
+    return OpenTune::TestSupport::nearlyEqual(left, right, 1.0e-6);
 }
 
 bool checkResizeWithinGaps()

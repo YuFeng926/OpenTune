@@ -232,12 +232,10 @@ constexpr const char* kAudioDeviceError = "Audio device error";
 constexpr const char* kAudioDeviceSwitchFailed = "Failed to switch audio device";
 constexpr const char* kAudioDeviceRestoreWarning = "ASIO sample rate restore failed; the switch continued.";
 constexpr const char* kEditing = "Editing";
-constexpr const char* kMouse = "Mouse";
 constexpr const char* kShortcuts = "Shortcuts";
 constexpr const char* kShortcutGeneral = "General";
 constexpr const char* kShortcutOpenTuneMode = "OpenTune Mode Shortcuts";
 constexpr const char* kShortcutOpenDyneMode = "OpenDyne Mode Shortcuts";
-constexpr const char* kLanguage = "Language";
 constexpr const char* kLanguageLabel = "Interface Language";
 constexpr const char* kAudioEditingScheme = "Audio Editing Scheme";
 constexpr const char* kSchemeOpenTune = "OpenTune";
@@ -333,7 +331,6 @@ constexpr const char* kPause = "Pause";
 constexpr const char* kLoop = "Loop";
 constexpr const char* kTapTempo = "Tap Tempo";
 constexpr const char* kRecord = "Record";
-constexpr const char* kTrackView = "Track View";
 constexpr const char* kPianoRollView = "Piano Roll View";
 
 constexpr const char* kTracks = "Tracks";
@@ -390,7 +387,6 @@ constexpr const char* kVst3ReadAudioSelectionNotReady = "The selected item is no
 constexpr const char* kVst3ReadAudioRegionsFailed = "Audio regions could not be processed.";
 constexpr const char* kAutoNeedsActiveAra = "AUTO needs an active ARA audio modification.";
 constexpr const char* kOriginalF0 = "OriginalF0";
-constexpr const char* kOriginalF0NotReady = "OriginalF0 is not ready.";
 constexpr const char* kOriginalF0Extracting = "OriginalF0 is being extracted. Please retry in a moment.";
 constexpr const char* kOriginalF0ExtractionFailed = "OriginalF0 extraction failed for this clip. Re-import the audio to regenerate OriginalF0.";
 constexpr const char* kOriginalF0FailureTitle = "Original Pitch Analysis Failed";
@@ -409,7 +405,6 @@ constexpr const char* kAutoCannotMapF0Timeline = "AUTO cannot map this clip to a
 constexpr const char* kAutoTargetRangeEmpty = "AUTO target range is empty.";
 constexpr const char* kAutoCouldNotApply = "AUTO could not be applied.";
 constexpr const char* kRenderFailure = "Render Failure";
-constexpr const char* kRenderFailed = "Render failed";
 constexpr const char* kRenderFailureDetail = "Render failed; dry audio may be used. Reason: {0}";
 constexpr const char* kProjectRootNodeInvalid = "Root node is not {0}";
 constexpr const char* kUnsupportedProjectFormat = "Unsupported project format version: {0} (supported {1}-{2})";
@@ -555,12 +550,10 @@ inline juce::String get(Language lang, const char* key)
         { Keys::kAudioDeviceSwitchFailed, "Failed to switch audio device", "音频设备切换失败", "オーディオデバイスの切り替えに失敗しました", "Не удалось переключить аудиоустройство", "Error al cambiar el dispositivo de audio" },
         { Keys::kAudioDeviceRestoreWarning, "ASIO sample rate restore failed; the switch continued.", "ASIO 采样率恢复失败，已继续切换。", "ASIO のサンプルレート復元に失敗しました。切り替えは続行しました。", "Не удалось восстановить частоту ASIO; переключение продолжено.", "No se pudo restaurar la frecuencia de ASIO; el cambio continuó." },
         { Keys::kEditing, "Editing", "编辑", "編集", "Редактирование", "Edicion" },
-        { Keys::kMouse, "Mouse", "鼠标", "マウス", "Мышь", "Ratón" },
         { Keys::kShortcuts, "Shortcuts", "快捷键", "ショートカット", "Сочетания клавиш", "Atajos de teclado" },
         { Keys::kShortcutGeneral, "General", "通用", "一般", "Общие", "General" },
         { Keys::kShortcutOpenTuneMode, "OpenTune Mode Shortcuts", "OpenTune 模式快捷键", "OpenTune モードのショートカット", "Сочетания OpenTune", "Atajos del modo OpenTune" },
         { Keys::kShortcutOpenDyneMode, "OpenDyne Mode Shortcuts", "OpenDyne 模式快捷键", "OpenDyne モードのショートカット", "Сочетания OpenDyne", "Atajos del modo OpenDyne" },
-        { Keys::kLanguage, "Language", "语言", "言語", "Язык", "Idioma" },
         { Keys::kLanguageLabel, "Interface Language", "界面语言", "インターフェース言語", "Язык", "Idioma" },
         { Keys::kAudioEditingScheme, "Audio Editing Scheme", "音频编辑方案", "音声編集方式", "Схема аудиоредактирования", "Esquema de edicion de audio" },
         { Keys::kSchemeOpenTune, "OpenTune", "OpenTune", "OpenTune", "OpenTune", "OpenTune" },
@@ -653,7 +646,7 @@ inline juce::String get(Language lang, const char* key)
         { Keys::kLoop, "Loop", "循环", "ループ", "Цикл", "Bucle" },
         { Keys::kTapTempo, "Tap Tempo", "敲击节拍", "タップテンポ", "Тап темп", "Tap tempo" },
         { Keys::kRecord, "Record", "读取音频", "読み込み", "Загрузить", "Cargar" },
-        { Keys::kTrackView, "Track View", "轨道视图", "トラックビュー", "Вид дорожки", "Vista pista" },
+        { Keys::kTooltipTrackView, "Track View", "轨道视图", "トラックビュー", "Вид дорожки", "Vista pista" },
         { Keys::kPianoRollView, "Piano Roll View", "钢琴卷帘视图", "ピアノロールビュー", "Вид пиано-ролла", "Vista piano" },
         
         { Keys::kTracks, "Tracks", "轨道", "トラック", "Дорожки", "Pistas" },
@@ -813,7 +806,6 @@ inline juce::String get(Language lang, const char* key)
         { "Clip audio length is zero", "Clip audio length is zero", "片段音频长度为零", "クリップのオーディオ長がゼロです", "Длительность аудио клипа равна нулю", "La duración de audio del clip es cero" },
         { " has no audio clips", " has no audio clips", " 没有音频片段", "にオーディオクリップがありません", " не содержит аудиоклипов", " no tiene clips de audio" },
         { "Total audio length is zero or invalid", "Total audio length is zero or invalid", "音频总长度为零或无效", "オーディオの合計長がゼロまたは無効です", "Общая длительность аудио равна нулю или недопустима", "La duración total del audio es cero o no válida" },
-        { Keys::kOriginalF0NotReady, "Original Pitch is not ready.", "原始音高尚未就绪。", "元のピッチの準備ができていません。", "Исходная высота тона не готова.", "El tono original no está listo." },
         { "Processing audio", "Processing audio", "正在处理音频", "オーディオを処理しています", "Обработка аудио", "Procesando audio" },
         { "Playback uses the original pitch until rendering finishes.", "Playback uses the original pitch until rendering finishes.", "音高将变为原始音高，渲染结束后恢复。", "レンダリング完了までは元のピッチで再生されます。", "До завершения рендеринга воспроизводится исходная высота тона.", "Hasta que termine el renderizado se reproduce el tono original." },
         { "Demo project", "Demo project", "演示工程", "デモプロジェクト", "Демо-проект", "Proyecto de demostración" },
@@ -828,7 +820,6 @@ inline juce::String get(Language lang, const char* key)
         { "Rendering (", "Rendering (", "渲染中 (", "レンダリング中 (", "Рендеринг (", "Renderizando (" },
         { "Failed to start OriginalF0 analysis.", "Failed to start Original Pitch analysis.", "未能启动原始音高分析。", "元のピッチの解析を開始できませんでした。", "Не удалось запустить анализ исходной высоты тона.", "No se pudo iniciar el análisis del tono original." },
         { Keys::kRenderFailure, "Render Failure", "渲染失败", "レンダリング失敗", "Ошибка рендеринга", "Error de renderizado" },
-        { Keys::kRenderFailed, "Render failed", "渲染失败", "レンダリングに失敗しました", "Ошибка рендеринга", "Falló el renderizado" },
         { Keys::kRenderFailureDetail, "Render failed for content {0} in domain {1}; dry audio may be used. Reason: {2}", "内容 {0}（域 {1}）渲染失败，可能使用干声。原因：{2}", "ドメイン {1} のコンテンツ {0} のレンダリングに失敗しました。ドライ音声が使用される場合があります。理由：{2}", "Не удалось отрендерить объект {0} в домене {1}; может использоваться необработанный звук. Причина: {2}", "Falló el renderizado del contenido {0} en el dominio {1}; puede usarse audio sin procesar. Motivo: {2}" },
         { "AUTO corrects pitch by snapping to nearby scale notes.", "AUTO corrects pitch by snapping to nearby scale notes.", "自动修音（吸附到临近音阶）", "AUTOで近くの音階にスナップしてピッチを補正", "AUTO корректирует высоту тона, привязывая её к ближайшим ступеням гаммы.", "AUTO corrige el tono ajustándolo a las notas cercanas de la escala." },
         { Keys::kPitchShift, "Pitch Shift", "整体移调", "全体のピッチを移調", "Транспонирование", "Transposición" },

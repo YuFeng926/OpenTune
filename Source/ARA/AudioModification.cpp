@@ -1,6 +1,5 @@
 #include "AudioModification.h"
 #include "../Content/ContentSnapshotProjection.h"
-#include <algorithm>
 #include <cmath>
 #include <optional>
 #include <utility>

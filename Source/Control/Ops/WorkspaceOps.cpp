@@ -100,10 +100,7 @@ Result<JsonValue> runSetWorkspace(ControlOpContext& context, const WorkspacePara
     if (!after || std::string(workspaceName(after->workspace)) != target)
         return controlViewSwitchError(context, bpmBefore, "INTERNAL", "", "the editor did not switch the workspace");
 
-    auto pair = JsonValue::object();
-    pair.appendMember("before", JsonValue::string(before));
-    pair.appendMember("after", JsonValue::string(target));
-    pair.appendMember("unit", JsonValue());
+    auto pair = controlFieldJson(JsonValue::string(before), JsonValue::string(target), nullptr);
     auto fields = JsonValue::object();
     fields.appendMember("workspace", std::move(pair));
     envelope.addChange("ui", workspaceRef(), JsonValue::string("Workspace"), std::move(fields));

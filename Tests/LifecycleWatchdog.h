@@ -13,6 +13,18 @@ namespace OpenTuneTest {
 
 inline constexpr unsigned long lifecycleWatchdogApprovalTimeoutMs = 3000;
 
+inline constexpr const char* lifecycleChildArgument = "--opentune-lifecycle-child";
+
+// 当前进程是否为看门狗派生的子进程。两处分发（ARALifecycle main 与 run()）
+// 共用同一判据文本，避免字符串字面量各自漂移。
+inline bool isLifecycleChildInvocation(int argc, char** argv)
+{
+    for (int index = 1; index < argc; ++index)
+        if (std::string(argv[index]) == lifecycleChildArgument)
+            return true;
+    return false;
+}
+
 #if defined(_WIN32)
 
 namespace detail {
@@ -70,7 +82,8 @@ inline std::wstring commandLine(int argc, char** argv, const std::wstring& execu
         result.push_back(L' ');
         appendQuoted(result, wideArg(argv[index]));
     }
-    result += L" --opentune-lifecycle-child";
+    result += L' ';
+    result += wideArg(lifecycleChildArgument);
     return result;
 }
 
@@ -84,9 +97,8 @@ inline void watchdogFailure(const char* testName)
 template <typename ChildMain>
 int run(int argc, char** argv, const char* testName, ChildMain childMain)
 {
-    for (int index = 1; index < argc; ++index)
-        if (std::string(argv[index]) == "--opentune-lifecycle-child")
-            return childMain(argc, argv);
+    if (isLifecycleChildInvocation(argc, argv))
+        return childMain(argc, argv);
 
     STARTUPINFOW startupInfo{};
     startupInfo.cb = sizeof(startupInfo);

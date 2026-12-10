@@ -259,7 +259,6 @@ public:
     void setWorkspaceView(bool workspaceView);
 
     void setTimelineDisplayMode(TimelineDisplayMode mode);
-    TimelineDisplayMode getTimelineDisplayMode() const { return timelineDisplayMode_; }
 
     juce::Component& getFileButton() { return fileButton_; }
     juce::Component& getEditButton() { return editButton_; }

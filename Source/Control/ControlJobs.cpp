@@ -16,21 +16,18 @@ namespace {
 
 using SteadyClock = std::chrono::steady_clock;
 
-/** Longest detail of an error object. */
-constexpr std::size_t kMaxDetailBytes = 1024;
-
 constexpr const char* kQueued = "queued";
 constexpr const char* kRunning = "running";
 constexpr const char* kSucceeded = "succeeded";
 constexpr const char* kFailed = "failed";
 constexpr const char* kCancelled = "cancelled";
 
-/** Printable ASCII, at most kMaxDetailBytes (errorData.detail). */
+/** Printable ASCII, at most kControlMaxDetailBytes (errorData.detail). */
 std::string printableDetail(const std::string& text)
 {
     std::string out;
     for (const char c : text)
-        if (c >= 0x20 && c <= 0x7e && out.size() < kMaxDetailBytes)
+        if (c >= 0x20 && c <= 0x7e && out.size() < kControlMaxDetailBytes)
             out.push_back(c);
     return out;
 }

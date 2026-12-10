@@ -155,9 +155,9 @@ bool validateHelloParams(const JsonValue& params, std::string& detail)
 std::string sanitizeDetail(std::string_view detail)
 {
     std::string out;
-    out.reserve(detail.size() < 1024 ? detail.size() : 1024);
+    out.reserve(detail.size() < kControlMaxDetailBytes ? detail.size() : kControlMaxDetailBytes);
     for (const char c : detail) {
-        if (out.size() == 1024)
+        if (out.size() == kControlMaxDetailBytes)
             break;
         const auto u = static_cast<unsigned char>(c);
         out += (u >= 0x20 && u <= 0x7E) ? c : '?';

@@ -86,7 +86,6 @@ public:
     void removeStretcher(ContentKey key);
 
     TimeStretchCache& getTimeStretchCache() noexcept { return timeStretchCache_; }
-    const TimeStretchCache& getTimeStretchCache() const noexcept { return timeStretchCache_; }
 
     void clearAll();
     void preparePlaybackSampleRate(double targetSr);

@@ -27,8 +27,6 @@ namespace OpenTune {
 namespace {
 
 constexpr std::size_t kMaxPathCodePoints = 4096;
-/** The extension an export writes, compared without regard to case. */
-constexpr std::string_view kWavExtension = ".wav";
 
 using ExportKind = StandaloneMediaOperations::ExportKind;
 using ExportTarget = StandaloneMediaOperations::ExportTarget;
@@ -203,22 +201,6 @@ bool parseExport(const JsonValue& params, ExportParams& out, std::string& why)
     return true;
 }
 
-/** Whether the path's last segment ends in .wav, compared without regard to case. */
-bool hasWavExtension(const std::string& path)
-{
-    if (path.size() < kWavExtension.size())
-        return false;
-    const auto tail = path.substr(path.size() - kWavExtension.size());
-    for (std::size_t i = 0; i < tail.size(); ++i) {
-        char c = tail[i];
-        if (c >= 'A' && c <= 'Z')
-            c = static_cast<char>(c - 'A' + 'a');
-        if (c != kWavExtension[i])
-            return false;
-    }
-    return true;
-}
-
 // ---- The job --------------------------------------------------------------------------------------
 
 ControlJobError exportFailureError(ExportFailure failure, bool atStart = false)
@@ -325,7 +307,7 @@ private:
         for (const auto& key : operation_.plan().contents) {
             const auto snapshot = controlLiveSnapshot(context, key);
             if (snapshot != nullptr)
-                versions.push_back(controlContentVersions(context, controlContentId(context, key), *snapshot));
+                versions.push_back(controlContentVersions(controlContentId(context, key), *snapshot));
         }
         contents_ = JsonValue::array();
         for (const auto& version : versions) {
@@ -448,7 +430,7 @@ Result<JsonValue> runExportStart(ControlOpContext& context, const ExportParams& 
     const auto reason = controlCheckAbsolutePath(params.path, controlNativePathStyle());
     if (!reason.empty())
         return controlOpError("INVALID_ARGUMENT", reason, "the path is not an absolute path in the accepted form");
-    if (!hasWavExtension(params.path))
+    if (!controlPathEndsWith(params.path, ".wav"))
         return controlOpError("INVALID_ARGUMENT", "path_bad_extension", "an export writes only .wav files");
     auto job = std::make_shared<ExportJob>(context.environment(), processor, params, target);
     const auto startFailure = job->start();

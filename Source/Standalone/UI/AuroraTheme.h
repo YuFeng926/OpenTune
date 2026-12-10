@@ -23,8 +23,6 @@ namespace Aurora {
         static const juce::uint32 ButtonActive   = 0xE51A568E; // Pressed/active restrained blue button
 
         // Top tray semantics
-        static const juce::uint32 TrayTop         = 0xFF1B3350; // Subtle upper lift
-        static const juce::uint32 TrayBottom      = 0xFF0A1828; // Deep lower settle
         static const juce::uint32 TraySideGlow    = 0x2860B0E8; // Localized cool air, not full wash
 
         // Right sidebar shell semantics
@@ -54,7 +52,6 @@ namespace Aurora {
         static const juce::uint32 Cyan          = 0xFF3B82F6; // Blue (#3B82F6)
         static const juce::uint32 Violet        = 0xFF8B5CF6; // Violet
         static const juce::uint32 ElectricBlue  = 0xFF0070FF; // Electric Blue
-        static const juce::uint32 Magenta       = 0xFFEC4899; // Pink
         static const juce::uint32 CorrectedF0   = 0xFF1D6FC0; // Piano Roll reference blue
         static const juce::uint32 NoteBlock     = 0xFF235AA8; // Deep piano-roll note
         static const juce::uint32 NoteBlockEdge = 0xFF3A69A2; // Deep note edge
@@ -69,7 +66,6 @@ namespace Aurora {
         static const juce::uint32 Error         = 0xFFEF4444; // Neon Red
         
         // Controls
-        static const juce::uint32 KnobBody      = 0xFF1A2332; // Dark Body
         static const juce::uint32 KnobIndicator = 0xFF3B82F6; // Blue Indicator
     };
 

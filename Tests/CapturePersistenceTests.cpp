@@ -5,6 +5,8 @@
 #include <cstdio>
 #include <vector>
 
+#include "TestAssert.h"
+
 namespace {
 
 using OpenTune::ContentKey;
@@ -66,7 +68,7 @@ bool testReplaceRetireSemantics()
 
 bool nearlyEqual(double lhs, double rhs)
 {
-    return std::abs(lhs - rhs) <= 1.0e-9;
+    return OpenTune::TestSupport::nearlyEqual(lhs, rhs, 1.0e-9);
 }
 
 // 恢复时 PCM 原点必须与来源窗口同一个数，且二次存盘不得损坏：

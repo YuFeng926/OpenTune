@@ -65,13 +65,6 @@ public:
 
         return std::make_unique<BadgeAccessibilityHandler>(*this);
     }
-#if JUCE_IOS
-    static constexpr int kWidth = 280;
-    static constexpr int kHeight = 58;
-#else
-    static constexpr int kWidth = 140;
-    static constexpr int kHeight = 28;
-#endif
 
 private:
     juce::String text_;

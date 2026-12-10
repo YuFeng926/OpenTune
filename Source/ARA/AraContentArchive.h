@@ -46,8 +46,6 @@ struct ArchivedF0InputStamp
             && numSamples == rhs.numSamples
             && numChannels == rhs.numChannels;
     }
-
-    bool operator!=(const ArchivedF0InputStamp& rhs) const noexcept { return !(*this == rhs); }
 };
 
 struct RestoredModificationContent

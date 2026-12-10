@@ -32,7 +32,6 @@ public:
         size_t conditioningSize,
         Ort::RunOptions& runOptions) override;
 
-    int getHopSize() const override { return 512; }
     int getSampleRate() const override { return 44100; }
     int getConditioningBins() const override { return static_cast<int>(conditioningBinsHint_); }
     VocoderConditioningType getConditioningType() const override { return conditioningType_; }

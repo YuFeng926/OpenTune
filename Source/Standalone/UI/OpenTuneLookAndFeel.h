@@ -4,48 +4,10 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "UIColors.h"
 #include "UiAssets.h"
-#include "TopBarComponent.h"
 #include "../../Utils/CursorTheme.h"
 #include "../../Utils/TouchInput.h"
 
 namespace OpenTune {
-
-// Animation helper for hover effects
-class GlowAnimation
-{
-public:
-    GlowAnimation() = default;
-    
-    void trigger()
-    {
-        active_ = true;
-        phase_ = 0.0f;
-    }
-    
-    void stop()
-    {
-        active_ = false;
-        phase_ = 0.0f;
-    }
-    
-    void update(float deltaTime)
-    {
-        if (!active_) return;
-        
-        phase_ += deltaTime * speed_;
-        if (phase_ > 1.0f)
-        {
-            phase_ = 0.0f;
-        }
-    }
-    
-    bool isActive() const { return active_; }
-
-private:
-    bool active_ = false;
-    float phase_ = 0.0f;
-    static constexpr float speed_ = 3.0f; // cycles per second
-};
 
 class OpenTuneLookAndFeel : public juce::LookAndFeel_V4
 {
@@ -1137,70 +1099,6 @@ public:
         const float tip = 3.6f;
         g.setColour(UIColors::knobIndicator.withAlpha(0.95f));
         g.fillEllipse(px - tip, py - tip, tip * 2.0f, tip * 2.0f);
-    }
-
-    void drawMenuBarBackground(juce::Graphics& g, int width, int height,
-                               bool isMouseOverBar, juce::MenuBarComponent& menuBar) override
-    {
-        juce::ignoreUnused(isMouseOverBar, menuBar);
-
-        const auto themeId = UIColors::currentThemeId();
-        const auto& style = UIColors::currentThemeStyle();
-        auto bounds = juce::Rectangle<float>(0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height));
-
-        if (menuBar.findParentComponentOfClass<TopBarComponent>() != nullptr)
-            return;
-
-        if (themeId == ThemeId::DarkBlueGrey)
-        {
-            juce::ColourGradient grad(UIColors::gradientTop.brighter(0.10f), 0.0f, 0.0f,
-                                      UIColors::gradientBottom.darker(0.10f), 0.0f, bounds.getBottom(), false);
-            g.setGradientFill(grad);
-            g.fillAll();
-        }
-        else if (themeId == ThemeId::Overdose)
-        {
-            g.fillAll(juce::Colour(Overdose::Colors::CanvasTop));
-        }
-        else
-        {
-            g.fillAll(UIColors::backgroundMedium);
-        }
-
-        auto borderAlpha = themeId == ThemeId::DarkBlueGrey ? 0.55f : 0.9f;
-        g.setColour(UIColors::panelBorder.withAlpha(borderAlpha));
-        g.drawLine(0.0f, bounds.getBottom(), bounds.getRight(), bounds.getBottom(), style.strokeThin);
-
-    }
-
-    void drawMenuBarItem(juce::Graphics& g, int width, int height,
-                         int itemIndex, const juce::String& itemText,
-                         bool isMouseOverItem, bool isMenuOpen,
-                         bool isMouseOverBar, juce::MenuBarComponent& menuBar) override
-    {
-        juce::ignoreUnused(itemIndex, isMouseOverBar, menuBar);
-
-        const auto themeId = UIColors::currentThemeId();
-        const auto& style = UIColors::currentThemeStyle();
-        auto b = juce::Rectangle<float>(0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height)).reduced(2.0f, 4.0f);
-
-        bool hot = (isMenuOpen || isMouseOverItem);
-        
-        if (themeId == ThemeId::DarkBlueGrey)
-        {
-            if (hot)
-            {
-                g.setColour(UIColors::textPrimary.withAlpha(0.06f));
-                g.fillRoundedRectangle(b, style.controlRadius);
-                g.setColour(UIColors::panelBorder.withAlpha(0.35f));
-                g.drawRoundedRectangle(b, style.controlRadius, style.strokeThin);
-            }
-        }
-
-        g.setColour(hot ? UIColors::textPrimary : UIColors::textPrimary.withAlpha(0.9f));
-
-        g.setFont(UIColors::getUIFont(UIColors::navFontHeight));
-        g.drawFittedText(itemText, 0, 0, width, height, juce::Justification::centred, 1);
     }
 
     void fillTextEditorBackground(juce::Graphics& g, int width, int height,

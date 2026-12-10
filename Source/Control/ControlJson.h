@@ -101,9 +101,9 @@ struct JsonParseResult
  *
  * Strict: the text must be valid UTF-8 (no byte order mark), objects must not repeat a member
  * name, string escapes must not leave an unpaired surrogate, and arrays and objects must not nest
- * deeper than maxDepth. Recursion is bounded by maxDepth. Thread-safe (no shared state).
+ * deeper than kJsonMaxDepth. Recursion is bounded by kJsonMaxDepth. Thread-safe (no shared state).
  */
-JsonParseResult parseJson(std::string_view text, int maxDepth = kJsonMaxDepth);
+JsonParseResult parseJson(std::string_view text);
 
 /** True when the bytes are well-formed UTF-8 (no overlong forms, surrogates or values above
     U+10FFFF). */

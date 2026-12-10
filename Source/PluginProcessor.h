@@ -87,7 +87,6 @@ namespace OpenTune {
 
 struct SplitOutcome {
     int      trackId{0};
-    uint64_t sourceId{0};
     uint64_t originalPlacementId{0};
     ContentKey originalContentKey;
     uint64_t leadingPlacementId{0};
@@ -102,7 +101,6 @@ struct SplitOutcome {
 
 struct MergeOutcome {
     int      trackId{0};
-    uint64_t sourceId{0};
     uint64_t leadingPlacementId{0};
     uint64_t trailingPlacementId{0};
     ContentKey leadingContentKey;
@@ -117,7 +115,6 @@ struct MergeOutcome {
 
 struct DeleteOutcome {
     int      trackId{0};
-    uint64_t sourceId{0};
     uint64_t placementId{0};
     ContentKey contentKey;
 };
@@ -378,7 +375,6 @@ private:
     juce::AudioBuffer<float> trackMixScratch_;
     juce::AudioBuffer<float> clipReadScratch_;
 
-    juce::AudioParameterInt* editVersionParam_{nullptr};
 #if JucePlugin_Build_Standalone
     std::atomic<juce::int64> lastControlTimestamp_{0};
     std::atomic<int> lastControlType_{static_cast<int>(DiagnosticControlCall::None)};
@@ -419,7 +415,6 @@ public:
 
 #if JucePlugin_Build_Standalone
     struct DiagnosticInfo {
-        int editVersion{0};
         ContentKey contentKey;
         uint64_t placementId{0};
         uint64_t publishedRevision{0};
@@ -763,8 +758,6 @@ public:
     // Content and placement access (Standalone arrangement truth)
     uint64_t getPlacementId(int trackId, int placementIndex) const;
     int findPlacementIndexById(int trackId, uint64_t placementId) const;
-    bool getPlacementByIndex(int trackId, int placementIndex, StandaloneArrangement::Placement& out) const;
-    bool getPlacementById(int trackId, uint64_t placementId, StandaloneArrangement::Placement& out) const;
 #endif
     PitchShiftSettings getPitchShiftSettings(ContentKey key) const;
 
@@ -1091,11 +1084,9 @@ public:
     // and denominator in {1,2,4,8,16,32,64}; writes processor-owned canonical
     // state only.
     void setTimeSignature(int numerator, int denominator);
-#endif
 
     // Each SharedCode target is single-format: the host-snapshot read path only
     // exists in host-plugin variants; Standalone reads its own canonical state.
-#if JucePlugin_Build_Standalone
     double getBpm() const { return bpm_; }
     int getTimeSigNumerator() const { return timeSigNumerator_; }
     int getTimeSigDenominator() const { return timeSigDenominator_; }

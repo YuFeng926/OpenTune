@@ -733,13 +733,6 @@ void TrackPanelComponent::setTrackColour(int trackId, juce::Colour colour)
     }
 }
 
-juce::Colour TrackPanelComponent::getTrackColour(int trackId) const
-{
-    if (trackId >= 0 && trackId < MAX_TRACKS)
-        return trackColors_[trackId];
-    return juce::Colours::transparentBlack;
-}
-
 void TrackPanelComponent::setTrackColorMode(TrackColorMode mode)
 {
     if (trackColorMode_ != mode)

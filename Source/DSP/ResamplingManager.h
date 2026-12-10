@@ -22,8 +22,8 @@ namespace OpenTune {
  */
 class ResamplingManager {
 public:
-    ResamplingManager();
-    ~ResamplingManager();
+    ResamplingManager() = default;
+    ~ResamplingManager() = default;
 
     /**
      * 为推理下采样音频

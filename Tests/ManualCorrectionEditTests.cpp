@@ -2,6 +2,7 @@
 #include "Utils/PitchCurve.h"
 #include "PluginProcessor.h"
 #include "ProcessorFixture.h"
+#include "TestAssert.h"
 #include "Utils/NoteDraftEdit.h"
 #include "Utils/UndoManager.h"
 #include <algorithm>
@@ -17,7 +18,7 @@ using OpenTune::TestSupport::ProcessorFixture;
 
 bool near(float actual, float expected, float tolerance = 0.001f)
 {
-    return std::abs(actual - expected) <= tolerance;
+    return OpenTune::TestSupport::nearlyEqual(actual, expected, tolerance);
 }
 
 bool checkHandDrawStrokeDirectionAndNonMidpoints()

@@ -52,7 +52,7 @@ ContentReadState readState(ControlOpContext& context, const std::string& content
                            const EditableContentSnapshot& snapshot)
 {
     ContentReadState state;
-    const auto versions = controlContentVersions(context, contentId, snapshot);
+    const auto versions = controlContentVersions(contentId, snapshot);
     state.asOf = controlAsOf(controlArrangementRevision(context), {versions});
     auto bound = JsonValue::array();
     bound.append(state.asOf);

@@ -125,11 +125,10 @@ std::shared_ptr<const TimeGridSnapshot> planTimeGridMoves(
         targets[index] = output;
     auto limited = targets;
     for (const auto& [index, output] : requested) {
-        juce::ignoreUnused(output);
         const double lower = targets[index - 1] + TimeGridSnapshot::kMinOutputSpacingSeconds;
         const double upper = targets[index + 1] - TimeGridSnapshot::kMinOutputSpacingSeconds;
         if (lower <= upper)
-            limited[index] = juce::jlimit(lower, upper, targets[index]);
+            limited[index] = juce::jlimit(lower, upper, output);
     }
     for (std::size_t i = 1; i + 1 < limited.size(); ++i) {
         const double lower = limited[i - 1] + TimeGridSnapshot::kMinOutputSpacingSeconds;

@@ -200,8 +200,6 @@ public:
     ContentTimelineProjection activeContentProjection() const noexcept;
     WaveformMipmapCache& getWaveformMipmapCache() noexcept { return waveformMipmapCache_; }
 
-    /** [ARA 重构] 注入域内容所有者（替代 setContentProviders）。统一 ARA/Standalone/Capture 路径。 */
-
     void commitViewportRequest(TimelineViewportRequest req);
 
     /** 总览条导航入口：设置 userScrollHold_ 后走 commitViewportRequest 单一路径，
@@ -236,7 +234,6 @@ public:
     void setBpm(double bpm);
     void setTimeSignature(int numerator, int denominator);
     void setTimelineDisplayMode(TimelineDisplayMode mode);
-    TimelineDisplayMode getTimelineDisplayMode() const { return displayMode_; }
     void refreshLocalizedText();
     void setScrollMode(ScrollMode mode) {
         if (scrollMode_ == mode) return;
@@ -779,7 +776,6 @@ private:
 
     static constexpr int pianoKeyWidth_ = 60;
     static constexpr int rulerHeight_ = 30;
-    static constexpr int dragThreshold_ = 5;
     
     PianoKeyAudition* pianoKeyAudition_ = nullptr;
     NoteAudition* noteAudition_ = nullptr;

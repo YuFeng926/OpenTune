@@ -33,4 +33,7 @@ std::string controlCheckAbsolutePath(std::string_view utf8Path, ControlPathStyle
 /** Joins an absolute directory and relative segments with the separator of the style. */
 std::string controlJoinPath(std::string_view directory, std::string_view relative, ControlPathStyle style);
 
+/** Whether `path` ends with `extension` (for example ".wav"), compared without regard to case. Pure. */
+bool controlPathEndsWith(std::string_view path, std::string_view extension);
+
 } // namespace OpenTune

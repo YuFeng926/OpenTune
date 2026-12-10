@@ -51,8 +51,6 @@ function(opentune_use_juce_vst3_client_ara_legacy_bind_overlay juce_root)
         }
         else if (data.processContext != nullptr)
         {
-            const ScopedLock sl (pluginInstance->getCallbackLock());
-
             pluginInstance->setNonRealtime (data.processMode == Vst::kOffline);
 
             if (!pluginInstance->isSuspended())

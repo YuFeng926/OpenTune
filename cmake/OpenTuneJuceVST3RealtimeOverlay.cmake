@@ -378,7 +378,7 @@ function(opentune_apply_juce_vst3_realtime_overlay source_variable juce_root gen
         "closed-admission host output clearing" "${clear_outputs_needle}" "${clear_outputs_patched}" "${vst3_cpp_path}")
 
     opentune_vst3_overlay_replace_expected(source
-        "callback-lock removal" "            const ScopedLock sl (pluginInstance->getCallbackLock());" "" 2 "${vst3_cpp_path}")
+        "callback-lock removal" "            const ScopedLock sl (pluginInstance->getCallbackLock());" "" 1 "${vst3_cpp_path}")
     opentune_vst3_overlay_count_occurrences("${source}" "getCallbackLock" callback_lock_count)
     if(NOT callback_lock_count EQUAL 0)
         message(FATAL_ERROR

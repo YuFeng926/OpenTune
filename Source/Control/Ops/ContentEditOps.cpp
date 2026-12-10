@@ -291,7 +291,7 @@ Result<JsonValue> runEditNotes(ControlOpContext& context, const EditNotesParams&
         return *busy;
     if (auto notReady = controlCheckContentReady(context, ref))
         return *notReady;
-    const auto versions = controlContentVersions(context, ref.contentId, *ref.snapshot);
+    const auto versions = controlContentVersions(ref.contentId, *ref.snapshot);
     if (auto conflict = controlCheckExpectedTokens(versions, params.expectedRevision, params.expectedKeyRevision))
         return *conflict;
     const auto& snapshot = *ref.snapshot;

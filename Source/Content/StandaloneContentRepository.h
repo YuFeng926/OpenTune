@@ -10,8 +10,6 @@
 
 namespace OpenTune {
 
-using StandaloneClipId = uint64_t;
-
 /// Standalone 域内容仓库。管理 StandaloneClipContent lifecycle。
 class StandaloneContentRepository
 {

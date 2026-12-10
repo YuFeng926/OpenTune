@@ -1,6 +1,5 @@
 #pragma once
 
-
 #include "CaptureSegment.h"
 #include "../../Content/ContentKey.h"
 #include "../../Content/EditableContentSnapshot.h"
@@ -17,7 +16,6 @@
 #include <memory>
 #include <string>
 #include <mutex>
-#include <optional>
 #include <utility>
 #include <vector>
 
@@ -188,7 +186,8 @@ public:
      *  Transitions segment from Processing to Edited and refreshes its frozen replacement
      *  source/geometry to the settled content revision. */
     void onRenderComplete(ContentKey segmentContentKey);
-    /** Called by the render pipeline when the current chunk fails. */
+    /** Called by the render pipeline when the current chunk fails. Transitions the
+     *  matching Processing segment to Failed; other segments are unaffected. */
     void onRenderFailed(ContentKey segmentContentKey, const juce::String& reason);
 
     /** Commit F0 extraction result to segment content. When state is Failed,

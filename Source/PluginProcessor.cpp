@@ -8,7 +8,6 @@
 #include "Editor/ConfirmDialogContent.h"
 #include "Standalone/UI/UIColors.h"
 #include "DSP/ResamplingManager.h"
-#include "DSP/MelSpectrogram.h"
 #include "DSP/F0KeyDetector.h"
 #include "Services/F0ExtractionService.h"
 #include "Services/ImportedClipF0Extraction.h"
@@ -20,7 +19,7 @@
 #if !JucePlugin_Build_Standalone
 #include "Plugin/Capture/CaptureSession.h"
 #include "Plugin/Vst3ProcessorStateCodec.h"
-#elif JucePlugin_Build_Standalone
+#else
 #include "Plugin/StandaloneProcessorStateCodec.h"
 #endif
 #include "Utils/TimeCoordinate.h"
@@ -29,18 +28,14 @@
 #include "Utils/LocalizationManager.h"
 #include "Utils/PlacementFade.h"
 #include "Utils/NoteGenerator.h"
-#include "Utils/PitchControlConfig.h"
-#include "Utils/ScaleUiMapping.h"
 #include "Utils/PianoRollEditAction.h"
 #include "Utils/PitchUtils.h"
-#include "Utils/TuningConfig.h"
 #include "Utils/VolumeEnvelopeEditAction.h"
 #include "Utils/NoteDraftEdit.h"
 #include "Utils/PitchShiftEditAction.h"
 #include "Utils/TimeGridEditAction.h"
 #include "Render/Stage2TimeStretchRebuilder.h"
 #include "Render/ContentRenderService.h"
-#include <juce_audio_formats/juce_audio_formats.h>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -303,13 +298,6 @@ std::shared_ptr<PitchCurve> mergePitchCurves(
 
 } // anonymous namespace
 
-
-#if JucePlugin_Build_Standalone
-namespace {
-
-} // anonymous namespace
-#endif // JucePlugin_Build_Standalone
-
 // --- Serialization helpers ---
 // Each SharedCode target is single-format: the Standalone target owns the OTSS
 // settings payload (encoded/decoded by StandaloneProcessorStateCodec), while
@@ -392,8 +380,7 @@ OpenTuneAudioProcessor::OpenTuneAudioProcessor()
     // initializeRuntimeState(), called from prepareToPlay / createEditor /
     // didBindToARA. setStateInformation must NOT trigger runtime init (scanner
     // may do a state round-trip) -- it caches the payload instead.
-    editVersionParam_ = new juce::AudioParameterInt("editVersion", "EditVersion", 0, 100000, 0);
-    addParameter(editVersionParam_);
+    addParameter(new juce::AudioParameterInt("editVersion", "EditVersion", 0, 100000, 0));
 
     // Pure in-memory state is safe to expose before runtime initialization.
 #if JucePlugin_Build_Standalone
@@ -527,10 +514,8 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
                             if (!callbackLease)
                                 return;
                             notifyRenderTerminal(failedKey, false);
-#if !JucePlugin_Build_Standalone
                             if (auto* session = getCaptureSession())
                                 session->onRenderFailed(failedKey, "Render job has no content snapshot");
-#endif
                         });
                     if (!posted)
                         AppLogger::error("PluginProcessor: failed to dispatch render error");
@@ -2146,7 +2131,7 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     }
     mixAuditions(buffer, numSamples, static_cast<double>(getSampleRate()));
     outputSpectrumAnalyzer_.push(buffer);
-#elif JucePlugin_Build_Standalone
+#else
     // --- Standalone state machine ---
     // Clear output buffer
     for (int i = 0; i < totalNumOutputChannels; ++i) {
@@ -2467,8 +2452,6 @@ OpenTuneAudioProcessor::HostTransportSnapshot OpenTuneAudioProcessor::updateHost
 OpenTuneAudioProcessor::DiagnosticInfo OpenTuneAudioProcessor::getDiagnosticInfo(int trackId, uint64_t placementId) const
 {
     DiagnosticInfo info;
-    jassert(editVersionParam_ != nullptr);
-    info.editVersion = editVersionParam_->get();
 
     const auto controlCall = static_cast<DiagnosticControlCall>(lastControlType_.load(std::memory_order_relaxed));
     info.lastControlCall = diagnosticControlCallToString(controlCall);
@@ -2744,24 +2727,6 @@ int OpenTuneAudioProcessor::findPlacementIndexById(int trackId, uint64_t placeme
     return standaloneArrangement_->findPlacementIndexById(trackId, placementId);
 }
 
-bool OpenTuneAudioProcessor::getPlacementByIndex(int trackId,
-                                                 int placementIndex,
-                                                 StandaloneArrangement::Placement& out) const
-{
-    out = StandaloneArrangement::Placement{};
-    jassert(standaloneArrangement_ != nullptr);
-    return standaloneArrangement_->getPlacementByIndex(trackId, placementIndex, out);
-}
-
-bool OpenTuneAudioProcessor::getPlacementById(int trackId,
-                                              uint64_t placementId,
-                                              StandaloneArrangement::Placement& out) const
-{
-    out = StandaloneArrangement::Placement{};
-    jassert(standaloneArrangement_ != nullptr);
-    return standaloneArrangement_->getPlacementById(trackId, placementId, out);
-}
-
 std::optional<SplitOutcome> OpenTuneAudioProcessor::splitPlacementAtSeconds(int trackId, int placementIndex, double splitSeconds)
 {
     jassert(juce::MessageManager::existsAndIsCurrentThread());
@@ -2946,7 +2911,6 @@ std::optional<SplitOutcome> OpenTuneAudioProcessor::splitPlacementAtSeconds(int 
 
     SplitOutcome outcome;
     outcome.trackId = trackId;
-    outcome.sourceId = originalSnapshot->sourceWindow.sourceId;
     outcome.originalPlacementId = originalPlacement.placementId;
     outcome.originalContentKey = originalPlacement.contentKey;
     outcome.leadingPlacementId = leadingPlacement.placementId;
@@ -3089,7 +3053,6 @@ std::optional<MergeOutcome> OpenTuneAudioProcessor::mergePlacements(int trackId,
         if (selectedId == leadingPlacementId || selectedId == trailingPlacementId)
             selectedId = mergedPlacement.placementId;
     selectionAfter.activeTrackId = trackId;
-    selectionAfter.activeTrackIdentity = standaloneArrangement_->getTrackIdentity(trackId);
     selectionAfter.selectedPlacementIds[static_cast<size_t>(trackId)] = mergedPlacement.placementId;
     selectionAfter.selectedTrackIdentities[static_cast<size_t>(trackId)] = selectionAfter.activeTrackIdentity;
     standaloneArrangement_->setSelectionState(selectionAfter);
@@ -3098,7 +3061,6 @@ std::optional<MergeOutcome> OpenTuneAudioProcessor::mergePlacements(int trackId,
 
     MergeOutcome outcome;
     outcome.trackId = trackId;
-    outcome.sourceId = leadingSnapshot->sourceWindow.sourceId;
     outcome.leadingPlacementId = leadingPlacementId;
     outcome.trailingPlacementId = trailingPlacementId;
     outcome.leadingContentKey = leadingPlacement.contentKey;
@@ -3118,11 +3080,6 @@ std::optional<DeleteOutcome> OpenTuneAudioProcessor::deletePlacement(int trackId
         return std::nullopt;
     }
 
-    uint64_t sourceId = 0;
-    if (const auto snap = getContentSnapshot(placement.contentKey)) {
-        sourceId = snap->sourceWindow.sourceId;
-    }
-
     standaloneArrangement_->retirePlacement(trackId, placement.placementId);
     if (!standaloneArrangement_->referencesContentActive(placement.contentKey))
         standaloneContentRepository_->retireClip(placement.contentKey);
@@ -3130,7 +3087,6 @@ std::optional<DeleteOutcome> OpenTuneAudioProcessor::deletePlacement(int trackId
 
     DeleteOutcome outcome;
     outcome.trackId = trackId;
-    outcome.sourceId = sourceId;
     outcome.placementId = placement.placementId;
     outcome.contentKey = placement.contentKey;
     return outcome;
@@ -5830,10 +5786,6 @@ bool OpenTuneAudioProcessor::setContentTimeGrid(ContentKey key,
                     key, std::move(snapshot),
                     source.canonicalBuffer, source.canonicalSampleRate);
         }
-        else if (key.domainKind == DomainKind::ARAAudioModification
-                 && crs != nullptr
-                 && snapshot != nullptr)
-            crs->republishPlaybackSource(key, std::move(snapshot));
     }
     return ok;
 }

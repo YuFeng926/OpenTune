@@ -3,6 +3,8 @@
 #include <cstdio>
 #include <vector>
 
+#include "TestAssert.h"
+
 // ExternalEditSession 三态检查契约：
 //   Pending   — 无 edit.xml / 未标记 returned / curve.bin 缺失以外的失败；
 //   CorruptCurve — edit.xml 已返回但 curve.bin 存在且损坏（可修复后重试）；
@@ -16,17 +18,6 @@ using OpenTune::ContentKey;
 using OpenTune::DomainKind;
 using OpenTune::ExternalCurveCheckResult;
 using OpenTune::ExternalEditSession;
-
-int failures = 0;
-
-void check(bool condition, const char* message)
-{
-    if (!condition)
-    {
-        std::fprintf(stderr, "FAIL: %s\n", message);
-        ++failures;
-    }
-}
 
 std::shared_ptr<OpenTune::PitchCurveSnapshot> makeCurve()
 {

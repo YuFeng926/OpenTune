@@ -75,7 +75,6 @@ public:
     explicit MenuBarComponent(OpenTuneAudioProcessor& processor, Profile profile = Profile::Standalone);
     ~MenuBarComponent() override;
 
-    void paint(juce::Graphics& g) override;
     void resized() override;
 
     void addListener(Listener* listener);

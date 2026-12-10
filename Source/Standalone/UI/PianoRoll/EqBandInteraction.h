@@ -23,7 +23,7 @@ public:
 
     void setRenderer(const EqGraphRenderer* renderer) { renderer_ = renderer; }
 
-    void startDrag(int filterIndex, juce::Point<float> startPos, const EqSettings& currentSettings);
+    void startDrag(int filterIndex, const EqSettings& currentSettings);
     EqSettings updateDrag(juce::Point<float> currentPos, const EqSettings& currentSettings) const;
     void endDrag();
 
@@ -35,7 +35,6 @@ public:
 private:
     const EqGraphRenderer* renderer_ = nullptr;
     int dragFilterIndex_ = -1;
-    juce::Point<float> dragStartPos_;
     EqSettings dragStartSettings_;
     bool isDragging_ = false;
 };

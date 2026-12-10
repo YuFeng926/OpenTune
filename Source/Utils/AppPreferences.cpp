@@ -145,14 +145,6 @@ const char* toThemeToken(ThemeId theme)
     return "aurora";
 }
 
-ThemeId themeFromToken(const juce::String& token)
-{
-    // 主题 UI 仅提供 Aurora；历史持久化的隐藏主题（blue-breeze / dark-blue-grey / overdose）
-    // 与任何未知值都在此解析入口一次性归一到 Aurora，令状态真源始终落在可见集合内。
-    juce::ignoreUnused(token);
-    return ThemeId::Aurora;
-}
-
 const char* toAudioEditingSchemeToken(AudioEditingScheme::Scheme scheme)
 {
     switch (scheme) {
@@ -232,21 +224,6 @@ RenderingPriority renderingPriorityFromToken(const juce::String& token)
 {
     if (token == "cpu-first") return RenderingPriority::CpuFirst;
     return RenderingPriority::GpuFirst;
-}
-
-static juce::String toF0ModelTypeToken(F0ModelType type)
-{
-    switch (type) {
-        case F0ModelType::FCPE: return "fcpe";
-    }
-    return "fcpe";
-}
-
-static F0ModelType fromF0ModelTypeToken(const juce::String& token)
-{
-    if (token == "fcpe") return F0ModelType::FCPE;
-    if (token == "rmvpe") return F0ModelType::FCPE;  // legacy: migrate to FCPE
-    return F0ModelType::FCPE;
 }
 
 const char* toTrackColorModeToken(TrackColorMode mode)
@@ -404,7 +381,6 @@ AppPreferencesState loadStateFromProperties(const juce::PropertiesFile& properti
         state.shared.language = languageFromSystemLocale();
 #endif
     state.shared.language = languageFromToken(properties.getValue(kSharedLanguageKey, toLanguageToken(state.shared.language)));
-    state.shared.theme = themeFromToken(properties.getValue(kSharedThemeKey, toThemeToken(state.shared.theme)));
     state.shared.audioEditingScheme = audioEditingSchemeFromToken(
         properties.getValue(kSharedAudioEditingSchemeKey, toAudioEditingSchemeToken(state.shared.audioEditingScheme)));
     state.shared.pianoRollVisualPreferences.noteNameMode = noteNameModeFromToken(
@@ -461,8 +437,6 @@ AppPreferencesState loadStateFromProperties(const juce::PropertiesFile& properti
     state.shared.accessibilityModeEnabled = properties.getBoolValue(
         kSharedAccessibilityModeEnabledKey,
         state.shared.accessibilityModeEnabled);
-    state.shared.f0ModelType = fromF0ModelTypeToken(
-        properties.getValue(kSharedF0ModelTypeKey, toF0ModelTypeToken(state.shared.f0ModelType)));
     state.shared.suppressEqRemoveConfirmation = properties.getBoolValue(
         kSharedEqSuppressRemoveConfirmationKey,
         state.shared.suppressEqRemoveConfirmation);
@@ -533,8 +507,8 @@ void writeStateToProperties(juce::PropertiesFile& properties, const AppPreferenc
                         state.shared.noteTransposePreviewEnabled);
     properties.setValue(kSharedAccessibilityModeEnabledKey,
                         state.shared.accessibilityModeEnabled);
-    properties.setValue(kSharedF0ModelTypeKey,
-                        toF0ModelTypeToken(state.shared.f0ModelType));
+    // 唯一模型 FCPE；线上键名与写入值保留，历史 "rmvpe" 仍按 FCPE 读（读路径无分支）。
+    properties.setValue(kSharedF0ModelTypeKey, "fcpe");
     properties.setValue(kSharedEqSuppressRemoveConfirmationKey,
                         state.shared.suppressEqRemoveConfirmation);
     properties.setValue(kSharedOnboardingShownKey, state.shared.onboardingShown);
@@ -743,12 +717,6 @@ void AppPreferences::load()
     if (migrateShortcutSchema || hasLegacyVisualPreference || hasLegacyVocoderWeight)
         userSettings->saveIfNeeded();
     TuningConfig::setCurrentTuningHz(state_.shared.tuning.tuningHz);
-}
-
-void AppPreferences::save()
-{
-    const std::lock_guard<std::mutex> lock(mutex_);
-    saveLocked();
 }
 
 void AppPreferences::setLanguage(Language language)

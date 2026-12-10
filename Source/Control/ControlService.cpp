@@ -13,7 +13,6 @@
 #include <mutex>
 #include <optional>
 #include <utility>
-#include <vector>
 
 // Build identity. cmake/OpenTuneControl.cmake defines these for this file only, so that a new commit
 // recompiles nothing else; the fallbacks keep a build without them valid against the schema.
@@ -93,41 +92,38 @@ void ControlService::scheduleStart()
         log("control API: not started: the start could not be queued on the message thread");
 }
 
-bool ControlService::start()
+void ControlService::start()
 {
     jassert(juce::MessageManager::existsAndIsCurrentThread());
-    if (startAttempted_ || stopCalled_ || !options_.enabled)
-        return running_.load();
-    startAttempted_ = true;
+    if (stopCalled_ || !options_.enabled)
+        return;
     try {
-        return startListening();
+        startListening();
     } catch (...) {
         server_.reset();
         log("control API: not started: unexpected error");
-        return false;
     }
 }
 
-bool ControlService::startListening()
+void ControlService::startListening()
 {
     if (!options_.error.empty()) {
         log("control API: not started: " + options_.error);
-        return false;
+        return;
     }
     // OpenTuneAudioProcessor::ensureRuntimeInitialized(): the same sequence as the host entry points
     // (createEditor, prepareToPlay), so that the services and preferences the API reads exist before
     // the first request. It works without an audio device and without a window.
     if (!processor_.ensureRuntimeInitialized()) {
         log("control API: not started: the OpenTune runtime could not be initialised");
-        return false;
+        return;
     }
 
     std::string error;
-    const auto directory =
-        controlResolveDiscoveryDirectory(options_, controlSystemEnvironment, controlCurrentPlatform(), error);
+    const auto directory = controlResolveDiscoveryDirectory(options_, controlCurrentPlatform(), error);
     if (directory.empty()) {
         log("control API: not started: " + error);
-        return false;
+        return;
     }
     ControlServerConfig config;
     config.discoveryDirectory = directory;
@@ -154,7 +150,7 @@ bool ControlService::startListening()
     if (!server->start(error)) {
         jobs->stop();
         log("control API: not started: " + error);
-        return false;
+        return;
     }
     // Requests run on this thread, after this function returned, so they always see the instance id.
     dispatcher->setInstanceId(server->instanceId());
@@ -170,8 +166,6 @@ bool ControlService::startListening()
             readyFileContent_ = expected;
     }
     server_ = std::move(server);
-    running_ = true;
-    return true;
 }
 
 void ControlService::stop() noexcept
@@ -203,7 +197,6 @@ void ControlService::stop() noexcept
     } catch (...) {
         log("control API: unexpected error while stopping");
     }
-    running_ = false;
     // 6. No connection thread reaches AppLogger through this service after this point.
     logGate_->close();
 }

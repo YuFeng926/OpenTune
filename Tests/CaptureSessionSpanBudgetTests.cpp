@@ -27,16 +27,19 @@ using OpenTune::Capture::SegmentState;
 
 struct Counters
 {
+    int publishCount = 0;
     int refresh = 0;
     int fullRender = 0;
     std::map<uint64_t, int> publishPerId;
 };
 
+// 统一 bindings 工厂：同时统计发布总数、按 id 发布数、刷新与整渲染次数。
 ProcessorBindings countingBindings(Counters& c)
 {
     ProcessorBindings b;
     b.publishPlaybackSource =
         [&c](const ContentKey& key, const std::shared_ptr<const OpenTune::EditableContentSnapshot>&) {
+            ++c.publishCount;
             ++c.publishPerId[key.objectId];
         };
     b.refreshSegment = [&c](ContentKey) { ++c.refresh; };
@@ -44,21 +47,6 @@ ProcessorBindings countingBindings(Counters& c)
     b.retireSegment = [](ContentKey) {};
     return b;
 }
-
-struct TestBindings
-{
-    int publishCount = 0;
-
-    ProcessorBindings make()
-    {
-        ProcessorBindings b;
-        b.publishPlaybackSource =
-            [this](const ContentKey&, const std::shared_ptr<const OpenTune::EditableContentSnapshot>&) {
-                ++publishCount;
-            };
-        return b;
-    }
-};
 
 // Feed one block whose two channels hold distinguishable values.
 void feedBlock(CaptureSession& session,
@@ -104,8 +92,8 @@ const juce::AudioBuffer<float>* publishedAudio(const CaptureSegment& segment)
 
 bool testSpanBudgetExhaustionDropsWholeTake()
 {
-    TestBindings bindings;
-    CaptureSession session(bindings.make());
+    Counters counters;
+    CaptureSession session(countingBindings(counters));
     session.prepareToPlay(48000.0, 512, 2);
 
     // Tiny span capacity: 2 spans per take. Discontinuities come from gaps in
@@ -155,7 +143,7 @@ bool testSpanBudgetExhaustionDropsWholeTake()
         if (state == SegmentState::Capturing || state == SegmentState::Pending)
             return false;
     }
-    if (bindings.publishCount != 0)
+    if (counters.publishCount != 0)
         return false;  // no partial success result was published
 
     // Session is idle again; a new arm is possible.
@@ -164,8 +152,8 @@ bool testSpanBudgetExhaustionDropsWholeTake()
 
 bool testLoopRewindKeepsLastWritePerHostSample()
 {
-    TestBindings bindings;
-    CaptureSession session(bindings.make());
+    Counters counters;
+    CaptureSession session(countingBindings(counters));
     session.prepareToPlay(48000.0, 256, 2);
     if (!session.armNewCapture())
         return false;
@@ -190,15 +178,15 @@ bool testLoopRewindKeepsLastWritePerHostSample()
         if (seg->hostStartSample.load(std::memory_order_acquire) != 0
             || seg->hostSampleCount.load(std::memory_order_acquire) != 256)
             return false;
-        return bindings.publishCount == 1;
+        return counters.publishCount == 1;
     }
     return false;
 }
 
 bool testWindowWrapAroundReadWrite()
 {
-    TestBindings bindings;
-    CaptureSession session(bindings.make());
+    Counters counters;
+    CaptureSession session(countingBindings(counters));
     session.prepareToPlay(48000.0, 256, 2);
     if (!session.armNewCapture())
         return false;
@@ -237,8 +225,8 @@ bool testWindowWrapAroundReadWrite()
 
 bool testWindowOverflowEndsTakeAndKeepsWrittenContent()
 {
-    TestBindings bindings;
-    CaptureSession session(bindings.make());
+    Counters counters;
+    CaptureSession session(countingBindings(counters));
     session.prepareToPlay(1000.0, 1000, 2);
     if (!session.armNewCapture())
         return false;
@@ -275,8 +263,8 @@ bool testWindowOverflowEndsTakeAndKeepsWrittenContent()
 
 bool testDiscontinuityAppendsSpanAndContiguousExtends()
 {
-    TestBindings bindings;
-    CaptureSession session(bindings.make());
+    Counters counters;
+    CaptureSession session(countingBindings(counters));
     session.prepareToPlay(1000.0, 100, 2);
     session.testSetSpanCapacityOverride(4);
     if (!session.armNewCapture())
@@ -318,8 +306,8 @@ bool testDiscontinuityAppendsSpanAndContiguousExtends()
 
 bool testExplicitRecordingIgnoresExistingContent()
 {
-    TestBindings bindings;
-    CaptureSession session(bindings.make());
+    Counters counters;
+    CaptureSession session(countingBindings(counters));
     session.prepareToPlay(48000.0, 256, 2);
 
     // Existing Edited content covering the recording range.
@@ -491,8 +479,8 @@ bool testEditedStillReplacesPlaybackWhileProcessingDoesNot()
 
 bool testStopRequestSurvivesActiveWriter()
 {
-    TestBindings bindings;
-    CaptureSession session(bindings.make());
+    Counters counters;
+    CaptureSession session(countingBindings(counters));
     session.prepareToPlay(1000.0, 256, 1);
 
     // A: stop latched while the writer bit is held, retried by tick().

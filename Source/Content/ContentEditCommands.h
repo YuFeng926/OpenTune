@@ -27,10 +27,8 @@ struct EditableContentSnapshot;
 
 using ContentCommitSnapshot = std::shared_ptr<const EditableContentSnapshot>;
 
-using ContentEditRangeSeconds = NoteRangeSeconds;
-
 struct ContentNoteRangePatch {
-    ContentEditRangeSeconds affectedRange;
+    NoteRangeSeconds affectedRange;
     std::vector<Note> afterNotesInRange;
 };
 

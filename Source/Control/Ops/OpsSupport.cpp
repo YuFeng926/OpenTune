@@ -82,6 +82,15 @@ JsonValue controlJsonNumber(double value, int decimals)
     return JsonValue::number(digits, digits == "0" ? 0.0 : static_cast<double>(integer) / scale);
 }
 
+JsonValue controlFieldJson(JsonValue before, JsonValue after, const char* unit)
+{
+    auto field = JsonValue::object();
+    field.appendMember("before", std::move(before));
+    field.appendMember("after", std::move(after));
+    field.appendMember("unit", unit != nullptr ? JsonValue::string(unit) : JsonValue());
+    return field;
+}
+
 double controlNoteTargetMidi(const Note& note, float tuningHz)
 {
     // PitchUtils::freqToMidi(): MIDI note number of a frequency at the given A4.
@@ -429,8 +438,7 @@ JsonValue ControlContentVersions::tokensJson() const
     return json;
 }
 
-ControlContentVersions controlContentVersions(ControlOpContext&, const std::string& contentId,
-                                              const EditableContentSnapshot& snapshot)
+ControlContentVersions controlContentVersions(const std::string& contentId, const EditableContentSnapshot& snapshot)
 {
     ControlContentVersions versions;
     versions.contentId = contentId;
@@ -515,7 +523,7 @@ ControlWorldVersions controlCaptureWorldVersions(ControlOpContext& context)
     world.trackState = controlTrackStateVersion(context);
     for (const auto& key : controlLiveContents(context))
         if (const auto snapshot = controlLiveSnapshot(context, key))
-            world.contents.push_back(controlContentVersions(context, controlContentId(context, key), *snapshot));
+            world.contents.push_back(controlContentVersions(controlContentId(context, key), *snapshot));
     return world;
 }
 

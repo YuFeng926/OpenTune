@@ -22,8 +22,6 @@ uint64_t SourceStore::createSource(CreateSourceRequest request, uint64_t forcedS
     {
         if (request.audioBuffer->getNumChannels() <= 0 || request.audioBuffer->getNumSamples() <= 0)
             return 0;
-        request.numChannels = request.audioBuffer->getNumChannels();
-        request.numSamples = request.audioBuffer->getNumSamples();
     }
 
     SourceEntry source;
@@ -32,8 +30,6 @@ uint64_t SourceStore::createSource(CreateSourceRequest request, uint64_t forcedS
     source.sourceFilePath = std::move(request.sourceFilePath);
     source.audioBuffer = std::move(request.audioBuffer);
     source.sampleRate = request.sampleRate;
-    source.numChannels = request.numChannels;
-    source.numSamples = request.numSamples;
     const uint64_t sourceId = source.sourceId;
 
     const juce::ScopedWriteLock writeLock(lock_);
@@ -83,14 +79,6 @@ bool SourceStore::retireSource(uint64_t id)
     return true;
 }
 
-bool SourceStore::isRetired(uint64_t id) const
-{
-    if (id == 0) return false;
-    const juce::ScopedReadLock readLock(lock_);
-    const auto it = sources_.find(id);
-    return it != sources_.end() && it->second.isRetired_;
-}
-
 bool SourceStore::physicallyDeleteIfReclaimable(uint64_t id)
 {
     if (id == 0) return false;
@@ -130,10 +118,7 @@ bool SourceStore::getSnapshot(uint64_t sourceId, SourceSnapshot& out) const
     out.sourceId = it->second.sourceId;
     out.displayName = it->second.displayName;
     out.sourceFilePath = it->second.sourceFilePath;
-    out.audioBuffer = it->second.audioBuffer;
     out.sampleRate = it->second.sampleRate;
-    out.numChannels = it->second.numChannels;
-    out.numSamples = it->second.numSamples;
     return true;
 }
 

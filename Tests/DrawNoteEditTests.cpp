@@ -7,6 +7,8 @@
 #include <utility>
 #include <vector>
 
+#include "TestAssert.h"
+
 namespace {
 
 using namespace OpenTune;
@@ -43,7 +45,7 @@ Note makeDrawnNote(double start, double end, float pitch)
 
 bool near(float left, float right)
 {
-    return std::abs(left - right) < 0.001f;
+    return OpenTune::TestSupport::nearlyEqual(left, right, 0.001);
 }
 
 bool sameNote(const Note& left, const Note& right)

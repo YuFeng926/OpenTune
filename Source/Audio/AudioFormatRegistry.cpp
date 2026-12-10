@@ -67,9 +67,7 @@ juce::String probeWavContainer(const juce::File& file)
             const auto formatCode = readLittleEndian16(header + offset + 0);
             const auto numChannels = readLittleEndian16(header + offset + 2);
             const auto sampleRate = readLittleEndian32(header + offset + 4);
-            const auto bitsPerSample = (offset + 16 <= bytesRead)
-                ? readLittleEndian16(header + offset + 14)
-                : 0;
+            const auto bitsPerSample = readLittleEndian16(header + offset + 14);
 
             detail += " formatCode=0x" + juce::String::toHexString(static_cast<int>(formatCode)).paddedLeft('0', 4);
             detail += " channels=" + juce::String(static_cast<int>(numChannels));

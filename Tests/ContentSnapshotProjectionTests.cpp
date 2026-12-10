@@ -11,7 +11,6 @@
 #include "../Source/Utils/PlaybackAudioReader.h"
 #include "../Source/Render/PlaybackReadSource.h"
 #include "../Source/Render/StretcherPool.h"
-#include "../Source/Inference/SoundTouchStretcher.h"
 #include "../Source/Utils/TimeCoordinate.h"
 #include "../Source/Utils/F0Timeline.h"
 #include "../Source/Utils/SourceWindow.h"
@@ -20,6 +19,8 @@
 #include "../Source/Content/ContentPatchGeometry.h"
 #include "../Source/ARA/OpenTunePlaybackRenderer.h"
 #include "ContentEditCommandsStub.h"
+
+#include "TestAssert.h"
 
 #include <algorithm>
 #include <cmath>
@@ -32,7 +33,7 @@ namespace {
 
 bool nearlyEqual(double lhs, double rhs)
 {
-    return std::abs(lhs - rhs) <= 1.0e-9;
+    return OpenTune::TestSupport::nearlyEqual(lhs, rhs, 1.0e-9);
 }
 
 std::shared_ptr<OpenTune::PitchCurve> makeUsableOriginalF0Curve()

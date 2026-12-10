@@ -2,6 +2,7 @@
 #include "Content/EditableContentSnapshot.h"
 #include "Utils/PianoRollEditAction.h"
 #include "Utils/SelectedNoteParameterEdit.h"
+#include "NoteCompare.h"
 #include <algorithm>
 #include <cmath>
 #include <iostream>
@@ -16,50 +17,10 @@ namespace {
 using namespace OpenTune;
 using namespace OpenTune::TestSupport;
 
-bool sameNote(const Note& left, const Note& right)
-{
-    return left.startTime == right.startTime
-        && left.endTime == right.endTime
-        && left.pitch == right.pitch
-        && left.pitchOffset == right.pitchOffset
-        && left.originalPitch == right.originalPitch
-        && left.retuneSpeed == right.retuneSpeed
-        && left.vibratoDepth == right.vibratoDepth
-        && left.vibratoRate == right.vibratoRate
-        && left.pitchDriftScale == right.pitchDriftScale
-        && left.dirty == right.dirty;
-}
-
-bool sameNotes(const std::vector<Note>& left, const std::vector<Note>& right)
-{
-    if (left.size() != right.size())
-        return false;
-    for (size_t i = 0; i < left.size(); ++i) {
-        if (!sameNote(left[i], right[i]))
-            return false;
-    }
-    return true;
-}
-
-bool sameSegment(const PitchCorrectionSegment& left, const PitchCorrectionSegment& right)
-{
-    return left.startFrame == right.startFrame
-        && left.endFrame == right.endFrame
-        && left.f0Data == right.f0Data
-        && left.source == right.source;
-}
-
-bool sameSegments(const std::vector<PitchCorrectionSegment>& left,
-                  const std::vector<PitchCorrectionSegment>& right)
-{
-    if (left.size() != right.size())
-        return false;
-    for (size_t i = 0; i < left.size(); ++i) {
-        if (!sameSegment(left[i], right[i]))
-            return false;
-    }
-    return true;
-}
+using OpenTune::TestSupport::sameNote;
+using OpenTune::TestSupport::sameNotes;
+using OpenTune::TestSupport::sameSegment;
+using OpenTune::TestSupport::sameSegments;
 
 EditableContentSnapshot makeSnapshot()
 {

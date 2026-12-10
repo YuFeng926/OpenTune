@@ -1,6 +1,5 @@
 #include "RenderWorker.h"
 #include "ContentRenderService.h"
-#include "../Runtime/ProcessRenderRuntime.h"
 #include "../Utils/AppLogger.h"
 #include <algorithm>
 #include <iterator>
@@ -206,10 +205,8 @@ void RenderWorker::syncStage1QueueLocked(
         {
             const juce::String reason = !lease_.isValid()
                 ? "RenderWorker rejected the chunk because its execution lease is unavailable"
-                : queue_.size() >= RenderWorker::kMaxQueueDepth
-                    ? "RenderWorker queue is full (capacity="
-                        + juce::String(RenderWorker::kMaxQueueDepth) + ")"
-                    : "RenderWorker rejected the chunk without exposing an internal cause";
+                : "RenderWorker queue is full (capacity="
+                    + juce::String(RenderWorker::kMaxQueueDepth) + ")";
             rejectedJobs.push_back({pending, reason});
         }
     }
@@ -356,12 +353,6 @@ int RenderWorker::inFlight() const noexcept
 {
     std::lock_guard<std::mutex> lk(mutex_);
     return inFlight_;
-}
-
-bool RenderWorker::isPaused() const noexcept
-{
-    std::lock_guard<std::mutex> lk(mutex_);
-    return paused_;
 }
 
 void RenderWorker::settleRenderCallbackFailure(const RenderJob& job,

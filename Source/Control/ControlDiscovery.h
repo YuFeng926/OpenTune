@@ -66,8 +66,8 @@ ControlPlatform controlCurrentPlatform();
  * string and sets error when no directory can be determined. Options must already be valid.
  * Pure function; thread-safe.
  */
-std::string controlResolveDiscoveryDirectory(const ControlApiOptions& options, const ControlEnvironmentLookup& env,
-                                             ControlPlatform platform, std::string& error);
+std::string controlResolveDiscoveryDirectory(const ControlApiOptions& options, ControlPlatform platform,
+                                             std::string& error);
 
 /** Process id of this process. */
 std::int64_t controlCurrentProcessId();
@@ -111,7 +111,6 @@ public:
     /** Deletes the file written by publish(), never a file of another process. Idempotent. */
     void withdraw();
 
-    const std::string& directory() const { return directory_; }
     /** <D>/<pid>.json of this process. */
     std::string filePath() const;
 

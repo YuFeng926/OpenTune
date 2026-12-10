@@ -31,11 +31,11 @@ public:
     void clear();
     void collectPlaybackSnapshots();
 
+private:
     // Preparation thread / offline export. Native identity and global origin
     // travel with the immutable result.
     static PlaybackPreparedDry prepareDry(const NativePcmSource& native, double targetSr);
 
-private:
     void prepareSourceDry(PlaybackReadSource& src, double targetSr);
     void recomputePreparedBytes();
     void collectRetiredMapsLocked();

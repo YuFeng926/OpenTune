@@ -17,12 +17,7 @@
 
 using namespace OpenTune;
 
-static int failures = 0;
-
-static void check(bool ok, const char* message)
-{
-    if (!ok) { std::fprintf(stderr, "FAIL: %s\n", message); ++failures; }
-}
+#include "TestAssert.h"
 
 // 参考实现：直接扫真实 PCM，用与缓存区块相同的 setRange 量化。
 // 查询结果与该参考逐位一致，即证明缓存区块与 PCM 边缘聚合可交换。

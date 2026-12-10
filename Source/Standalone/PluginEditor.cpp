@@ -54,7 +54,6 @@
 #include <atomic>
 #include <cstdlib>
 #include <algorithm>
-#include <mutex>
 
 namespace OpenTune {
 
@@ -506,8 +505,7 @@ static bool runDebugSelfTests(OpenTuneAudioProcessor& processor, juce::AudioProc
 #endif
 
 DetectedKey OpenTuneAudioProcessorEditor::resolveScaleForPlacementContent(int trackId,
-                                                                                  int placementIndex,
-                                                                                  juce::String* sourceOut) const
+                                                                          int placementIndex) const
 {
     const auto defaultKey = []() {
         DetectedKey k;  // C Major, 0.0 confidence, origin=Unset —— 无检测信息的兜底显示值
@@ -523,13 +521,10 @@ DetectedKey OpenTuneAudioProcessorEditor::resolveScaleForPlacementContent(int tr
     if (contentKey.isValid()) {
         auto snap = processorRef_.getContentSnapshot(contentKey);
         const DetectedKey detectedKey = snap ? snap->detectedKey : DetectedKey{};
-        if (detectedKey.origin != Origin::Unset) {
-            if (sourceOut) *sourceOut = "content";
+        if (detectedKey.origin != Origin::Unset)
             return detectedKey;
-        }
     }
 
-    if (sourceOut) *sourceOut = "default";
     return defaultKey();
 }
 
@@ -556,20 +551,8 @@ void OpenTuneAudioProcessorEditor::applyResolvedScaleToUi(const DetectedKey& key
 
 void OpenTuneAudioProcessorEditor::applyResolvedScaleForPlacementContent(int trackId, int placementIndex)
 {
-    juce::String source;
-    const DetectedKey key = resolveScaleForPlacementContent(trackId, placementIndex, &source);
+    const DetectedKey key = resolveScaleForPlacementContent(trackId, placementIndex);
     applyResolvedScaleToUi(key);
-
-    const ContentKey contentKey = (trackId >= 0 && placementIndex >= 0)
-        ? getStandaloneContentKey(processorRef_, trackId, placementIndex)
-        : ContentKey{};
-    juce::ignoreUnused(contentKey);
-    DBG("ScaleSyncTrace: source=" + source
-        + " trackId=" + juce::String(trackId)
-        + " placementIndex=" + juce::String(placementIndex)
-        + " contentKey=" + juce::String(static_cast<juce::int64>(contentKey.objectId))
-        + " root=" + juce::String(lastResolvedScaleRootNote_)
-        + " scale=" + juce::String(lastResolvedScaleType_));
 }
 
 OpenTuneAudioProcessorEditor::OpenTuneAudioProcessorEditor(OpenTuneAudioProcessor& p)
@@ -595,9 +578,6 @@ OpenTuneAudioProcessorEditor::OpenTuneAudioProcessorEditor(OpenTuneAudioProcesso
     // EQ popup「以后不再提示」偏好直接注入（无中转层）
     pianoRoll_.setAppPreferences(&appPreferences_);
 
-    // Initialize track volumes array
-    lastTrackVolumes_.fill(1.0f);
-    
     // Hide original menu bar as we moved it to TransportBar
     menuBar_.setVisible(false);
 
@@ -749,7 +729,6 @@ OpenTuneAudioProcessorEditor::OpenTuneAudioProcessorEditor(OpenTuneAudioProcesso
         if (auto* handler = pianoRoll_.getToolHandler())
             handler->setPitchGridMode(mode);
     };
-    // parameterPanel_.setRetuneSpeed(processorRef_.getRetuneSpeed());
     parameterPanel_.setRetuneSpeed(PitchControlConfig::kDefaultRetuneSpeedPercent);
     pianoRoll_.setRetuneSpeed(PitchControlConfig::kDefaultRetuneSpeedNormalized);
 
@@ -758,7 +737,7 @@ OpenTuneAudioProcessorEditor::OpenTuneAudioProcessorEditor(OpenTuneAudioProcesso
     arrangementView_.addListener(this);
     contentRoot_.addAndMakeVisible(arrangementView_);
     overviewStrip_.addListener(this);
-    // Initial sync: track panel visible track count 鈫?arrangement view
+    // 初始同步：轨道面板的可见轨数 → arrangement view
     arrangementView_.setVisibleTrackCount(trackPanel_.getVisibleTrackCount());
 
     // Setup Piano Roll (main editor area)
@@ -1611,7 +1590,7 @@ ImportDropTarget OpenTuneAudioProcessorEditor::resolveImportDropTarget(int globa
 
     if (!isInsideArrangement)
     {
-        // Non-Arrangement drop 鈫?fallback to active track
+        // 落点在 Arrangement 之外 → 回退到当前活动轨道
         result.kind = ImportDropTarget::Kind::FallbackActiveTrack;
         result.trackId = getStandaloneActiveTrack(processorRef_);
         return result;
@@ -2146,10 +2125,6 @@ void OpenTuneAudioProcessorEditor::syncSharedAppPreferences()
 
     if (!appPreferences_.getNoteTransposePreviewEnabled())
         processorRef_.stopNotePitchAudition();
-
-    if (appliedExperimentalFeaturesEnabled_ != experimentalFeaturesEnabled) {
-        appliedExperimentalFeaturesEnabled_ = experimentalFeaturesEnabled;
-    }
 
     if (languageState_ != nullptr) {
         languageState_->language = sharedPreferences.language;
@@ -2705,7 +2680,6 @@ void OpenTuneAudioProcessorEditor::advanceImport()
         if (externalEditImport)
             continue;
         arrangementView_.grabKeyboardFocus();
-        arrangementView_.resetUserZoomFlag();
         pianoRoll_.resetUserZoomFlag();
         if (item.analysisRequested) {
             originalF0OverlayLatched_ = true;
@@ -2911,32 +2885,27 @@ void OpenTuneAudioProcessorEditor::exportAudioRequested(MenuBarComponent::Export
             safeThis->advancePendingExport();
             };
 
-            auto beginExport = [startExport](bool pickLocation)
-            {
-                startExport(pickLocation);
-            };
-
-            auto chooseDestinationThenExport = [safeThis, file, beginExport]
+            auto chooseDestinationThenExport = [safeThis, file, startExport]
             {
                 if (safeThis == nullptr)
                     return;
 #if JUCE_IOS
                 if (currentIosFormFactor() == IosFormFactor::Phone)
                 {
-                    beginExport(true);
+                    startExport(true);
                     return;
                 }
                 ConfirmDialogContent::launch(
                     new ConfirmDialogContent(
                         LOC_RAW("Save Exported Audio"),
                         LOC_RAW("Save to the OpenTune Exports folder, or choose another location in Files?"),
-                        { { LOC_RAW("OpenTune Exports"), [beginExport] { beginExport(false); }, true },
-                          { LOC_RAW("Choose Location..."), [beginExport] { beginExport(true); }, false },
+                        { { LOC_RAW("OpenTune Exports"), [startExport] { startExport(false); }, true },
+                          { LOC_RAW("Choose Location..."), [startExport] { startExport(true); }, false },
                           { LOC(kCancel), nullptr, false } }),
                     &safeThis->contentRoot_);
 #else
                 juce::ignoreUnused(safeThis);
-                beginExport(false);
+                startExport(false);
 #endif
             };
 
@@ -3709,7 +3678,7 @@ void OpenTuneAudioProcessorEditor::scaleChanged(int rootNote, int scaleType)
     const int newRoot = juce::jlimit(0, 11, rootNote);
     const int newScaleType = juce::jlimit(1, 8, scaleType);
 
-    const DetectedKey oldResolved = resolveScaleForPlacementContent(activeTrack, activePlacementIndex, nullptr);
+    const DetectedKey oldResolved = resolveScaleForPlacementContent(activeTrack, activePlacementIndex);
     const int oldRootNote = static_cast<int>(oldResolved.root);
     const int oldScaleType = OpenTune::scaleToUiScaleType(oldResolved.scale);
 
@@ -3726,13 +3695,6 @@ void OpenTuneAudioProcessorEditor::scaleChanged(int rootNote, int scaleType)
         processorRef_.getContentCommands()->setDetectedKey(activeContentKey, newKey);
     }
     applyScaleToUi(newRoot, newScaleType);
-
-    DBG("ScaleSyncTrace: source=manual trackId=" + juce::String(activeTrack)
-        + " placementIndex=" + juce::String(activePlacementIndex)
-        + " contentKey.objectId=" + juce::String(static_cast<juce::int64>(activeContentKey.objectId))
-        + " root=" + juce::String(newRoot)
-        + " scale=" + juce::String(newScaleType));
-
 }
 
 void OpenTuneAudioProcessorEditor::timelineDisplayModeChanged(TimelineDisplayMode mode)
@@ -3869,7 +3831,6 @@ bool OpenTuneAudioProcessorEditor::setTrackMix(int trackId, std::optional<bool> 
                          || soloBefore != arrangement->isTrackSolo(trackId)
                          || volumeBefore != arrangement->getTrackVolume(trackId)
                          || colourBefore != arrangement->getTrackColour(trackId);
-    lastTrackVolumes_[static_cast<size_t>(trackId)] = arrangement->getTrackVolume(trackId);
     if (changed) {
         projectSession_.markDirty();
         syncTrackMixToPanel();
@@ -3887,7 +3848,6 @@ void OpenTuneAudioProcessorEditor::syncTrackMixToPanel()
         trackPanel_.setTrackSolo(trackId, arrangement->isTrackSolo(trackId));
         trackPanel_.setTrackVolume(trackId, arrangement->getTrackVolume(trackId));
         trackPanel_.setTrackColour(trackId, arrangement->getTrackColour(trackId));
-        lastTrackVolumes_[static_cast<size_t>(trackId)] = arrangement->getTrackVolume(trackId);
     }
     const int activeTrack = arrangement->getActiveTrackId();
     if (activeTrack >= 0 && activeTrack < arrangement->getNumTracks())
@@ -3908,7 +3868,7 @@ void OpenTuneAudioProcessorEditor::trackHeightChanged(int newHeight)
         trackPanel_.setTrackHeight(newHeight);
     }
     
-    // 鍒锋柊ArrangementView
+    // 刷新 ArrangementView
     if (needsArrangementRebuild)
         arrangementView_.requestContentRedraw();
 
@@ -4570,9 +4530,7 @@ void OpenTuneAudioProcessorEditor::refreshAllUIFromProject()
     }
 
     // 轨道头数量存在编曲模型里：新工程按保存值恢复，旧工程按占用轨道推断。
-    int visibleCount = trackPanel_.getVisibleTrackCount();
-    if (auto* arrangement = processorRef_.getStandaloneArrangement())
-        visibleCount = arrangement->getVisibleTrackCount();
+    const int visibleCount = processorRef_.getStandaloneArrangement()->getVisibleTrackCount();
     trackPanel_.setVisibleTrackCount(visibleCount);
     arrangementView_.setVisibleTrackCount(visibleCount);
     trackPanel_.setActiveTrack(getStandaloneActiveTrack(processorRef_));

@@ -62,10 +62,6 @@ public:
         normalizeNonOverlapping(notes_);
     }
 
-    void clear() {
-        notes_.clear();
-    }
-
     const std::vector<Note>& getNotes() const {
         return notes_;
     }

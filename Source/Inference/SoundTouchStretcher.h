@@ -1,9 +1,8 @@
 /**
  * SoundTouchStretcher — Wrapper around soundtouch::SoundTouch (WSOLA time-stretch).
  *
- * Replaces the archived phase-vocoder stretcher (2026-05-19).  WSOLA is a
- * time-domain algorithm: no STFT analysis-resynthesis, no phase reconstruction —
- * physically eliminates the chorus/phasing artifacts inherent to phase vocoder.
+ * WSOLA is a time-domain algorithm: no STFT analysis-resynthesis, no phase
+ * reconstruction.
  *
  * Used for OpenTune Stage 2 time-stretch:
  *   - per-content persistent instance (lazy-constructed by content owner)
@@ -17,12 +16,8 @@
  *                                isLast=true also calls SoundTouch::flush()
  *   3. pull(out, max)          — drains receiveSamples(); call until available()==0
  *
- * Compared to the archived phase-vocoder stretcher:
- *   - single-pass push() replaces RB's two-pass study() + process()
- *   - TempoSchedule replaces KeyFrameMap (SoundTouch has no setKeyFrameMap; we
- *     drive setTempo() at segment boundaries instead)
- *   - endpoint ±N sample drift (WSOLA discrete hops) handled by caller via
- *     truncate-or-zero-pad against expected length
+ * Endpoint ±N sample drift (WSOLA discrete hops) is handled by the caller via
+ * truncate-or-zero-pad against the expected length.
  */
 #pragma once
 
@@ -58,7 +53,7 @@ public:
             double outputSeconds;
         };
         std::vector<Anchor> anchors;       // ascending; endpoints (Clip Start/End) included
-        double totalOutputSeconds = 0.0;    // == anchors.back().sourceSeconds (端点不变量)
+        double totalOutputSeconds = 0.0;    // == anchors.back().outputSeconds (端点不变量下亦等于 last source_seconds)
         bool   identity = false;            // every segment ratio == 1.0
 
         /// Locate the segment index containing sourceSeconds (0-based; clamped to last).

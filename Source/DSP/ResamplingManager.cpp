@@ -385,12 +385,6 @@ RangePlan buildRangePlan(r8b::CDSPResampler24& resampler, int64_t outputBegin,
 
 } // namespace
 
-ResamplingManager::ResamplingManager() {
-}
-
-ResamplingManager::~ResamplingManager() {
-}
-
 std::vector<float> ResamplingManager::downsampleForInference(
     const float* input, size_t inputLength,
     double inputSR, double targetSR

@@ -104,7 +104,7 @@ public:
     void pitchShiftRequested() override;
 
     // MenuBarComponent::Listener
-    void importAudioRequested() override;  // 新版本：不再需要trackId参数
+    void importAudioRequested() override;
     void exportAudioRequested(MenuBarComponent::ExportType exportType) override;  // 使用ExportType枚举
     void openProjectRequested() override;
     void saveProjectRequested() override;
@@ -161,7 +161,6 @@ public:
 
     void scrollModeChanged(bool isContinuous) override;
     void timelineDisplayModeChanged(TimelineDisplayMode mode) override;
-    // trackHeightChanged已在TrackPanelComponent::Listener中声明
 
     // PianoRollComponent::Listener
     bool playheadPositionChangeRequested(double timeSeconds) override;
@@ -193,7 +192,7 @@ private:
                                       const std::function<bool(UndoAction*)>& validateTop = {});
 
     // 调式状态辅助
-    DetectedKey resolveScaleForPlacementContent(int trackId, int placementIndex, juce::String* sourceOut = nullptr) const;
+    DetectedKey resolveScaleForPlacementContent(int trackId, int placementIndex) const;
     void applyScaleToUi(int rootNote, int scaleType);
     void applyResolvedScaleToUi(const DetectedKey& key);
     void applyResolvedScaleForPlacementContent(int trackId, int placementIndex);
@@ -361,7 +360,6 @@ private:
     PitchShiftSettings lastPitchShiftIndicatorSettings_;
     ContentKey pendingContentChangedKey_;
     TimelineDisplayMode timelineDisplayMode_ = TimelineDisplayMode::Time;
-    bool appliedExperimentalFeaturesEnabled_ = false;
     AudioEditingScheme::Scheme appliedAudioEditingScheme_ = AudioEditingScheme::Scheme::CorrectedF0Primary;
 #if JUCE_DEBUG
     int diagnosticHeartbeatCounter_ = 0;
@@ -375,8 +373,7 @@ private:
     int lastResolvedScaleType_ = 1;  // 1=Major
     double lastUndoRedoShortcutMs_ = 0.0;
     bool suppressScaleChangedCallback_ = false;
-    std::array<float, OpenTuneAudioProcessor::MAX_TRACKS> lastTrackVolumes_;
-    
+
     // Original F0 阻塞事务锁：提取开始后 latch，直到"提取成功且当前钢琴卷帘可见"才释放
     bool originalF0OverlayLatched_ = false;
     ContentKey originalF0OverlayTargetContentKey_;

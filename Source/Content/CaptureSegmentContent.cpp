@@ -73,9 +73,6 @@ void CaptureSegmentContent::applyAudioBuffer(const juce::AudioBuffer<float>& buf
 void CaptureSegmentContent::applyAudioBuffer(std::shared_ptr<const juce::AudioBuffer<float>> buffer,
                                              double sampleRate)
 {
-    if (buffer == nullptr)
-        return;
-
     const double durationSeconds = TimeCoordinate::samplesToSeconds(buffer->getNumSamples(), sampleRate);
 
     content_.audioBuffer = std::move(buffer);

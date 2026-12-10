@@ -22,7 +22,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -517,11 +516,6 @@ void OpenTuneDocumentController::collectPlaybackSnapshots()
     jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
     if (contentRenderService_ != nullptr)
         contentRenderService_->collectPlaybackSnapshots();
-}
-
-void OpenTuneDocumentController::didUpdateMusicalContextProperties(juce::ARAMusicalContext* musicalContext)
-{
-    juce::ignoreUnused(musicalContext);
 }
 
 void OpenTuneDocumentController::didUpdateRegionSequenceProperties(juce::ARARegionSequence* regionSequence)
@@ -1735,10 +1729,6 @@ void OpenTuneDocumentController::removeCRSArtifactsForModification(const AudioMo
     contentRenderService_->removeRenderCache(key);
 }
 
-// Removed rebuildCRSForSource per architecture: sample access enable is permission,
-// not user intent. 新内容仅由用户 Read（requestReadAudioForPlaybackRegion）读取；
-// archive 恢复且已有有效 F0 的内容在 endEditing/access 后自动重建 PCM。
-
 void OpenTuneDocumentController::scheduleAsyncF0Extraction(
     AudioModification& modification, AraF0Pcm pcm, const OriginalF0InputStamp& stamp)
 {
@@ -2112,20 +2102,15 @@ void OpenTuneDocumentController::invalidateAllModificationCaches()
     }
 }
 
-bool OpenTuneDocumentController::removePlaybackRegion(juce::ARAPlaybackRegion* playbackRegion)
+void OpenTuneDocumentController::removePlaybackRegion(juce::ARAPlaybackRegion* playbackRegion)
 {
-    const auto oldSize = playbackRegions_.size();
     playbackRegions_.erase(std::remove_if(playbackRegions_.begin(), playbackRegions_.end(),
                                           [playbackRegion](const PlaybackRegion& region)
                                           {
                                               return region.playbackRegion == playbackRegion;
                                           }),
                            playbackRegions_.end());
-    return playbackRegions_.size() != oldSize;
 }
-
-// RestoredContentBinding removed — ARA archive now uses ContentKey + content payload.
-// Legacy archive records are skipped during doRestoreObjectsFromStream.
 
 bool OpenTuneDocumentController::hostSeekAvailable()
 {

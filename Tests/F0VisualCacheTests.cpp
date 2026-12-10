@@ -28,12 +28,7 @@
 
 using namespace OpenTune;
 
-static int failures = 0;
-
-static void check(bool ok, const char* message)
-{
-    if (!ok) { std::fprintf(stderr, "FAIL: %s\n", message); ++failures; }
-}
+#include "TestAssert.h"
 
 namespace {
 

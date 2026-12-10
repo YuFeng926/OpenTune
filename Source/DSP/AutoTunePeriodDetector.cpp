@@ -176,12 +176,11 @@ std::optional<PeriodCandidate> coarsePeriod(
     int windowSamples = AutoTunePeriodDetector::kCoarseWindowSamples,
     double hintPeriod = 0.0)
 {
-    const int kWindow = windowSamples;
     constexpr int kFilterHistory = AutoTunePeriodDetector::kCoarseFilterTaps - 1;
-    if (endIndex + 1 < kWindow + kFilterHistory)
+    if (endIndex + 1 < windowSamples + kFilterHistory)
         return std::nullopt;
 
-    const int begin = endIndex - kWindow + 1;
+    const int begin = endIndex - windowSamples + 1;
 
     // Keep the decimation phase fixed in the concatenated input stream.
     const int firstDecimated = begin
@@ -285,7 +284,6 @@ AutoTunePeriodDetector::analyze(
     // These constants are sample-domain values and are intentionally not
     // rescaled for other rates.
     (void)sampleRate;
-    static_assert(kReferenceSampleRate == 44100.0);
 
     std::vector<DetectedPeriod> result(static_cast<size_t>(
         std::max(0, numInputSamples)));

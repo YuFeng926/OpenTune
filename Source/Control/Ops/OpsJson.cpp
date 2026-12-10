@@ -74,6 +74,11 @@ const char* controlEditingSchemeName(AudioEditingScheme::Scheme scheme)
     return scheme == AudioEditingScheme::Scheme::NotesPrimary ? "openDyne" : "openTune";
 }
 
+const char* controlRenderingPriorityName(RenderingPriority priority)
+{
+    return priority == RenderingPriority::CpuFirst ? "cpuFirst" : "gpuFirst";
+}
+
 JsonValue controlProcessingJson(const SharedPreferencesState& preferences, const ControlProcessingRuntime* runtime)
 {
     auto json = JsonValue::object();
@@ -83,9 +88,8 @@ JsonValue controlProcessingJson(const SharedPreferencesState& preferences, const
     // The "hybrid" (light pitch correction) switch of the processing preferences.
     json.appendMember("hybridMode", JsonValue::boolean(preferences.lightPitchCorrectionEnabled));
     json.appendMember("f0Model", JsonValue::string("fcpe")); // F0ModelType has FCPE only
-    json.appendMember(
-        "renderingPriority",
-        JsonValue::string(preferences.renderingPriority == RenderingPriority::CpuFirst ? "cpuFirst" : "gpuFirst"));
+    json.appendMember("renderingPriority",
+                      JsonValue::string(controlRenderingPriorityName(preferences.renderingPriority)));
     if (runtime != nullptr) {
         json.appendMember("backend", JsonValue::string(runtime->backend));
         json.appendMember("vocoderReady", JsonValue::boolean(runtime->vocoderReady));

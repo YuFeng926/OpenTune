@@ -102,7 +102,6 @@ public:
 
     std::size_t queueDepth() const noexcept;
     int inFlight() const noexcept;
-    bool isPaused() const noexcept;
 
 private:
     struct RejectedStage1Job

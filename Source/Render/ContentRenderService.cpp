@@ -1,7 +1,6 @@
 #include "ContentRenderService.h"
 
 #include "RenderChunkPlanner.h"
-#include "Stage2TimeStretchRebuilder.h"
 #include "../Inference/SoundTouchStretcher.h"
 #include "../Runtime/ProcessRenderRuntime.h"
 #include "../Utils/TimeCoordinate.h"
@@ -191,14 +190,11 @@ bool ContentRenderService::enqueueRender(
     RenderJob job,
     const std::vector<PlaybackSampleGeometry::SampleSpan>& requestRanges)
 {
-    if (job.kind != RenderJob::Kind::Stage1Render
-        || job.renderCache == nullptr
+    if (job.renderCache == nullptr
         || job.contentSnapshot == nullptr
         || job.audioBuffer == nullptr
         || requestRanges.empty())
         return false;
-
-    job.contentRevision = job.contentSnapshot->contentRevision;
 
     // 即时提取 active-EQ Note 的样本保护范围（只保留 start/end，不复制
     // EqSettings），仅本调用栈内读取，不存储。用现有 TimeCoordinate floor/ceil
@@ -304,9 +300,6 @@ void ContentRenderService::clearAll()
 
 void ContentRenderService::preparePlaybackSampleRate(double targetSr)
 {
-    if (targetSr <= 0.0)
-        return;
-
     if (!renderCaches_.preparePlaybackSampleRate(targetSr))
         return;
     playbackSources_.setPlaybackSampleRate(targetSr);

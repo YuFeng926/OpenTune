@@ -412,7 +412,7 @@ void OpenTuneAudioProcessorEditor::rememberPresentedPianoRollViewport()
 }
 
 // =========================================================================
-// paint / resized / mouseDown
+// paint / resized
 // =========================================================================
 
 void OpenTuneAudioProcessorEditor::paint(juce::Graphics& g)
@@ -492,11 +492,6 @@ void OpenTuneAudioProcessorEditor::visibilityChanged()
         lastSavedEditorSize_ = { getWidth(), getHeight() };
         editorSizePersistenceEnabled_ = true;
     }
-}
-
-void OpenTuneAudioProcessorEditor::mouseDown(const juce::MouseEvent& e)
-{
-    juce::ignoreUnused(e);
 }
 
 // =========================================================================
@@ -634,7 +629,6 @@ void OpenTuneAudioProcessorEditor::timerCallback()
 
     applyUiZoomIfNeeded();
 
-#if !JucePlugin_Build_Standalone
     // Host transport metadata (BPM/time signature): one acquire load.
     // The audio thread bumps the generation counter on change (RT-safe, no
     // message posting); UI refresh happens only when it moved. Acquire pairs
@@ -644,7 +638,6 @@ void OpenTuneAudioProcessorEditor::timerCallback()
         lastHostMetadataGeneration_ = generation;
         syncHostTransportMetadata();
     }
-#endif
 
     // Cheap predicate re-check: host may close modals without any editor-side
     // hook (visibility/resized), so keep this as a fallback trigger. 宿主模态
@@ -1816,11 +1809,6 @@ void OpenTuneAudioProcessorEditor::parameterTargetDidChange()
 void OpenTuneAudioProcessorEditor::pitchCurveEdited(int startFrame, int endFrame)
 {
     AppLogger::log("AutoTune: pitchCurveEdited startFrame=" + juce::String(startFrame) + " endFrame=" + juce::String(endFrame));
-}
-
-void OpenTuneAudioProcessorEditor::escapeKeyPressed()
-{
-    // 插件版无工作区/钢琴卷帘视图切换，Esc 无操作——空实现是有意为之。
 }
 
 void OpenTuneAudioProcessorEditor::overviewNavigateRequested(double visibleStartSeconds,

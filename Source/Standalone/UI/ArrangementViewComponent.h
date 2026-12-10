@@ -138,11 +138,7 @@ public:
     void setZoomSensitivity(const ZoomSensitivityConfig::ZoomSensitivitySettings& settings) { zoomSensitivity_ = settings; }
     void setShortcutSettings(const KeyShortcutConfig::KeyShortcutSettings& settings) { shortcutSettings_ = settings; }
     void setTimelineDisplayMode(TimelineDisplayMode mode);
-    TimelineDisplayMode getTimelineDisplayMode() const noexcept { return displayMode_; }
     void refreshLocalizedText();
-
-    // 缩放状态管理
-    void resetUserZoomFlag() { userHasManuallyZoomed_ = false; }
 
     void addListener(Listener* listener);
     void removeListener(Listener* listener);
@@ -320,8 +316,6 @@ private:
     void prepareCoverageCompositeTiles();
 
     // Smooth scrolling
-    // 用户是否手动调整过缩放（用于避免自动缩放覆盖用户设置）
-    bool userHasManuallyZoomed_ = false;
     bool playbackCoveragePreparationActive_ = false;
     int64_t playbackPrepareNextTile_ = 0;
     int64_t playbackPrepareFirstTile_ = 0;

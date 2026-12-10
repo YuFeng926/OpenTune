@@ -108,7 +108,7 @@ const std::vector<Note>& draftBaselineNotes(const PianoRollToolHandler::Context&
 }
 
 // ============================================================================
-// PianoRollToolHandler - 閽㈢惔鍗峰笜宸ュ叿澶勭悊鍣ㄥ疄锟?
+// PianoRollToolHandler — 工具交互处理器实现
 // ============================================================================
 
 PianoRollToolHandler::PianoRollToolHandler(Context context)
@@ -162,8 +162,8 @@ void PianoRollToolHandler::setTool(ToolId tool)
 
 std::optional<double> PianoRollToolHandler::pixelXToSourceTime(int pixelX) const
 {
-    // Pipeline: pixelX 鈫?timeline 鈫?output(content) 鈫?tauInverse 鈫?source.
-    // invalid projection 鎰忓懗鐫€娌℃湁 edit target锛岃繑鍥?nullopt銆?
+    // Pipeline: pixelX → timeline → output(content) → tauInverse → source.
+    // invalid projection 表示没有 edit target，返回 nullopt。
     // 一旦 projection valid，TimeGrid 必须参与 output/source 转换，
     // identity TimeGrid 的 tauInverse 本身就是 identity，无需特判。
     const auto projection = ctx_.getContentProjection();
@@ -180,7 +180,7 @@ std::optional<double> PianoRollToolHandler::pixelXToSourceTime(int pixelX) const
 
 int PianoRollToolHandler::sourceTimeToScreenX(double sourceSeconds) const
 {
-    // Pipeline: source 鈫?tauForward 鈫?output(content) 鈫?timeline 鈫?screen X.
+    // Pipeline: source → tauForward → output(content) → timeline → screen X.
     // projection valid 是调用方契约（入口已检查）。
     const auto projection = ctx_.getContentProjection();
     jassert(projection.isValid());
@@ -412,7 +412,7 @@ void PianoRollToolHandler::mouseDrag(const juce::MouseEvent& e)
         const auto& intent = ctx_.getState().emptySpaceIntent;
         const int dx = e.x - intent.mouseDownPos.x;
         const int dy = e.y - intent.mouseDownPos.y;
-        const int threshold = ctx_.getDragThreshold();
+        const int threshold = PianoRollInteractionPolicy::kDragThresholdPx;
         if (dx * dx + dy * dy > threshold * threshold) {
             const auto tool = intent.tool;
             const auto mouseDownPos = intent.mouseDownPos;
@@ -461,7 +461,7 @@ void PianoRollToolHandler::mouseDrag(const juce::MouseEvent& e)
             if (ctx_.getState().handDrawPendingDrag) {
                 int dx = e.x - dragStartPos_.x;
                 int dy = e.y - dragStartPos_.y;
-                int threshold = ctx_.getDragThreshold();
+                int threshold = PianoRollInteractionPolicy::kDragThresholdPx;
                 if (dx * dx + dy * dy > threshold * threshold) {
                     ctx_.getState().handDrawPendingDrag = false;
                     handleDrawCurveTool(e.withNewPosition(dragStartPos_.toFloat()));
@@ -537,7 +537,7 @@ void PianoRollToolHandler::mouseUp(const juce::MouseEvent& e)
         const auto& intent = ctx_.getState().emptySpaceIntent;
         const int dx = e.x - intent.mouseDownPos.x;
         const int dy = e.y - intent.mouseDownPos.y;
-        const int threshold = ctx_.getDragThreshold();
+        const int threshold = PianoRollInteractionPolicy::kDragThresholdPx;
 
         if (dx * dx + dy * dy > threshold * threshold) {
             // 拖拽完成：根据工具类型调用对应 up 处理
@@ -2081,28 +2081,28 @@ void PianoRollToolHandler::handleDrawCurveTool(const juce::MouseEvent& e)
 
     const auto scheme = ctx_.getAudioEditingScheme();
 
-    if (!ctx_.getState().drawing.isDrawingF0) {
-        ctx_.getState().drawing.isDrawingF0 = true;
-        ctx_.setDirtyStartTime(-1.0);
-        ctx_.setDirtyEndTime(-1.0);
-        ctx_.getState().drawing.handDrawStartFrame = -1;
-        ctx_.getState().drawing.handDrawEndFrameExclusive = -1;
+    auto& drawing = ctx_.getState().drawing;
+    if (!drawing.isDrawingF0) {
+        drawing.isDrawingF0 = true;
+        drawing.dirtyStartTime = -1.0;
+        drawing.dirtyEndTime = -1.0;
+        drawing.handDrawStartFrame = -1;
+        drawing.handDrawEndFrameExclusive = -1;
         lastDrawFrame_ = frameIndex;
         lastDrawF0_ = targetF0;
 
-        auto& handDrawBuffer = ctx_.getState().drawing.handDrawBuffer;
+        auto& handDrawBuffer = drawing.handDrawBuffer;
         handDrawBuffer.clear();
         handDrawBuffer.resize(originalF0.size(), -1.0f);
     }
 
-    auto& handDrawBuffer = ctx_.getState().drawing.handDrawBuffer;
+    auto& handDrawBuffer = drawing.handDrawBuffer;
 
     const auto stroke = planManualCorrectionStroke(
         scheme,
         originalF0,
         { lastDrawFrame_, lastDrawF0_ },
         { frameIndex, targetF0 });
-    auto& drawing = ctx_.getState().drawing;
     if (stroke.actualRange.isValid()) {
         drawing.handDrawStartFrame = drawing.handDrawStartFrame < 0
             ? stroke.actualRange.startFrame
@@ -2115,10 +2115,10 @@ void PianoRollToolHandler::handleDrawCurveTool(const juce::MouseEvent& e)
                 const int frame = op.startFrame + static_cast<int>(offset);
                 handDrawBuffer[static_cast<std::size_t>(frame)] = op.f0Data[offset];
                 const double frameTime = f0tl.timeAtFrame(frame);
-                const double dirtyStart = ctx_.getDirtyStartTime();
-                const double dirtyEnd = ctx_.getDirtyEndTime();
-                ctx_.setDirtyStartTime(dirtyStart < 0.0 ? frameTime : std::min(dirtyStart, frameTime));
-                ctx_.setDirtyEndTime(dirtyEnd < 0.0 ? frameTime : std::max(dirtyEnd, frameTime));
+                const double dirtyStart = drawing.dirtyStartTime;
+                const double dirtyEnd = drawing.dirtyEndTime;
+                drawing.dirtyStartTime = dirtyStart < 0.0 ? frameTime : std::min(dirtyStart, frameTime);
+                drawing.dirtyEndTime = dirtyEnd < 0.0 ? frameTime : std::max(dirtyEnd, frameTime);
             }
         }
     }
@@ -2308,8 +2308,8 @@ void PianoRollToolHandler::handleDrawNoteMouseDown(const juce::MouseEvent& e)
         finishMouseParameterTargetChange();
     }
     
-    ctx_.setDrawNoteToolPendingDrag(true);
-    ctx_.setDrawNoteToolMouseDownPos(e.getPosition());
+    ctx_.getState().drawNoteToolPendingDrag = true;
+    ctx_.getState().drawNoteToolMouseDownPos = e.getPosition();
 }
 
 void PianoRollToolHandler::handleDrawNoteTool(const juce::MouseEvent& e)
@@ -2352,12 +2352,12 @@ void PianoRollToolHandler::handleDrawNoteTool(const juce::MouseEvent& e)
     if (!ctx_.getState().drawing.isDrawingNote) {
         // First drag frame: initialize drawing state
         ctx_.getState().drawing.isDrawingNote = true;
-        ctx_.setDrawingNoteStartTime(clampedTime);
-        ctx_.setDrawingNoteEndTime(clampedTime);
-        ctx_.setDrawingNotePitch(snappedF0);
+        ctx_.getState().drawing.drawingNoteStartTime = clampedTime;
+        ctx_.getState().drawing.drawingNoteEndTime = clampedTime;
+        ctx_.getState().drawing.drawingNotePitch = snappedF0;
     } else {
         // Subsequent drag frames: update end time
-        ctx_.setDrawingNoteEndTime(clampedTime);
+        ctx_.getState().drawing.drawingNoteEndTime = clampedTime;
     }
 
     // Compute after bounds and invalidate
@@ -2388,7 +2388,7 @@ void PianoRollToolHandler::handleSelectDrag(const juce::MouseEvent& e)
     const auto beforeNotes = std::vector<Note>(displayNotes(ctx_));
 
     if (ctx_.getState().selection.isSelectingArea) {
-        // 搂8.5 鈥?selection box bounds compared against note.startTime (source time).
+        // §8.5 — selection box bounds compared against note.startTime (source time).
         const auto currentTime = pixelXToSourceTime(e.x);
         if (!currentTime)
             return;
@@ -2450,7 +2450,7 @@ void PianoRollToolHandler::handleSelectDrag(const juce::MouseEvent& e)
             return;
         }
 
-        // 搂8.5 锟?Note resize edge writes startTime/endTime in SOURCE time.
+        // §8.5 — Note resize edge writes startTime/endTime in SOURCE time.
         const auto currentTime = pixelXToSourceTime(e.x);
         if (!currentTime)
             return;
@@ -2481,17 +2481,18 @@ void PianoRollToolHandler::handleSelectDrag(const juce::MouseEvent& e)
 
 void PianoRollToolHandler::handleDrawNoteDrag(const juce::MouseEvent& e)
 {
-    if (ctx_.getDrawNoteToolPendingDrag()) {
-        int dx = e.x - ctx_.getDrawNoteToolMouseDownPos().x;
-        int dy = e.y - ctx_.getDrawNoteToolMouseDownPos().y;
-        int threshold = ctx_.getDragThreshold();
+    auto& state = ctx_.getState();
+    if (state.drawNoteToolPendingDrag) {
+        int dx = e.x - state.drawNoteToolMouseDownPos.x;
+        int dy = e.y - state.drawNoteToolMouseDownPos.y;
+        int threshold = PianoRollInteractionPolicy::kDragThresholdPx;
         if (dx * dx + dy * dy > threshold * threshold) {
-            ctx_.setDrawNoteToolPendingDrag(false);
-            juce::Point<int> downPos = ctx_.getDrawNoteToolMouseDownPos();
+            state.drawNoteToolPendingDrag = false;
+            juce::Point<int> downPos = state.drawNoteToolMouseDownPos;
             juce::MouseEvent startEvent = e.withNewPosition(downPos.toFloat());
             handleDrawNoteTool(startEvent);
         }
-    } else if (ctx_.getState().drawing.isDrawingNote) {
+    } else if (state.drawing.isDrawingNote) {
         handleDrawNoteTool(e);
     }
 }
@@ -3382,7 +3383,7 @@ bool PianoRollToolHandler::handleScissorsToolMerge(const juce::MouseEvent& e)
 }
 
 void PianoRollToolHandler::handleDrawCurveUp(const juce::MouseEvent& e)
-// 手绘曲线宸ュ叿榧犳爣閲婃斁澶勭悊锛氬皢缁樺埗鐨凢0鏁版嵁鎻愪氦鍒伴煶楂樹慨姝ｉ槦锟?
+// 手绘曲线工具鼠标释放处理：将绘制的 F0 数据提交到音高修正链
 {
     const auto dirtyBefore = ctx_.getHandDrawPreviewBounds();
 
@@ -3434,9 +3435,9 @@ void PianoRollToolHandler::handleDrawCurveUp(const juce::MouseEvent& e)
     }
 
 
-    ctx_.getState().drawing.isDrawingF0 = false;
-    ctx_.setDirtyStartTime(-1.0);
-    ctx_.setDirtyEndTime(-1.0);
+    drawing.isDrawingF0 = false;
+    drawing.dirtyStartTime = -1.0;
+    drawing.dirtyEndTime = -1.0;
     drawing.handDrawBuffer.clear();
     drawing.handDrawStartFrame = -1;
     drawing.handDrawEndFrameExclusive = -1;
@@ -3448,42 +3449,43 @@ void PianoRollToolHandler::handleDrawNoteUp(const juce::MouseEvent& e)
 {
     const auto beforeNotes = std::vector<Note>(committedNotes(ctx_));
 
-    if (ctx_.getDrawNoteToolPendingDrag()) {
+    auto& drawing = ctx_.getState().drawing;
+
+    if (ctx_.getState().drawNoteToolPendingDrag) {
         // Capture stale preview bounds before clearing state
         juce::Rectangle<int> staleBounds;
         {
-            const auto& dr = ctx_.getState().drawing;
-            if (dr.isDrawingNote && dr.drawingNotePitch > 0.0f) {
+            if (drawing.isDrawingNote && drawing.drawingNotePitch > 0.0f) {
                 auto vm = ctx_.getViewMapper();
-                int sx1 = sourceTimeToScreenX(dr.drawingNoteStartTime);
-                int sx2 = sourceTimeToScreenX(dr.drawingNoteEndTime);
+                int sx1 = sourceTimeToScreenX(drawing.drawingNoteStartTime);
+                int sx2 = sourceTimeToScreenX(drawing.drawingNoteEndTime);
                 if (sx1 > sx2) std::swap(sx1, sx2);
-                float ps = vm.midiToY(vm.freqToMidi(dr.drawingNotePitch)) - vm.midiToY(vm.freqToMidi(dr.drawingNotePitch) + 1.0f);
-                float y = ctx_.contentOriginY + vm.freqToY(dr.drawingNotePitch) - ps * 0.5f;
+                float ps = vm.midiToY(vm.freqToMidi(drawing.drawingNotePitch)) - vm.midiToY(vm.freqToMidi(drawing.drawingNotePitch) + 1.0f);
+                float y = ctx_.contentOriginY + vm.freqToY(drawing.drawingNotePitch) - ps * 0.5f;
                 staleBounds = juce::Rectangle<int>(sx1, static_cast<int>(y), std::max(1, sx2 - sx1), static_cast<int>(std::ceil(ps))).expanded(2);
             }
         }
-        ctx_.setDrawNoteToolPendingDrag(false);
+        ctx_.getState().drawNoteToolPendingDrag = false;
         if (ctx_.invalidateInteractionPreview && !staleBounds.isEmpty())
             ctx_.invalidateInteractionPreview(staleBounds);
         return;
     }
-    
-    if (!ctx_.getState().drawing.isDrawingNote) {
+
+    if (!drawing.isDrawingNote) {
         return;
     }
-    
-    ctx_.getState().drawing.isDrawingNote = false;
+
+    drawing.isDrawingNote = false;
 
     const auto editRange = sourceEditRange(0.02);
-    // 搂8.5 鈥?DrawNote release writes endTime in SOURCE time.
+    // §8.5 — DrawNote release writes endTime in SOURCE time.
     const auto releaseTime = pixelXToSourceTime(e.x);
     if (!releaseTime)
         return;
 
-    ctx_.setDrawingNoteEndTime(*releaseTime);
+    drawing.drawingNoteEndTime = *releaseTime;
 
-    double startTime = ctx_.getDrawingNoteStartTime();
+    double startTime = drawing.drawingNoteStartTime;
     double endTime = *releaseTime;
     editRange.normalizeForCommit(startTime, endTime);
 
@@ -3491,7 +3493,7 @@ void PianoRollToolHandler::handleDrawNoteUp(const juce::MouseEvent& e)
     const DrawNoteEditInput input{
         startTime,
         endTime,
-        ctx_.getDrawingNotePitch(),
+        drawing.drawingNotePitch,
         ctx_.getRetuneSpeed(),
         ctx_.getVibratoDepth(),
         ctx_.getVibratoRate()
@@ -3758,7 +3760,7 @@ uint64_t PianoRollToolHandler::hitTestTimeGridHandle(const juce::MouseEvent& e) 
     for (const auto& h : snap->handles()) {
         if (h.isEndpoint()) continue;   // endpoints not selectable
 
-        // output_seconds 锟?timeline via projectContentTimeToTimeline 锟?screen X via timeToX.
+        // output_seconds → timeline via projectContentTimeToTimeline → screen X via timeToX.
         // Uses the same active projection as drawTimeGridHandles for consistent hit-testing.
         const auto projection = ctx_.getContentProjection();
         if (!projection.isValid()) continue;
@@ -3797,10 +3799,10 @@ void PianoRollToolHandler::handleTimeToolMouseDown(const juce::MouseEvent& e)
     const uint64_t hitId = hitTestTimeGridHandle(e);
 
     if (hitId == 0) {
-        // Clicked empty space 锟?seek playhead + clear selection.
+        // Clicked empty space — seek playhead + clear selection.
         // §8.4: TimeTool 下主区空白点击现在也会重定位播放头，
-        // 涓庢爣灏哄尯鐐瑰嚮琛屼负涓€鑷达紝娑堥櫎"鐐瑰嚮鏃犲搷锟?鐨勭敤鎴峰洶鎯戯拷?
-        // 搂8.4 (bugfix): playhead seek must use TIMELINE time
+        // 与标尺区点击行为一致，消除"点击无响应"的用户困惑。
+        // §8.4 (bugfix): playhead seek must use TIMELINE time
         // (host-absolute), NOT content-local time.  As a general
         // rule, everything that's "seek/play/pause/transport" operates in
         // timeline time; everything that's "edit handle/grid" operates in
@@ -3821,7 +3823,7 @@ void PianoRollToolHandler::handleTimeToolMouseDown(const juce::MouseEvent& e)
         return;
     }
 
-    // Found a handle 锟?select + arm drag.
+    // Found a handle — select + arm drag.
     auto snap = ctx_.getActiveContentTimeGrid ? ctx_.getActiveContentTimeGrid() : nullptr;
     if (snap == nullptr) {
         AppLogger::warn("[TimeTool] mouseDown: no TimeGridSnapshot available");
@@ -3834,7 +3836,7 @@ void PianoRollToolHandler::handleTimeToolMouseDown(const juce::MouseEvent& e)
     }
     if (hitHandle == nullptr || hitHandle->isEndpoint()) return;
 
-    // 鈿★笍 搂8.4 锟?Shift+click toggles in additionalSelectedIds
+    // ⚡️ §8.4 — Shift+click toggles in additionalSelectedIds
     // (multi-select).  Bare click replaces the selection.
     if (e.mods.isShiftDown()) {
         if (tt.selectedHandleId == 0) {
@@ -3858,7 +3860,7 @@ void PianoRollToolHandler::handleTimeToolMouseDown(const juce::MouseEvent& e)
         tt.additionalSelectedIds.clear();
     }
 
-    // 搂8.4: 鍛戒腑 handle 鍚庡厛杩涘叆 pending 鐘舵€侊拷?
+    // §8.4: 命中 handle 后先进入 pending 状态，
     // mouseDrag 越过阈值后才转为真正拖拽，防止轻微抖动触发 undo。
     tt.dragPending = true;
     tt.isDraggingHandle = false;
@@ -3876,14 +3878,14 @@ void PianoRollToolHandler::handleTimeToolMouseDrag(const juce::MouseEvent& e)
 {
     auto& tt = ctx_.getState().timeTool;
 
-    // 搂8.4: 妫€锟?dragPending 闃堝€硷拷?
+    // §8.4: 检查 dragPending 阈值，
     // Time handles only move horizontally; use X-axis-only threshold so
     // vertical jitter does not start a drag that produces an identical output.
     if (tt.dragPending) {
         const int dx = std::abs(e.x - tt.dragStartPixel.x);
         constexpr int kHandleDragThreshold = 6;
         if (dx <= kHandleDragThreshold) {
-            return;   // 灏氭湭瓒婅繃闃堝€硷紝淇濇寔 pending
+            return;   // 尚未越过阈值，保持 pending
         }
         tt.dragPending = false;
         tt.isDraggingHandle = true;
@@ -3891,7 +3893,7 @@ void PianoRollToolHandler::handleTimeToolMouseDrag(const juce::MouseEvent& e)
 
     if (!tt.isDraggingHandle || tt.dragOriginalSnapshot == nullptr) return;
 
-    // pixel 锟?timeline time 锟?content-local output time
+    // pixel → timeline time → content-local output time
     const double timelineTime = ctx_.getViewMapper().xToTime(e.x);
     const auto projection = ctx_.getContentProjection();
     if (!projection.isValid()) return;
@@ -3922,7 +3924,7 @@ void PianoRollToolHandler::handleTimeToolMouseUp(const juce::MouseEvent& /*e*/)
 {
     auto& tt = ctx_.getState().timeTool;
 
-    // 搂8.4: 濡傛灉浠庢湭瓒婅繃鎷栧姩闃堝€硷紝浠呬繚锟?selection 涓嶆彁浜わ拷?
+    // §8.4: 如果从未越过拖动阈值，仅保留 selection 不提交，
     if (tt.dragPending) {
         tt.dragPending = false;
         tt.dragOriginalSnapshot.reset();
@@ -3947,10 +3949,10 @@ void PianoRollToolHandler::handleTimeToolMouseUp(const juce::MouseEvent& /*e*/)
 }
 
 // ============================================================================
-// 搂8.4 锟?Double-click to insert UserAdded handle
+// §8.4 — Double-click to insert UserAdded handle
 //
 // Constraints (per spec time-tool-interaction.md):
-//   - Click must be on empty area (no existing handle within 卤5 px)
+//   - Click must be on empty area (no existing handle within ±5 px)
 //   - Click position must satisfy TimeGrid output/source spacing
 //   - source_seconds initially equals output_seconds (identity insertion);
 //     subsequent drag operations modify only output_seconds
@@ -3997,7 +3999,7 @@ void PianoRollToolHandler::handleTimeToolMouseDoubleClick(const juce::MouseEvent
 }
 
 // ============================================================================
-// 搂8.4 锟?Delete key removes selected handle (non-endpoint only)
+// §8.4 — Delete key removes selected handle (non-endpoint only)
 //
 // Returns true when a handle was deleted (caller should not fall through to
 // note-delete logic).  Returns false when nothing was selected or the only
@@ -4074,7 +4076,7 @@ void PianoRollToolHandler::handleEqToolMouseDrag(const juce::MouseEvent& e)
 
     const int dx = e.x - dragStartPos_.x;
     const int dy = e.y - dragStartPos_.y;
-    const int threshold = ctx_.getDragThreshold();
+    const int threshold = PianoRollInteractionPolicy::kDragThresholdPx;
     if (dx * dx + dy * dy <= threshold * threshold)
         return;
 

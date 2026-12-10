@@ -20,7 +20,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cstdio>
 #include <filesystem>
 #include <map>
 #include <system_error>
@@ -786,8 +785,6 @@ bool readWavInfo(const juce::File& file, ExportWavInfo& info)
     return info.channelCount > 0 && info.sampleRateHz > 0.0 && info.frameCount >= 0;
 }
 
-} // namespace
-
 ExportPlan buildExportPlan(OpenTuneAudioProcessor& processor, const ExportTarget& target)
 {
     ExportPlan plan;
@@ -865,7 +862,12 @@ ExportPlan buildExportPlan(OpenTuneAudioProcessor& processor, const ExportTarget
     return plan;
 }
 
-namespace {
+enum class ExportPlanStatus {
+    Current,
+    Changed,
+    TargetGone,
+    ContentUnavailable
+};
 
 ExportPlanStatus validateExportPlanInputs(OpenTuneAudioProcessor& processor,
                                           const ExportPlan& plan,
@@ -911,21 +913,15 @@ ExportPlanStatus validateExportPlanInputs(OpenTuneAudioProcessor& processor,
     return ExportPlanStatus::Current;
 }
 
-} // namespace
-
 ExportPlanStatus validateExportPlan(OpenTuneAudioProcessor& processor, const ExportPlan& plan)
 {
     return validateExportPlanInputs(processor, plan, false, nullptr);
 }
 
-namespace {
-
 ExportPlanStatus refreshExportPlanForReadiness(OpenTuneAudioProcessor& processor, ExportPlan& plan)
 {
     return validateExportPlanInputs(processor, plan, true, &plan);
 }
-
-} // namespace
 
 bool writeExportWav(const ExportPlan& plan,
                     const juce::File& file,
@@ -962,6 +958,35 @@ bool writeExportWav(const ExportPlan& plan,
         renderExportPlacement(clipPlan.playback, clipPlan.trackVolume, outputOrigin, output, outputLength);
     return writeBufferToWav(output, file, language, error);
 }
+
+struct ExportReadiness {
+    enum class State {
+        Wait,
+        Ready,
+        Dry,
+        Fail
+    };
+    State state = State::Wait;
+    const char* dryReason = "";
+    ExportFailure failure = ExportFailure::None;
+};
+
+class ExportReadinessTracker {
+public:
+    explicit ExportReadinessTracker(bool allowDry);
+    ~ExportReadinessTracker();
+
+    ExportReadinessTracker(const ExportReadinessTracker&) = delete;
+    ExportReadinessTracker& operator=(const ExportReadinessTracker&) = delete;
+
+    ExportReadiness classify(OpenTuneAudioProcessor& processor, ContentKey key);
+
+private:
+    struct State;
+    std::unique_ptr<State> state_;
+};
+
+} // namespace
 
 struct ExportOperation::State {
     State(OpenTuneAudioProcessor& processorIn, ExportTarget targetIn, juce::File destinationIn,
@@ -1295,8 +1320,6 @@ bool needsRender(const EditableContentSnapshot& snapshot)
                        [](const Note& note) { return note.eq.has_value() && note.eq->active; });
 }
 
-} // namespace
-
 struct ExportReadinessTracker::State {
     struct ContentProgress {
         bool renderRequested = false;
@@ -1478,5 +1501,7 @@ ExportReadiness ExportReadinessTracker::classify(OpenTuneAudioProcessor& process
 {
     return state_->classify(processor, key);
 }
+
+} // namespace
 
 } // namespace OpenTune::StandaloneMediaOperations

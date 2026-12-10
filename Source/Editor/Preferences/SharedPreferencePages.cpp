@@ -484,7 +484,7 @@ public:
         // Whole-note move snap mode selector
         initialiseLabel(wholeNoteMoveSnapLabel_, LOC(kWholeNoteMoveSnap));
         addAndMakeVisible(wholeNoteMoveSnapLabel_);
-        const auto currentSnapMode = appPreferences_.getState().shared.wholeNoteMoveSnapMode;
+        const auto currentSnapMode = appPreferences_.getWholeNoteMoveSnapMode();
         wholeNoteMoveSnapSelector_.addItem(LOC(kWholeNoteMoveSnapScale), 1);
         wholeNoteMoveSnapSelector_.addItem(LOC(kWholeNoteMoveSnapStandardPitch), 2);
         wholeNoteMoveSnapSelector_.setSelectedId(currentSnapMode == WholeNoteMoveSnapMode::StandardPitch ? 2 : 1,

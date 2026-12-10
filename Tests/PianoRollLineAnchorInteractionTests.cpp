@@ -11,6 +11,8 @@
 #include <utility>
 #include <vector>
 
+#include "TestAssert.h"
+
 namespace {
 
 using namespace OpenTune;
@@ -20,7 +22,7 @@ constexpr int kRulerHeight = 30;
 
 bool nearDouble(double actual, double expected, double tolerance = 1.0e-9)
 {
-    return std::abs(actual - expected) <= tolerance;
+    return OpenTune::TestSupport::nearlyEqual(actual, expected, tolerance);
 }
 
 // 直接驱动 PianoRollToolHandler 的 Context：真实 InteractionState / ViewMapper，

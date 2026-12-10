@@ -142,22 +142,6 @@ struct ExportPlan {
     std::vector<ContentInput> contentInputs;
 };
 
-enum class ExportPlanStatus {
-    Current,
-    Changed,
-    TargetGone,
-    ContentUnavailable
-};
-
-/** Build and validate plans on the message thread. Current means the plan still matches
-    the live target, mix, contents and the exact source/content inputs captured for playback. */
-ExportPlan buildExportPlan(OpenTuneAudioProcessor& processor, const ExportTarget& target);
-ExportPlanStatus validateExportPlan(OpenTuneAudioProcessor& processor, const ExportPlan& plan);
-bool writeExportWav(const ExportPlan& plan,
-                    const juce::File& file,
-                    Language language,
-                    juce::String& error);
-
 enum class ExportFailure {
     None,
     ContentUnavailable,
@@ -175,33 +159,6 @@ enum class ExportFailure {
     DestinationUnavailable,
     TargetExists,
     WriteFailed
-};
-
-struct ExportReadiness {
-    enum class State {
-        Wait,
-        Ready,
-        Dry,
-        Fail
-    };
-    State state = State::Wait;
-    const char* dryReason = "";
-    ExportFailure failure = ExportFailure::None;
-};
-
-class ExportReadinessTracker {
-public:
-    explicit ExportReadinessTracker(bool allowDry);
-    ~ExportReadinessTracker();
-
-    ExportReadinessTracker(const ExportReadinessTracker&) = delete;
-    ExportReadinessTracker& operator=(const ExportReadinessTracker&) = delete;
-
-    ExportReadiness classify(OpenTuneAudioProcessor& processor, ContentKey key);
-
-private:
-    struct State;
-    std::unique_ptr<State> state_;
 };
 
 enum class ExportDestinationPolicy {

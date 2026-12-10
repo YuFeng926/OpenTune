@@ -60,15 +60,6 @@ class ParameterPanel : public juce::Component,
                        private juce::FocusChangeListener
 {
 public:
-    struct AutoButtonPresentation {
-        enum class Mode : uint8_t {
-            StandardAuto = 0
-        };
-
-        Mode mode{Mode::StandardAuto};
-        juce::String tooltip;
-    };
-
     class Listener
     {
     public:
@@ -101,9 +92,6 @@ public:
     /** Pitch Grid 全局开关回调：切换 No Snap / Chromatic / Key Scale 吸附模式。 */
     std::function<void(PitchGridMode)> onPitchGridModeChanged;
 
-    /** 设置 AUTO 按钮的模式显示（OpenTune 主文本 "AUTO"，OpenDyne 主文本 "SNAP"）。 */
-    void setAutoButtonPresentation(const AutoButtonPresentation& presentation);
-    
     // Setters for UI state
     void setRetuneSpeed(float speed);
     void setVibratoDepth(float value);
@@ -116,10 +104,6 @@ public:
     void refreshLocalizedText();  // 刷新本地化文本
 
     // Getters
-    float getRetuneSpeed() const;
-    float getVibratoDepth() const;
-    float getVibratoRate() const;
-
     juce::Component* getToolComponent(ToolId tool);
     juce::Component& getRetuneSpeedControl();
     juce::Component& getVibratoDepthControl();
@@ -133,13 +117,12 @@ private:
     class ToolIconButton : public juce::Button
     {
     public:
-        ToolIconButton(int toolId, const juce::String& name, const juce::String& tooltip);
+        ToolIconButton(const juce::String& name, const juce::String& tooltip);
         void paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown) override;
         void setIcon(const juce::Path& path, bool fill) { iconPath_ = path; fillIcon_ = fill; }
         void setTextIcon(const juce::String& iconText) { textIcon_ = iconText; repaint(); }
 
     private:
-        int toolId_ = 0;
         juce::Path iconPath_;
         bool fillIcon_ = false;
         juce::String textIcon_;
@@ -226,7 +209,6 @@ private:
     std::unique_ptr<ToolIconButton> eqToolButton_;
     std::unique_ptr<ToolIconButton> volumeEnvelopeToolButton_;
     std::unique_ptr<ToolIconButton> scissorsToolButton_;
-    AutoButtonPresentation autoButtonPresentation_;
     std::unique_ptr<juce::TextButton> pitchShiftButton_;
     // OpenDyne Pitch Grid 全局开关（No Snap / Chromatic / Key Scale）
     a11y::AccessibleComboBox pitchGridSelector_;

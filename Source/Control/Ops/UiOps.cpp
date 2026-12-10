@@ -203,10 +203,7 @@ std::optional<Error> closeDialogs(ControlOpContext& context, StandaloneUiControl
         revertParams.appendMember("tracks", std::move(tracks));
         const auto revert = controlRevertRecipe("track.set", std::move(revertParams));
         if (after != *before) {
-            auto pair = JsonValue::object();
-            pair.appendMember("before", JsonValue::string(*before));
-            pair.appendMember("after", JsonValue::string(after));
-            pair.appendMember("unit", JsonValue());
+            auto pair = controlFieldJson(JsonValue::string(*before), JsonValue::string(after), nullptr);
             auto fields = JsonValue::object();
             fields.appendMember("colour", std::move(pair));
             envelope.addChange("track", trackRef(dialog.trackId),
@@ -371,10 +368,7 @@ Result<JsonValue> dismissOnboarding(ControlOpContext& context, StandaloneUiContr
     const bool shownAfter = preferences.getState().shared.onboardingShown;
     const bool preferenceChanged = shownAfter != shownBefore;
     if (preferenceChanged) {
-        auto pair = JsonValue::object();
-        pair.appendMember("before", JsonValue::boolean(shownBefore));
-        pair.appendMember("after", JsonValue::boolean(shownAfter));
-        pair.appendMember("unit", JsonValue());
+        auto pair = controlFieldJson(JsonValue::boolean(shownBefore), JsonValue::boolean(shownAfter), nullptr);
         auto fields = JsonValue::object();
         fields.appendMember(kOnboardingPreference, std::move(pair));
         envelope->addChange("preference", preferenceRef(), JsonValue::string("Onboarding shown"), std::move(fields));

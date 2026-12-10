@@ -178,22 +178,6 @@ public:
         std::function<float()> getVibratoRate;
         std::function<AudioEditingScheme::Scheme()> getAudioEditingScheme;
         std::function<const KeyShortcutConfig::KeyShortcutSettings&()> getShortcutSettings;
-        std::function<double()> getDirtyStartTime;
-        std::function<void(double)> setDirtyStartTime;
-        std::function<double()> getDirtyEndTime;
-        std::function<void(double)> setDirtyEndTime;
-
-        std::function<double()> getDrawingNoteStartTime;
-        std::function<void(double)> setDrawingNoteStartTime;
-        std::function<void(double)> setDrawingNoteEndTime;
-        std::function<float()> getDrawingNotePitch;
-        std::function<void(float)> setDrawingNotePitch;
-
-        std::function<bool()> getDrawNoteToolPendingDrag;
-        std::function<void(bool)> setDrawNoteToolPendingDrag;
-        std::function<juce::Point<int>()> getDrawNoteToolMouseDownPos;
-        std::function<void(juce::Point<int>)> setDrawNoteToolMouseDownPos;
-        std::function<int()> getDragThreshold;
 
         // === 精确 invalidation ===
         // 拖拽/缩放 note 内容变化时调用
@@ -443,10 +427,10 @@ private:
     ToolId currentTool_ = ToolId::Select;
     PitchGridMode pitchGridMode_ = PitchGridMode::KeyScale;
 
-    // Scissors 自定义双击检测：记录上一次点击的时间戳和位置
-    // 在 handleScissorsToolUp 中检测：800ms / 30px 内的同位置点击触发合并。
     // Accessibility: the edit cursor (source seconds) at the last Left/Right press.
     std::optional<double> lastArrowCursor_;
+    // Scissors 自定义双击检测：记录上一次点击的时间戳和位置
+    // 在 handleScissorsToolUp 中检测：800ms / 30px 内的同位置点击触发合并。
     std::chrono::steady_clock::time_point scissorsLastClickTime_{};
     juce::Point<int> scissorsLastClickPos_{};
     static constexpr int kScissorsDoubleClickMs = 800;  // 800ms 双击阈值

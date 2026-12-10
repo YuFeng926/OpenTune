@@ -22,21 +22,12 @@ namespace {
 /** Longest list of tracks the schema allows in one track.set. */
 constexpr std::size_t kMaxTracksPerSet = 64;
 
-JsonValue fieldChange(JsonValue before, JsonValue after, const char* unit)
-{
-    auto field = JsonValue::object();
-    field.appendMember("before", std::move(before));
-    field.appendMember("after", std::move(after));
-    field.appendMember("unit", unit != nullptr ? JsonValue::string(unit) : JsonValue());
-    return field;
-}
-
 /** Adds {before, after, unit} to fields when the values differ. */
 void addField(JsonValue& fields, const char* name, JsonValue before, JsonValue after, const char* unit)
 {
     if (toJsonString(before) == toJsonString(after))
         return;
-    fields.appendMember(name, fieldChange(std::move(before), std::move(after), unit));
+    fields.appendMember(name, controlFieldJson(std::move(before), std::move(after), unit));
 }
 
 JsonValue volumeDbJson(double linear)
@@ -310,8 +301,6 @@ Result<JsonValue> runSet(ControlOpContext& context, const SetParams& params)
             return controlOpError("INVALID_ARGUMENT", "duplicate_track", "a track is named more than once");
 
     auto* arrangement = context.processor().getStandaloneArrangement();
-    if (arrangement == nullptr)
-        return controlOpError("INTERNAL", "", "the arrangement is not available");
     auto* bridge = context.bridge();
     if (bridge == nullptr)
         return controlOpError("UNSUPPORTED", "no_editor_window", "track commands run through the editor");
@@ -393,8 +382,6 @@ Result<JsonValue> runAdd(ControlOpContext& context, const AddParams& params)
     ControlWriteEnvelope envelope(context);
     const auto before = controlCaptureTracks(context, visible.value());
     auto* bridge = context.bridge();
-    if (bridge == nullptr)
-        return controlOpError("UNSUPPORTED", "no_editor_window", "track commands run through the editor");
     const auto command = bridge->addTracks(params.count);
     if (command != ControlTrackCommandResult::Applied)
         return trackCommandError(command);
@@ -446,11 +433,7 @@ Result<JsonValue> runDuplicate(ControlOpContext& context, const DuplicateParams&
         return visible.error();
     const int target = visible.value();
 
-    auto& processor = context.processor();
-    auto* arrangement = processor.getStandaloneArrangement();
     auto* bridge = context.bridge();
-    if (arrangement == nullptr || bridge == nullptr)
-        return controlOpError("INTERNAL", "", "the arrangement is not available");
     const auto sources = controlPlacementsOnTrack(context, params.trackId);
 
     ControlWriteEnvelope envelope(context);
@@ -561,11 +544,7 @@ Result<JsonValue> runDelete(ControlOpContext& context, const DeleteParams& param
         return controlOpError("INVALID_ARGUMENT", "confirm_required",
                               "deleting a track cannot be undone; the end user must agree, and confirm must be true");
 
-    auto& processor = context.processor();
-    auto* arrangement = processor.getStandaloneArrangement();
     auto* bridge = context.bridge();
-    if (arrangement == nullptr || bridge == nullptr)
-        return controlOpError("INTERNAL", "", "the arrangement is not available");
 
     ControlWriteEnvelope envelope(context);
     const auto clipsBefore = controlLivePlacements(context);

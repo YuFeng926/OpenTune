@@ -6,6 +6,10 @@ namespace OpenTune::PianoRollInteractionPolicy {
 // 不落锚点、不显示编辑光标、不画橡皮筋。命中判据只此一份。
 constexpr int kTimelineSeekBandExtensionPx = 20;
 
+// 拖拽死区（像素）：指针移动超过它才从「按下」转为真正拖拽。
+// 组件触摸手势与 ToolHandler 的拖拽判定共用这一份。
+constexpr int kDragThresholdPx = 5;
+
 inline bool isTimelineSeekZone(int x, int y, int contentOriginY, int contentStartX) noexcept
 {
     return y < contentOriginY + kTimelineSeekBandExtensionPx && x >= contentStartX;

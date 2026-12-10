@@ -12,6 +12,8 @@
 #include <utility>
 #include <vector>
 
+#include "ImageCompare.h"
+
 namespace OpenTune {
 
 // JUCE 软件渲染上下文转发器：仅在 strokePath 处记录传入的中心线 Path（观测），
@@ -201,16 +203,7 @@ namespace {
 using namespace OpenTune;
 using Probe = PianoRollComponentTestProbe;
 
-bool samePixels(const juce::Image& a, const juce::Image& b)
-{
-    const juce::Image::BitmapData lhs(a, juce::Image::BitmapData::readOnly);
-    const juce::Image::BitmapData rhs(b, juce::Image::BitmapData::readOnly);
-    for (int y = 0; y < a.getHeight(); ++y)
-        for (int x = 0; x < a.getWidth(); ++x)
-            if (lhs.getPixelColour(x, y) != rhs.getPixelColour(x, y))
-                return false;
-    return true;
-}
+using OpenTune::TestSupport::samePixels;
 
 std::shared_ptr<const EditableContentSnapshot> makeSnapshot()
 {

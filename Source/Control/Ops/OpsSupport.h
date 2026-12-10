@@ -43,6 +43,9 @@ inline JsonValue controlJsonSeconds(double value)
 {
     return controlJsonNumber(value, 6);
 }
+/** A change field {before, after, unit}: the three members in that order, unit as a string or
+    null when the unit is absent. */
+JsonValue controlFieldJson(JsonValue before, JsonValue after, const char* unit);
 /** MIDI note numbers and cents, rounded to 4 decimals (one ten-thousandth of a semitone). */
 inline JsonValue controlJsonPitch(double value)
 {
@@ -236,8 +239,7 @@ struct ControlWorldVersions
 };
 
 /** The versions of one content from the owner's current snapshot, including pitch-shift edits. */
-ControlContentVersions controlContentVersions(ControlOpContext& context, const std::string& contentId,
-                                              const EditableContentSnapshot& snapshot);
+ControlContentVersions controlContentVersions(const std::string& contentId, const EditableContentSnapshot& snapshot);
 /** The arrangementRevision token: every live placement with all its properties, and the content epoch. */
 std::string controlArrangementRevision(ControlOpContext& context);
 /** The trackState component: mute, solo, volume, colour and visibility of every track slot. */

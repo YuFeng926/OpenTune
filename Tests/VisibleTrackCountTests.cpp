@@ -3,6 +3,8 @@
 #include <cstdio>
 #include <vector>
 
+#include "TestAssert.h"
+
 using OpenTune::LoadedTrackVisibilityHint;
 using OpenTune::MaxTracks;
 using OpenTune::kDefaultVisibleTracks;
@@ -10,15 +12,6 @@ using OpenTune::resolveLoadedVisibleTrackCount;
 
 namespace {
 
-int failures = 0;
-
-void check(bool ok, const char* message)
-{
-    if (!ok) {
-        std::fprintf(stderr, "FAIL: %s\n", message);
-        ++failures;
-    }
-}
 
 LoadedTrackVisibilityHint track(int trackId, bool placements = false, bool mute = false,
                                 bool solo = false, float gain = 1.0f)

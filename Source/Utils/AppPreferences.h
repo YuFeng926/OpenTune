@@ -44,7 +44,7 @@ enum class WholeNoteMoveSnapMode {
 
 /// Snap-to-grid settings for arrangement clip editing.
 struct SnapSettings {
-    enum class Mode { Off = 0, Beat, Bar, Second, Count };
+    enum class Mode { Off = 0, Beat, Bar, Second };
     bool enabled{false};
     Mode mode{Mode::Off};
 
@@ -111,7 +111,6 @@ public:
     AppPreferencesState getState() const;
 
     void load();
-    void save();
 
     void setLanguage(Language language);
     void setOnboardingShown(bool shown);

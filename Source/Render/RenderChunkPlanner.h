@@ -41,14 +41,13 @@ public:
      * @param silentGaps 静音段列表
      * @param hopSize 渲染 hop size（用于对齐边界）
      * @param protectedRanges active-EQ Note 保护范围；分割不得落入其内部。
-     *        默认空：调用方无 Note 保护语义。
      * @return 按升序排列的 chunk boundary 位置（sample index）
      */
     static std::vector<int64_t> buildChunkBoundariesFromSilentGaps(
         int64_t sampleCount,
         const std::vector<SilentGap>& silentGaps,
         int hopSize,
-        const std::vector<ProtectedRange>& protectedRanges = {});
+        const std::vector<ProtectedRange>& protectedRanges);
 
     static std::vector<ChunkRange> selectChunksIntersectingRange(
         int64_t contentSampleCount,

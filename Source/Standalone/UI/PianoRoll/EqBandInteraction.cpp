@@ -12,10 +12,9 @@
 
 namespace OpenTune {
 
-void EqBandInteraction::startDrag(int filterIndex, juce::Point<float> startPos, const EqSettings& currentSettings)
+void EqBandInteraction::startDrag(int filterIndex, const EqSettings& currentSettings)
 {
     dragFilterIndex_ = filterIndex;
-    dragStartPos_ = startPos;
     dragStartSettings_ = currentSettings;
     isDragging_ = true;
 }

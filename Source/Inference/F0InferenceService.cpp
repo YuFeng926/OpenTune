@@ -7,6 +7,7 @@
 #include <onnxruntime_cxx_api.h>
 #include <algorithm>
 #include <condition_variable>
+#include <mutex>
 
 namespace OpenTune {
 
@@ -46,9 +47,9 @@ public:
         F0ExtractionConfigSnapshot config;
         config.modelType = currentModelType_;
         config.modelDirectory = modelDir_;
-        config.confidence = confidenceThreshold_;
-        config.f0Min = f0Min_;
-        config.f0Max = f0Max_;
+        config.confidence = kF0ConfidenceThreshold;
+        config.f0Min = kF0MinHz;
+        config.f0Max = kF0MaxHz;
         config.backend = AccelerationDetector::getInstance().getSelection();
         config.selectionRevision = selectionRevision_;
         if (cpuFallbackSticky_.load(std::memory_order_acquire))
@@ -135,9 +136,9 @@ public:
             if (requestedConfig == nullptr) {
                 config.modelType = currentModelType_;
                 config.modelDirectory = modelDir_;
-                config.confidence = confidenceThreshold_;
-                config.f0Min = f0Min_;
-                config.f0Max = f0Max_;
+                config.confidence = kF0ConfidenceThreshold;
+                config.f0Min = kF0MinHz;
+                config.f0Max = kF0MaxHz;
             }
         }
         if (requestedConfig != nullptr)
@@ -340,12 +341,8 @@ private:
     std::string modelDir_;
     mutable std::mutex extractorMutex_;   // guards config fields (no session)
     std::atomic<bool> initialized_{false};
-    // FCPE 默认值；session 释放后 getter 仍返回正确值。
-    // set 参数后下一次 extractF0 创建的新 session 应继承。
     uint64_t selectionRevision_{0};
-    float confidenceThreshold_{0.006f};
-    float f0Min_{32.7f};
-    float f0Max_{1975.5f};
+    // session 释放后 getter 仍返回正确值（extractF0 内缓存实际 hop/sampleRate）。
     int f0HopSize_{160};
     int f0SampleRate_{16000};
 

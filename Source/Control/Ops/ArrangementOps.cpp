@@ -664,9 +664,6 @@ Result<JsonValue> runDelete(ControlOpContext& context, const EditParams& params,
 Result<JsonValue> runInPlace(ControlOpContext& context, const EditParams& params, const std::vector<ResolvedOp>& ops)
 {
     auto& processor = context.processor();
-    auto* arrangement = processor.getStandaloneArrangement();
-    if (arrangement == nullptr && !params.dryRun)
-        return controlOpError("INTERNAL", "", "the arrangement is not available");
 
     ControlWriteEnvelope envelope(context);
     const auto before = controlLivePlacements(context);
@@ -896,7 +893,7 @@ Result<JsonValue> runCopy(ControlOpContext& context, const CopyParams& params)
     if (controlArrangementRevision(context) != params.expectedArrangementRevision)
         return revisionConflict();
     auto& processor = context.processor();
-    if (processor.getStandaloneArrangement() == nullptr || processor.getStandaloneContentRepository() == nullptr)
+    if (processor.getStandaloneContentRepository() == nullptr)
         return controlOpError("INTERNAL", "", "the arrangement is not available");
 
     ControlWriteEnvelope envelope(context);

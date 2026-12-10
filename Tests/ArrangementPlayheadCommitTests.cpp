@@ -6,6 +6,9 @@
 #include <cstdio>
 #include <cmath>
 
+#include "ImageCompare.h"
+#include "ProcessorFixture.h"
+
 namespace OpenTune {
 
 // 测试专用观测探针：只读取生产状态并驱动真实 paint，不复制任何私有呈现逻辑。
@@ -43,73 +46,14 @@ bool expect(bool condition, const char* message)
     return condition;
 }
 
-// 逐像素严格相等比较：返回首个差异像素（无差异返回 false）。
-bool findFirstPixelDifference(const juce::Image& lhs, const juce::Image& rhs, juce::Point<int>& diff)
-{
-    const juce::Image::BitmapData lhsData(lhs, juce::Image::BitmapData::readOnly);
-    const juce::Image::BitmapData rhsData(rhs, juce::Image::BitmapData::readOnly);
-    for (int y = 0; y < lhs.getHeight(); ++y)
-    {
-        for (int x = 0; x < lhs.getWidth(); ++x)
-        {
-            if (lhsData.getPixelColour(x, y) != rhsData.getPixelColour(x, y))
-            {
-                diff = {x, y};
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
-bool sameFrameSize(const juce::Image& lhs, const juce::Image& rhs, const char* label)
-{
-    if (lhs.getWidth() == rhs.getWidth() && lhs.getHeight() == rhs.getHeight())
-        return true;
-    std::fprintf(stderr, "FAIL: %s size mismatch %dx%d vs %dx%d\n", label,
-                 lhs.getWidth(), lhs.getHeight(), rhs.getWidth(), rhs.getHeight());
-    ++failureCount;
-    return false;
-}
-
-void expectSamePixels(const juce::Image& lhs, const juce::Image& rhs, const char* label)
-{
-    if (!sameFrameSize(lhs, rhs, label))
-        return;
-    juce::Point<int> diff;
-    if (!findFirstPixelDifference(lhs, rhs, diff))
-    {
-        std::printf("%s: pixel-identical %dx%d\n", label, lhs.getWidth(), lhs.getHeight());
-        return;
-    }
-    const juce::Image::BitmapData lhsData(lhs, juce::Image::BitmapData::readOnly);
-    const juce::Image::BitmapData rhsData(rhs, juce::Image::BitmapData::readOnly);
-    std::fprintf(stderr, "FAIL: %s first differing pixel (%d,%d): %08x vs %08x\n", label,
-                 diff.x, diff.y, lhsData.getPixelColour(diff.x, diff.y).getARGB(),
-                 rhsData.getPixelColour(diff.x, diff.y).getARGB());
-    ++failureCount;
-}
-
-void expectDifferentPixels(const juce::Image& lhs, const juce::Image& rhs, const char* label)
-{
-    if (!sameFrameSize(lhs, rhs, label))
-        return;
-    juce::Point<int> diff;
-    if (!findFirstPixelDifference(lhs, rhs, diff))
-    {
-        std::fprintf(stderr, "FAIL: %s frames are pixel-identical\n", label);
-        ++failureCount;
-        return;
-    }
-    std::printf("%s: frames differ, first differing pixel (%d,%d)\n", label, diff.x, diff.y);
-}
+using OpenTune::TestSupport::expectSamePixels;
+using OpenTune::TestSupport::expectDifferentPixels;
 
 // 5 组断言全部在同一个 processor 上顺序执行。
 void runCommitAssertions()
 {
-    OpenTuneAudioProcessor processor;
-    processor.prepareToPlay(44100.0, 512);
-    processor.getStandaloneArrangement()->setVisibleTrackCount(4);
+    TestSupport::ProcessorFixture processorFixture(4);
+    auto& processor = processorFixture.processor;
 
     ArrangementViewComponent view(processor);
     view.setSize(kWidth, kHeight);
@@ -146,7 +90,7 @@ void runCommitAssertions()
     ArrangementViewComponent reference(processor);
     reference.setSize(kWidth, kHeight);
     const auto stableFrame = ArrangementViewComponentTestProbe::capture(reference);
-    expectSamePixels(liveFrame, stableFrame, "c: 提交当次帧 vs 稳定帧");
+    expectSamePixels(liveFrame, stableFrame, "c: 提交当次帧 vs 稳定帧", failureCount);
 
     // (d) ① 提前一帧：未提交时画面不动，提交当次即推进。
     ArrangementViewComponent lagging(processor);
@@ -154,12 +98,12 @@ void runCommitAssertions()
     const auto baselineFrame = ArrangementViewComponentTestProbe::capture(lagging);
     processor.setPosition(5.0);
     const auto uncommittedFrame = ArrangementViewComponentTestProbe::capture(lagging);
-    expectSamePixels(uncommittedFrame, baselineFrame, "d: 未提交帧 vs 基线帧");
+    expectSamePixels(uncommittedFrame, baselineFrame, "d: 未提交帧 vs 基线帧", failureCount);
     lagging.commitPresentedPlayhead();
     expect(ArrangementViewComponentTestProbe::playheadTime(lagging) == 5.0,
            "d: 提交后播放头缓存应为 5.0");
     const auto advancedFrame = ArrangementViewComponentTestProbe::capture(lagging);
-    expectDifferentPixels(advancedFrame, baselineFrame, "d: 提交当次帧 vs 基线帧");
+    expectDifferentPixels(advancedFrame, baselineFrame, "d: 提交当次帧 vs 基线帧", failureCount);
 
     // (e) 双向脏区：5.0 → 1.0 的旧/新账本矩形都非空且不同。
     const auto rectAtFive = ArrangementViewComponentTestProbe::lastPlayheadRect(lagging);
@@ -177,9 +121,8 @@ void runCommitAssertions()
 // 瓦片数不动；脏区 x 随呈现秒线性平移（1.0 s 与 2.0 s 相差恰好 100 px）。
 void runPausedPresentationBaseline()
 {
-    OpenTuneAudioProcessor processor;
-    processor.prepareToPlay(44100.0, 512);
-    processor.getStandaloneArrangement()->setVisibleTrackCount(4);
+    TestSupport::ProcessorFixture processorFixture(4);
+    auto& processor = processorFixture.processor;
 
     ArrangementViewComponent view(processor);
     view.setSize(kWidth, kHeight);
@@ -211,7 +154,7 @@ void runPausedPresentationBaseline()
     const double secondsB = ArrangementViewComponentTestProbe::playheadTime(view);
 
     expect(secondsA == secondsB, "f: 暂停态重复提交应保持同一呈现秒");
-    expectSamePixels(frameA, frameB, "f: 同一呈现秒连续两帧");
+    expectSamePixels(frameA, frameB, "f: 同一呈现秒连续两帧", failureCount);
     expect(cameraB == cameraA, "f: 两帧之间相机不应移动");
     expect(tilesB == tilesA, "f: 两帧之间可见瓦片数不应变化");
 

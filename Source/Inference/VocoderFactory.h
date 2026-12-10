@@ -16,15 +16,15 @@ enum class VocoderBackend {
 
 struct VocoderCreationResult {
     std::unique_ptr<VocoderInterface> vocoder;
-    VocoderBackend backend;
+    VocoderBackend backend = VocoderBackend::CPU;
     std::string errorMessage;
     
     static VocoderCreationResult success(std::unique_ptr<VocoderInterface> v, VocoderBackend b) {
         return { std::move(v), b, "" };
     }
     
-    static VocoderCreationResult failure(VocoderBackend b, const std::string& err) {
-        return { nullptr, b, err };
+    static VocoderCreationResult failure(const std::string& err) {
+        return { nullptr, VocoderBackend::CPU, err };
     }
     
     bool success() const { return vocoder != nullptr; }

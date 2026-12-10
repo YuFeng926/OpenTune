@@ -5,7 +5,6 @@
 #include "ControlDiscovery.h"
 #include "ControlMessageThread.h"
 
-#include <atomic>
 #include <memory>
 #include <string>
 
@@ -64,13 +63,6 @@ public:
     void scheduleStart();
 
     /**
-     * Starts the API when it is enabled and the options are valid: OpenTune runtime first, then the
-     * listener. Runs at most once; returns whether the API is listening. Failures are logged, never
-     * thrown. Normally called by the function scheduleStart() posted.
-     */
-    bool start();
-
-    /**
      * Stops the service in this order: sets the stop flag (requests are answered with
      * SHUTTING_DOWN from now on); kills the liveness token, which wakes every thread waiting for the
      * message thread and turns every function still queued for it into a no-op; stops the jobs (job.get
@@ -95,7 +87,10 @@ public:
 private:
     struct LogGate;
 
-    bool startListening();
+    /** Starts the API when it is enabled and the options are valid: OpenTune runtime first, then the
+        listener. Posted once by scheduleStart(); failures are logged, never thrown. */
+    void start();
+    void startListening();
     void withdrawReadyFile();
     void log(const std::string& message) const;
 
@@ -110,9 +105,7 @@ private:
     /** Content of the ready file as this instance wrote it; empty when it wrote none. */
     std::string readyFileContent_;
     bool startScheduled_ = false;
-    bool startAttempted_ = false;
     bool stopCalled_ = false;
-    std::atomic<bool> running_{false};
 };
 
 } // namespace OpenTune

@@ -12,7 +12,6 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <juce_data_structures/juce_data_structures.h>
 
-#include <algorithm>
 #include <cstring>
 #include <vector>
 
@@ -315,10 +314,6 @@ bool CapturePersistence::deserialize(CaptureSession& session, const juce::Memory
         PersistedSegment p {};
         p.id                = static_cast<uint64_t>(segNode.getProperty("id").toString().getLargeIntValue());
         p.creationOrder     = static_cast<uint64_t>(segNode.getProperty("creationOrder").toString().getLargeIntValue());
-        p.T_start           = static_cast<double>(segNode.getProperty("T_start"));
-        p.durationSeconds   = static_cast<double>(segNode.getProperty("durationSeconds"));
-        p.captureSampleRate = static_cast<double>(segNode.getProperty("captureSampleRate"));
-        p.captureChannels   = static_cast<int>(segNode.getProperty("captureChannels"));
 
         const uint64_t fileId = static_cast<uint64_t>(stream.readInt64());
         if (fileId != p.id) return false;

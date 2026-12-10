@@ -175,7 +175,6 @@ public:
     int getNumTracks() const noexcept { return kTrackCount; }
     TrackIdentity getTrackIdentity(int trackId) const;
     int findTrackIndexByIdentity(TrackIdentity identity) const;
-    bool hasPlacement(TrackIdentity identity, uint64_t placementId) const;
 
     int getActiveTrackId() const;
     bool setActiveTrack(int trackId);

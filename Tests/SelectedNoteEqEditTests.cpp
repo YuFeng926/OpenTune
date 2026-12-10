@@ -1,5 +1,6 @@
 #include "Content/EditableContentSnapshot.h"
 #include "Utils/SelectedNoteEqEdit.h"
+#include "NoteCompare.h"
 #include <iostream>
 #include <optional>
 #include <vector>
@@ -8,26 +9,8 @@ namespace {
 
 using namespace OpenTune;
 
-bool sameNote(const Note& left, const Note& right)
-{
-    return left.startTime == right.startTime
-        && left.endTime == right.endTime
-        && left.pitch == right.pitch
-        && left.originalPitch == right.originalPitch
-        && left.dirty == right.dirty
-        && left.eq == right.eq;
-}
-
-bool sameNotes(const std::vector<Note>& left, const std::vector<Note>& right)
-{
-    if (left.size() != right.size())
-        return false;
-    for (size_t i = 0; i < left.size(); ++i) {
-        if (!sameNote(left[i], right[i]))
-            return false;
-    }
-    return true;
-}
+using OpenTune::TestSupport::sameNote;
+using OpenTune::TestSupport::sameNotes;
 
 EditableContentSnapshot makeSnapshot()
 {

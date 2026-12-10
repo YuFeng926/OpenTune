@@ -1,4 +1,3 @@
-
 #include "CaptureSession.h"
 
 #include "CapturePersistence.h"
@@ -25,7 +24,6 @@ namespace {
     };
 
     SegmentInfo makeSegmentInfo(const CaptureSegment& segment)
-
     {
         SegmentInfo info;
         info.contentKey = segment.contentKey;
@@ -147,7 +145,6 @@ bool CaptureSession::armNewCapture()
     return !rejected;
 }
 
-
 void CaptureSession::stopCapture()
 {
     std::lock_guard<std::mutex> lock(mutableMutex_);
@@ -186,7 +183,6 @@ void CaptureSession::processBlock(juce::AudioBuffer<float>& buffer,
     const SegmentsView* view = viewRead.get();
     if (view == nullptr || view->snapshot.empty())
         return;  // No segments → dry pass-through
-
 
     const int numChannels = buffer.getNumChannels();
     const int numSamples = buffer.getNumSamples();
@@ -344,18 +340,6 @@ void CaptureSession::processBlock(juce::AudioBuffer<float>& buffer,
         seg->minHostSample = newMin;
         seg->maxHostSampleExclusive = newMax;
 
-        float blockPeak = 0.0f;
-        for (int ch = 0; ch < chCount; ++ch) {
-            const float* src = srcPtrs[ch];
-            for (int s = 0; s < numSamples; ++s) {
-                const float a = std::abs(src[s]);
-                if (a > blockPeak)
-                    blockPeak = a;
-            }
-        }
-        if (blockPeak > seg->observedPeak.load(std::memory_order_relaxed))
-            seg->observedPeak.store(blockPeak, std::memory_order_relaxed);
-
         seg->releaseWriter();
 
         break;  // single-Capturing invariant
@@ -456,7 +440,6 @@ void CaptureSession::tick()
             anyChange = true;
         }
     }
-
 
     // 3. Read Processing segments' F0 state directly from content owner.
     {
@@ -561,7 +544,7 @@ void CaptureSession::onRenderFailed(ContentKey segmentContentKey, const juce::St
         for (auto& seg : mutableSegments_) {
             if (seg->contentKey == segmentContentKey) {
                 if (seg->getState() != SegmentState::Processing)
-                    return;
+                    break;
                 seg->setState(SegmentState::Failed);
                 failed = true;
                 break;
@@ -1015,7 +998,6 @@ bool CaptureSession::finalizePendingCapture(CaptureSegment& pending)
         return false;  // tick() reclaims the whole take
 
     const int numSpans = pending.numSpans.load(std::memory_order_acquire);
-    const float observedPeak = pending.observedPeak.load(std::memory_order_relaxed);
     const bool windowFull = pending.windowExhausted.load(std::memory_order_acquire);
     const int64_t hostSpan = pending.hasWritten
         ? pending.maxHostSampleExclusive - pending.minHostSample
@@ -1028,9 +1010,7 @@ bool CaptureSession::finalizePendingCapture(CaptureSegment& pending)
                    + " durationSec=" + juce::String(
                          TimeCoordinate::samplesToSeconds(
                             hostSpan, juce::jmax(1.0, pending.captureSampleRate)), 3)
-                   + " observedPeak=" + juce::String(observedPeak, 6)
-                   + (windowFull ? " [WARNING: host window exhausted; publishing content up to the limit]" : "")
-                   + (observedPeak < 1e-4f ? " [WARNING: near-silent buffer; host may not be routing audio to plugin]" : ""));
+                   + (windowFull ? " [WARNING: host window exhausted; publishing content up to the limit]" : ""));
 
     auto dropPending = [this, &pending]() {
         pending.window.release();
@@ -1104,7 +1084,6 @@ bool CaptureSession::finalizePendingCapture(CaptureSegment& pending)
             newSeg->creationOrder = newId;
             newSeg->captureSampleRate = pending.captureSampleRate;
             newSeg->captureChannels = pending.captureChannels;
-            newSeg->capacitySamples = pending.capacitySamples;
             newSeg->content = std::make_unique<OpenTune::CaptureSegmentContent>(newId);
             target = newSeg.get();
 
@@ -1243,7 +1222,6 @@ void CaptureSession::trimOverlappedSegments(const std::vector<std::pair<int64_t,
                 newSeg->creationOrder = newId;
                 newSeg->captureSampleRate = seg->captureSampleRate;
                 newSeg->captureChannels = seg->captureChannels;
-                newSeg->capacitySamples = seg->capacitySamples;
                 newSeg->hostStartSample.store(keptStart, std::memory_order_release);
                 newSeg->hostSampleCount.store(count, std::memory_order_release);
                 newSeg->takeOriginHostSample = seg->takeOriginHostSample;

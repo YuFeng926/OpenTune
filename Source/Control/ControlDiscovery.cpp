@@ -2,6 +2,7 @@
 #include "ControlDiscovery.h"
 
 #include "ControlJson.h"
+#include "ControlProtocol.h"
 #include "SecureRandom.h"
 #include "../Utils/TimeCoordinate.h"
 
@@ -167,7 +168,7 @@ std::string controlDiscoveryFileContent(const ControlDiscoveryRecord& record)
     build.appendMember("tag", optionalString(record.build.commitTag));
 
     auto majors = JsonValue::array();
-    majors.append(JsonValue::integer(1));
+    majors.append(JsonValue::integer(kControlProtocolMajor));
 
     auto json = JsonValue::object();
     json.appendMember("protocolMajors", std::move(majors));
@@ -206,8 +207,8 @@ ControlPlatform controlCurrentPlatform()
 #endif
 }
 
-std::string controlResolveDiscoveryDirectory(const ControlApiOptions& options, const ControlEnvironmentLookup& env,
-                                             ControlPlatform platform, std::string& error)
+std::string controlResolveDiscoveryDirectory(const ControlApiOptions& options, ControlPlatform platform,
+                                             std::string& error)
 {
     const auto style = platform == ControlPlatform::Windows ? ControlPathStyle::Windows : ControlPathStyle::Posix;
     const char separator = style == ControlPathStyle::Windows ? '\\' : '/';
@@ -216,10 +217,9 @@ std::string controlResolveDiscoveryDirectory(const ControlApiOptions& options, c
     if (options.dataDirectory)
         return controlJoinPath(*options.dataDirectory, "control/instances", style);
 
-    const auto lookup = [&env](const char* name) { return env ? env(name) : std::nullopt; };
     switch (platform) {
         case ControlPlatform::Windows: {
-            const auto localAppData = lookup("LOCALAPPDATA");
+            const auto localAppData = controlSystemEnvironment("LOCALAPPDATA");
             if (!isUsableEnvironmentDirectory(localAppData, platform)) {
                 error = "LOCALAPPDATA is not set to an absolute path";
                 return {};
@@ -228,7 +228,7 @@ std::string controlResolveDiscoveryDirectory(const ControlApiOptions& options, c
                                    style);
         }
         case ControlPlatform::MacOS: {
-            const auto home = lookup("HOME");
+            const auto home = controlSystemEnvironment("HOME");
             if (!isUsableEnvironmentDirectory(home, platform)) {
                 error = "HOME is not set to an absolute path";
                 return {};
@@ -237,11 +237,11 @@ std::string controlResolveDiscoveryDirectory(const ControlApiOptions& options, c
                                    "Library/Application Support/OpenTune/control/instances", style);
         }
         case ControlPlatform::OtherPosix: {
-            const auto stateHome = lookup("XDG_STATE_HOME");
+            const auto stateHome = controlSystemEnvironment("XDG_STATE_HOME");
             if (isUsableEnvironmentDirectory(stateHome, platform))
                 return controlJoinPath(trimTrailingSeparators(*stateHome, separator), "OpenTune/control/instances",
                                        style);
-            const auto home = lookup("HOME");
+            const auto home = controlSystemEnvironment("HOME");
             if (!isUsableEnvironmentDirectory(home, platform)) {
                 error = "neither XDG_STATE_HOME nor HOME is set to an absolute path";
                 return {};

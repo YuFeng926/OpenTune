@@ -6,18 +6,9 @@
 #include <memory>
 #include <type_traits>
 
+#include "TestAssert.h"
+
 namespace {
-
-int failures = 0;
-
-void check(bool condition, const char* message)
-{
-    if (!condition)
-    {
-        std::fprintf(stderr, "FAIL: %s\n", message);
-        ++failures;
-    }
-}
 
 struct Listener final : juce::ComponentListener
 {

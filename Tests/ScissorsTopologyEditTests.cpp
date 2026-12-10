@@ -1,4 +1,5 @@
 #include "Utils/ScissorsTopologyEdit.h"
+#include "NoteCompare.h"
 #include <algorithm>
 #include <cmath>
 #include <iostream>
@@ -25,20 +26,7 @@ Note makeNote(double start, double end, float pitch)
     return note;
 }
 
-bool sameNote(const Note& left, const Note& right)
-{
-    return left.startTime == right.startTime
-        && left.endTime == right.endTime
-        && left.pitch == right.pitch
-        && left.originalPitch == right.originalPitch
-        && left.retuneSpeed == right.retuneSpeed
-        && left.vibratoDepth == right.vibratoDepth
-        && left.vibratoRate == right.vibratoRate
-        && left.outputGainDb == right.outputGainDb
-        && left.pitchDriftScale == right.pitchDriftScale
-        && left.dirty == right.dirty
-        && left.eq == right.eq;
-}
+using OpenTune::TestSupport::sameNote;
 
 F0Timeline makeTimeline()
 {

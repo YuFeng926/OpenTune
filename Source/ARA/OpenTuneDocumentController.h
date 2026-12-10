@@ -33,8 +33,6 @@
 
 namespace OpenTune {
 
-class OpenTunePlaybackRenderer;
-class OpenTuneAudioProcessor;
 class ResamplingManager;
 class NotePitchAudition;
 class NoteAudition;
@@ -125,7 +123,6 @@ public:
     int requestReadAudioForPlaybackRegion(juce::ARAPlaybackRegion* playbackRegion);
     void collectPlaybackSnapshots();
 
-    void didUpdateMusicalContextProperties(juce::ARAMusicalContext* musicalContext) override;
     void didUpdateRegionSequenceProperties(juce::ARARegionSequence* regionSequence) override;
     void willBeginEditing(juce::ARADocument* document) override;
     void didEndEditing(juce::ARADocument* document) override;
@@ -269,7 +266,7 @@ public:
     // drive the post-edit audition.
     enum class RenderSignal : uint8_t
     {
-        WorkChanged, // render work state moved (submit, queue rejection, chunk settled)
+        WorkChanged, // render work state moved (submit, chunk settled)
         Completed,   // canonical render settled; deduped once per key+render generation
         Failed       // render failed
     };
@@ -376,7 +373,7 @@ private:
                                          RenderJob& job,
                                          std::weak_ptr<DocumentReception> reception,
                                          std::weak_ptr<RenderTerminalRelay> renderTerminalRelay);
-    bool removePlaybackRegion(juce::ARAPlaybackRegion* playbackRegion);
+    void removePlaybackRegion(juce::ARAPlaybackRegion* playbackRegion);
     std::unique_ptr<NotePitchAudition> notePitchAudition_;
     AuditionRoute auditionRoute_;
     std::vector<std::shared_ptr<NoteAudition>> keyboardAuditionSources_;

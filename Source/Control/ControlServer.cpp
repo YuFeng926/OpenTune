@@ -3,7 +3,10 @@
 
 #include "SecureRandom.h"
 
+#include <juce_core/juce_core.h>
+
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <deque>
@@ -47,23 +50,6 @@ int millisecondsUntil(Clock::time_point deadline)
     return remaining <= 0 ? 0 : static_cast<int>(std::min<long long>(remaining + 1, kPollIntervalMs));
 }
 
-/** Implements only session.hello (handled by the server): every other request is answered with
-    UNSUPPORTED(capability_missing), the error for a defined method the instance does not implement. */
-class SessionOnlyHandler final : public ControlRequestHandler
-{
-public:
-    std::vector<std::string> capabilities() const override { return {"session.v1"}; }
-
-    void handleRequest(ControlRequest request, ControlCompletion completion) override
-    {
-        const char* capability = controlMethodCapability(request.method);
-        completion.respondError("UNSUPPORTED", "capability_missing",
-                                request.method + " (capability " + (capability != nullptr ? capability : "?")
-                                    + ") is not implemented by this build",
-                                false);
-    }
-};
-
 } // namespace
 
 /** State shared by the server, its connection threads and nothing else. */
@@ -90,11 +76,7 @@ struct ControlServer::Shared
     int sessions = 0;
     int runningConnections = 0;
 
-    void log(const std::string& message) const
-    {
-        if (logSink)
-            logSink(message);
-    }
+    void log(const std::string& message) const { logSink(message); }
 
     bool reports(std::string_view capability) const
     {
@@ -136,7 +118,7 @@ struct ControlSessionChannel
     /** Sends as much of the pending output as the socket takes without blocking. */
     void flush()
     {
-        std::vector<std::pair<ControlCompletion::SendCallback, ControlCompletion::SendResult>> ready;
+        std::vector<ControlCompletion::SendCallback> ready;
         {
             std::lock_guard<std::mutex> lock(mutex);
             while (socket != nullptr && !broken && pendingSent < pending.size()) {
@@ -150,9 +132,7 @@ struct ControlSessionChannel
                 pendingSent += static_cast<std::size_t>(sent);
             }
             while (!notices.empty() && (notices.front().end <= pendingSent || broken)) {
-                const auto result = notices.front().end <= pendingSent ? ControlCompletion::SendResult::Written
-                                                                       : ControlCompletion::SendResult::Failed;
-                ready.emplace_back(std::move(notices.front().callback), result);
+                ready.push_back(std::move(notices.front().callback));
                 notices.pop_front();
             }
             if (pendingSent == pending.size()) {
@@ -165,8 +145,8 @@ struct ControlSessionChannel
                 pendingSent = 0;
             }
         }
-        for (auto& [callback, result] : ready)
-            callback(result);
+        for (auto& callback : ready)
+            callback();
     }
 
     void queueLineLocked(std::string_view line)
@@ -189,7 +169,6 @@ struct ControlSessionChannel
     /** Ends a request's in-flight slot and sends its response. */
     void complete(const std::string& idKey, const std::string& line, ControlCompletion::SendCallback sent)
     {
-        ControlCompletion::SendResult result = ControlCompletion::SendResult::Closed;
         {
             std::lock_guard<std::mutex> lock(mutex);
             inFlight.erase(idKey);
@@ -201,12 +180,12 @@ struct ControlSessionChannel
                 notices.push_back({pending.size(), std::move(sent)});
                 sent = {};
             }
-            if (broken)
-                result = ControlCompletion::SendResult::Failed;
         }
         flush();
+        // Without a notice the line was queued on a connection that is already closing or broken: that
+        // closed connection is this callback's terminal state, so it runs here, once.
         if (sent)
-            sent(result);
+            sent();
     }
 
     void close()
@@ -221,7 +200,7 @@ struct ControlSessionChannel
             closed.swap(notices);
         }
         for (auto& notice : closed)
-            notice.callback(ControlCompletion::SendResult::Closed);
+            notice.callback();
     }
 };
 
@@ -256,24 +235,23 @@ ControlCompletion::ControlCompletion(std::shared_ptr<State> state) : state_(std:
 
 void ControlCompletion::respondResult(const JsonValue& result) const
 {
-    if (state_ == nullptr || state_->done.exchange(true))
+    if (state_->done.exchange(true))
         return;
     state_->deliver(controlResultResponse(state_->id, result));
 }
 
 void ControlCompletion::respondFinalResult(const JsonValue& result, SendCallback sent) const
 {
-    const auto state = state_;
-    if (state == nullptr || state->done.exchange(true))
+    if (state_->done.exchange(true))
         return;
-    state->deliver(controlResultResponse(state->id, result), std::move(sent));
+    state_->deliver(controlResultResponse(state_->id, result), std::move(sent));
 }
 
 void ControlCompletion::respondError(std::string_view kind, std::string_view reason, std::string_view detail,
                                      bool executed, std::optional<bool> retryable,
                                      const JsonValue* extraData) const
 {
-    if (state_ == nullptr || state_->done.exchange(true))
+    if (state_->done.exchange(true))
         return;
     state_->deliver(controlErrorResponse(state_->id, kind, reason, detail, executed, retryable, extraData));
 }
@@ -748,7 +726,8 @@ ControlServer::ControlServer(ControlServerConfig config)
     , build_(std::move(config.build))
 {
     shared_->limits = config.limits;
-    shared_->handler = config.handler != nullptr ? std::move(config.handler) : std::make_shared<SessionOnlyHandler>();
+    jassert(config.handler != nullptr);
+    shared_->handler = std::move(config.handler);
     shared_->logSink = std::move(config.log);
 }
 
@@ -814,7 +793,7 @@ bool ControlServer::start(std::string& error)
         shutDown();
         return false;
     }
-    port_ = listener.localPort();
+    const int port = listener.localPort();
     const std::int64_t startedAtMs = controlNowMs();
     try {
         acceptThread_ = std::thread(&ControlServer::acceptLoop, this, std::move(listener));
@@ -829,7 +808,7 @@ bool ControlServer::start(std::string& error)
     record.pid = shared_->pid;
     record.processStartTimeMs = controlProcessStartTimeMs();
     record.instanceId = *instanceId;
-    record.port = port_;
+    record.port = port;
     record.token = *token;
     record.serverProof = *serverProof;
     record.launchNonce = launchNonce_;
@@ -845,7 +824,7 @@ bool ControlServer::start(std::string& error)
             shared_->log("control API: the ready file was not written: " + readyError);
     }
     running_ = true;
-    shared_->log("control API: listening on 127.0.0.1:" + std::to_string(port_.load()));
+    shared_->log("control API: listening on 127.0.0.1:" + std::to_string(port));
     return true;
 }
 
@@ -855,8 +834,10 @@ void ControlServer::stop()
     if (!started_ || stopped_)
         return;
     shutDown();
-    if (running_.exchange(false))
+    if (running_) {
+        running_ = false;
         shared_->log("control API: stopped");
+    }
 }
 
 void ControlServer::shutDown()

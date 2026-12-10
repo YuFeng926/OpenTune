@@ -663,23 +663,6 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
     toolCtx.getHandDrawPreviewBounds = [this]() { return getHandDrawPreviewBounds(); };
     toolCtx.getLineAnchorPreviewBounds = [this]() { return getLineAnchorPreviewBounds(); };
 
-    toolCtx.getDirtyStartTime = [this]() { return interactionState_.drawing.dirtyStartTime; };
-    toolCtx.setDirtyStartTime = [this](double v) { interactionState_.drawing.dirtyStartTime = v; };
-    toolCtx.getDirtyEndTime = [this]() { return interactionState_.drawing.dirtyEndTime; };
-    toolCtx.setDirtyEndTime = [this](double v) { interactionState_.drawing.dirtyEndTime = v; };
-
-    toolCtx.getDrawingNoteStartTime = [this]() { return interactionState_.drawing.drawingNoteStartTime; };
-    toolCtx.setDrawingNoteStartTime = [this](double v) { interactionState_.drawing.drawingNoteStartTime = v; };
-    toolCtx.setDrawingNoteEndTime = [this](double v) { interactionState_.drawing.drawingNoteEndTime = v; };
-    toolCtx.getDrawingNotePitch = [this]() { return interactionState_.drawing.drawingNotePitch; };
-    toolCtx.setDrawingNotePitch = [this](float v) { interactionState_.drawing.drawingNotePitch = v; };
-
-    toolCtx.getDrawNoteToolPendingDrag = [this]() { return interactionState_.drawNoteToolPendingDrag; };
-    toolCtx.setDrawNoteToolPendingDrag = [this](bool v) { interactionState_.drawNoteToolPendingDrag = v; };
-    toolCtx.getDrawNoteToolMouseDownPos = [this]() { return interactionState_.drawNoteToolMouseDownPos; };
-    toolCtx.setDrawNoteToolMouseDownPos = [this](juce::Point<int> v) { interactionState_.drawNoteToolMouseDownPos = v; };
-    toolCtx.getDragThreshold = [this]() { return dragThreshold_; };
-
     toolCtx.invalidateLiveNotes = [this](const std::vector<Note>& before, const std::vector<Note>& after) {
         invalidateLiveNotes(before, after);
     };
@@ -742,7 +725,7 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
     toolCtx.setUndoDescription = [this](juce::String desc) { pendingUndoDescription_ = std::move(desc); };
 
     // ============================================================
-    // 閳库槄锟?vocal-time-stretch 锟?.7 锟?Time tool / TimeGrid wiring
+    // vocal-time-stretch §8.7 — Time tool / TimeGrid wiring
     // ============================================================
     toolCtx.getActiveContentTimeGrid = [this]() -> std::shared_ptr<const TimeGridSnapshot> {
         auto placement = findEditedPlacement();
@@ -1932,7 +1915,7 @@ void PianoRollComponent::drawPlayheadNoteHighlight(juce::Graphics& g, OverlayPas
 }
 
 // ============================================================================
-// drawTransientOverlay 鈥?paint transient interaction previews
+// drawTransientOverlay — paint transient interaction previews
 // ============================================================================
 
 void PianoRollComponent::drawTransientOverlay(juce::Graphics& g, OverlayPassItems& pass)
@@ -2979,8 +2962,7 @@ void PianoRollComponent::drawContent(juce::Graphics& g, const ViewportState& vie
         placed.push_back({placement, it->second});
     }
 
-    // unvoiced bands 与 F0 curve 由 RenderContext 显示开关
-    // （showUnvoicedFrames_/showOriginalF0_/showCorrectedF0_）决定，与 scheme 无关
+    // unvoiced bands 与 F0 curve 由 RenderContext 显示开关（showUnvoicedFrames_）决定，与 scheme 无关
     for (const auto& placedContent : placed)
         renderer_->drawUnvoicedFrameBands(g, renderCtx, placedContent);
 
@@ -4729,7 +4711,7 @@ void PianoRollComponent::setCurrentTool(ToolId tool) {
             setMouseCursor(juce::MouseCursor::CrosshairCursor);
             break;
         case ToolId::TimeTool:
-            // 锟?.4: Time tool uses normal cursor + per-handle hover hand cursor
+            // §8.4: Time tool uses normal cursor + per-handle hover hand cursor
             // applied by handleTimeToolMouseMove (via ctx.setMouseCursor).
             setMouseCursor(juce::MouseCursor::NormalCursor);
             break;
@@ -5043,7 +5025,8 @@ bool PianoRollComponent::continueFingerDrag(const juce::MouseEvent& e) {
         case FingerGesture::Mode::EmptyTap:
             if (index != g.primaryIndex)
                 return true;
-            if (e.position.getDistanceFrom(e.mouseDownPosition) <= static_cast<float>(dragThreshold_))
+            if (e.position.getDistanceFrom(e.mouseDownPosition)
+                <= static_cast<float>(PianoRollInteractionPolicy::kDragThresholdPx))
                 return true;
             interactionState_.emptySpaceIntent.clear();
             g.mode = FingerGesture::Mode::Panning;
@@ -5221,7 +5204,7 @@ void PianoRollComponent::dispatchMouseDown(const juce::MouseEvent& e) {
         }
     }
 
-    // Ctrl+drag panning 锟?only on non-interactive area, so existing
+    // Ctrl+drag panning — only on non-interactive area, so existing
     // Ctrl+click behaviors (note toggle selection, context menu) work.
     if (e.mods.isCtrlDown() && !e.mods.isPopupMenu() && e.x >= getTimelineContentStartX()) {
         bool onNote = false;
@@ -6308,11 +6291,7 @@ PianoRollComponent::AutoTuneApplyResult PianoRollComponent::applyAutoTuneToSelec
         return { AutoTuneApplyStatus::MissingCurveSnapshot };
     }
 
-    // 单一快照读取：前置检查全部从 snap->pitchCurve 派生
     const auto curveSnap = snap->pitchCurve;
-    if (curveSnap == nullptr) {
-        return { AutoTuneApplyStatus::MissingCurveSnapshot };
-    }
 
     const auto& originalF0 = curveSnap->getOriginalF0();
     if (originalF0.empty()) {

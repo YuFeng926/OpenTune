@@ -210,14 +210,14 @@ Result<JsonValue> runProjectGet(ControlOpContext& context, const ControlNoParams
             continue;
         const auto contentId = controlContentId(context, key);
         contents.append(contentSummaryJson(contentId, *snapshot));
-        versions.push_back(controlContentVersions(context, contentId, *snapshot));
+        versions.push_back(controlContentVersions(contentId, *snapshot));
     }
 
     std::string selectionReason;
     auto selection = selectionJson(context, selectionReason);
     if (selection.isNull())
         nullReasons.appendMember("selection", JsonValue::string(selectionReason));
-    // The undo history is reported once the history capability exists.
+    // The undo history is the separate history.v1 capability (edit.getHistory); project.get keeps a null history field.
     nullReasons.appendMember("history", JsonValue::string("capability_missing"));
 
     auto result = JsonValue::object();

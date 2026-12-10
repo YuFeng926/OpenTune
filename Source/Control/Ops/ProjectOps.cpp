@@ -32,9 +32,6 @@ namespace {
 constexpr std::size_t kMaxPathCodePoints = 4096;
 /** The most entries that the created and removed lists of an open report (the rest is counted in omittedCount). */
 constexpr std::size_t kMaxListedEntries = 200;
-/** The extension that saving and opening projects accept, compared without regard to case.
- */
-constexpr std::string_view kProjectExtension = ".otproj";
 /** The state that a project file does not hold (warning NOT_SAVED_IN_PROJECT, data.items). The number of visible tracks
     is not in the list: the project file stores it. */
 constexpr const char* kNotSavedItems[] = {"undoHistory", "preferences"};
@@ -50,22 +47,6 @@ juce::File fileOf(const std::string& utf8Path)
 std::string utf8PathOf(const juce::File& file)
 {
     return file.getFullPathName().toStdString();
-}
-
-/** Whether the path's last segment ends in .otproj, compared without regard to case. */
-bool hasProjectExtension(const std::string& path)
-{
-    if (path.size() < kProjectExtension.size())
-        return false;
-    const auto tail = path.substr(path.size() - kProjectExtension.size());
-    for (std::size_t i = 0; i < tail.size(); ++i) {
-        char c = tail[i];
-        if (c >= 'A' && c <= 'Z')
-            c = static_cast<char>(c - 'A' + 'a');
-        if (c != kProjectExtension[i])
-            return false;
-    }
-    return true;
 }
 
 // ---- Params ---------------------------------------------------------------------------------------
@@ -173,10 +154,8 @@ JsonValue projectRef()
 /** The fields member of a change of the project's file: {path: {before, after, unit: null}}. */
 JsonValue pathFields(const std::string& before, const std::string& after)
 {
-    auto pair = JsonValue::object();
-    pair.appendMember("before", before.empty() ? JsonValue() : controlJsonText(before, kMaxPathCodePoints));
-    pair.appendMember("after", controlJsonText(after, kMaxPathCodePoints));
-    pair.appendMember("unit", JsonValue());
+    auto pair = controlFieldJson(before.empty() ? JsonValue() : controlJsonText(before, kMaxPathCodePoints),
+                                 controlJsonText(after, kMaxPathCodePoints), nullptr);
     auto fields = JsonValue::object();
     fields.appendMember("path", std::move(pair));
     return fields;
@@ -396,7 +375,7 @@ Result<JsonValue> runSaveAs(ControlOpContext& context, const PathParams& params)
     const auto reason = controlCheckAbsolutePath(params.path, controlNativePathStyle());
     if (!reason.empty())
         return controlOpError("INVALID_ARGUMENT", reason, "the path is not an absolute path in the accepted form");
-    if (!hasProjectExtension(params.path))
+    if (!controlPathEndsWith(params.path, ".otproj"))
         return controlOpError("INVALID_ARGUMENT", "path_bad_extension", "a project file ends in .otproj");
 
     // Determine by file identity whether the target is the project's file, another existing file or no file; the
@@ -585,7 +564,7 @@ Result<JsonValue> runSaveCopy(ControlOpContext& context, const PathParams& param
     const auto reason = controlCheckAbsolutePath(params.path, controlNativePathStyle());
     if (!reason.empty())
         return controlOpError("INVALID_ARGUMENT", reason, "the path is not an absolute path in the accepted form");
-    if (!hasProjectExtension(params.path))
+    if (!controlPathEndsWith(params.path, ".otproj"))
         return controlOpError("INVALID_ARGUMENT", "path_bad_extension", "a project file ends in .otproj");
 
     // The copy never replaces anything: a file or directory at the target, the project's own file included, ends the
@@ -930,7 +909,7 @@ Result<JsonValue> runOpen(ControlOpContext& context, const PathParams& params)
     const auto reason = controlCheckAbsolutePath(params.path, controlNativePathStyle());
     if (!reason.empty())
         return controlOpError("INVALID_ARGUMENT", reason, "the path is not an absolute path in the accepted form");
-    if (!hasProjectExtension(params.path))
+    if (!controlPathEndsWith(params.path, ".otproj"))
         return controlOpError("INVALID_ARGUMENT", "path_bad_extension", "a project file ends in .otproj");
     const auto file = fileOf(params.path);
     if (!file.existsAsFile())
@@ -978,10 +957,7 @@ Result<JsonValue> runClearRecent(ControlOpContext& context, const ControlNoParam
         auto paths = JsonValue::array();
         for (const auto& path : before)
             paths.append(controlJsonText(path.toStdString(), kMaxPathCodePoints));
-        auto pair = JsonValue::object();
-        pair.appendMember("before", std::move(paths));
-        pair.appendMember("after", JsonValue::array());
-        pair.appendMember("unit", JsonValue());
+        auto pair = controlFieldJson(std::move(paths), JsonValue::array(), nullptr);
         auto fields = JsonValue::object();
         fields.appendMember("recentProjects", std::move(pair));
         auto ref = JsonValue::object();

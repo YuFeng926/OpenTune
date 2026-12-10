@@ -133,4 +133,19 @@ std::string controlJoinPath(std::string_view directory, std::string_view relativ
     return out;
 }
 
+bool controlPathEndsWith(std::string_view path, std::string_view extension)
+{
+    if (path.size() < extension.size())
+        return false;
+    const auto tail = path.substr(path.size() - extension.size());
+    for (std::size_t i = 0; i < extension.size(); ++i) {
+        char c = tail[i];
+        if (c >= 'A' && c <= 'Z')
+            c = static_cast<char>(c - 'A' + 'a');
+        if (c != extension[i])
+            return false;
+    }
+    return true;
+}
+
 } // namespace OpenTune

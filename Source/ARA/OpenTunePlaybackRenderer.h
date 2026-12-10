@@ -31,7 +31,6 @@ class OpenTunePlaybackRenderer : public juce::ARAPlaybackRenderer,
 public:
     OpenTunePlaybackRenderer(ARA::PlugIn::DocumentController* araDc,
                              OpenTuneDocumentController* docController);
-    using juce::ARAPlaybackRenderer::ARAPlaybackRenderer;
 
     // Published projection of one playback region. The semantic time fields are
     // immutable snapshots of the authoritative owner values; the placement is

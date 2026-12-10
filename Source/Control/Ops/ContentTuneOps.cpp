@@ -14,6 +14,7 @@
 #include "Utils/F0Timeline.h"
 #include "Utils/LocalizationManager.h"
 #include "Utils/NoteGeneratorTypes.h"
+#include "Utils/PitchControlConfig.h"
 #include "Utils/ScaleSnap.h"
 #include "Utils/PianoRollEditAction.h"
 #include "Utils/PitchCurve.h"
@@ -48,11 +49,7 @@ JsonValue keyInputJson(const DetectedKey& key)
 
 JsonValue field(JsonValue before, JsonValue after)
 {
-    auto json = JsonValue::object();
-    json.appendMember("before", std::move(before));
-    json.appendMember("after", std::move(after));
-    json.appendMember("unit", JsonValue());
-    return json;
+    return controlFieldJson(std::move(before), std::move(after), nullptr);
 }
 
 /** Whether the UI shows this content's key: the selected clip of the active track shows it, and the transport
@@ -135,7 +132,7 @@ Result<JsonValue> runSetKey(ControlOpContext& context, const SetKeyParams& param
         return *busy;
     if (auto notReady = controlCheckContentReady(context, ref))
         return *notReady;
-    if (auto conflict = controlCheckExpectedTokens(controlContentVersions(context, ref.contentId, *ref.snapshot),
+    if (auto conflict = controlCheckExpectedTokens(controlContentVersions(ref.contentId, *ref.snapshot),
                                                    std::nullopt, params.expectedKeyRevision))
         return *conflict;
 
@@ -176,7 +173,7 @@ Result<JsonValue> runSetKey(ControlOpContext& context, const SetKeyParams& param
         revertParams.appendMember("contentId", JsonValue::string(ref.contentId));
         revertParams.appendMember("key", keyInputJson(previous));
         revertParams.appendMember("expectedKeyRevision",
-                                  JsonValue::string(controlContentVersions(context, ref.contentId, *now).key));
+                                  JsonValue::string(controlContentVersions(ref.contentId, *now).key));
         revert = controlRevertRecipe("content.setKey", std::move(revertParams));
     }
     if (keyShownInUi(context, ref.key)) {
@@ -259,7 +256,8 @@ bool readGeneratorParams(ControlParamReader& reader, AutoTuneParams& out)
         || !inner.optionalNumber("retuneSpeed", 0.0, 1.0, out.retuneSpeed)
         || !inner.optionalNumber("vibratoDepth", 0.0, 100.0, out.vibratoDepth)
         || !inner.optionalNumber("vibratoRateHz", 3.0, 12.0, out.vibratoRateHz)
-        || !inner.optionalNumber("noteSplitCents", 0.0, 200.0, out.noteSplitCents))
+        || !inner.optionalNumber("noteSplitCents", PitchControlConfig::kMinNoteSplitCents,
+                                 PitchControlConfig::kMaxNoteSplitCents, out.noteSplitCents))
         return reader.fail("params." + inner.why());
     return true;
 }
@@ -525,7 +523,7 @@ Result<JsonValue> runRegenerate(ControlOpContext& context, const AutoTuneParams&
             const std::vector<std::string> names{undoActionName(*edit.commit.undoAction)};
             envelope.setUndoable(undoId, description.toStdString(), names);
             if (const auto now = controlLiveSnapshot(context, ref.key))
-                revisionAfter = controlContentVersions(context, ref.contentId, *now).revision();
+                revisionAfter = controlContentVersions(ref.contentId, *now).revision();
         }
     }
 
@@ -738,7 +736,7 @@ Result<JsonValue> runAutoTune(ControlOpContext& context, const AutoTuneParams& p
         if (auto notReady = controlCheckContentReady(context, ref))
             return *notReady;
     }
-    const auto versions = controlContentVersions(context, ref.contentId, *ref.snapshot);
+    const auto versions = controlContentVersions(ref.contentId, *ref.snapshot);
     if (auto conflict = controlCheckExpectedTokens(versions, params.expectedRevision, params.expectedKeyRevision))
         return *conflict;
     if (params.mode == TuneMode::NotesOnly)

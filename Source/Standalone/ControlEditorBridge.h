@@ -95,7 +95,6 @@ public:
 
     // ---- Preferences and audio device (ControlEditorBridgePrefs.cpp) ----
     void onPreferencesChanged() override;
-    std::optional<bool> editingSchemeApplied(bool notesPrimary) const override;
     std::optional<AsioRateRestoreFailure> prepareAudioDeviceSwitch(juce::AudioDeviceManager& manager,
                                                                    const std::string& reason) override;
 

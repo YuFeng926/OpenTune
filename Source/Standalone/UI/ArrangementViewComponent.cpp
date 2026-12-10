@@ -2298,7 +2298,6 @@ void ArrangementViewComponent::updateFingerPinch()
         const auto ratio = static_cast<double>(std::max(1.0f, std::abs(a.x - b.x)) / g.pinchStartSpan.x);
         pps = TimelineViewportPolicy::normalisePixelsPerSecond(
             g.pinchStartPps * ratio, TimelineViewportRequest::ViewKind::Arrangement);
-        userHasManuallyZoomed_ = true;
     }
     commitViewportRequest(makeViewportRequest(
         TimelineViewportRequest::Kind::Manual,
@@ -2828,7 +2827,6 @@ void ArrangementViewComponent::applyHorizontalZoom(double zoomFactor,
 
     if (std::abs(newPps - oldPps) > 0.001)
     {
-        userHasManuallyZoomed_ = true;
         commitViewportRequest(makeViewportRequest(
             TimelineViewportRequest::Kind::Zoom,
             anchorTime,

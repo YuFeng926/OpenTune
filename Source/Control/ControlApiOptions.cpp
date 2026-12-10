@@ -90,18 +90,18 @@ std::optional<std::string> controlSystemEnvironment(const char* name)
 #endif
 }
 
-ControlApiOptions parseControlApiOptions(const std::vector<std::string>& args, const ControlEnvironmentLookup& env,
-                                         ControlPathStyle style)
+ControlApiOptions parseControlApiOptions(const std::vector<std::string>& args)
 {
     ControlApiOptions options;
-    const auto switchValue = env ? env("OPENTUNE_CONTROL_API") : std::nullopt;
+    const auto switchValue = controlSystemEnvironment("OPENTUNE_CONTROL_API");
     options.enabled = switchValue.has_value() && *switchValue == "1";
     for (const auto& arg : args)
         if (arg == kEnableArgument)
             options.enabled = true;
-    options.dataDirectory = env ? env("OPENTUNE_DATA_DIR") : std::nullopt;
+    options.dataDirectory = controlSystemEnvironment("OPENTUNE_DATA_DIR");
     if (!options.enabled)
         return options;
+    const ControlPathStyle style = controlNativePathStyle();
 
     auto takeValue = [&options](std::optional<std::string>& slot, std::string_view arg, std::string_view prefix) {
         if (slot.has_value())
@@ -149,7 +149,7 @@ ControlApiOptions controlProcessApiOptions()
     std::vector<std::string> arguments;
     for (const auto& argument : juce::JUCEApplicationBase::getCommandLineParameterArray())
         arguments.push_back(argument.toStdString());
-    return parseControlApiOptions(arguments, controlSystemEnvironment);
+    return parseControlApiOptions(arguments);
 }
 
 } // namespace OpenTune

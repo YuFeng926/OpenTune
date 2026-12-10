@@ -19,7 +19,7 @@
 # The build number defaults to a timestamp (YYYYMMDD.HHMM) so every generated
 # project can be uploaded; App Store Connect rejects a repeated build number.
 #
-# The CI workflow (.github/workflows/ipados.yml) does not use this script.
+# The CI workflow (.github/workflows/release.yml) does not use this script.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

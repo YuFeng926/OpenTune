@@ -303,11 +303,6 @@ public:
         which it also does on its heartbeat. Default: nothing. */
     virtual void onPreferencesChanged() {}
 
-    /** Whether the editor has applied the editing scheme to its views (the piano roll, the parameter panel, the
-        layout): the notes-primary scheme (openDyne) when notesPrimary is true. nullopt when not supported, in
-        which case the control API takes the scheme as applied once the preference is set. */
-    virtual std::optional<bool> editingSchemeApplied(bool /*notesPrimary*/) const { return std::nullopt; }
-
     /** The sample rate restore of an ASIO device that failed (prepareAudioDeviceSwitch()): the data of the warning
         ASIO_RATE_NOT_RESTORED. */
     struct AsioRateRestoreFailure

@@ -93,8 +93,6 @@ public:
         g.strokePath(arc, juce::PathStrokeType(3.0f));
     }
 
-    void resized() override {}
-
     void visibilityChanged() override
     {
         if (isVisible())

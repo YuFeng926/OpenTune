@@ -5,6 +5,8 @@
 #include <cstdio>
 #include <string>
 
+#include "TestAssert.h"
+
 // 纯布局测试：不实例化完整 TransportBar（避免引入 Processor 依赖），
 // 仅验证 computeTierLayout 对 externalEditAvailable 的槽位分配契约。
 //
@@ -15,16 +17,6 @@
 
 namespace {
 
-int failures = 0;
-
-void check(bool condition, const char* message)
-{
-    if (!condition)
-    {
-        std::fprintf(stderr, "FAIL: %s\n", message);
-        ++failures;
-    }
-}
 
 using TransportBar = OpenTune::TransportBarComponent;
 

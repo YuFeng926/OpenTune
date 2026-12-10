@@ -46,11 +46,7 @@ void addField(JsonValue& fields, const char* name, JsonValue before, JsonValue a
 {
     if (toJsonString(before) == toJsonString(after))
         return;
-    auto field = JsonValue::object();
-    field.appendMember("before", std::move(before));
-    field.appendMember("after", std::move(after));
-    field.appendMember("unit", unit != nullptr ? JsonValue::string(unit) : JsonValue());
-    fields.appendMember(name, std::move(field));
+    fields.appendMember(name, controlFieldJson(std::move(before), std::move(after), unit));
 }
 
 JsonValue contentRef(const std::string& contentId)
@@ -402,7 +398,7 @@ Result<ControlCommittedNotes> controlReadCommittedNotes(ControlOpContext& contex
                                          "notes again");
     ControlCommittedNotes committed;
     committed.notes = now->notes;
-    committed.revision = controlContentVersions(context, content.contentId, *now).revision();
+    committed.revision = controlContentVersions(content.contentId, *now).revision();
     return committed;
 }
 

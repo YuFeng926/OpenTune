@@ -7,16 +7,7 @@
 
 using namespace OpenTune;
 
-static int failures = 0;
-
-static void check(bool ok, const char* message)
-{
-    if (!ok)
-    {
-        std::fprintf(stderr, "FAIL: %s\n", message);
-        ++failures;
-    }
-}
+#include "TestAssert.h"
 
 static bool isCall(const HostTransportCall& call, HostTransportCall::Kind kind, double seconds = 0.0)
 {

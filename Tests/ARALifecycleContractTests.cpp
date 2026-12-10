@@ -2744,9 +2744,8 @@ int runChild(int argc, char** argv)
 
 int main(int argc, char** argv)
 {
-    for (int index = 1; index < argc; ++index)
-        if (std::string(argv[index]) == "--opentune-lifecycle-child")
-            return runChild(argc, argv);
+    if (OpenTuneTest::isLifecycleChildInvocation(argc, argv))
+        return runChild(argc, argv);
 
     int result = 0;
     for (const char* scenario : {"document", "shutdown", "zero-role"})

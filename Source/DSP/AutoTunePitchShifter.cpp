@@ -19,8 +19,8 @@ constexpr int kCycleFadeDriftHeadroom = 8;
 constexpr int kLastKernelTableIndex = kFirRadius * kFirResolution;
 constexpr double kPi = 3.14159265358979323846;
 
-std::array<float, kLastKernelTableIndex + 2> makeSincKernelTable() {
-    std::array<float, kLastKernelTableIndex + 2> table{};
+std::array<float, kLastKernelTableIndex + 1> makeSincKernelTable() {
+    std::array<float, kLastKernelTableIndex + 1> table{};
     for (int i = 0; i <= kLastKernelTableIndex; ++i) {
         if (i == 0) {
             table[static_cast<size_t>(i)] = 1.0f;
@@ -39,7 +39,6 @@ std::array<float, kLastKernelTableIndex + 2> makeSincKernelTable() {
                 static_cast<float>(sinc * window);
         }
     }
-    table[static_cast<size_t>(kLastKernelTableIndex + 1)] = 0.0f;
     return table;
 }
 
@@ -326,7 +325,6 @@ std::vector<float> AutoTunePitchShifter::shiftChunkInternal(
     writePos_ = 0;
     // The initial ring is zero extension before the supplied lookbehind.
     inputAddr_ = static_cast<double>(bufferSize_);
-    outputAddr_ = static_cast<double>(kLookaheadSamples - 1);
     resampleRate_ = 1.0;
     cycleJumpFadePosition_ = -1;
     cycleJumpFadeSourceOffset_ = 0.0;

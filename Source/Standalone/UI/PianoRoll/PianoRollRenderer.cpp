@@ -156,9 +156,9 @@ static void appendLinearF0Path(juce::Path& path,
     }
 }
 
-// vocal-time-stretch 搂8.5 鈥?convert a SOURCE-time anchor (Note.startTime,
+// vocal-time-stretch §8.5 — convert a SOURCE-time anchor (Note.startTime,
 // f0Timeline frame timestamp, WaveformMipmap peak) into screen X via the
-// item's projection. Identity TimeGrid 鈫?degenerates to existing pipeline.
+// item's projection. Identity TimeGrid → degenerates to existing pipeline.
 inline int sourceTimeToScreenX(double sourceTime,
                                 const PianoRollRenderer::RenderContext& ctx,
                                 PianoRollRenderer::PlacedContent item)

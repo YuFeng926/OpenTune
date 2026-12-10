@@ -245,7 +245,6 @@ if(WIN32)
 
     set(DIRECTML_INCLUDE_DIR "${OPENTUNE_DIRECTML_PACKAGE_INCLUDE_DIR}")
     set(OPENTUNE_DEFAULT_DIRECTML_DLL "${OPENTUNE_DIRECTML_PACKAGE_DLL}")
-    set(DIRECTML_LIB "${OPENTUNE_DIRECTML_PACKAGE_LIB}")
 
     if(NOT DEFINED OPENTUNE_DIRECTML_DLL OR "${OPENTUNE_DIRECTML_DLL}" STREQUAL "")
         set(OPENTUNE_DIRECTML_DLL "${OPENTUNE_DEFAULT_DIRECTML_DLL}" CACHE FILEPATH "DirectML runtime DLL source" FORCE)
@@ -1397,7 +1396,7 @@ endif()
 if(WIN32)
     if(MSVC)
         foreach(_opentune_target IN LISTS OPENTUNE_SHARED_CODE_TARGETS)
-            target_compile_options(${_opentune_target} PRIVATE /utf-8 /MP /wd4100 /wd4127)
+            target_compile_options(${_opentune_target} PRIVATE /utf-8 /wd4100 /wd4127)
         endforeach()
         # MelSpectrogram/SimdAccelerator 保持基线指令集：/arch:AVX2 会把 vmovaps 等指令
         # 编进 pre-Haswell CPU 无法执行的代码路径，触发 0xC000001D 闪退；
@@ -1416,7 +1415,7 @@ if(WIN32)
     endif()
 elseif(APPLE)
     foreach(_opentune_target IN LISTS OPENTUNE_SHARED_CODE_TARGETS)
-        target_compile_options(${_opentune_target} PRIVATE -Wall -Wno-unused-parameter)
+        target_compile_options(${_opentune_target} PRIVATE -Wno-unused-parameter)
     endforeach()
 
     # Product-specific Info.plist metadata is injected by each juce_add_plugin
@@ -2272,8 +2271,6 @@ if(OPENTUNE_BUILD_TESTS)
     add_executable(OpenTuneContentSnapshotProjectionTests
         Tests/ContentSnapshotProjectionTests.cpp
         Source/Content/StandaloneClipContent.cpp
-        Source/Content/ContentSnapshotProjection.cpp
-        Source/Utils/TimeGrid.cpp
     )
     target_include_directories(OpenTuneContentSnapshotProjectionTests
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)

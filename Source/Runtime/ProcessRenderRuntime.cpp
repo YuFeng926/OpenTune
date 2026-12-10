@@ -39,28 +39,6 @@ bool dispatchNextMessageOnSystemQueue(bool returnIfNoPendingMessages);
 
 namespace OpenTune {
 
-namespace {
-void postApplicationRenderFailure(ContentKey key,
-                                 uint64_t contentRevision,
-                                 const juce::String& reason,
-                                 std::shared_ptr<RenderCache> renderCache,
-                                 std::shared_ptr<ProcessRenderRuntime::CompletionGate> gate)
-{
-    const auto failureReason = reason;
-    const bool posted = ProcessRenderRuntime::postAsyncCallback(
-        [key, contentRevision, failureReason,
-         renderCache = std::move(renderCache), gate]() mutable
-    {
-        ProcessRenderRuntime::CompletionCallbackLease callbackLease(std::move(gate));
-        if (callbackLease)
-            ProcessRenderRuntime::displayApplicationRenderFailure(
-                key, contentRevision, failureReason, std::move(renderCache));
-    });
-    if (!posted)
-        AppLogger::error("[ProcessRenderRuntime] render failure notification dispatcher rejected");
-}
-} // namespace
-
 void ProcessRenderRuntime::displayApplicationRenderFailure(ContentKey key,
                                                            uint64_t contentRevision,
                                                            const juce::String& reason,
@@ -88,8 +66,18 @@ void ProcessRenderRuntime::notifyApplicationRenderFailure(ContentKey key,
                                                            std::shared_ptr<RenderCache> renderCache,
                                                            std::shared_ptr<CompletionGate> gate)
 {
-    postApplicationRenderFailure(key, contentRevision, reason,
-                                 std::move(renderCache), std::move(gate));
+    const auto failureReason = reason;
+    const bool posted = postAsyncCallback(
+        [key, contentRevision, failureReason,
+         renderCache = std::move(renderCache), gate]() mutable
+    {
+        CompletionCallbackLease callbackLease(std::move(gate));
+        if (callbackLease)
+            displayApplicationRenderFailure(
+                key, contentRevision, failureReason, std::move(renderCache));
+    });
+    if (!posted)
+        AppLogger::error("[ProcessRenderRuntime] render failure notification dispatcher rejected");
 }
 
 namespace {
@@ -772,9 +760,9 @@ void ProcessRenderRuntime::beginShutdownLocked(bool postCompletion)
     controlCv_.notify_all();
 }
 
+#if defined(JucePlugin_Build_AU) && JucePlugin_Build_AU
 void ProcessRenderRuntime::shutdownLocked(std::unique_lock<std::mutex>& shutdownLock)
 {
-#if defined(JucePlugin_Build_AU) && JucePlugin_Build_AU
     if (!shuttingDown_.load(std::memory_order_acquire))
         beginShutdownLocked(true);
 
@@ -791,10 +779,8 @@ void ProcessRenderRuntime::shutdownLocked(std::unique_lock<std::mutex>& shutdown
         shutdownLock.unlock();
         finishShutdown(generation);
     }
-#else
-    juce::ignoreUnused(shutdownLock);
-#endif
 }
+#endif
 
 void ProcessRenderRuntime::shutdownAsync(std::function<void()> completion)
 {
@@ -1244,20 +1230,14 @@ ProcessRenderRuntime::ControlResult ProcessRenderRuntime::reconfigureVocoder(
         else
         {
             vocoderState_ = VocoderState::Failed;
-            vocoderUnavailableReason_ = errorMessage.isNotEmpty()
-                ? errorMessage
-                : juce::String("Vocoder domain initialization failed without an error detail");
+            vocoderUnavailableReason_ = errorMessage;
         }
         ++vocoderEpoch_;
     }
     domainCv_.notify_all();
 
     if (!domainAvailable)
-    {
-        if (errorMessage.isEmpty())
-            errorMessage = "Vocoder became unavailable during reconfiguration";
         return ControlResult::Failed;
-    }
 
     // 冷启动身份由状态证明：只有本次 Ensure 置 Loading 时记录的 epoch 仍未被
     // 任何状态跃迁覆盖，才算冷启动首位，不广播后端变更。入队时的开关会过期。
@@ -1620,32 +1600,29 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
     bool clipFound = false;
     bool boundariesFrozen = false;
 
-    if (coreJob.audioBuffer != nullptr)
-    {
-        // 边界冻结使用唯一渲染 hop（RenderChunkPlanner::kRenderHopSize），与
-        // Vocoder domain 配置无关；vocoder 配置延后到真实 mel/vocoder 分支前获取。
-        const int audioNumSamples = coreJob.audioBuffer->getNumSamples();
-        const int audioNumChannels = coreJob.audioBuffer->getNumChannels();
+    // 边界冻结使用唯一渲染 hop（RenderChunkPlanner::kRenderHopSize），与
+    // Vocoder domain 配置无关；vocoder 配置延后到真实 mel/vocoder 分支前获取。
+    const int audioNumSamples = coreJob.audioBuffer->getNumSamples();
+    const int audioNumChannels = coreJob.audioBuffer->getNumChannels();
 
-        if (freezeRenderBoundaries(audioNumSamples,
-                                   coreJob.startSample,
-                                   coreJob.endSampleExclusive,
-                                   RenderChunkPlanner::kRenderHopSize,
-                                   boundaries))
+    if (freezeRenderBoundaries(audioNumSamples,
+                               coreJob.startSample,
+                               coreJob.endSampleExclusive,
+                               RenderChunkPlanner::kRenderHopSize,
+                               boundaries))
+    {
+        boundariesFrozen = true;
+        if (audioNumChannels > 0)
         {
-            boundariesFrozen = true;
-            if (audioNumChannels > 0)
-            {
-                numFrames = boundaries.frameCount;
-                monoAudio.resize(static_cast<size_t>(boundaries.synthSampleCount), 0.0f);
-                const float* ch0 = coreJob.audioBuffer->getReadPointer(0);
-                for (int64_t i = 0; i < boundaries.publishSampleCount; ++i)
-                    monoAudio[static_cast<size_t>(i)] = ch0[static_cast<int>(boundaries.trueStartSample + i)];
-                ChannelLayoutLog::logChunkRender(
-                    static_cast<juce::int64>(coreJob.contentKey.objectId),
-                    audioNumChannels);
-                clipFound = true;
-            }
+            numFrames = boundaries.frameCount;
+            monoAudio.resize(static_cast<size_t>(boundaries.synthSampleCount), 0.0f);
+            const float* ch0 = coreJob.audioBuffer->getReadPointer(0);
+            for (int64_t i = 0; i < boundaries.publishSampleCount; ++i)
+                monoAudio[static_cast<size_t>(i)] = ch0[static_cast<int>(boundaries.trueStartSample + i)];
+            ChannelLayoutLog::logChunkRender(
+                static_cast<juce::int64>(coreJob.contentKey.objectId),
+                audioNumChannels);
+            clipFound = true;
         }
     }
     if (!boundariesFrozen)

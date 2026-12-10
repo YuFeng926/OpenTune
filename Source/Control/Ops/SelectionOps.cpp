@@ -222,11 +222,7 @@ JsonValue selectionRef()
 
 JsonValue fieldPair(JsonValue before, JsonValue after)
 {
-    auto pair = JsonValue::object();
-    pair.appendMember("before", std::move(before));
-    pair.appendMember("after", std::move(after));
-    pair.appendMember("unit", JsonValue());
-    return pair;
+    return controlFieldJson(std::move(before), std::move(after), nullptr);
 }
 
 JsonValue contentSubject(const std::string& contentId)

@@ -60,7 +60,7 @@ void appendUtf8(std::string& out, std::uint32_t cp)
 class JsonParser
 {
 public:
-    JsonParser(std::string_view text, int maxDepth) : text_(text), maxDepth_(maxDepth) {}
+    explicit JsonParser(std::string_view text) : text_(text) {}
 
     bool parseDocument(JsonValue& out)
     {
@@ -131,7 +131,7 @@ private:
 
     bool parseObject(JsonValue& out, int depth)
     {
-        if (depth > maxDepth_)
+        if (depth > kJsonMaxDepth)
             return fail("nesting too deep");
         ++pos_;
         out = JsonValue::object();
@@ -174,7 +174,7 @@ private:
 
     bool parseArray(JsonValue& out, int depth)
     {
-        if (depth > maxDepth_)
+        if (depth > kJsonMaxDepth)
             return fail("nesting too deep");
         ++pos_;
         out = JsonValue::array();
@@ -334,7 +334,6 @@ private:
     }
 
     std::string_view text_;
-    int maxDepth_;
     std::size_t pos_ = 0;
     const char* error_ = "";
 };
@@ -461,14 +460,14 @@ JsonValue& JsonValue::appendMember(std::string key, JsonValue value)
     return *this;
 }
 
-JsonParseResult parseJson(std::string_view text, int maxDepth)
+JsonParseResult parseJson(std::string_view text)
 {
     JsonParseResult result;
     if (!isValidUtf8(text)) {
         result.error = "not valid UTF-8";
         return result;
     }
-    JsonParser parser(text, maxDepth);
+    JsonParser parser(text);
     result.ok = parser.parseDocument(result.value);
     if (!result.ok) {
         result.error = parser.error();

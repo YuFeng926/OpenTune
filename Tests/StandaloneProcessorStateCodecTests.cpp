@@ -6,19 +6,12 @@
 #include <cstdio>
 #include <cstring>
 
+#include "TestAssert.h"
+
 using namespace OpenTune;
 
 namespace {
 
-int failures = 0;
-
-void check(bool ok, const char* message)
-{
-    if (!ok) {
-        std::fprintf(stderr, "FAIL: %s\n", message);
-        ++failures;
-    }
-}
 
 juce::MemoryBlock makeV2Payload()
 {

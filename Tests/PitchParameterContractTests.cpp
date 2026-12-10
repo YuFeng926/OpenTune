@@ -13,11 +13,7 @@
 #include <cmath>
 #include <cstdio>
 
-static int failures = 0;
-static void check(bool ok, const char* message)
-{
-    if (!ok) { std::fprintf(stderr, "FAIL: %s\n", message); ++failures; }
-}
+#include "TestAssert.h"
 
 // Note 默认值与 PitchControlConfig 常量一致；常量关系锁定。
 static void testNoteDefaultsMatchConfigConstants()

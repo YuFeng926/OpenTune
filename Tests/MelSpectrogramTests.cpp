@@ -5,18 +5,10 @@
 #include <cstdio>
 #include <vector>
 
+#include "TestAssert.h"
+
 namespace {
 
-int failures = 0;
-
-void expect(bool condition, const char* message)
-{
-    if (!condition)
-    {
-        std::fprintf(stderr, "FAIL: %s\n", message);
-        ++failures;
-    }
-}
 
 OpenTune::MelSpectrogramConfig makeConfig()
 {
@@ -58,18 +50,18 @@ void testCustomFilterbank()
     auto config = makeConfig();
     OpenTune::MelSpectrogramProcessor processor;
     const auto configured = processor.configure(config);
-    expect(configured.ok(), "custom high-frequency mel filterbank should configure");
+    check(configured.ok(), "custom high-frequency mel filterbank should configure");
 
     const auto audio = makeAudio();
     const auto result = processor.compute(audio.data(), static_cast<int>(audio.size()), 8);
-    expect(result.ok(), "custom high-frequency mel filterbank should compute");
+    check(result.ok(), "custom high-frequency mel filterbank should compute");
     if (!result.ok())
         return;
 
     const auto& values = result.value();
-    expect(values.size() == 140u * 8u, "custom filterbank output shape should be 140 x frames");
+    check(values.size() == 140u * 8u, "custom filterbank output shape should be 140 x frames");
     for (const auto value : values)
-        expect(std::isfinite(value), "custom filterbank output should be finite");
+        check(std::isfinite(value), "custom filterbank output should be finite");
 }
 
 void testCustomAndLegacyDiffer()
@@ -81,12 +73,12 @@ void testCustomAndLegacyDiffer()
 
     OpenTune::MelSpectrogramProcessor custom;
     OpenTune::MelSpectrogramProcessor legacy;
-    expect(custom.configure(customConfig).ok(), "custom config should configure");
-    expect(legacy.configure(legacyConfig).ok(), "legacy config should configure");
+    check(custom.configure(customConfig).ok(), "custom config should configure");
+    check(legacy.configure(legacyConfig).ok(), "legacy config should configure");
 
     const auto customResult = custom.compute(audio.data(), static_cast<int>(audio.size()), 8);
     const auto legacyResult = legacy.compute(audio.data(), static_cast<int>(audio.size()), 8);
-    expect(customResult.ok() && legacyResult.ok(), "both filterbanks should compute");
+    check(customResult.ok() && legacyResult.ok(), "both filterbanks should compute");
     if (!customResult.ok() || !legacyResult.ok())
         return;
 
@@ -94,7 +86,7 @@ void testCustomAndLegacyDiffer()
     for (size_t i = 0; i < customResult.value().size(); ++i)
         difference = std::max(difference,
                               std::abs(customResult.value()[i] - legacyResult.value()[i]));
-    expect(difference > 1.0e-4f, "custom and legacy filterbanks should not be identical");
+    check(difference > 1.0e-4f, "custom and legacy filterbanks should not be identical");
 }
 
 void testInvalidBinCountRejected()
@@ -102,7 +94,7 @@ void testInvalidBinCountRejected()
     auto config = makeConfig();
     config.nMels = 139;
     OpenTune::MelSpectrogramProcessor processor;
-    expect(!processor.configure(config).ok(), "custom filterbank bin mismatch should be rejected");
+    check(!processor.configure(config).ok(), "custom filterbank bin mismatch should be rejected");
 }
 
 } // namespace

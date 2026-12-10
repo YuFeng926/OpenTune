@@ -247,17 +247,15 @@ private:
     JsonValue itemJson(ControlOpContext& context, const std::string& path,
                        const StandaloneMediaOperations::ImportItem& item) const
     {
-        const auto handleOrNull = [&item](const std::string& handle) {
-            return item.imported ? JsonValue::string(handle) : JsonValue();
-        };
         auto json = JsonValue::object();
         json.appendMember("path", controlJsonText(path, kMaxPathCodePoints));
         json.appendMember("imported", JsonValue::boolean(item.imported));
         json.appendMember("trimmed", JsonValue::boolean(item.trimmed));
-        json.appendMember("placementId",
-                          handleOrNull(item.imported ? controlPlacementId(context, item.placementId) : std::string()));
+        json.appendMember(
+            "placementId",
+            item.imported ? JsonValue::string(controlPlacementId(context, item.placementId)) : JsonValue());
         json.appendMember("contentId",
-                          handleOrNull(item.imported ? controlContentId(context, item.contentKey) : std::string()));
+                          item.imported ? JsonValue::string(controlContentId(context, item.contentKey)) : JsonValue());
         json.appendMember("trackId", item.imported ? JsonValue::integer(item.trackId) : JsonValue());
         json.appendMember("startTimelineSec", item.imported ? controlJsonSeconds(item.startTimelineSec) : JsonValue());
         json.appendMember("durationSec", item.imported ? controlJsonSeconds(item.durationSec) : JsonValue());

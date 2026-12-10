@@ -277,7 +277,9 @@ private:
     void drainAsyncDeliveries();
     void releaseRegisteredDeliveriesLocked() noexcept;
     void finishShutdown(uint64_t generation);
+#if defined(JucePlugin_Build_AU) && JucePlugin_Build_AU
     void shutdownLocked(std::unique_lock<std::mutex>& shutdownLock);
+#endif
     void postBackendChangeNotification();
     void notifyBackendChangeListeners();
     static bool claimControlTransaction(const std::shared_ptr<ControlTransaction>& transaction) noexcept;

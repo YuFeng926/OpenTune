@@ -32,20 +32,10 @@ JsonValue singletonRef(const char* name)
     return ref;
 }
 
-/** {before, after, unit} of one changed member. */
-JsonValue fieldChange(JsonValue before, JsonValue after, const char* unit)
-{
-    auto field = JsonValue::object();
-    field.appendMember("before", std::move(before));
-    field.appendMember("after", std::move(after));
-    field.appendMember("unit", unit != nullptr ? JsonValue::string(unit) : JsonValue());
-    return field;
-}
-
 /** The member bpm of a tempo change: {before, after, unit bpm}, at the three decimals the tempo is reported with. */
 JsonValue tempoBpmField(double before, double after)
 {
-    return fieldChange(controlJsonNumber(before, 3), controlJsonNumber(after, 3), "bpm");
+    return controlFieldJson(controlJsonNumber(before, 3), controlJsonNumber(after, 3), "bpm");
 }
 
 /** Records the change of the singleton tempo with the members in fields (bpm, timeSignature): the one builder of
@@ -191,12 +181,12 @@ Result<JsonValue> runControl(ControlOpContext& context, const ControlParams& par
     auto fields = JsonValue::object();
     if (before.playing != after.playing)
         fields.appendMember(
-            "playing", fieldChange(JsonValue::boolean(before.playing), JsonValue::boolean(after.playing), nullptr));
+            "playing", controlFieldJson(JsonValue::boolean(before.playing), JsonValue::boolean(after.playing), nullptr));
     if (!keepsPosition && std::abs(afterPosition - before.positionSec) > kSamePositionSec)
-        fields.appendMember("positionTimelineSec", fieldChange(controlJsonSeconds(before.positionSec),
+        fields.appendMember("positionTimelineSec", controlFieldJson(controlJsonSeconds(before.positionSec),
                                                                controlJsonSeconds(afterPosition), "sec"));
     if (std::abs(after.playStartSec - before.playStartSec) > kSamePositionSec)
-        fields.appendMember("playStartTimelineSec", fieldChange(controlJsonSeconds(before.playStartSec),
+        fields.appendMember("playStartTimelineSec", controlFieldJson(controlJsonSeconds(before.playStartSec),
                                                                 controlJsonSeconds(after.playStartSec), "sec"));
     if (fields.size() != 0) {
         envelope.addChange("transport", singletonRef("transport"), JsonValue::string("Transport"), std::move(fields));
@@ -291,7 +281,7 @@ Result<JsonValue> runSetTempo(ControlOpContext& context, const TempoParams& para
     if (bpmChanged)
         fields.appendMember("bpm", tempoBpmField(bpmBefore, bpmAfter));
     if (numeratorAfter != numeratorBefore || denominatorAfter != denominatorBefore)
-        fields.appendMember("timeSignature", fieldChange(signatureJson(numeratorBefore, denominatorBefore),
+        fields.appendMember("timeSignature", controlFieldJson(signatureJson(numeratorBefore, denominatorBefore),
                                                          signatureJson(numeratorAfter, denominatorAfter), nullptr));
     if (fields.size() != 0) {
         addTempoChange(envelope, std::move(fields));
@@ -343,7 +333,7 @@ Result<JsonValue> runSetLoop(ControlOpContext& context, const LoopParams& params
     if (before != after) {
         auto fields = JsonValue::object();
         fields.appendMember("loopEnabled",
-                            fieldChange(JsonValue::boolean(before), JsonValue::boolean(after), nullptr));
+                            controlFieldJson(JsonValue::boolean(before), JsonValue::boolean(after), nullptr));
         envelope.addChange("transport", singletonRef("transport"), JsonValue::string("Transport"), std::move(fields));
         auto revert = JsonValue::object();
         revert.appendMember("enabled", JsonValue::boolean(before));

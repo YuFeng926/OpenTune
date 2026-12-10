@@ -91,21 +91,6 @@ JsonValue audioDeviceJson(ControlOpContext& context)
     return json;
 }
 
-/** The state of the inference runtime that session.info reports with the processing preferences. */
-ControlProcessingRuntime processingRuntime()
-{
-    ControlProcessingRuntime runtime;
-    // AccelerationDetector::getSelection(): the inference backend in use (CPU until one was detected).
-    // Read through controlInferenceBackendName() to report the active backend.
-    runtime.backend = controlInferenceBackendName();
-    // ProcessRenderRuntime::isVocoderReady() / isVocoderReconfiguring(): the process-wide vocoder state.
-    // Read through controlVocoderState().
-    const auto vocoder = controlVocoderState();
-    runtime.vocoderReady = vocoder.ready;
-    runtime.vocoderReconfiguring = vocoder.reconfiguring;
-    return runtime;
-}
-
 JsonValue exportJson()
 {
     auto json = JsonValue::object();
@@ -148,7 +133,7 @@ Result<JsonValue> runSessionInfo(ControlOpContext& context, const ControlNoParam
     result.appendMember("runtime", std::move(runtime));
 
     result.appendMember("audioDevice", audioDeviceJson(context));
-    const auto inference = processingRuntime();
+    const auto inference = controlProcessingRuntime();
     result.appendMember("processing", controlProcessingJson(preferences, &inference));
     result.appendMember("language", JsonValue::string(controlLanguageTag(preferences.language)));
 
@@ -171,7 +156,16 @@ Result<JsonValue> runSessionInfo(ControlOpContext& context, const ControlNoParam
 
 ControlProcessingRuntime controlProcessingRuntime()
 {
-    return processingRuntime();
+    ControlProcessingRuntime runtime;
+    // AccelerationDetector::getSelection(): the inference backend in use (CPU until one was detected).
+    // Read through controlInferenceBackendName() to report the active backend.
+    runtime.backend = controlInferenceBackendName();
+    // ProcessRenderRuntime::isVocoderReady() / isVocoderReconfiguring(): the process-wide vocoder state.
+    // Read through controlVocoderState().
+    const auto vocoder = controlVocoderState();
+    runtime.vocoderReady = vocoder.ready;
+    runtime.vocoderReconfiguring = vocoder.reconfiguring;
+    return runtime;
 }
 
 void registerSessionOps(ControlMethodTable& table)

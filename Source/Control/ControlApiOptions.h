@@ -3,15 +3,11 @@
 
 #include "ControlPathPolicy.h"
 
-#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
 
 namespace OpenTune {
-
-/** Reads an environment variable as UTF-8; nullopt when it is not set. */
-using ControlEnvironmentLookup = std::function<std::optional<std::string>(const char* name)>;
 
 /** Reads the process environment (GetEnvironmentVariableW on Windows, getenv elsewhere). Thread-safe
     as long as no other thread changes the environment. */
@@ -47,13 +43,12 @@ struct ControlApiOptions
  * Parses the command-line arguments (UTF-8, without the executable name) and the environment.
  *
  * When the API is enabled, these make error non-empty: a path option whose value breaks
- * the path rules for the given style, a launch nonce of the wrong form, an option given
+ * the path rules of the native style, a launch nonce of the wrong form, an option given
  * more than once, an argument that starts with "--control-api" but is none of the known forms
  * (for example "--control-api-dir" without "="), and OPENTUNE_DATA_DIR set to a path that is not
  * absolute. Pure function; thread-safe.
  */
-ControlApiOptions parseControlApiOptions(const std::vector<std::string>& args, const ControlEnvironmentLookup& env,
-                                         ControlPathStyle style = controlNativePathStyle());
+ControlApiOptions parseControlApiOptions(const std::vector<std::string>& args);
 
 /**
  * The options of this process: its command line, as JUCE reads it (without the executable name), and its

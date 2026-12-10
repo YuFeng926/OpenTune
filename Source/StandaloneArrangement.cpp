@@ -1092,17 +1092,6 @@ int StandaloneArrangement::findTrackIndexByIdentity(TrackIdentity identity) cons
     return -1;
 }
 
-bool StandaloneArrangement::hasPlacement(TrackIdentity identity, uint64_t placementId) const
-{
-    if (identity == 0 || placementId == 0)
-        return false;
-    const juce::ScopedReadLock lock(stateLock_);
-    for (int trackId = 0; trackId < kTrackCount; ++trackId)
-        if (tracks_[static_cast<size_t>(trackId)].identity == identity)
-            return findPlacementIndexUnlocked(trackId, placementId) >= 0;
-    return false;
-}
-
 bool StandaloneArrangement::retirePlacement(int trackId, uint64_t placementId)
 {
     if (!isValidTrackId(trackId) || placementId == 0) return false;

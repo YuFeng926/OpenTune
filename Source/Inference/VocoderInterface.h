@@ -33,7 +33,6 @@ public:
         Ort::RunOptions& runOptions
     ) = 0;
 
-    virtual int getHopSize() const { return 512; }
     virtual int getSampleRate() const { return 44100; }
 
     /** @brief 条件谱维数：LogMel 为 mel bins，LogLinearSpec 为 n_fft/2+1。 */

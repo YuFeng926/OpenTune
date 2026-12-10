@@ -532,7 +532,6 @@ public:
     void setTrackColour(int trackId, juce::Colour colour);
     void setTrackColorMode(TrackColorMode mode);
     TrackColorMode getTrackColorMode() const { return trackColorMode_; }
-    juce::Colour getTrackColour(int trackId) const;
     
     // 轨道高度限制常量
     static constexpr int MIN_TRACK_HEIGHT = 70;   // 最小高度：控件不重叠

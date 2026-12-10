@@ -76,20 +76,10 @@ juce::Image makeAuroraSidebarSurfaceCurve(int width, int height)
     return surface;
 }
 
-juce::String buildAutoButtonTooltip(const ParameterPanel::AutoButtonPresentation& presentation)
-{
-    juce::String tooltip = presentation.tooltip;
-    if (tooltip.isEmpty()) {
-        tooltip = LOC_RAW("AUTO corrects pitch by snapping to nearby scale notes.");
-    }
-
-    return tooltip;
-}
-
 } // namespace
 
-ParameterPanel::ToolIconButton::ToolIconButton(int toolId, const juce::String& name, const juce::String& tooltip)
-    : juce::Button(name), toolId_(toolId)
+ParameterPanel::ToolIconButton::ToolIconButton(const juce::String& name, const juce::String& tooltip)
+    : juce::Button(name)
 {
     setTooltip(tooltip);
     setClickingTogglesState(true);
@@ -454,7 +444,7 @@ ParameterPanel::ParameterPanel()
     setupHeader(toolsHeader_, LOC(kTools));
     contentComponent_.addAndMakeVisible(toolsHeader_);
 
-    autoTuneToolButton_ = std::make_unique<ToolIconButton>(0, "Auto", LOC(kTooltipAutoTune));
+    autoTuneToolButton_ = std::make_unique<ToolIconButton>("Auto", LOC(kTooltipAutoTune));
     autoTuneToolButton_->setClickingTogglesState(false);
     autoTuneToolButton_->setTextIcon("AUTO");
     autoTuneToolButton_->onClick = [this] {
@@ -462,32 +452,32 @@ ParameterPanel::ParameterPanel()
     };
     contentComponent_.addAndMakeVisible(*autoTuneToolButton_);
 
-    selectToolButton_ = std::make_unique<ToolIconButton>(1, "Select", LOC(kTooltipSelect));
+    selectToolButton_ = std::make_unique<ToolIconButton>("Select", LOC(kTooltipSelect));
     selectToolButton_->setRadioGroupId(1001);
     selectToolButton_->setToggleState(true, juce::dontSendNotification);
     selectToolButton_->setIcon(ToolbarIcons::getSelectIcon(), true);
     selectToolButton_->onClick = [this] { onToolClicked(1); };
     contentComponent_.addAndMakeVisible(*selectToolButton_);
 
-    drawNoteToolButton_ = std::make_unique<ToolIconButton>(2, "DrawNote", LOC(kTooltipDrawNote));
+    drawNoteToolButton_ = std::make_unique<ToolIconButton>("DrawNote", LOC(kTooltipDrawNote));
     drawNoteToolButton_->setRadioGroupId(1001);
     drawNoteToolButton_->setIcon(ToolbarIcons::getDrawNoteIcon(), false);
     drawNoteToolButton_->onClick = [this] { onToolClicked(2); };
     contentComponent_.addAndMakeVisible(*drawNoteToolButton_);
 
-    lineAnchorToolButton_ = std::make_unique<ToolIconButton>(3, "LineAnchor", LOC(kTooltipLineAnchor));
+    lineAnchorToolButton_ = std::make_unique<ToolIconButton>("LineAnchor", LOC(kTooltipLineAnchor));
     lineAnchorToolButton_->setRadioGroupId(1001);
     lineAnchorToolButton_->setIcon(ToolbarIcons::getLineAnchorIcon(), false);
     lineAnchorToolButton_->onClick = [this] { onToolClicked(3); };
     contentComponent_.addAndMakeVisible(*lineAnchorToolButton_);
 
-    handDrawToolButton_ = std::make_unique<ToolIconButton>(4, "HandDraw", LOC(kTooltipHandDraw));
+    handDrawToolButton_ = std::make_unique<ToolIconButton>("HandDraw", LOC(kTooltipHandDraw));
     handDrawToolButton_->setRadioGroupId(1001);
     handDrawToolButton_->setIcon(ToolbarIcons::getHandDrawIcon(), false);
     handDrawToolButton_->onClick = [this] { onToolClicked(4); };
     contentComponent_.addAndMakeVisible(*handDrawToolButton_);
 
-    eraserToolButton_ = std::make_unique<ToolIconButton>(12, "Eraser", LOC(kTooltipEraser));
+    eraserToolButton_ = std::make_unique<ToolIconButton>("Eraser", LOC(kTooltipEraser));
     eraserToolButton_->setRadioGroupId(1001);
     eraserToolButton_->setIcon(ToolbarIcons::getEraseIcon(), false);
     eraserToolButton_->onClick = [this] { onToolClicked(12); };
@@ -506,7 +496,7 @@ ParameterPanel::ParameterPanel()
     // ⚡️ vocal-time-stretch §8.4 — Time tool palette button.
     // toolId=5 matches ToolId::TimeTool; tooltip uses 'T' shortcut to align
     // with PianoRollToolHandler::keyPressed binding.
-    timeToolButton_ = std::make_unique<ToolIconButton>(5, "TimeTool", LOC(kTooltipTimeTool) + "\nT");
+    timeToolButton_ = std::make_unique<ToolIconButton>("TimeTool", LOC(kTooltipTimeTool) + "\nT");
     timeToolButton_->setRadioGroupId(1001);
     timeToolButton_->setIcon(ToolbarIcons::getTimeToolIcon(), false);
     timeToolButton_->onClick = [this] { onToolClicked(5); };
@@ -514,38 +504,38 @@ ParameterPanel::ParameterPanel()
     contentComponent_.addChildComponent(*timeToolButton_);
 
     // ── OpenDyne 工具按钮（OpenDyne 专属，OpenTune 初态隐藏） ──
-    pitchToolButton_ = std::make_unique<ToolIconButton>(6, "Pitch", LOC(kToolODPitch));
+    pitchToolButton_ = std::make_unique<ToolIconButton>("Pitch", LOC(kToolODPitch));
     pitchToolButton_->setRadioGroupId(1001);
     pitchToolButton_->setIcon(ToolbarIcons::getPitchToolIcon(), false);
     pitchToolButton_->onClick = [this] { onToolClicked(6); };
     contentComponent_.addChildComponent(*pitchToolButton_);
 
-    volumeEnvelopeToolButton_ = std::make_unique<ToolIconButton>(7, "VolumeEnvelope", LOC(kToolODVolumeEnvelope));
+    volumeEnvelopeToolButton_ = std::make_unique<ToolIconButton>("VolumeEnvelope", LOC(kToolODVolumeEnvelope));
     volumeEnvelopeToolButton_->setRadioGroupId(1001);
     volumeEnvelopeToolButton_->setIcon(ToolbarIcons::getVolumeEnvelopeToolIcon(), false);
     volumeEnvelopeToolButton_->onClick = [this] { onToolClicked(7); };
     contentComponent_.addChildComponent(*volumeEnvelopeToolButton_);
 
-    scissorsToolButton_ = std::make_unique<ToolIconButton>(8, "Scissors", LOC(kToolODScissors));
+    scissorsToolButton_ = std::make_unique<ToolIconButton>("Scissors", LOC(kToolODScissors));
     scissorsToolButton_->setRadioGroupId(1001);
     scissorsToolButton_->setIcon(ToolbarIcons::getScissorsToolIcon(), false);
     scissorsToolButton_->onClick = [this] { onToolClicked(8); };
     contentComponent_.addChildComponent(*scissorsToolButton_);
 
-    pitchModulationToolButton_ = std::make_unique<ToolIconButton>(9, "PitchModulation", LOC(kToolODPitchModulation));
+    pitchModulationToolButton_ = std::make_unique<ToolIconButton>("PitchModulation", LOC(kToolODPitchModulation));
     pitchModulationToolButton_->setRadioGroupId(1001);
     pitchModulationToolButton_->setIcon(ToolbarIcons::getPitchModulationToolIcon(), false);
     pitchModulationToolButton_->onClick = [this] { onToolClicked(9); };
     contentComponent_.addChildComponent(*pitchModulationToolButton_);
 
-    pitchDriftToolButton_ = std::make_unique<ToolIconButton>(10, "PitchDrift", LOC(kToolODPitchDrift));
+    pitchDriftToolButton_ = std::make_unique<ToolIconButton>("PitchDrift", LOC(kToolODPitchDrift));
     pitchDriftToolButton_->setRadioGroupId(1001);
     pitchDriftToolButton_->setIcon(ToolbarIcons::getPitchDriftToolIcon(), false);
     pitchDriftToolButton_->onClick = [this] { onToolClicked(10); };
     contentComponent_.addChildComponent(*pitchDriftToolButton_);
 
     // EQ tool button (visible in both OpenTune and OpenDyne modes)
-    eqToolButton_ = std::make_unique<ToolIconButton>(11, "EQ", LOC_RAW("EQ frequency equalizer"));
+    eqToolButton_ = std::make_unique<ToolIconButton>("EQ", LOC_RAW("EQ frequency equalizer"));
     eqToolButton_->setRadioGroupId(1001);
     eqToolButton_->setIcon(ToolbarIcons::getEqIcon(), false);
     eqToolButton_->setTextIcon("EQ");
@@ -988,7 +978,12 @@ void ParameterPanel::refreshLocalizedText()
     pitchGridSelector_.changeItemText(3, LOC(kKeyScale));
     
     // 更新工具按钮 tooltip
-    setAutoButtonPresentation(autoButtonPresentation_);
+    if (autoTuneToolButton_)
+    {
+        // OpenTune（CorrectedF0Primary）显示 AUTO；OpenDyne（NotesPrimary）显示 SNAP。
+        autoTuneToolButton_->setTextIcon(openDyneMode_ ? "SNAP" : "AUTO");
+        autoTuneToolButton_->setTooltip(LOC_RAW("AUTO corrects pitch by snapping to nearby scale notes."));
+    }
     if (selectToolButton_)
         selectToolButton_->setTooltip(LOC(kTooltipSelect));
     if (drawNoteToolButton_)
@@ -1174,19 +1169,6 @@ void ParameterPanel::setOpenDyneMode(bool enabled)
     repaint();
 }
 
-void ParameterPanel::setAutoButtonPresentation(const AutoButtonPresentation& presentation)
-{
-    autoButtonPresentation_ = presentation;
-    if (autoTuneToolButton_ == nullptr) {
-        return;
-    }
-
-    // OpenTune（CorrectedF0Primary）显示 AUTO；OpenDyne（NotesPrimary）显示 SNAP。
-    // setOpenDyneMode → refreshLocalizedText → setAutoButtonPresentation 自动同步。
-    autoTuneToolButton_->setTextIcon(openDyneMode_ ? "SNAP" : "AUTO");
-    autoTuneToolButton_->setTooltip(buildAutoButtonTooltip(autoButtonPresentation_));
-}
-
 // Getters and Setters
 
 void ParameterPanel::setRetuneSpeed(float speed)
@@ -1194,19 +1176,9 @@ void ParameterPanel::setRetuneSpeed(float speed)
     retuneSpeedSlider_.setValue(speed, juce::dontSendNotification);
 }
 
-float ParameterPanel::getRetuneSpeed() const
-{
-    return static_cast<float>(retuneSpeedSlider_.getValue());
-}
-
 void ParameterPanel::setVibratoDepth(float value)
 {
     vibratoDepthSlider_.setValue(value, juce::dontSendNotification);
-}
-
-float ParameterPanel::getVibratoDepth() const
-{
-    return static_cast<float>(vibratoDepthSlider_.getValue());
 }
 
 void ParameterPanel::setVibratoRate(float value)
@@ -1228,11 +1200,6 @@ void ParameterPanel::cancelPendingEdits()
     vibratoDepthSlider_.cancelPending();
     vibratoRateSlider_.cancelPending();
     noteSplitSlider_.cancelPending();
-}
-
-float ParameterPanel::getVibratoRate() const
-{
-    return static_cast<float>(vibratoRateSlider_.getValue());
 }
 
 juce::Component* ParameterPanel::getToolComponent(ToolId tool)

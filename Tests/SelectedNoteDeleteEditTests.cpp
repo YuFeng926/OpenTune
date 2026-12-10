@@ -3,6 +3,7 @@
 #include "Content/EditableContentSnapshot.h"
 #include "Utils/PianoRollEditAction.h"
 #include "Utils/SelectedNoteDeleteEdit.h"
+#include "NoteCompare.h"
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -24,39 +25,9 @@ Note makeNote(const F0Timeline& timeline, int startFrame, int endFrameExclusive,
     return note;
 }
 
-bool sameNote(const Note& left, const Note& right)
-{
-    return left.startTime == right.startTime
-        && left.endTime == right.endTime
-        && left.pitch == right.pitch
-        && left.originalPitch == right.originalPitch
-        && left.dirty == right.dirty
-        && left.eq == right.eq;
-}
-
-bool sameNotes(const std::vector<Note>& left, const std::vector<Note>& right)
-{
-    if (left.size() != right.size())
-        return false;
-    for (size_t i = 0; i < left.size(); ++i) {
-        if (!sameNote(left[i], right[i]))
-            return false;
-    }
-    return true;
-}
-
-bool sameNoteRanges(const std::vector<NoteRangeSeconds>& left,
-                    const std::vector<NoteRangeSeconds>& right)
-{
-    if (left.size() != right.size())
-        return false;
-    for (std::size_t i = 0; i < left.size(); ++i) {
-        if (left[i].startSeconds != right[i].startSeconds
-            || left[i].endSeconds != right[i].endSeconds)
-            return false;
-    }
-    return true;
-}
+using OpenTune::TestSupport::sameNote;
+using OpenTune::TestSupport::sameNotes;
+using OpenTune::TestSupport::sameNoteRanges;
 
 EditableContentSnapshot makeSnapshot(bool withCurve)
 {

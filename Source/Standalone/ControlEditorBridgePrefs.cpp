@@ -26,13 +26,6 @@ void ControlEditorBridge::onPreferencesChanged()
     editor_.syncSharedAppPreferences();
 }
 
-std::optional<bool> ControlEditorBridge::editingSchemeApplied(bool notesPrimary) const
-{
-    // appliedAudioEditingScheme_ is what syncSharedAppPreferences() last handed
-    // to the views.
-    return AudioEditingScheme::usesNotesPrimaryScheme(editor_.appliedAudioEditingScheme_) == notesPrimary;
-}
-
 std::optional<StandaloneUiControl::AsioRateRestoreFailure>
 ControlEditorBridge::prepareAudioDeviceSwitch(juce::AudioDeviceManager& manager, const std::string& reason)
 {

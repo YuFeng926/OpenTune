@@ -10,7 +10,6 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -214,7 +213,7 @@ VocoderCreationResult VocoderFactory::create(
             const float fmax = vocoder->getFMax();
             const float nyquist = static_cast<float>(vocoder->getSampleRate()) * 0.5f;
             if (fmax > nyquist) {
-                return VocoderCreationResult::failure(VocoderBackend::DML,
+                return VocoderCreationResult::failure(
                     "Vocoder config violates Nyquist: fmax=" + std::to_string(fmax)
                     + " > Nyquist=" + std::to_string(nyquist)
                     + " (sampleRate=" + std::to_string(vocoder->getSampleRate()) + ")");
@@ -308,7 +307,7 @@ VocoderCreationResult VocoderFactory::create(
         const float fmax = vocoder->getFMax();
         const float nyquist = static_cast<float>(vocoder->getSampleRate()) * 0.5f;
         if (fmax > nyquist) {
-            return VocoderCreationResult::failure(selectedBackend,
+            return VocoderCreationResult::failure(
                 "Vocoder config violates Nyquist: fmax=" + std::to_string(fmax)
                 + " > Nyquist=" + std::to_string(nyquist)
                 + " (sampleRate=" + std::to_string(vocoder->getSampleRate()) + ")");
@@ -323,7 +322,7 @@ VocoderCreationResult VocoderFactory::create(
         const auto prefix = backendFallbackError.empty()
             ? std::string{}
             : backendFallbackError + "; ";
-        return VocoderCreationResult::failure(VocoderBackend::CPU,
+        return VocoderCreationResult::failure(
             prefix + "Vocoder creation failed: " + std::string(e.what()));
     }
 }
