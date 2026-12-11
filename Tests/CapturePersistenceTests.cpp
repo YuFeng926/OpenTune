@@ -415,8 +415,8 @@ bool checkCompatRestore(int fileVersion)
             return false;
     }
 
-    // v12–v18 没有授权源字段：读回 false，段的 retuneSpeed 由音符派生。
-    if (cs.parameterSnapshot.retuneSpeedAuthored)
+    // v12–v18 没有授权源字段：读回 false，段参数由音符派生。
+    if (cs.parameterSnapshot.parametersAuthored)
         return false;
 
     const auto& erased = pc.getErasedRanges();
@@ -435,14 +435,14 @@ bool checkCompatRestore(int fileVersion)
     return true;
 }
 
-// 段 retuneSpeed 授权源往返：显式覆写的段读回仍为 true，派生段保持 false
+// 段参数授权源往返：显式覆写的段读回仍为 true，派生段保持 false
 // （缺省 = 音符权威）。
-bool testSegmentRetuneSpeedAuthoredRoundTrips()
+bool testSegmentParametersAuthoredRoundTrips()
 {
     OpenTune::PitchCorrectionSegment authored(
         0, 1, {120.0f}, OpenTune::PitchCorrectionSegment::Source::NoteBased);
     authored.parameterSnapshot.retuneSpeed = 0.7f;
-    authored.parameterSnapshot.retuneSpeedAuthored = true;
+    authored.parameterSnapshot.parametersAuthored = true;
     OpenTune::PitchCorrectionSegment derived(
         1, 2, {240.0f}, OpenTune::PitchCorrectionSegment::Source::NoteBased);
     derived.parameterSnapshot.retuneSpeed = 0.3f;
@@ -473,8 +473,8 @@ bool testSegmentRetuneSpeedAuthoredRoundTrips()
         return false;
     const auto& segments = restoredSnapshot->pitchCurve->getCorrectionSegments();
     return segments.size() == 2
-        && segments[0].parameterSnapshot.retuneSpeedAuthored
-        && !segments[1].parameterSnapshot.retuneSpeedAuthored;
+        && segments[0].parameterSnapshot.parametersAuthored
+        && !segments[1].parameterSnapshot.parametersAuthored;
 }
 
 bool testCrossVersionArchiveCompatibility()
@@ -508,9 +508,9 @@ int main()
         return 1;
     }
 
-    if (!testSegmentRetuneSpeedAuthoredRoundTrips())
+    if (!testSegmentParametersAuthoredRoundTrips())
     {
-        std::fputs("FAIL: capture segment retuneSpeed authored flag must round-trip\n", stderr);
+        std::fputs("FAIL: capture segment parameters authored flag must round-trip\n", stderr);
         return 1;
     }
 

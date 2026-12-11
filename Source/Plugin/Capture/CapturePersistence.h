@@ -42,7 +42,7 @@ class CaptureSession;
  *                   [i32 startFrame][i32 endFrame][f32[] f0Data]
  *                   [i32 source][f32[] baseF0Data]
  *                   [f32 retuneSpeed][f32 vibratoDepth][f32 vibratoRate][f32 pitchDriftScale]
- *                   [i32 retuneSpeedAuthored]
+ *                   [i32 parametersAuthored]
  *               ]
  *               [i32 erasedRangeCount][per range: [i32 startFrame][i32 endFrameExclusive]]
  *       ]
@@ -74,7 +74,7 @@ class CaptureSession;
  *   v17: transient layout without baseF0Data or the four segment parameters.
  *   v18: baseF0Data after `source`; parameters ordered retuneSpeed,
  *        vibratoDepth, vibratoRate, pitchDriftScale.
- *   v19: adds i32 retuneSpeedAuthored after the four segment parameters; older
+ *   v19: adds i32 parametersAuthored after the four segment parameters; older
  *        archives read it as false, i.e. the Note's retuneSpeed drives audio.
  */
 class CapturePersistence

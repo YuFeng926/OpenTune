@@ -396,7 +396,9 @@ ParameterPanel::ParameterPanel()
     retuneSpeedSlider_.getProperties().set("minimalKnob", true);
     // Accessibility: key steps (normal, Alt, Page). onCommit waits until the keys stop.
     retuneSpeedSlider_.setKeySteps(1.0, 0.1, 10.0);
-    retuneSpeedSlider_.onCommit = [this] { onRetuneSpeedChanged(); };
+    retuneSpeedSlider_.onCommit = [this] {
+        notifyParameterChanged(AudioEditingScheme::ParameterId::RetuneSpeed, static_cast<float>(retuneSpeedSlider_.getValue()) / 100.0f);
+    };
     contentComponent_.addAndMakeVisible(retuneSpeedSlider_);
     retuneSpeedSlider_.setTooltip(LOC(kTooltipRetuneSpeed));
 
@@ -407,7 +409,9 @@ ParameterPanel::ParameterPanel()
     setupLargeKnob(vibratoDepthSlider_, 0.0, 100.0, PitchControlConfig::kDefaultVibratoDepth, "%");
     vibratoDepthSlider_.getProperties().set("minimalKnob", true);
     vibratoDepthSlider_.setKeySteps(1.0, 0.1, 10.0);
-    vibratoDepthSlider_.onCommit = [this] { onVibratoDepthChanged(); };
+    vibratoDepthSlider_.onCommit = [this] {
+        notifyParameterChanged(AudioEditingScheme::ParameterId::VibratoDepth, static_cast<float>(vibratoDepthSlider_.getValue()));
+    };
     contentComponent_.addAndMakeVisible(vibratoDepthSlider_);
     vibratoDepthSlider_.setTooltip(LOC(kTooltipVibratoDepth));
 
@@ -418,7 +422,9 @@ ParameterPanel::ParameterPanel()
     setupLargeKnob(vibratoRateSlider_, 3.0, 12.0, PitchControlConfig::kDefaultVibratoRateHz, " Hz");
     vibratoRateSlider_.getProperties().set("minimalKnob", true);
     vibratoRateSlider_.setKeySteps(0.1, 0.01, 1.0);
-    vibratoRateSlider_.onCommit = [this] { onVibratoRateChanged(); };
+    vibratoRateSlider_.onCommit = [this] {
+        notifyParameterChanged(AudioEditingScheme::ParameterId::VibratoRate, static_cast<float>(vibratoRateSlider_.getValue()));
+    };
     contentComponent_.addAndMakeVisible(vibratoRateSlider_);
     vibratoRateSlider_.setTooltip(LOC(kTooltipVibratoRate));
 
@@ -1261,19 +1267,9 @@ void ParameterPanel::setContentScrollY(int y)
     viewport_.setViewPosition(viewport_.getViewPositionX(), y);
 }
 
-void ParameterPanel::onRetuneSpeedChanged()
+void ParameterPanel::notifyParameterChanged(AudioEditingScheme::ParameterId id, float value)
 {
-    listeners_.call([this](Listener& l) { l.retuneSpeedChanged(static_cast<float>(retuneSpeedSlider_.getValue())); });
-}
-
-void ParameterPanel::onVibratoDepthChanged()
-{
-    listeners_.call([this](Listener& l) { l.vibratoDepthChanged(static_cast<float>(vibratoDepthSlider_.getValue())); });
-}
-
-void ParameterPanel::onVibratoRateChanged()
-{
-    listeners_.call([this](Listener& l) { l.vibratoRateChanged(static_cast<float>(vibratoRateSlider_.getValue())); });
+    listeners_.call([id, value](Listener& listener) { listener.parameterChanged(id, value); });
 }
 
 void ParameterPanel::onNoteSplitChanged()

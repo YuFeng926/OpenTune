@@ -49,8 +49,6 @@ struct RenderExecutionLease
 class RenderWorker
 {
 public:
-    static constexpr std::size_t kMaxQueueDepth = 1000;
-
     RenderWorker();
     ~RenderWorker();
 
@@ -104,14 +102,8 @@ public:
     int inFlight() const noexcept;
 
 private:
-    struct RejectedStage1Job
-    {
-        RenderCache::PendingJob pending;
-        juce::String reason;
-    };
-
     void loop();
-    bool enqueueLocked(RenderJob job);
+    bool enqueueLocked(RenderJob&& job);
     // renderJobCallback 抛异常后的统一结算：记日志、按 revision 结算失败 chunk，
     // 租约仍匹配时通知 owner 的 renderFailureCallback。
     void settleRenderCallbackFailure(const RenderJob& job,
@@ -122,7 +114,7 @@ private:
     // 物理 Stage1 队列与 cache pending chunk 集合同步。仅可在 mutex_ 持有时调用。
     // 每个 (RenderCache, chunk start) 身份只允许一个排队项。
     void syncStage1QueueLocked(const RenderJob& templateJob,
-                               std::vector<RejectedStage1Job>& rejectedJobs);
+                               std::vector<RenderCache::PendingJob>& rejectedJobs);
 
     mutable std::mutex mutex_;
     std::condition_variable cv_;

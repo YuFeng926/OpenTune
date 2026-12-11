@@ -223,7 +223,7 @@ void testMalformedReturnedXmlIsPending()
 }
 
 // 手写 curve.bin：用指定魔数写出与生产端同序的载荷。写 OTC1 时省掉每段的
-// retuneSpeedAuthored 位，用来复现旧外部编辑器（另一个安装版本）返回的载荷�?
+// parametersAuthored 位，用来复现旧外部编辑器（另一个安装版本）返回的载荷�?
 void writeRawCurve(const juce::File& file, const char* magic,
                    const std::vector<OpenTune::PitchCorrectionSegment>& segments,
                    bool writeAuthoredFlag)
@@ -255,7 +255,7 @@ void writeRawCurve(const juce::File& file, const char* magic,
         stream.writeFloat(segment.parameterSnapshot.vibratoRate);
         stream.writeFloat(segment.parameterSnapshot.pitchDriftScale);
         if (writeAuthoredFlag)
-            stream.writeBool(segment.parameterSnapshot.retuneSpeedAuthored);
+            stream.writeBool(segment.parameterSnapshot.parametersAuthored);
     }
 }
 
@@ -268,7 +268,7 @@ OpenTune::PitchCorrectionSegment makeReturnedSegment(int startFrame, int endFram
     segment.f0Data = {1.0f + static_cast<float>(startFrame), 2.0f + static_cast<float>(startFrame)};
     segment.baseF0Data = {3.0f + static_cast<float>(startFrame), 4.0f + static_cast<float>(startFrame)};
     segment.parameterSnapshot.retuneSpeed = retuneSpeed;
-    segment.parameterSnapshot.retuneSpeedAuthored = authored;
+    segment.parameterSnapshot.parametersAuthored = authored;
     return segment;
 }
 
@@ -280,7 +280,7 @@ std::shared_ptr<OpenTune::PitchCurveSnapshot> makeCurveWithSegments(
         std::vector<float>{0.5f, 0.6f, 0.7f, 0.8f}, segments, 512, 44100.0);
 }
 
-// OTC2 载荷：每段多写一�?retuneSpeedAuthored，往返保留授权源�?
+// OTC2 载荷：每段多写一�?parametersAuthored，往返保留授权源�?
 void testAuthoredFlagRoundTripsThroughReturn()
 {
     const auto directory = makeTempDirectory();
@@ -301,15 +301,15 @@ void testAuthoredFlagRoundTripsThroughReturn()
     check(segments.size() == 2, "OTC2 payload keeps both segments");
     if (segments.size() != 2) { directory.deleteRecursively(); return; }
     check(segments[0].parameterSnapshot.retuneSpeed == 0.15f
-              && segments[0].parameterSnapshot.retuneSpeedAuthored,
+              && segments[0].parameterSnapshot.parametersAuthored,
           "OTC2 payload keeps the authored retune value and its source");
     check(segments[1].parameterSnapshot.retuneSpeed == 1.0f
-              && !segments[1].parameterSnapshot.retuneSpeedAuthored,
+              && !segments[1].parameterSnapshot.parametersAuthored,
           "OTC2 payload keeps a note-derived segment unmarked");
     directory.deleteRecursively();
 }
 
-// 旧外部编辑器返回�?OTC1 载荷没有 retuneSpeedAuthored 位：每段少一位，两个�?
+// 旧外部编辑器返回�?OTC1 载荷没有 parametersAuthored 位：每段少一位，两个�?
 // 的边界与参数必须各就各位，标记读�?false（音符权威）�?
 void testLegacyCurvePayloadKeepsFieldOffsets()
 {
@@ -337,8 +337,8 @@ void testLegacyCurvePayloadKeepsFieldOffsets()
     check(segments[0].parameterSnapshot.retuneSpeed == 0.15f
               && segments[1].parameterSnapshot.retuneSpeed == 1.0f,
           "legacy payload keeps per-segment retune values");
-    check(!segments[0].parameterSnapshot.retuneSpeedAuthored
-              && !segments[1].parameterSnapshot.retuneSpeedAuthored,
+    check(!segments[0].parameterSnapshot.parametersAuthored
+              && !segments[1].parameterSnapshot.parametersAuthored,
           "legacy payload reads back note authority");
     directory.deleteRecursively();
 }

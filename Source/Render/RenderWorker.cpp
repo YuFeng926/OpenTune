@@ -126,37 +126,24 @@ void RenderWorker::notifyBackendChanged()
 void RenderWorker::reconcileAndSyncStage1Queue(const RenderJob& templateJob,
                                                const std::function<void()>& reconcile)
 {
-    std::vector<RenderWorker::RejectedStage1Job> rejectedJobs;
-    RenderExecutionLease failureLease;
+    std::vector<RenderCache::PendingJob> rejectedJobs;
     {
         std::lock_guard<std::mutex> lk(mutex_);
         // 与 worker loop 的 claim 共用同一临界区：reconcile 产生的 revision
         // 不可能被旧 queued job 在新 snapshot 同步前 claim。
         reconcile();
         syncStage1QueueLocked(templateJob, rejectedJobs);
-        failureLease = lease_;
     }
-    for (const auto& failure : rejectedJobs)
-    {
-        if (!templateJob.renderCache->completeChunkRenderFailure(
-                failure.pending.startSample, failure.pending.targetRevision,
-                RenderCache::FailureMatch::RejectedBeforeClaim))
-            continue;
-        if (failureLease.renderFailureCallback)
-        {
-            RenderJob failedJob = templateJob;
-            failedJob.startSample = failure.pending.startSample;
-            failedJob.endSampleExclusive = failure.pending.endSampleExclusive;
-            failedJob.targetRevision = failure.pending.targetRevision;
-            failureLease.renderFailureCallback(failedJob, failure.reason);
-        }
-    }
+    for (const auto& pending : rejectedJobs)
+        templateJob.renderCache->completeChunkRenderFailure(
+            pending.startSample, pending.targetRevision,
+            RenderCache::FailureMatch::RejectedBeforeClaim);
     cv_.notify_all();
 }
 
 void RenderWorker::syncStage1QueueLocked(
     const RenderJob& templateJob,
-    std::vector<RenderWorker::RejectedStage1Job>& rejectedJobs)
+    std::vector<RenderCache::PendingJob>& rejectedJobs)
 {
     jassert(templateJob.kind == RenderJob::Kind::Stage1Render);
     jassert(templateJob.renderCache != nullptr);
@@ -202,13 +189,7 @@ void RenderWorker::syncStage1QueueLocked(
         queued.endSampleExclusive = pending.endSampleExclusive;
         queued.targetRevision = pending.targetRevision;
         if (!enqueueLocked(std::move(queued)))
-        {
-            const juce::String reason = !lease_.isValid()
-                ? "RenderWorker rejected the chunk because its execution lease is unavailable"
-                : "RenderWorker queue is full (capacity="
-                    + juce::String(RenderWorker::kMaxQueueDepth) + ")";
-            rejectedJobs.push_back({pending, reason});
-        }
+            rejectedJobs.push_back(pending);
     }
 }
 
@@ -236,10 +217,7 @@ void RenderWorker::discardStage1Queue(RenderCache* cache)
 
 bool RenderWorker::enqueue(RenderJob job)
 {
-    std::shared_ptr<RenderCache> failureCache;
-    int64_t failureStartSample = 0;
-    uint64_t failureRevision = 0;
-    bool accepted = false;
+    bool accepted;
     {
         std::lock_guard<std::mutex> lk(mutex_);
         if (job.kind == RenderJob::Kind::Stage1Render)
@@ -247,57 +225,36 @@ bool RenderWorker::enqueue(RenderJob job)
             jassert(job.renderCache != nullptr);
             if (job.renderCache == nullptr)
                 return false;
-
-            if (!lease_.isValid())
-            {
-                failureCache = job.renderCache;
-                failureStartSample = job.startSample;
-                failureRevision = job.targetRevision;
-            }
-            else
-            {
-                const auto* cache = job.renderCache.get();
-                const bool alreadyQueued = std::any_of(queue_.begin(), queue_.end(),
-                    [cache, &job](const RenderJob& queued) {
-                        return queued.kind == RenderJob::Kind::Stage1Render
-                            && queued.renderCache.get() == cache
-                            && queued.startSample == job.startSample;
-                    });
-                if (alreadyQueued)
-                    return true;
-            }
+            if (std::any_of(queue_.begin(), queue_.end(), [&job](const RenderJob& queued) {
+                return queued.kind == RenderJob::Kind::Stage1Render
+                    && queued.renderCache == job.renderCache
+                    && queued.startSample == job.startSample;
+            }))
+                return true;
         }
-
-        if (failureCache == nullptr)
-        {
-            if (job.kind == RenderJob::Kind::Stage1Render)
-            {
-                failureCache = job.renderCache;
-                failureStartSample = job.startSample;
-                failureRevision = job.targetRevision;
-            }
-            accepted = enqueueLocked(std::move(job));
-            if (accepted)
-                failureCache.reset();
-        }
+        accepted = enqueueLocked(std::move(job));
     }
-    if (failureCache != nullptr)
-        failureCache->completeChunkRenderFailure(
-            failureStartSample, failureRevision,
-            RenderCache::FailureMatch::RejectedBeforeClaim);
-    if (!accepted)
-        return false;
-    cv_.notify_one();
-    return true;
+    if (accepted)
+        cv_.notify_one();
+    else if (job.kind == RenderJob::Kind::Stage1Render)
+        job.renderCache->completeChunkRenderFailure(
+            job.startSample, job.targetRevision, RenderCache::FailureMatch::RejectedBeforeClaim);
+    return accepted;
 }
 
-bool RenderWorker::enqueueLocked(RenderJob job)
+bool RenderWorker::enqueueLocked(RenderJob&& job)
 {
-    if (!lease_.isValid() || queue_.size() >= RenderWorker::kMaxQueueDepth)
+    if (!lease_.isValid())
         return false;
-    if (job.kind != RenderJob::Kind::Stage1Render)
+    if (job.kind == RenderJob::Kind::Stage2Rebuild)
     {
-        queue_.push_back(std::move(job));
+        const auto queued = std::find_if(queue_.begin(), queue_.end(), [&job](const RenderJob& item) {
+            return item.kind == RenderJob::Kind::Stage2Rebuild && item.contentKey == job.contentKey;
+        });
+        if (queued != queue_.end())
+            *queued = std::move(job);
+        else
+            queue_.push_back(std::move(job));
         return true;
     }
 

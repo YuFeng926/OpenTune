@@ -27,6 +27,26 @@ void encodeDoubleProperties(juce::ValueTree tree)
         encodeDoubleProperties(tree.getChild(i));
 }
 
+juce::String encodeFloatFrames(const std::vector<float>& frames)
+{
+    return juce::MemoryBlock(frames.data(), frames.size() * sizeof(float)).toBase64Encoding();
+}
+
+bool decodeFloatFrames(const juce::var& value, std::vector<float>& frames)
+{
+    const auto encoded = value.toString();
+    const auto bytes = encoded.upToFirstOccurrenceOf(".", false, false).getLargeIntValue();
+    if (bytes <= 0 || bytes % sizeof(float) != 0 || bytes > encoded.length())
+        return false;
+    juce::MemoryBlock block;
+    if (!block.fromBase64Encoding(encoded) || block.toBase64Encoding() != encoded)
+        return false;
+    frames.resize(block.getSize() / sizeof(float));
+    if (!frames.empty())
+        std::memcpy(frames.data(), block.getData(), block.getSize());
+    return true;
+}
+
 std::vector<AutomationPoint> automationPointsFromValueTree(const juce::ValueTree& tree)
 {
     std::vector<AutomationPoint> points;
@@ -241,7 +261,22 @@ Result<ProjectSnapshot> ProjectPersistence::fromValueTree(const juce::ValueTree&
         for (int i = 0; i < contentList.getNumChildren(); ++i) {
             auto child = contentList.getChild(i);
             if (child.hasType("Content")) {
-                snapshot.contents.push_back(contentFromValueTree(child, version));
+                auto content = contentFromValueTree(child, version);
+                bool valid = std::isfinite(content.pitchOriginSeconds);
+                if (auto node = child.getChildWithName("PitchAnalysis"); version >= 9 && node.isValid()) {
+                    auto& analysis = content.pitchAnalysis.emplace();
+                    analysis.hopSize = static_cast<int>(node["hopSize"]);
+                    analysis.sampleRate = static_cast<double>(node["sampleRate"]);
+                    valid = valid && analysis.hopSize > 0
+                        && std::isfinite(analysis.sampleRate) && analysis.sampleRate > 0.0
+                        && decodeFloatFrames(node["originalF0"], analysis.originalF0)
+                        && decodeFloatFrames(node["originalEnergy"], analysis.originalEnergy)
+                        && analysis.originalEnergy.size() == analysis.originalF0.size();
+                }
+                if (!valid)
+                    return Result<ProjectSnapshot>::failure(Error::fromCode(ErrorCode::InvalidParameter,
+                        Loc::get(language_, Loc::Keys::kProjectInvalidPitchAnalysis).toStdString()));
+                snapshot.contents.push_back(std::move(content));
             }
         }
     }
@@ -395,6 +430,15 @@ juce::ValueTree ProjectPersistence::contentToValueTree(const ProjectContentEntry
     }
     if (!mat.erasedRanges.empty())
         tree.addChild(erasedRangesToValueTree(mat.erasedRanges), -1, nullptr);
+    tree.setProperty("pitchOriginSeconds", mat.pitchOriginSeconds, nullptr);
+    if (const auto& analysis = mat.pitchAnalysis) {
+        juce::ValueTree node("PitchAnalysis");
+        node.setProperty("hopSize", analysis->hopSize, nullptr);
+        node.setProperty("sampleRate", analysis->sampleRate, nullptr);
+        node.setProperty("originalF0", encodeFloatFrames(analysis->originalF0), nullptr);
+        node.setProperty("originalEnergy", encodeFloatFrames(analysis->originalEnergy), nullptr);
+        tree.addChild(node, -1, nullptr);
+    }
 
     // TimeGrid
     tree.addChild(timeGridToValueTree(mat.timeGrid), -1, nullptr);
@@ -474,6 +518,8 @@ ProjectContentEntry ProjectPersistence::contentFromValueTree(const juce::ValueTr
     // CorrectedSegments
     m.correctionSegments = segmentsFromValueTree(tree.getChildWithName("CorrectedSegments"));
     m.erasedRanges = erasedRangesFromValueTree(tree.getChildWithName("ErasedRanges"));
+    // v9 起写入；v3-v8 无此属性，帧格原点为 0。
+    m.pitchOriginSeconds = static_cast<double>(tree.getProperty("pitchOriginSeconds", 0.0));
 
     // TimeGrid
     auto tgTree = tree.getChildWithName("TimeGrid");
@@ -703,7 +749,7 @@ juce::ValueTree ProjectPersistence::segmentsToValueTree(
         st.setProperty("vibratoDepth", seg.vibratoDepth, nullptr);
         st.setProperty("vibratoRate", seg.vibratoRate, nullptr);
         st.setProperty("pitchDriftScale", seg.pitchDriftScale, nullptr);
-        st.setProperty("retuneSpeedAuthored", seg.retuneSpeedAuthored, nullptr);
+        st.setProperty("parametersAuthored", seg.parametersAuthored, nullptr);
         tree.addChild(st, -1, nullptr);
     }
     return tree;
@@ -744,8 +790,8 @@ std::vector<ProjectContentEntry::SegmentEntry> ProjectPersistence::segmentsFromV
         seg.vibratoDepth = static_cast<float>(child.getProperty("vibratoDepth", 0.0));
         seg.vibratoRate = static_cast<float>(child.getProperty("vibratoRate", 5.5));
         seg.pitchDriftScale = static_cast<float>(child.getProperty("pitchDriftScale", 1.0));
-        // 缺字段的旧工程读回 false：段的 retuneSpeed 由音符派生，音频域读音符。
-        seg.retuneSpeedAuthored = static_cast<bool>(child.getProperty("retuneSpeedAuthored", false));
+        // 缺字段的旧工程读回 false：段参数由音符派生，音频域读音符。
+        seg.parametersAuthored = static_cast<bool>(child.getProperty("parametersAuthored", false));
         segments.push_back(seg);
     }
     return segments;

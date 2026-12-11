@@ -1867,8 +1867,6 @@ void OpenTuneDocumentController::installDocumentRenderExecution()
         OpenTuneDocumentController::postApplicationRenderFailure(
             reception, job.contentKey, job.contentRevision,
             reason, job.renderCache);
-        // Queue rejection and worker-side failure both enter here; the signal
-        // takes the one cross-thread delivery.
         dispatchRenderSignal(reception, renderTerminalRelay, job.contentKey, RenderSignal::Failed);
     };
     // `this` 在下一次 detach 之前一直有效：析构函数先 detachExecutionLease
@@ -2022,8 +2020,7 @@ void OpenTuneDocumentController::submitModificationRenderRanges(
     if (!snapshot->hasUsableOriginalF0())
         return;
 
-    // Only a reconcile that really moved the work state is a badge event;
-    // queue rejections are already surfaced by the Failed signal.
+    // Dispatch WorkChanged only when reconciliation changes the work state.
     if (contentRenderService_->submitRenderRequest(
             key, readSource, std::move(snapshot), requestRanges,
             appPreferences_.getState().shared.lightPitchCorrectionEnabled))

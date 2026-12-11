@@ -133,6 +133,13 @@ ProjectSnapshot ProjectSession::captureSnapshot(SaveTask::Mode mode) const
         // Extract corrected segments from pitch curve
         if (content.analysis.pitchCurve) {
             auto pcSnap = content.analysis.pitchCurve->getSnapshot();
+            if (content.analysis.originalF0State == OriginalF0State::Ready && pcSnap->hasOriginalF0Data()) {
+                auto& analysis = entry.pitchAnalysis.emplace();
+                analysis.hopSize = pcSnap->getHopSize();
+                analysis.sampleRate = pcSnap->getSampleRate();
+                analysis.originalF0 = pcSnap->getOriginalF0();
+                analysis.originalEnergy = pcSnap->getOriginalEnergy();
+            }
             const auto& segments = pcSnap->getCorrectionSegments();
             for (const auto& seg : segments) {
                 ProjectContentEntry::SegmentEntry segEntry;
@@ -146,10 +153,11 @@ ProjectSnapshot ProjectSession::captureSnapshot(SaveTask::Mode mode) const
                 segEntry.vibratoDepth = seg.parameterSnapshot.vibratoDepth;
                 segEntry.vibratoRate = seg.parameterSnapshot.vibratoRate;
                 segEntry.pitchDriftScale = seg.parameterSnapshot.pitchDriftScale;
-                segEntry.retuneSpeedAuthored = seg.parameterSnapshot.retuneSpeedAuthored;
-                entry.correctionSegments.push_back(segEntry);
+                segEntry.parametersAuthored = seg.parameterSnapshot.parametersAuthored;
+                entry.correctionSegments.push_back(std::move(segEntry));
             }
             entry.erasedRanges = pcSnap->getErasedRanges();
+            entry.pitchOriginSeconds = pcSnap->getOriginSeconds();
         }
 
         // TimeGrid: owner invariant 保证 timeGrid 恒非空，无条件写出
@@ -184,7 +192,7 @@ ProjectSnapshot ProjectSession::captureSnapshot(SaveTask::Mode mode) const
         entry.referenceFeatures.inputFingerprint = content.analysis.referenceFeatures.inputFingerprint;
         entry.referenceFeatures.onsetSeconds = content.analysis.referenceFeatures.onsetSeconds;
 
-        snap.contents.push_back(entry);
+        snap.contents.push_back(std::move(entry));
     }
 
     // Sources (from SourceStore), limited to the SourceWindows in this snapshot's clips.
@@ -364,7 +372,7 @@ ProjectSession::OpenCommitPolicy ProjectSession::captureOpenCommitPolicy(bool di
 Result<ProjectSession::OpenedProjectFacts> ProjectSession::commitPreparedOpen(PreparedOpen&& preparedOpen,
                                                                             const OpenCommitPolicy& policy)
 {
-    const auto& snapshot = preparedOpen.snapshot;
+    auto& snapshot = preparedOpen.snapshot;
 
     if (dirtyGeneration_ != policy.dirtyGeneration
         || (policy.wasDirty && !policy.discardUnsaved)
@@ -434,7 +442,7 @@ Result<ProjectSession::OpenedProjectFacts> ProjectSession::commitPreparedOpen(Pr
     }
 
     // 2. 重建 Clips (from StandaloneContentRepository)
-    for (const auto& contentEntry : snapshot.contents) {
+    for (auto& contentEntry : snapshot.contents) {
         if (contentEntry.sourceId == 0 || !contentEntry.sourceWindow.isValid()) {
             AppLogger::log("ProjectSession: Invalid source window for clip "
                 + juce::String(static_cast<juce::int64>(contentEntry.contentKey.objectId)) + ", skipping");
@@ -508,33 +516,28 @@ Result<ProjectSession::OpenedProjectFacts> ProjectSession::commitPreparedOpen(Pr
         // 应用 detectedKey
         clip->applyDetectedKey(contentEntry.detectedKey);
 
-        // 恢复 pitch curve 和corrected segments
         auto pitchCurve = std::make_shared<PitchCurve>();
-        for (const auto& seg : contentEntry.correctionSegments) {
-            if (!seg.f0Data.empty()) {
-                // 此时原始音高尚未重新提取。修音段先按保存的 f0 保留，
-                // 提取完成后再按新的有声帧切开。
-                PitchCorrectionSegment::ParameterSnapshot snapshot;
-                snapshot.retuneSpeed = seg.retuneSpeed;
-                snapshot.vibratoDepth = seg.vibratoDepth;
-                snapshot.vibratoRate = seg.vibratoRate;
-                snapshot.pitchDriftScale = seg.pitchDriftScale;
-                snapshot.retuneSpeedAuthored = seg.retuneSpeedAuthored;
-                pitchCurve->setManualCorrectionRange(
-                    seg.startFrame, seg.endFrame, seg.f0Data,
-                    static_cast<PitchCorrectionSegment::Source>(seg.source), snapshot);
-                if (!seg.baseF0Data.empty()) {
-                    auto segments = pitchCurve->copyCorrectionSegments();
-                    for (auto& restored : segments) {
-                        if (restored.startFrame == seg.startFrame
-                            && restored.source == static_cast<PitchCorrectionSegment::Source>(seg.source)) {
-                            restored.baseF0Data = seg.baseF0Data;
-                        }
-                    }
-                    pitchCurve->replaceCorrectionSegments(segments);
-                }
-            }
+        pitchCurve->setOriginSeconds(contentEntry.pitchOriginSeconds);
+        if (auto& analysis = contentEntry.pitchAnalysis) {
+            pitchCurve->replaceOriginalAnalysis(std::move(analysis->originalF0),
+                std::move(analysis->originalEnergy), analysis->hopSize, analysis->sampleRate);
         }
+
+        // 直接恢复保存的段；手绘编辑入口会按当前有声帧重新裁剪。
+        std::vector<PitchCorrectionSegment> segments;
+        segments.reserve(contentEntry.correctionSegments.size());
+        for (auto& seg : contentEntry.correctionSegments) {
+            auto& restored = segments.emplace_back();
+            restored.startFrame = seg.startFrame;
+            restored.endFrame = seg.endFrame;
+            restored.source = static_cast<PitchCorrectionSegment::Source>(seg.source);
+            restored.f0Data = std::move(seg.f0Data);
+            restored.baseF0Data = std::move(seg.baseF0Data);
+            restored.parameterSnapshot = {seg.retuneSpeed, seg.vibratoDepth, seg.vibratoRate,
+                                          seg.pitchDriftScale, seg.parametersAuthored};
+        }
+        normalizeLoadedCorrectionSegmentLengths(segments);
+        pitchCurve->replaceCorrectionSegments(segments);
         if (!contentEntry.erasedRanges.empty()) {
             const auto endFrame = std::max_element(
                 contentEntry.erasedRanges.begin(), contentEntry.erasedRanges.end(),
@@ -543,7 +546,15 @@ Result<ProjectSession::OpenedProjectFacts> ProjectSession::commitPreparedOpen(Pr
                 })->endFrameExclusive;
             pitchCurve->replaceErasedRangesInRange(0, endFrame, contentEntry.erasedRanges);
         }
-        clip->applyPitchCurve(pitchCurve);
+        if (contentEntry.pitchAnalysis) {
+            clip->applyOriginalF0(std::move(pitchCurve));
+        } else {
+            clip->applyPitchCurve(std::move(pitchCurve));
+            auto state = static_cast<OriginalF0State>(contentEntry.originalF0State);
+            if (state == OriginalF0State::Ready || state == OriginalF0State::Extracting)
+                state = OriginalF0State::NotRequested;
+            clip->applyOriginalF0State(state);
+        }
 
         // 恢复保存的 TimeGrid（原样恢复，不按窗口时长改写）；
         // handles 缺失时保留 applyAudioBuffer 按权威窗口时长建立的 identity。
@@ -567,14 +578,6 @@ Result<ProjectSession::OpenedProjectFacts> ProjectSession::commitPreparedOpen(Pr
                 clip->applyTimeGrid(std::move(tgSnapshot));
             }
         }
-
-        // 恢复 Original F0 state — Ready 和 Extracting 都归一化为 NotRequested，
-        // 让 F0 提取流程重新分析。
-        auto restoredF0State = static_cast<OriginalF0State>(contentEntry.originalF0State);
-        if (restoredF0State == OriginalF0State::Ready
-            || restoredF0State == OriginalF0State::Extracting)
-            restoredF0State = OriginalF0State::NotRequested;
-        clip->applyOriginalF0State(restoredF0State);
 
         // 恢复 Pitch shift settings
         PitchShiftSettings pitchShift;
@@ -656,10 +659,7 @@ Result<ProjectSession::OpenedProjectFacts> ProjectSession::commitPreparedOpen(Pr
     processorRef_.setTimeSignature(snapshot.settings.timeSignatureNumerator,
                                    snapshot.settings.timeSignatureDenominator);
 
-    // Rehydrate CRS derived truth from restored owner state.
-    // Use requestContentRefresh (preserveCorrectionsOutsideChangedRange=true) to
-    // trigger F0 analysis for NotRequested content — cannot just NotRequested and
-    // never analyze.
+    // 每份内容只发布一次播放源。已恢复的分析直接参与渲染，无分析才请求提取。
     std::set<ContentKey> uniqueKeys;
     for (int trackId = 0; trackId < OpenTuneAudioProcessor::MAX_TRACKS; ++trackId)
     {
@@ -667,7 +667,7 @@ Result<ProjectSession::OpenedProjectFacts> ProjectSession::commitPreparedOpen(Pr
         for (int placementIdx = 0; placementIdx < placementCount; ++placementIdx)
         {
             ContentKey key = getStandaloneContentKey(processorRef_, trackId, placementIdx);
-            if (!key.isValid()) continue;
+            if (!key.isValid() || !uniqueKeys.insert(key).second) continue;
 
             if (auto snap = processorRef_.getContentSnapshot(key))
             {
@@ -680,15 +680,16 @@ Result<ProjectSession::OpenedProjectFacts> ProjectSession::commitPreparedOpen(Pr
                         crs->getOrCreateRenderCache(key), crs->getTimeStretchCache());
                     crs->publishPlaybackSource(key, std::move(readSource));
                 }
+                if (snap->originalF0State == OriginalF0State::Ready) {
+                    processorRef_.requestFullContentRender(key);
+                    continue;
+                }
             }
 
-            if (uniqueKeys.insert(key).second)
-            {
-                OpenTuneAudioProcessor::ContentRefreshRequest refreshRequest;
-                refreshRequest.contentKey = key;
-                refreshRequest.preserveCorrectionsOutsideChangedRange = true;
-                processorRef_.requestContentRefresh(refreshRequest);
-            }
+            OpenTuneAudioProcessor::ContentRefreshRequest refreshRequest;
+            refreshRequest.contentKey = key;
+            refreshRequest.preserveCorrectionsOutsideChangedRange = true;
+            processorRef_.requestContentRefresh(refreshRequest);
         }
     }
 

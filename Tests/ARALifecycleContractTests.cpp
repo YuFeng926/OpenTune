@@ -2494,6 +2494,46 @@ bool runDocumentScenario()
     return passed;
 }
 
+// With the dispatcher closed, the first task is in the failure mailbox by the
+// time the only worker starts the second. Keep it occupied while switching projects.
+bool testCancelAllProcessorRequests(OpenTune::F0ExtractionService& service, std::atomic<int>& staleCalls)
+{
+    using Service = OpenTune::F0ExtractionService;
+    const auto key = [](uint64_t id) {
+        return OpenTune::F0RequestKey{OpenTune::ContentKey{OpenTune::DomainKind::StandaloneClip, id, 0}};
+    };
+    const auto stale = [&staleCalls](Service::Result&&) { ++staleCalls; };
+    juce::WaitableEvent firstStarted, workerOccupied, replacementStarted;
+    auto release = std::make_shared<juce::WaitableEvent>();
+    if (service.submit(key(1), [&](const auto&) {
+            firstStarted.signal();
+            return Service::Result{};
+        }, stale, stale) != Service::SubmitResult::Accepted)
+        return false;
+    firstStarted.wait();
+    if (service.submit(key(2), [&, release](const auto&) {
+            workerOccupied.signal();
+            release->wait();
+            return Service::Result{};
+        }, stale, stale) != Service::SubmitResult::Accepted)
+        return false;
+    workerOccupied.wait();
+    const auto queued = service.submit(key(3), [&](const auto&) {
+        ++staleCalls;
+        return Service::Result{};
+    }, stale, stale);
+    service.cancelAllProcessorRequests();
+    const auto replacement = service.submit(key(3), [&](const auto&) {
+        replacementStarted.signal();
+        return Service::Result{};
+    }, [](Service::Result&&) {});
+    release->signal();
+    if (replacement != Service::SubmitResult::Accepted)
+        return false;
+    replacementStarted.wait();
+    return queued == Service::SubmitResult::Accepted;
+}
+
 bool runShutdownScenario()
 {
     juce::ScopedJuceInitialiser_GUI juceInitialiser;
@@ -2575,7 +2615,10 @@ bool runShutdownScenario()
     bool mailboxPassed = true;
     std::atomic<bool> dispatcherRan{false};
     {
-        OpenTune::F0ExtractionService processorFace(1, 4, {});
+        std::atomic<int> staleCalls{0};
+        OpenTune::F0ExtractionService processorFace(1, 1, {});
+        if (!check(testCancelAllProcessorRequests(processorFace, staleCalls), "cancel_all_did_not_release_queued_slot"))
+            return false;
         std::atomic<int> committed{0};
         std::atomic<int> mailboxDelivered{0};
         std::string mailboxReason;
@@ -2601,7 +2644,7 @@ bool runShutdownScenario()
                }), "message_dispatch_post_failed"))
         {
             juce::MessageManager::getInstance()->runDispatchLoop();
-            mailboxPassed = check(mailboxDelivered == 1 && committed == 0
+            mailboxPassed = check(mailboxDelivered == 1 && committed == 0 && staleCalls == 0
                                       && mailboxReason == "dispatcher rejection regression",
                                   "processor_mailbox_did_not_deliver_failed_result");
             mailboxPassed = check(dispatcherRan.load(std::memory_order_acquire),

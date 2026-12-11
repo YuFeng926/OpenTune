@@ -1896,7 +1896,7 @@ void OpenTuneAudioProcessorEditor::applyUiZoomIfNeeded()
 //   消费者读取：dirty = processorRef_.consumeEditorDiscreteDirty()
 //                      | editorLocalDiscreteDirty_.exchange(0)（唯一一次消费）
 //   位表（OpenTuneAudioProcessor::EditorDiscrete）：
-//     RenderWork    processor：渲染 job 完成/队列拒绝/失败终态/内容 revision/活动内容切换
+//     RenderWork    processor：渲染 job 完成/失败终态/内容 revision/活动内容切换
 //     Analysis      processor：setContentOriginalF0State / setContentReferenceFeatures
 //                   本地：import latch、viewToggled
 //                   → updateAutoRenderOverlayFromDiscreteState()
@@ -2387,31 +2387,11 @@ void OpenTuneAudioProcessorEditor::toolSelected(int toolId)
 // ParameterPanel::Listener Implementation
 // ============================================================================
 
-void OpenTuneAudioProcessorEditor::retuneSpeedChanged(float speed)
+void OpenTuneAudioProcessorEditor::parameterChanged(AudioEditingScheme::ParameterId id, float value)
 {
-    float normalizedSpeed = speed / 100.0f;
-    auto result = pianoRoll_.editParameter(AudioEditingScheme::ParameterId::RetuneSpeed, normalizedSpeed);
-    if (result.status == AudioEditingScheme::ParameterEditStatus::NoTarget) {
-        pianoRoll_.setCreationDefault(AudioEditingScheme::ParameterId::RetuneSpeed, normalizedSpeed);
-    }
-    syncParameterPanelFromSelection(result.status == AudioEditingScheme::ParameterEditStatus::Failed);
-}
-
-void OpenTuneAudioProcessorEditor::vibratoDepthChanged(float value)
-{
-    auto result = pianoRoll_.editParameter(AudioEditingScheme::ParameterId::VibratoDepth, value);
-    if (result.status == AudioEditingScheme::ParameterEditStatus::NoTarget) {
-        pianoRoll_.setCreationDefault(AudioEditingScheme::ParameterId::VibratoDepth, value);
-    }
-    syncParameterPanelFromSelection(result.status == AudioEditingScheme::ParameterEditStatus::Failed);
-}
-
-void OpenTuneAudioProcessorEditor::vibratoRateChanged(float value)
-{
-    auto result = pianoRoll_.editParameter(AudioEditingScheme::ParameterId::VibratoRate, value);
-    if (result.status == AudioEditingScheme::ParameterEditStatus::NoTarget) {
-        pianoRoll_.setCreationDefault(AudioEditingScheme::ParameterId::VibratoRate, value);
-    }
+    const auto result = pianoRoll_.editParameter(id, value);
+    if (result.status == AudioEditingScheme::ParameterEditStatus::NoTarget)
+        pianoRoll_.setCreationDefault(id, value);
     syncParameterPanelFromSelection(result.status == AudioEditingScheme::ParameterEditStatus::Failed);
 }
 

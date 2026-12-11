@@ -3453,7 +3453,7 @@ void OpenTuneAudioProcessor::updateContentRenderStateChangedCallback()
     contentRenderService_->setStateChangedCallback(
         [dirtyMask, exportCallback = std::move(exportCallback),
          controlCallback = std::move(controlCallback)] {
-            // RenderWork 位：job 完成 / 队列拒绝 / 失败终态都经 worker 工作态事件到来。
+            // RenderWork 位：job 完成 / 失败终态都经 worker 工作态事件到来。
             // 只捕获 mask 的 shared_ptr 副本：worker 回调可在 processor 析构后收尾。
             OpenTuneAudioProcessor::markEditorDiscreteDirtyOnMask(dirtyMask, EditorDiscrete::RenderWork);
             if (exportCallback)
@@ -4340,7 +4340,7 @@ bool OpenTuneAudioProcessor::requestContentRefresh(const OpenTuneAudioProcessor:
 
     const auto submitResult = f0ExtractionService_->submit(
         F0RequestKey{request.contentKey},
-        [capturedSnap, capturedRequest](
+        [capturedSnap](
             const std::shared_ptr<F0RunOwnerState>& runOwnerState) -> F0ExtractionService::Result {
             F0ExtractionService::Result result;
 
@@ -4779,6 +4779,8 @@ void OpenTuneAudioProcessor::forgetContentTransientState(ContentKey key)
 void OpenTuneAudioProcessor::clearContentTransientState()
 {
     JUCE_ASSERT_MESSAGE_THREAD
+    // A project open can reuse both content keys and revisions. Discard the old project's F0 completions.
+    f0ExtractionService_->cancelAllProcessorRequests();
     pendingTimeToolSeedKeys_.clear();
     lastCompletedRenderGeneration_.clear();
 }

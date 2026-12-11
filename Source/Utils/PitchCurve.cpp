@@ -329,17 +329,17 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToRange(
     const double secondsPerFrame = f0tl.secondsPerFrame();
     // 音符自身存储值是权威；只有显式覆盖（F0 选区参数编辑）才改写字段。
     const auto effectiveRetuneSpeed = [&params](const Note& note) {
-        return juce::jlimit(0.0f, 1.0f, params.retuneSpeed.value_or(
-            note.retuneSpeed < 0.0f ? params.followGlobalRetuneSpeed : note.retuneSpeed));
+        return juce::jlimit(0.0f, 1.0f, params.explicitParameters ? params.explicitParameters->retuneSpeed
+            : (note.retuneSpeed < 0.0f ? params.followGlobalRetuneSpeed : note.retuneSpeed));
     };
     const auto effectiveVibratoDepth = [&params](const Note& note) {
-        return params.vibratoDepth.value_or(note.vibratoDepth);
+        return params.explicitParameters ? params.explicitParameters->vibratoDepth : note.vibratoDepth;
     };
     const auto effectiveVibratoRate = [&params](const Note& note) {
-        return params.vibratoRate.value_or(note.vibratoRate);
+        return params.explicitParameters ? params.explicitParameters->vibratoRate : note.vibratoRate;
     };
     const auto effectivePitchDriftScale = [&params](const Note& note) {
-        return params.pitchDriftScale.value_or(note.pitchDriftScale);
+        return params.explicitParameters ? params.explicitParameters->pitchDriftScale : note.pitchDriftScale;
     };
     std::vector<size_t> relevantNoteIndices;
     for (size_t noteIndex = 0; noteIndex < notes.size(); ++noteIndex) {
@@ -740,12 +740,12 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToRange(
     }
 
     // 段参数快照就是该音符自己的参数：按音符归属切分后每片单音符，
-    // 快照随片写入；只有显式覆盖的字段用覆盖值。retuneSpeed 的授权源随覆盖一起记录。
+    // 音符派生段与显式参数段都记录生效值，后者同时记录整组授权。
     const auto snapshotForNote = [&](size_t noteIndex) {
         PitchCorrectionSegment::ParameterSnapshot snapshot;
         const auto& note = notes[noteIndex];
         snapshot.retuneSpeed = effectiveRetuneSpeed(note);
-        snapshot.retuneSpeedAuthored = params.retuneSpeed.has_value();
+        snapshot.parametersAuthored = params.explicitParameters.has_value();
         snapshot.vibratoDepth = effectiveVibratoDepth(note);
         snapshot.vibratoRate = effectiveVibratoRate(note);
         snapshot.pitchDriftScale = effectivePitchDriftScale(note);

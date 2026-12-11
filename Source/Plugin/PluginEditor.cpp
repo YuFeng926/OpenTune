@@ -1154,35 +1154,13 @@ bool OpenTuneAudioProcessorEditor::handleEditorShortcut(const juce::KeyPress& ke
     return false;
 }
 
-void OpenTuneAudioProcessorEditor::retuneSpeedChanged(float speed)
+void OpenTuneAudioProcessorEditor::parameterChanged(AudioEditingScheme::ParameterId id, float value)
 {
-    const float normalized = speed / 100.0f;
-    auto result = pianoRoll_.editParameter(AudioEditingScheme::ParameterId::RetuneSpeed, normalized);
-    if (result.status == AudioEditingScheme::ParameterEditStatus::NoTarget) {
-        pianoRoll_.setCreationDefault(AudioEditingScheme::ParameterId::RetuneSpeed, normalized);
-    }
+    const auto result = pianoRoll_.editParameter(id, value);
+    if (result.status == AudioEditingScheme::ParameterEditStatus::NoTarget)
+        pianoRoll_.setCreationDefault(id, value);
     syncParameterPanelFromSelection(result.status == AudioEditingScheme::ParameterEditStatus::Failed);
-    announceParameterEdit(AudioEditingScheme::ParameterId::RetuneSpeed, result);
-}
-
-void OpenTuneAudioProcessorEditor::vibratoDepthChanged(float value)
-{
-    auto result = pianoRoll_.editParameter(AudioEditingScheme::ParameterId::VibratoDepth, value);
-    if (result.status == AudioEditingScheme::ParameterEditStatus::NoTarget) {
-        pianoRoll_.setCreationDefault(AudioEditingScheme::ParameterId::VibratoDepth, value);
-    }
-    syncParameterPanelFromSelection(result.status == AudioEditingScheme::ParameterEditStatus::Failed);
-    announceParameterEdit(AudioEditingScheme::ParameterId::VibratoDepth, result);
-}
-
-void OpenTuneAudioProcessorEditor::vibratoRateChanged(float value)
-{
-    auto result = pianoRoll_.editParameter(AudioEditingScheme::ParameterId::VibratoRate, value);
-    if (result.status == AudioEditingScheme::ParameterEditStatus::NoTarget) {
-        pianoRoll_.setCreationDefault(AudioEditingScheme::ParameterId::VibratoRate, value);
-    }
-    syncParameterPanelFromSelection(result.status == AudioEditingScheme::ParameterEditStatus::Failed);
-    announceParameterEdit(AudioEditingScheme::ParameterId::VibratoRate, result);
+    announceParameterEdit(id, result);
 }
 
 void OpenTuneAudioProcessorEditor::noteSplitChanged(float value)

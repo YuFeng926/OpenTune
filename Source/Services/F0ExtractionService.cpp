@@ -45,8 +45,6 @@ void F0ExtractionService::shutdown()
 {
     std::call_once(shutdownOnce_, [this] {
         auto& state = *state_;
-        if (state.dispatcherFailureMailbox_)
-            state.dispatcherFailureMailbox_->cancelAndClear();
         for (const auto& worker : workers_) {
             if (worker.get_id() == std::this_thread::get_id()) {
                 AppLogger::error("[F0ExtractionService] shutdown called from worker thread");
@@ -57,6 +55,7 @@ void F0ExtractionService::shutdown()
 
         std::deque<Job> discardedTasks;
         ProcessorEntries discardedProcessorEntries;
+        SharedState::DispatcherFailureMailbox::Failures discardedFailures;
         std::set<F0TaskId> araTasks;
         {
             std::lock_guard<std::mutex> lock(state.entriesMutex_);
@@ -64,6 +63,8 @@ void F0ExtractionService::shutdown()
             // Revoke delivery before detaching queued work. Any undispatched
             // result is released as a value without calling its owner.
             discardedProcessorEntries.swap(state.processorEntries_);
+            if (state.dispatcherFailureMailbox_)
+                state.dispatcherFailureMailbox_->cancelAndClear(discardedFailures);
             for (auto& [id, entry] : state.araEntries_) {
                 entry.sink.reset();
                 araTasks.insert(id);
@@ -83,8 +84,6 @@ void F0ExtractionService::shutdown()
         for (auto& worker : workers_)
             worker.join();
         workers_.clear();
-        if (state.dispatcherFailureMailbox_)
-            state.dispatcherFailureMailbox_->cancelAndClear();
     });
 }
 
@@ -98,16 +97,16 @@ void F0ExtractionService::SharedState::DispatcherFailureMailbox::enqueue(
     triggerAsyncUpdate();
 }
 
-void F0ExtractionService::SharedState::DispatcherFailureMailbox::cancelAndClear()
+void F0ExtractionService::SharedState::DispatcherFailureMailbox::cancelAndClear(Failures& discarded)
 {
     cancelPendingUpdate();
     std::lock_guard<std::mutex> lock(mutex_);
-    queue_.clear();
+    discarded.swap(queue_);
 }
 
 void F0ExtractionService::SharedState::DispatcherFailureMailbox::handleAsyncUpdate()
 {
-    std::deque<std::pair<CommitFn, std::shared_ptr<Result>>> failures;
+    Failures failures;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         failures.swap(queue_);
@@ -164,6 +163,22 @@ void F0ExtractionService::cancel(F0RequestKey requestKey)
     {
         std::lock_guard<std::mutex> lock(state_->entriesMutex_);
         discarded = state_->processorEntries_.extract(requestKey.contentKey);
+    }
+}
+
+void F0ExtractionService::cancelAllProcessorRequests()
+{
+    // Processor and ARA workers own separate service instances and queues.
+    ProcessorEntries discarded;
+    std::deque<Job> discardedTasks;
+    SharedState::DispatcherFailureMailbox::Failures discardedFailures;
+    {
+        std::lock_guard<std::mutex> lock(state_->entriesMutex_);
+        discarded.swap(state_->processorEntries_);
+        if (state_->dispatcherFailureMailbox_) {
+            discardedTasks.swap(state_->queue_);
+            state_->dispatcherFailureMailbox_->cancelAndClear(discardedFailures);
+        }
     }
 }
 
@@ -458,15 +473,14 @@ void F0ExtractionService::settleCompletion(SharedState& state, ProcessorTaskId i
         if (it == state.processorEntries_.end())
             return;
         batch = state.processorEntries_.extract(it);
-    }
-    if (!dispatcherAvailable) {
-        // The processor mailbox re-delivers the failed result on the message
-        // thread so waiting content settles as Failed with its reason.
-        if (state.dispatcherFailureMailbox_ && batch.mapped().dispatcherFailure) {
+        // Transfer ownership before cancellation can detach the old project's work.
+        if (!dispatcherAvailable && batch.mapped().dispatcherFailure) {
             state.dispatcherFailureMailbox_->enqueue(std::move(batch.mapped().dispatcherFailure),
                 std::make_shared<Result>(std::move(*batch.mapped().result)));
             return;
         }
+    }
+    if (!dispatcherAvailable) {
         AppLogger::logNoThrow("[F0ExtractionService] completion released: dispatcher unavailable task="
             + juce::String(static_cast<juce::uint64>(id.token)));
         return;

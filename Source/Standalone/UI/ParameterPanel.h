@@ -18,6 +18,7 @@
 #include "ToolIds.h"
 #include "../../Utils/AccessibleComboBox.h"
 #include "../../Utils/AccessibleKnob.h"
+#include "../../Utils/AudioEditingScheme.h"
 #include "TouchTooltipPresenter.h"
 
 namespace OpenTune {
@@ -64,9 +65,7 @@ public:
     {
     public:
         virtual ~Listener() = default;
-        virtual void retuneSpeedChanged(float speed) = 0;
-        virtual void vibratoDepthChanged(float value) = 0;
-        virtual void vibratoRateChanged(float value) = 0;
+        virtual void parameterChanged(AudioEditingScheme::ParameterId id, float value) = 0;
         virtual void noteSplitChanged(float value) = 0;
         virtual void toolSelected(int toolId) = 0;
         virtual void autoTuneRequested() {}
@@ -151,9 +150,7 @@ private:
     /** 以内容组件本地坐标排布全部控件；返回由实际布局 bottom + 底部内边距得出的内容高度。 */
     int layoutContent(int width);
     
-    void onRetuneSpeedChanged();
-    void onVibratoDepthChanged();
-    void onVibratoRateChanged();
+    void notifyParameterChanged(AudioEditingScheme::ParameterId id, float value);
     void onNoteSplitChanged();
     void onToolClicked(int toolId);
     void rebuildAuroraSidebarSurface(juce::Graphics& g, juce::Rectangle<float> bounds);

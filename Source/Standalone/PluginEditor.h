@@ -96,9 +96,7 @@ public:
     void fileDragExit(const juce::StringArray& files) override;
 
     // ParameterPanel::Listener
-    void retuneSpeedChanged(float speed) override;
-    void vibratoDepthChanged(float value) override;
-    void vibratoRateChanged(float value) override;
+    void parameterChanged(AudioEditingScheme::ParameterId id, float value) override;
     void noteSplitChanged(float value) override;
     void toolSelected(int toolId) override;
     void pitchShiftRequested() override;

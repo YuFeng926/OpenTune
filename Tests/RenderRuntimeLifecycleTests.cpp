@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <vector>
 
 namespace
@@ -559,82 +560,155 @@ bool runRenderCacheCapacityContract()
     return passed;
 }
 
-// 队列满（kMaxQueueDepth）时，新 revision 的 reconcile 必须原地替换排队项并让
-// worker 执行最新 revision，不产生 failed chunk。
-bool runQueuedRevisionReplacementAtCapacityContract()
+// 一次提交超过旧上限的计划；暂停期间更新 revision，排空后只应执行最新任务。
+bool runLargePlanQueuedRevisionReplacementContract()
 {
     using namespace OpenTune;
-    RenderWorker worker;
+    constexpr int chunkCount = 1050;
     int owner = 0;
-    std::atomic<uint64_t> executedRevision{0};
-    worker.attachExecutionLease({&owner, nullptr, [&executedRevision](RenderJob& job) {
-        if (job.kind != RenderJob::Kind::Stage1Render)
-            return;
-        executedRevision.store(job.targetRevision, std::memory_order_release);
-        runChunkCompletion(
-            *job.renderCache, job.startSample, job.endSampleExclusive,
-            std::vector<float>(static_cast<std::size_t>(job.endSampleExclusive - job.startSample), 1.0f),
-            job.targetRevision);
-    }});
+    int failureCount = 0;
+    std::vector<uint64_t> executedRevisions;
+    RenderWorker worker;
+    worker.attachExecutionLease({&owner, nullptr, [&](RenderJob& job) {
+        executedRevisions.push_back(job.targetRevision);
+        runChunkCompletion(*job.renderCache, job.startSample, job.endSampleExclusive,
+                           std::vector<float>{1.0f}, job.targetRevision);
+    }, [&](const RenderJob&, const juce::String&) { ++failureCount; }});
     worker.pause();
 
-    for (std::size_t i = 0; i + 1 < RenderWorker::kMaxQueueDepth; ++i)
-    {
-        RenderJob queued;
-        queued.kind = RenderJob::Kind::Stage2Rebuild;
-        if (!worker.enqueue(std::move(queued)))
-            return checkRenderContract(false, "revision_replacement_queue_fill_failed");
-    }
-
     auto cache = std::make_shared<RenderCache>();
-    const std::vector<RenderCache::PlannedChunk> plan{{0, 256}};
-    const std::vector<PlaybackSampleGeometry::SampleSpan> ranges{{0, 256}};
-    auto firstSnapshot = std::make_shared<EditableContentSnapshot>();
-    firstSnapshot->contentRevision = 1;
+    std::vector<RenderCache::PlannedChunk> plan;
+    for (int i = 0; i < chunkCount; ++i)
+        plan.push_back({i, i + 1});
+    const std::vector<PlaybackSampleGeometry::SampleSpan> ranges{{0, chunkCount}};
     RenderJob templateJob;
-    templateJob.kind = RenderJob::Kind::Stage1Render;
-    templateJob.contentSnapshot = firstSnapshot;
     templateJob.renderCache = cache;
-    templateJob.audioBuffer = std::make_shared<juce::AudioBuffer<float>>(1, 256);
-    templateJob.audioSampleRate = 44100.0;
-    templateJob.contentRevision = firstSnapshot->contentRevision;
-
-    worker.reconcileAndSyncStage1Queue(templateJob, [&] {
-        cache->reconcileFullPlanAndRequest(plan, ranges, firstSnapshot->contentRevision);
-    });
+    auto reconcile = [&](uint64_t revision) {
+        auto snapshot = std::make_shared<EditableContentSnapshot>();
+        snapshot->contentRevision = revision;
+        templateJob.contentSnapshot = snapshot;
+        templateJob.contentRevision = revision;
+        worker.reconcileAndSyncStage1Queue(templateJob, [&] {
+            cache->reconcileFullPlanAndRequest(plan, ranges, revision);
+        });
+    };
+    reconcile(1);
     const auto firstPending = cache->getPendingJobs();
-    if (!checkRenderContract(worker.queueDepth() == RenderWorker::kMaxQueueDepth
-                   && firstPending.size() == 1 && firstPending.front().targetRevision == 1,
-               "initial_chunk_queued_at_full_capacity"))
-    {
-        worker.detachExecutionLease(&owner);
+    const auto firstStats = cache->getChunkStats();
+    if (!checkRenderContract(worker.queueDepth() == chunkCount && firstPending.size() == chunkCount
+                                 && firstStats.pending == chunkCount && firstStats.failed == 0
+                                 && failureCount == 0,
+                             "large_plan_not_fully_queued"))
         return false;
+
+    reconcile(2);
+    const auto latestPending = cache->getPendingJobs();
+    if (!checkRenderContract(worker.queueDepth() == chunkCount && latestPending.size() == chunkCount
+                                 && cache->getChunkStats().failed == 0 && failureCount == 0,
+                             "updated_large_plan_not_fully_queued"))
+        return false;
+    std::vector<uint64_t> expectedRevisions;
+    for (std::size_t i = 0; i < latestPending.size(); ++i)
+    {
+        if (!checkRenderContract(latestPending[i].targetRevision != firstPending[i].targetRevision,
+                                 "queued_chunk_revision_not_replaced"))
+            return false;
+        expectedRevisions.push_back(latestPending[i].targetRevision);
     }
 
-    auto latestSnapshot = std::make_shared<EditableContentSnapshot>(*firstSnapshot);
-    latestSnapshot->contentRevision = 2;
-    templateJob.contentSnapshot = latestSnapshot;
-    templateJob.contentRevision = latestSnapshot->contentRevision;
-    worker.reconcileAndSyncStage1Queue(templateJob, [&] {
-        cache->reconcileFullPlanAndRequest(plan, ranges, latestSnapshot->contentRevision);
-    });
-
-    const auto updatedPending = cache->getPendingJobs();
-    const auto updatedStats = cache->getChunkStats();
-    const bool updatedAtCapacity = checkRenderContract(
-        worker.queueDepth() == RenderWorker::kMaxQueueDepth
-            && updatedPending.size() == 1 && updatedPending.front().targetRevision == 2
-            && updatedStats.pending == 1 && updatedStats.failed == 0,
-        "updated_revision_replaces_queued_chunk_at_full_capacity");
     worker.resume();
     worker.drain();
-    const auto settledStats = cache->getChunkStats();
-    const bool executedLatestRevision = checkRenderContract(
-        executedRevision.load(std::memory_order_acquire) == 2
-            && cache->isCanonicalSettled() && settledStats.idle == 1 && settledStats.failed == 0,
-        "full_queue_worker_executes_latest_chunk_revision");
     worker.detachExecutionLease(&owner);
-    return updatedAtCapacity && executedLatestRevision;
+    const auto settledStats = cache->getChunkStats();
+    return checkRenderContract(executedRevisions == expectedRevisions
+                                   && settledStats.idle == chunkCount && settledStats.failed == 0
+                                   && cache->isCanonicalSettled() && failureCount == 0,
+                               "large_plan_did_not_finish_latest_revisions");
+}
+
+bool runStage2QueuedReplacementContract()
+{
+    using namespace OpenTune;
+    std::vector<RenderJob> executed;
+    RenderWorker worker;
+    worker.attachExecutionLease({&executed, nullptr, [&](RenderJob& job) { executed.push_back(job); }});
+    worker.pause();
+
+    const ContentKey first{DomainKind::StandaloneClip, 1, 0};
+    const ContentKey second{DomainKind::StandaloneClip, 2, 0};
+    auto submit = [&](ContentKey key, uint64_t revision) {
+        auto snapshot = std::make_shared<EditableContentSnapshot>();
+        snapshot->contentRevision = revision;
+        RenderJob job;
+        job.kind = RenderJob::Kind::Stage2Rebuild;
+        job.contentKey = key;
+        job.contentRevision = revision;
+        job.contentSnapshot = snapshot;
+        worker.enqueue(std::move(job));
+        return snapshot;
+    };
+    for (uint64_t i = 1; i <= 1000; ++i)
+        submit(first, i);
+    if (!checkRenderContract(worker.queueDepth() == 1, "repeated_stage2_jobs_not_coalesced"))
+        return false;
+    const auto neighbor = submit(second, 1);
+    const auto latest = submit(first, 1001);
+    if (!checkRenderContract(worker.queueDepth() == 2, "stage2_jobs_not_keyed_by_content"))
+        return false;
+
+    worker.resume();
+    worker.drain();
+    return checkRenderContract(executed.size() == 2
+                                   && executed[0].contentKey == first && executed[0].contentRevision == 1001
+                                   && executed[0].contentSnapshot == latest
+                                   && executed[1].contentKey == second && executed[1].contentSnapshot == neighbor,
+                               "stage2_replacement_lost_latest_job_or_queue_position");
+}
+
+// 同一失败观察者：无效租约下的请求静默结算，实际执行抛异常才发出通知。
+bool runRenderFailureNotificationContract()
+{
+    using namespace OpenTune;
+    int owner = 0;
+    int failureCount = 0;
+    RenderWorker worker;
+    RenderExecutionLease lease;
+    lease.renderJobCallback = [](RenderJob&) { throw std::runtime_error("render test"); };
+    lease.renderFailureCallback = [&](const RenderJob&, const juce::String&) { ++failureCount; };
+    worker.attachExecutionLease(lease);
+    RenderJob job;
+    job.renderCache = std::make_shared<RenderCache>();
+    auto reconcile = [&] {
+        job.renderCache->reconcileFullPlanAndRequest({{0, 1}}, {{0, 1}}, 1);
+    };
+    worker.reconcileAndSyncStage1Queue(job, reconcile);
+    const auto rejected = job.renderCache->getChunkStats();
+    if (!checkRenderContract(worker.queueDepth() == 0 && rejected.pending == 0
+                                 && rejected.running == 0 && rejected.failed == 1 && failureCount == 0,
+                             "invalid_lease_not_settled_silently"))
+        return false;
+
+    reconcile();
+    const auto pending = job.renderCache->getPendingJobs();
+    if (!checkRenderContract(pending.size() == 1, "invalid_lease_direct_enqueue_setup_failed"))
+        return false;
+    job.startSample = pending.front().startSample;
+    job.endSampleExclusive = pending.front().endSampleExclusive;
+    job.targetRevision = pending.front().targetRevision;
+    const bool accepted = worker.enqueue(job);
+    const auto direct = job.renderCache->getChunkStats();
+    if (!checkRenderContract(!accepted && worker.queueDepth() == 0 && direct.pending == 0
+                                 && direct.running == 0 && direct.failed == 1 && failureCount == 0,
+                             "invalid_lease_direct_enqueue_not_settled_silently"))
+        return false;
+
+    lease.owner = &owner;
+    worker.attachExecutionLease(std::move(lease));
+    worker.reconcileAndSyncStage1Queue(job, reconcile);
+    worker.drain();
+    worker.detachExecutionLease(&owner);
+    return checkRenderContract(job.renderCache->getChunkStats().failed == 1 && failureCount == 1,
+                               "render_exception_not_reported_once");
 }
 
 std::shared_ptr<OpenTune::EditableContentSnapshot> makeBoundaryIdentitySnapshot()
@@ -879,7 +953,8 @@ int runChild(int argc, char** argv)
         return 1;
     if (!runVocoderInferenceErrorMappingContract())
         return 1;
-    if (!runQueuedRevisionReplacementAtCapacityContract())
+    if (!runLargePlanQueuedRevisionReplacementContract() || !runStage2QueuedReplacementContract()
+        || !runRenderFailureNotificationContract())
         return 1;
     if (!runBoundaryIdentityPublishesRawContract())
         return 1;

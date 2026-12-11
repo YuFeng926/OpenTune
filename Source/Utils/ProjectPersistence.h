@@ -55,7 +55,7 @@ public:
     // 常量
     // ============================================================================
 
-    static constexpr int kCurrentProjectFormatVersion = 8; // v8: persist erased pitch-analysis ranges
+    static constexpr int kCurrentProjectFormatVersion = 9; // v9: persist pitch curve origin seconds
     static constexpr int kMinimumProjectFormatVersion = 3;
     static constexpr const char* kRootNodeName = "OpenTuneProject";
     static constexpr const char* kProjectFormatVersionAttr = "projectFormatVersion";

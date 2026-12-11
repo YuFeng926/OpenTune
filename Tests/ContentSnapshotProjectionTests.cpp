@@ -1235,8 +1235,52 @@ bool testNoteBasedSegmentParameterEditsCompose()
         OpenTune::AudioEditingScheme::ParameterId::VibratoDepth, 50.0f, 1.0f, "Edit depth");
     if (!(first.status == OpenTune::ContentFrameParameterBakeResult::Status::Committed
           && commands1.segmentsSeen.size() == 1
+          && commands1.segmentsSeen[0].parameterSnapshot.parametersAuthored
           && commands1.segmentsSeen[0].parameterSnapshot.vibratoDepth == 50.0f))
         return false;
+
+    using Parameter = OpenTune::AudioEditingScheme::ParameterId;
+    using Status = OpenTune::ContentFrameParameterBakeResult::Status;
+    auto unchangedValueCurve = makeCurve();
+    auto fullRetune = initial;
+    fullRetune.parameterSnapshot.retuneSpeed = 1.0f;
+    unchangedValueCurve->replaceCorrectionSegments({fullRetune});
+    const auto unauthored = unchangedValueCurve->getSnapshot();
+
+    RecordingBakeCommands split;
+    const auto ignored = OpenTune::ContentEditCommands::commitSegmentParameterEdit(
+        &split, key, unauthored, notes, {{20, 100}}, Parameter::NoteSplit, 50.0f, 1.0f, "Set note split");
+    if (ignored.status != Status::NoCorrection || !split.writesSeen.empty() || !split.segmentsSeen.empty()
+        || unauthored->getCorrectionSegments().front().parameterSnapshot.parametersAuthored)
+        return false;
+
+    // Each knob grants the entire parameter set once, even at its current value.
+    const auto& expected = fullRetune.parameterSnapshot;
+    const std::pair<Parameter, float> cases[] = {
+        {Parameter::RetuneSpeed, expected.retuneSpeed},
+        {Parameter::VibratoDepth, expected.vibratoDepth},
+        {Parameter::VibratoRate, expected.vibratoRate},
+    };
+    for (const auto& [parameter, value] : cases) {
+        RecordingBakeCommands sameValue;
+        sameValue.published = commands1.published;
+        const auto grant = OpenTune::ContentEditCommands::commitSegmentParameterEdit(
+            &sameValue, key, unauthored, notes, {{20, 100}}, parameter, value, 1.0f, "Set parameter");
+        if (grant.status != Status::Committed || sameValue.segmentsSeen.size() != 1)
+            return false;
+        const auto& granted = sameValue.segmentsSeen.front().parameterSnapshot;
+        if (!granted.parametersAuthored || granted.retuneSpeed != expected.retuneSpeed
+            || granted.vibratoDepth != expected.vibratoDepth || granted.vibratoRate != expected.vibratoRate)
+            return false;
+
+        unchangedValueCurve->replaceCorrectionSegments(sameValue.segmentsSeen);
+        RecordingBakeCommands repeated;
+        const auto repeat = OpenTune::ContentEditCommands::commitSegmentParameterEdit(
+            &repeated, key, unchangedValueCurve->getSnapshot(), notes, {{20, 100}},
+            parameter, value, 1.0f, "Set parameter");
+        if (repeat.status != Status::NoChange || !repeated.writesSeen.empty())
+            return false;
+    }
 
     // 第二次编辑的展示曲线 = 第一次提交后的曲线（段快照 depth=50 生效）。
     auto curveAfterFirst = makeCurve();

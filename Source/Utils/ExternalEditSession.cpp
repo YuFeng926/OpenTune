@@ -183,7 +183,7 @@ bool writeCurve(const juce::File& file, const PitchCurveSnapshot& snapshot)
             || !stream.writeFloat(segment.parameterSnapshot.vibratoDepth)
             || !stream.writeFloat(segment.parameterSnapshot.vibratoRate)
             || !stream.writeFloat(segment.parameterSnapshot.pitchDriftScale)
-            || !stream.writeBool(segment.parameterSnapshot.retuneSpeedAuthored))
+            || !stream.writeBool(segment.parameterSnapshot.parametersAuthored))
             return false;
     }
     return stream.getStatus().wasOk();
@@ -197,7 +197,7 @@ std::shared_ptr<PitchCurve> readCurve(const juce::File& file)
     char magic[4] = {};
     if (stream.read(magic, 4) != 4)
         return nullptr;
-    // OTC2 每段多写一位 retuneSpeedAuthored；OTC1 没有该位，读回 false（音符权威）。
+    // OTC2 每段多写一位 parametersAuthored；OTC1 没有该位，读回 false（音符权威）。
     // 外部编辑器可来自另一个安装版本（见 findStandaloneExecutable），两个魔数都要认。
     const bool hasAuthoredFlag = std::memcmp(magic, "OTC2", 4) == 0;
     if (!hasAuthoredFlag && std::memcmp(magic, "OTC1", 4) != 0)
@@ -249,7 +249,7 @@ std::shared_ptr<PitchCurve> readCurve(const juce::File& file)
         segment.parameterSnapshot.vibratoRate = stream.readFloat();
         segment.parameterSnapshot.pitchDriftScale = stream.readFloat();
         if (hasAuthoredFlag)
-            segment.parameterSnapshot.retuneSpeedAuthored = stream.readBool();
+            segment.parameterSnapshot.parametersAuthored = stream.readBool();
     }
     if (stream.getNumBytesRemaining() != 0 || originalF0.size() != energy.size())
         return nullptr;

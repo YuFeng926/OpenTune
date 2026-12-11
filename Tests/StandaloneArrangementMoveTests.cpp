@@ -3,6 +3,7 @@
 #include "../Source/DSP/ReferenceFeatures.h"
 #include "../Source/Utils/PlacementActions.h"
 #include "../Source/Utils/ProjectPersistence.h"
+#include "../Source/Utils/ProjectSession.h"
 #include "../Source/Utils/UndoManager.h"
 
 #include <algorithm>
@@ -16,6 +17,15 @@
 
 #include "TestAssert.h"
 #include "ProcessorFixture.h"
+
+namespace OpenTune {
+struct PluginProcessorARALifecycleTestAccess {
+    static F0ExtractionService& extraction(OpenTuneAudioProcessor& processor)
+    {
+        return *processor.f0ExtractionService_;
+    }
+};
+} // namespace OpenTune
 
 namespace {
 
@@ -1205,10 +1215,134 @@ bool testNoteBasedCorrectionDraftTransaction()
                   "correction redo must restore the committed draft");
 }
 
+// v9 persists the F0 frame-0 origin: a sliced clip's sub-frame phase reopens on
+// the same grid. v8 projects have no attribute and read the zero origin; an invalid
+// analysis snapshot rejects the whole project.
+bool testProjectAnalysisFileAndSessionRoundTrip()
+{
+    using namespace OpenTune;
+    ProjectSnapshot project;
+    auto& entry = project.contents.emplace_back();
+    entry.contentKey = {DomainKind::StandaloneClip, 1, 0};
+    entry.sourceId = 1;
+    entry.sourceWindow = SourceWindow{1, {}, 265.0 / 44100.0, 0.1};
+    entry.pitchOriginSeconds = -265.0 / 44100.0;
+    entry.originalF0State = static_cast<uint8_t>(OriginalF0State::Ready);
+    auto& analysis = entry.pitchAnalysis.emplace();
+    analysis.hopSize = 256;
+    analysis.sampleRate = 22050.0;
+    analysis.originalF0 = {0, 201, 202, 203, 0, 0, 206, 207, 208, 209};
+    analysis.originalEnergy = {0, .1f, .2f, .3f, 0, 0, .6f, .7f, .8f, .9f};
+    auto& seg = entry.correctionSegments.emplace_back();
+    seg.startFrame = 0;
+    seg.endFrame = 3;
+    seg.source = static_cast<uint8_t>(PitchCorrectionSegment::Source::HandDraw);
+    seg.f0Data = {221, 222, 223};
+    seg.baseF0Data = {220, 221, 222};
+    seg.parametersAuthored = true;
+    entry.erasedRanges.push_back({4, 6});
+    auto& placement = project.tracks.emplace_back().placements.emplace_back();
+    placement.placementId = 1;
+    placement.contentKey = entry.contentKey;
+    placement.timelineDurationSeconds = entry.sourceWindow.sourceEndSeconds - entry.sourceWindow.sourceStartSeconds;
+
+    ProcessorFixture fixture;
+    ProjectSession session(fixture.processor, fixture.processor.getAppPreferences());
+    ProjectPersistence persistence;
+    juce::TemporaryFile file(juce::File::getCurrentWorkingDirectory()
+                                .getChildFile("pitch-analysis-roundtrip.otproj"));
+    if (!expect(persistence.writeProjectFile(project, file.getFile()), "write v9 analysis file")) return false;
+    auto loaded = persistence.readProjectFile(file.getFile());
+    if (!expect(loaded.ok(), "read v9 analysis file")) return false;
+    ProjectSession::PreparedOpen open;
+    open.snapshot = std::move(loaded).value();
+    open.projectFile = file.getFile();
+    auto& source = open.sources.emplace_back();
+    source.sourceId = 1;
+    source.sampleRate = 44100.0;
+    source.displayName = "analysis-test.wav";
+    source.audioBuffer = std::make_shared<juce::AudioBuffer<float>>(1, 4410);
+    source.audioBuffer->clear();
+    if (!expect(session.commitPreparedOpen(std::move(open), session.captureOpenCommitPolicy(true)).ok(),
+                "commit v9 analysis file")) return false;
+    // requestContentRefresh sets Extracting synchronously; the message loop hasn't run.
+    const auto restored = fixture.processor.getContentSnapshot(entry.contentKey);
+    if (!expect(restored && restored->originalF0State == OriginalF0State::Ready,
+                "restored content must not request F0 extraction")) return false;
+    const auto saved = session.captureSnapshot();
+    if (!expect(saved.contents.size() == 1 && saved.contents[0].pitchAnalysis.has_value(),
+                "capture restored analysis")) return false;
+    const auto& result = saved.contents.front();
+    const auto& frames = *result.pitchAnalysis;
+    if (!expect(frames.hopSize == analysis.hopSize && frames.sampleRate == analysis.sampleRate
+                && frames.originalF0 == analysis.originalF0 && frames.originalEnergy == analysis.originalEnergy
+                && result.pitchOriginSeconds == entry.pitchOriginSeconds && result.correctionSegments.size() == 1
+                && result.erasedRanges.size() == 1 && result.erasedRanges[0].startFrame == 4
+                && result.erasedRanges[0].endFrameExclusive == 6, "saved frame grid, frames and erased range")) return false;
+    const auto& segment = result.correctionSegments.front();
+    if (!expect(segment.startFrame == seg.startFrame && segment.endFrame == seg.endFrame && segment.source == seg.source
+                && segment.f0Data == seg.f0Data && segment.baseF0Data == seg.baseF0Data
+                && segment.retuneSpeed == seg.retuneSpeed && segment.vibratoDepth == seg.vibratoDepth
+                && segment.vibratoRate == seg.vibratoRate && segment.pitchDriftScale == seg.pitchDriftScale
+                && segment.parametersAuthored == seg.parametersAuthored, "saved correction segment including unvoiced frame")) return false;
+    analysis.originalEnergy.pop_back();
+    return expect(persistence.writeProjectFile(project, file.getFile()) && !persistence.readProjectFile(file.getFile()).ok(),
+                  "mismatched energy frame count must reject the entire file");
+}
+
+bool testProjectPersistencePitchOriginRoundTrip()
+{
+    OpenTune::ProjectSnapshot snapshot;
+    snapshot.header.projectName = "PitchOriginTest";
+    snapshot.settings.timeSignatureNumerator = 4;
+    snapshot.settings.timeSignatureDenominator = 4;
+    OpenTune::ProjectContentEntry entry;
+    entry.contentKey = {DomainKind::StandaloneClip, 1, 0};
+    entry.sourceId = 1;
+    entry.sourceWindow = OpenTune::SourceWindow{1, {}, 0.0, 2.0};
+    entry.timeGrid.handles.push_back({1, static_cast<uint8_t>(OpenTune::HandleKind::ClipStart), 0.0, 0.0, 0});
+    entry.timeGrid.handles.push_back({2, static_cast<uint8_t>(OpenTune::HandleKind::ClipEnd), 2.0, 2.0, 0});
+    constexpr double kOrigin = -0.0062358276643990929;
+    entry.pitchOriginSeconds = kOrigin;
+    snapshot.contents.push_back(entry);
+
+    OpenTune::ProjectPersistence persistence;
+    const juce::ValueTree tree = persistence.toValueTree(snapshot);
+    const auto xml = tree.createXml();
+    const auto reparsed = juce::ValueTree::fromXml(*xml);
+    const auto loaded = persistence.fromValueTree(reparsed);
+    if (!expect(loaded.ok() && loaded.value().contents.size() == 1
+                    && loaded.value().contents[0].pitchOriginSeconds == kOrigin,
+                "pitch origin must survive the XML round trip exactly"))
+        return false;
+
+    juce::ValueTree legacy = tree.createCopy();
+    legacy.setProperty(OpenTune::ProjectPersistence::kProjectFormatVersionAttr, 8, nullptr);
+    legacy.getChildWithName("Contents").getChildWithName("Content")
+        .removeProperty("pitchOriginSeconds", nullptr);
+    const auto legacyLoaded = persistence.fromValueTree(legacy);
+    if (!expect(legacyLoaded.ok() && legacyLoaded.value().contents[0].pitchOriginSeconds == 0.0,
+                "v8 project without pitch origin must read the zero origin"))
+        return false;
+
+    // Two successive slices (3/44100 s, then 3084/44100 s) on the 160/16000 grid
+    // round the origin just past one frame. The project keeps it exactly.
+    constexpr double kChainedSliceOrigin = -0.010000000000000002;
+    OpenTune::ProjectSnapshot chained = snapshot;
+    chained.contents[0].pitchOriginSeconds = kChainedSliceOrigin;
+    juce::TemporaryFile chainedFile(juce::File::getCurrentWorkingDirectory()
+                                        .getChildFile("chained-slice-origin.otproj"));
+    if (!expect(persistence.writeProjectFile(chained, chainedFile.getFile()), "write chained-slice project"))
+        return false;
+    const auto chainedLoaded = persistence.readProjectFile(chainedFile.getFile());
+    return expect(chainedLoaded.ok() && chainedLoaded.value().contents[0].pitchOriginSeconds == kChainedSliceOrigin,
+                  "a chained-slice origin must reopen unchanged");
+}
+
 bool testProjectPersistenceReferenceFeaturesProducerVocabulary()
 {
-    if (!expect(OpenTune::ProjectPersistence::kCurrentProjectFormatVersion == 8,
-                "project format version must stay 8"))
+    if (!expect(OpenTune::ProjectPersistence::kCurrentProjectFormatVersion == 9,
+                "project format version must stay 9"))
         return false;
 
     OpenTune::ProjectSnapshot snapshot;
@@ -1341,6 +1475,89 @@ bool testProjectPersistenceReferenceFeaturesProducerVocabulary()
                   "unknown producer==77 must reset referenceFeatures while preserving other content fields");
 }
 
+bool testProjectSwitchDropsQueuedF0Completion()
+{
+    using namespace OpenTune;
+    ProcessorFixture fixture;
+    auto& processor = fixture.processor;
+    ProjectSession session(processor, processor.getAppPreferences());
+    const ContentKey key{DomainKind::StandaloneClip, 1, 0};
+    ProjectSession::PreparedOpen oldOpen;
+    auto& entry = oldOpen.snapshot.contents.emplace_back();
+    entry.contentKey = key;
+    entry.sourceId = 1;
+    entry.sourceWindow = SourceWindow{1, {}, 0.0, 0.1};
+    entry.silentGaps.push_back({1024, 2048, -90.0f});
+    auto& placement = oldOpen.snapshot.tracks.emplace_back().placements.emplace_back();
+    placement.placementId = 1;
+    placement.contentKey = key;
+    placement.timelineDurationSeconds = 0.1;
+    auto& source = oldOpen.sources.emplace_back();
+    source.sourceId = 1;
+    source.sampleRate = 44100.0;
+    source.displayName = "old.wav";
+    source.audioBuffer = std::make_shared<juce::AudioBuffer<float>>(1, 4410);
+    source.audioBuffer->clear();
+    oldOpen.projectFile = juce::File::getCurrentWorkingDirectory().getChildFile("old.otproj");
+
+    auto newOpen = oldOpen;
+    newOpen.sources.front().audioBuffer = std::make_shared<juce::AudioBuffer<float>>(*source.audioBuffer);
+    newOpen.projectFile = oldOpen.projectFile.getSiblingFile("new.otproj");
+    auto& ready = newOpen.snapshot.contents.front();
+    constexpr double origin = -0.004;
+    const std::vector<float> f0{301, 302, 303, 304, 305, 306, 307, 308, 309, 310};
+    ready.pitchOriginSeconds = origin;
+    ready.originalF0State = static_cast<uint8_t>(OriginalF0State::Ready);
+    auto& analysis = ready.pitchAnalysis.emplace();
+    analysis.sampleRate = 22050.0;
+    analysis.hopSize = 256;
+    analysis.originalF0 = f0;
+    analysis.originalEnergy.assign(f0.size(), 0.5f);
+
+    const auto policy = session.captureOpenCommitPolicy(true);
+    if (!expect(session.commitPreparedOpen(std::move(oldOpen), policy).ok(), "open old project")) return false;
+    const auto old = processor.getContentSnapshot(key);
+    if (!expect(old && old->originalF0State == OriginalF0State::Extracting,
+                "old project must submit its F0 request")) return false;
+
+    // The processor has one FIFO extraction worker. When the next job starts, the old
+    // completion is already in the message queue, which this thread has not dispatched.
+    juce::WaitableEvent posted;
+    auto& extraction = PluginProcessorARALifecycleTestAccess::extraction(processor);
+    const auto fence = extraction.submit({{DomainKind::StandaloneClip, 2, 0}},
+        [&posted](const auto&) { posted.signal(); return F0ExtractionService::Result{}; },
+        [](F0ExtractionService::Result&&) {});
+    if (!expect(fence == F0ExtractionService::SubmitResult::Accepted, "enqueue F0 worker fence")) return false;
+    posted.wait();
+
+    auto* renders = processor.getContentRenderService();
+    renders->pauseRenderWorker();
+    if (!expect(session.commitPreparedOpen(std::move(newOpen), policy).ok(), "open new project")) return false;
+    const auto restored = processor.getContentSnapshot(key);
+    if (!expect(restored && restored->contentRevision == old->contentRevision
+                    && restored->originalF0State == OriginalF0State::Ready,
+                "new project must restore Ready at the old key and revision")) return false;
+    const auto cache = renders->getRenderCache(key);
+    if (!expect(cache != nullptr, "Ready restore must create a render cache")) return false;
+    const auto chunks = cache->getPendingJobs();
+    if (!expect(chunks.size() == 2 && chunks.front().startSample == 0
+                    && chunks.front().endSampleExclusive == chunks.back().startSample
+                    && chunks.back().endSampleExclusive == restored->audioBuffer->getNumSamples(),
+                "Ready restore must request both chunks covering the full content")) return false;
+
+    // Stop only after the already-posted completion has been dispatched.
+    auto* messages = juce::MessageManager::getInstance();
+    bool drained = false;
+    if (!expect(messages->callAsync([&] { drained = true; messages->stopDispatchLoop(); }),
+                "queue end of message dispatch")) return false;
+    messages->runDispatchLoop();
+    const auto after = processor.getContentSnapshot(key);
+    return expect(drained && after && after->originalF0State == OriginalF0State::Ready
+                      && after->contentRevision == old->contentRevision && after->pitchCurve
+                      && after->pitchCurve->getOriginalF0() == f0 && after->pitchCurve->getOriginSeconds() == origin,
+                  "old F0 completion must leave the restored Ready F0 and origin unchanged");
+}
+
 } // namespace
 
 int main()
@@ -1367,7 +1584,10 @@ int main()
         && testSnapKeepsSentinelFields()
         && testSnapRecomputesEvenWhenStoredFieldsMatch()
         && testNoteBasedCorrectionDraftTransaction()
-        && testProjectPersistenceReferenceFeaturesProducerVocabulary();
+        && testProjectPersistenceReferenceFeaturesProducerVocabulary()
+        && testProjectAnalysisFileAndSessionRoundTrip()
+        && testProjectPersistencePitchOriginRoundTrip()
+        && testProjectSwitchDropsQueuedF0Completion();
     if (!passed)
         std::cerr << "StandaloneArrangementMoveTests failed\n";
     return passed ? 0 : 1;

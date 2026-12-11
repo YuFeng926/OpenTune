@@ -96,8 +96,7 @@ public:
 
 private:
     // notes/silentGaps 从 job.contentSnapshot 读取，不复制、不额外传参。
-    // 唯一入队原语；请求组装只在 submitRenderRequest。返回 reconcile 是否改变了
-    // 工作态（队列拒绝不算，拒绝已由失败信号置位）。
+    // 唯一入队原语；请求组装只在 submitRenderRequest。返回 reconcile 是否改变了工作态。
     bool enqueueRender(RenderJob job,
                        const std::vector<PlaybackSampleGeometry::SampleSpan>& requestRanges);
 

@@ -154,6 +154,7 @@ public:
     SubmitResult submit(F0RequestKey requestKey, ExecuteFn execute, CommitFn commit,
                         CommitFn dispatcherFailure = {});
     void cancel(F0RequestKey requestKey);
+    void cancelAllProcessorRequests();
 
     static AraF0ConfigTag snapshotAraConfig(double sourceSampleRate);
     AraF0Submission submit(AraF0DocumentFlights&, const AraF0LocalKey&, AraF0Pcm, AraF0Receiver);
@@ -242,13 +243,14 @@ private:
         // value-side release.
         class DispatcherFailureMailbox final : public juce::AsyncUpdater {
         public:
+            using Failures = std::deque<std::pair<CommitFn, std::shared_ptr<Result>>>;
             void enqueue(CommitFn callback, std::shared_ptr<Result> result);
-            void cancelAndClear();
+            void cancelAndClear(Failures& discarded);
             void handleAsyncUpdate() override;
 
         private:
             std::mutex mutex_;
-            std::deque<std::pair<CommitFn, std::shared_ptr<Result>>> queue_;
+            Failures queue_;
         };
         std::shared_ptr<DispatcherFailureMailbox> dispatcherFailureMailbox_;
     };

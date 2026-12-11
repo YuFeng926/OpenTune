@@ -17,6 +17,7 @@
 #include <juce_graphics/juce_graphics.h>
 
 #include <cstdint>
+#include <optional>
 #include <vector>
 #include "PitchControlConfig.h"
 
@@ -69,6 +70,13 @@ struct ProjectSourceEntry {
 // Content 持久化条目
 // ============================================================================
 
+struct PitchAnalysisSnapshot {
+    int hopSize{0};
+    double sampleRate{0.0};
+    std::vector<float> originalF0;
+    std::vector<float> originalEnergy;
+};
+
 struct ProjectContentEntry {
     ContentKey contentKey;
     uint64_t sourceId{0};
@@ -98,11 +106,14 @@ struct ProjectContentEntry {
         float vibratoDepth{0.0f};
         float vibratoRate{5.5f};
         float pitchDriftScale{1.0f};
-        // retuneSpeed 的授权源；缺省 false = 由音符派生（1.8.3 音符权威行为）。
-        bool retuneSpeedAuthored{false};
+        // 参数快照的授权源；缺省 false = 由音符派生（1.8.3 音符权威行为）。
+        bool parametersAuthored{false};
     };
     std::vector<SegmentEntry> correctionSegments;
     std::vector<F0FrameRange> erasedRanges;
+    double pitchOriginSeconds = 0.0;    // F0 帧 0 的内容本地秒（切片子帧相位，v9）
+
+    std::optional<PitchAnalysisSnapshot> pitchAnalysis;
 
     // TimeGrid (v7 vocal-time-stretch)
     struct TimeGridEntry {

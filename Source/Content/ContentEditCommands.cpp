@@ -264,7 +264,7 @@ bool sameSegmentContent(const PitchCorrectionSegment& left, const PitchCorrectio
         && left.parameterSnapshot.vibratoDepth == right.parameterSnapshot.vibratoDepth
         && left.parameterSnapshot.vibratoRate == right.parameterSnapshot.vibratoRate
         && left.parameterSnapshot.pitchDriftScale == right.parameterSnapshot.pitchDriftScale
-        && left.parameterSnapshot.retuneSpeedAuthored == right.parameterSnapshot.retuneSpeedAuthored;
+        && left.parameterSnapshot.parametersAuthored == right.parameterSnapshot.parametersAuthored;
 }
 
 void setSegmentParameter(PitchCorrectionSegment::ParameterSnapshot& snapshot,
@@ -356,6 +356,7 @@ ContentFrameParameterBakeResult ContentEditCommands::commitSegmentParameterEdit(
     for (const auto& target : targetSegments) {
         auto updated = target;
         setSegmentParameter(updated.parameterSnapshot, parameterId, value);
+        updated.parameterSnapshot.parametersAuthored = true;
         if (sameSegmentContent(updated, target))
             continue;
 
@@ -373,10 +374,7 @@ ContentFrameParameterBakeResult ContentEditCommands::commitSegmentParameterEdit(
         // 四个字段整体作为显式覆盖进入重算（段级参数是统一值）。
         NoteCorrectionParams params;
         params.sourcePitchRatio = pitchRatio;
-        params.retuneSpeed = updated.parameterSnapshot.retuneSpeed;
-        params.vibratoDepth = updated.parameterSnapshot.vibratoDepth;
-        params.vibratoRate = updated.parameterSnapshot.vibratoRate;
-        params.pitchDriftScale = updated.parameterSnapshot.pitchDriftScale;
+        params.explicitParameters = updated.parameterSnapshot;
         auto scratch = PitchCurve::fromSnapshot(afterSnapshot);
         scratch->applyCorrectionToRange(
             displayedNotes,

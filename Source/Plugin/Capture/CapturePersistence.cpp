@@ -28,7 +28,7 @@ namespace {
     //   v17: transient layout with neither baseF0Data nor the four segment parameters.
     //   v18: baseF0Data after `source`; parameters ordered retuneSpeed, vibratoDepth,
     //        vibratoRate, pitchDriftScale.
-    //   v19: adds per-segment i32 retuneSpeedAuthored after the four parameters.
+    //   v19: adds per-segment i32 parametersAuthored after the four parameters.
     // Per-segment fixed bytes + embedded PCM audio + unified VolumeEnvelope
     // + erased F0 ranges + correction base/parameter snapshot.
     // Audio travels with CaptureSegmentContent.
@@ -78,7 +78,7 @@ namespace {
             stream.writeFloat(segment.parameterSnapshot.vibratoDepth);
             stream.writeFloat(segment.parameterSnapshot.vibratoRate);
             stream.writeFloat(segment.parameterSnapshot.pitchDriftScale);
-            stream.writeInt(segment.parameterSnapshot.retuneSpeedAuthored ? 1 : 0);
+            stream.writeInt(segment.parameterSnapshot.parametersAuthored ? 1 : 0);
         }
         const auto& erasedRanges = snapshot->getErasedRanges();
         stream.writeInt(static_cast<int>(erasedRanges.size()));
@@ -128,9 +128,9 @@ namespace {
                     segment.parameterSnapshot.vibratoRate = stream.readFloat();
                 }
             }
-            // v19+ 记录段 retuneSpeed 的授权源；旧档读回 false（音符是权威）。
+            // v19+ 记录段参数快照的授权源；旧档读回 false（音符是权威）。
             if (fileVersion >= 19)
-                segment.parameterSnapshot.retuneSpeedAuthored = stream.readInt() != 0;
+                segment.parameterSnapshot.parametersAuthored = stream.readInt() != 0;
             segments.push_back(std::move(segment));
         }
         std::vector<F0FrameRange> erasedRanges;

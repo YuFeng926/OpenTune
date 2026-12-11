@@ -65,9 +65,7 @@ public:
     void visibilityChanged() override;
     bool keyPressed(const juce::KeyPress& key) override;
 
-    void retuneSpeedChanged(float speed) override;
-    void vibratoDepthChanged(float value) override;
-    void vibratoRateChanged(float value) override;
+    void parameterChanged(AudioEditingScheme::ParameterId id, float value) override;
     void noteSplitChanged(float value) override;
     // Accessibility: say what a knob change did, when it came from the keyboard.
     void announceParameterEdit(AudioEditingScheme::ParameterId id,
