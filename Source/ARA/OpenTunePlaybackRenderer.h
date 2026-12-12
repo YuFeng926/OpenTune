@@ -71,7 +71,7 @@ public:
     ~OpenTunePlaybackRenderer() override;
 
     void refreshRenderPlanFromDocument();
-    void collectPlaybackSnapshots();
+    void applyPendingSampleRateUpdate();
 
     // Message-thread pure projection: orders items by playback position,
     // resolves each item's actual predecessor, and derives the fixed mapping at

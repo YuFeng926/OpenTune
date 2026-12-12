@@ -11,9 +11,11 @@
 
 namespace OpenTune {
 
-// 测试专用观测探针：只读取生产状态并驱动真实 paint，不复制任何私有呈现逻辑。
+// 测试专用观测探针：驱动真实 VBlank 和 paint，不复制任何私有呈现逻辑。
 struct ArrangementViewComponentTestProbe
 {
+    static void vblank(ArrangementViewComponent& view) { view.onScrollVBlankCallback(0.0); }
+    static bool playing(const ArrangementViewComponent& view) { return view.playheadIsPlayingForPaint_; }
     static double playheadTime(const ArrangementViewComponent& view) { return view.playheadPresentation_.displayedSeconds(); }
     static juce::Rectangle<int> lastPlayheadRect(const ArrangementViewComponent& view) { return view.lastPlayheadRect_; }
     static juce::Rectangle<int> playheadDirtyRect(const ArrangementViewComponent& view) { return view.playheadDirtyRect(); }
@@ -183,7 +185,7 @@ void runPausedPresentationBaseline()
                 rectAtTwo.getX() - rectAtOne.getX());
 }
 
-// Construct during playback so the first heartbeat observes the stop edge.
+// Construct during playback so the first VBlank observes the stop edge.
 void runStopEdgePresentation()
 {
     TestSupport::ProcessorFixture fixture(4);
@@ -201,10 +203,17 @@ void runStopEdgePresentation()
     expect(processor.getPlayHeadState().getTransportSnapshot().lastStoppedPositionSeconds == 2.0,
            "g: committed stop is behind the painted frame");
     view.onHeartbeatTick();
+    expect(ArrangementViewComponentTestProbe::playing(view), "g: heartbeat must not consume the stop edge");
+    ArrangementViewComponentTestProbe::vblank(view);
+    expect(!ArrangementViewComponentTestProbe::playing(view), "g: VBlank commits the stopped state");
     expect(ArrangementViewComponentTestProbe::playheadTime(view) == 2.02, "g: stop edge keeps the last painted frame");
     processor.setPosition(1.99);
     view.onHeartbeatTick();
-    expect(ArrangementViewComponentTestProbe::playheadTime(view) == 1.99, "g: paused seek follows on the same tick");
+    expect(ArrangementViewComponentTestProbe::playheadTime(view) == 2.02, "g: heartbeat must not advance a paused seek");
+    ArrangementViewComponentTestProbe::vblank(view);
+    expect(ArrangementViewComponentTestProbe::playheadTime(view) == 1.99, "g: paused seek follows on the next VBlank");
+    expect(ArrangementViewComponentTestProbe::lastPlayheadRect(view) == ArrangementViewComponentTestProbe::playheadDirtyRect(view),
+           "g: paused seek commits the new dirty rect");
 }
 
 } // namespace

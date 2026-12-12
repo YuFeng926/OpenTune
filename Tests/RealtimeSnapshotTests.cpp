@@ -23,7 +23,7 @@ bool testImmediatePublication()
         return false;
 
     held = {};
-    return snapshot.collect() && snapshot.retiredCount() == 0 && snapshot.hasReaders();
+    return snapshot.collect() && snapshot.retiredCount() == 0 && *current == 8;
 }
 
 bool testIndependentGenerations()
@@ -39,7 +39,7 @@ bool testIndependentGenerations()
     if (snapshot.collect() || snapshot.retiredCount() != 2 || *held[0] != 0 || *held[2] != 2)
         return false;
     held = {};
-    return !snapshot.hasReaders() && snapshot.collect() && snapshot.retiredCount() == 0;
+    return snapshot.collect() && snapshot.retiredCount() == 0;
 }
 
 bool testClearRetainsVersionForActiveReader()

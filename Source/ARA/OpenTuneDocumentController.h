@@ -218,7 +218,7 @@ private:
     }
     bool postHostTransportFlush();
     bool flushHostTransport();
-    bool hostSeekAvailable();
+    auto resolveSeekablePlaybackController();
 
     AraF0DocumentFlights f0Flights_;
     std::deque<OriginalF0FailureEvent> pendingF0FailureEvents_;

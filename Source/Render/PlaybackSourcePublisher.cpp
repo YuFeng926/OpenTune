@@ -1,196 +1,68 @@
 #include "PlaybackSourcePublisher.h"
+#include "../DSP/ResamplingManager.h"
 #include "../Inference/RenderCache.h"
 #include "../Utils/PlaybackSampleGeometry.h"
-#include <algorithm>
-#include <set>
+#include <atomic>
+#include <memory>
+#include <utility>
 
 namespace OpenTune {
-
-PlaybackSourcePublisher::PlaybackSourcePublisher()
-{
-    std::atomic_store(&data_, std::make_shared<const std::map<ContentKey, PlaybackReadSource>>());
-}
-
-PlaybackSourcePublisher::~PlaybackSourcePublisher()
-{
-    if (totalPreparedBytes_ > 0) {
-        RenderCache::globalCacheCurrentBytes().fetch_sub(totalPreparedBytes_, std::memory_order_relaxed);
-    }
-}
-
-// ---- prepared dry byte tracking ----
-
-void PlaybackSourcePublisher::recomputePreparedBytes()
-{
-    auto snap = std::atomic_load(&data_);
-
-    std::set<uintptr_t> seenPtrs;
-    size_t newTotal = 0;
-
-    const auto countMap = [&](const auto& sourceMap) {
-        for (const auto& pair : sourceMap) {
-            const auto& src = pair.second;
-            const auto& dry = src.preparedDry;
-            if (!dry.buffer || dry.buffer == src.nativeSource.buffer) continue;
-
-            const uintptr_t ptr = reinterpret_cast<uintptr_t>(dry.buffer.get());
-            if (!seenPtrs.insert(ptr).second) continue;  // deduplicate by unique buffer pointer
-
-            const size_t bytes = static_cast<size_t>(dry.buffer->getNumChannels())
-                               * static_cast<size_t>(dry.buffer->getNumSamples())
-                               * sizeof(float);
-            if (bytes == 0) continue;
-
-            newTotal += bytes;
-        }
-    };
-    if (snap)
-        countMap(*snap);
-    for (const auto& retired : retiredMaps_)
-        countMap(*retired);
-
-    const int64_t delta = static_cast<int64_t>(newTotal) - static_cast<int64_t>(totalPreparedBytes_);
-    if (delta > 0) {
-        RenderCache::globalCacheCurrentBytes().fetch_add(
-            static_cast<size_t>(delta), std::memory_order_relaxed);
-    } else if (delta < 0) {
-        RenderCache::globalCacheCurrentBytes().fetch_sub(
-            static_cast<size_t>(-delta), std::memory_order_relaxed);
-    }
-
-    totalPreparedBytes_ = newTotal;
-}
-
-// ---- public API ----
 
 void PlaybackSourcePublisher::setPlaybackSampleRate(double sr)
 {
     if (sr <= 0.0) return;
 
-    std::lock_guard<std::mutex> lg(writerMutex_);
+    std::lock_guard<std::mutex> lock(mutex_);
     playbackSampleRate_ = sr;
-
-    auto current = std::atomic_load(&data_);
-    if (!current || current->empty()) {
-        current.reset();
-        collectRetiredMapsLocked();
-        return;
-    }
-
-    auto next = std::make_shared<std::map<ContentKey, PlaybackReadSource>>(*current);
-    for (auto& [key, src] : *next) {
-        juce::ignoreUnused(key);
-        for (const auto& [otherKey, other] : *next) {
-            juce::ignoreUnused(otherKey);
-            if (other.preparedDry.buffer && other.preparedDry.sampleRate == sr
-                && other.preparedDry.nativeSource == src.nativeSource) {
-                src.preparedDry = other.preparedDry;
-                break;
-            }
-        }
-        prepareSourceDry(src, sr);
-    }
-    auto old = std::atomic_exchange(&data_,
-        std::shared_ptr<const std::map<ContentKey, PlaybackReadSource>>(std::move(next)));
-    if (old) retiredMaps_.push_back(std::move(old));
-    current.reset();
-    collectRetiredMapsLocked();
+    for (auto& entry : entries_)
+        prepareSourceDryLocked(entry.second);
 }
 
 void PlaybackSourcePublisher::publish(ContentKey key, PlaybackReadSource source)
 {
     source.contentKey = key;
-
-    std::lock_guard<std::mutex> lg(writerMutex_);
-
-    auto current = std::atomic_load(&data_);
-    if (current) {
-        for (const auto& [existingKey, existing] : *current) {
-            juce::ignoreUnused(existingKey);
-            if (existing.preparedDry.buffer
-                && existing.preparedDry.sampleRate == playbackSampleRate_
-                && existing.preparedDry.nativeSource == source.nativeSource) {
-                source.preparedDry = existing.preparedDry;
-                break;
-            }
-        }
-    }
-
+    std::lock_guard<std::mutex> lock(mutex_);
     if (playbackSampleRate_ > 0.0)
-        prepareSourceDry(source, playbackSampleRate_);
-
-    // Clear lifetime token before storing in map — avoid map→self cycle.
-    source.lifetimeToken.reset();
-
-    auto next = current
-        ? std::make_shared<std::map<ContentKey, PlaybackReadSource>>(*current)
-        : std::make_shared<std::map<ContentKey, PlaybackReadSource>>();
-    (*next)[key] = std::move(source);
-    auto old = std::atomic_exchange(&data_,
-        std::shared_ptr<const std::map<ContentKey, PlaybackReadSource>>(std::move(next)));
-    if (old) retiredMaps_.push_back(std::move(old));
-    current.reset();
-    collectRetiredMapsLocked();
+        prepareSourceDryLocked(source);
+    entries_.insert_or_assign(key, std::move(source));
 }
 
 bool PlaybackSourcePublisher::get(ContentKey key, PlaybackReadSource& out) const noexcept
 {
-    auto snap = std::atomic_load(&data_);
-    if (!snap) return false;
-    auto it = snap->find(key);
-    if (it == snap->end()) return false;
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = entries_.find(key);
+    if (it == entries_.end()) return false;
     out = it->second;
-    out.lifetimeToken = std::shared_ptr<const void>(snap);
     return true;
 }
 
 void PlaybackSourcePublisher::remove(ContentKey key)
 {
-    std::lock_guard<std::mutex> lg(writerMutex_);
-    auto current = std::atomic_load(&data_);
-    if (!current || current->find(key) == current->end()) return;
-    auto next = std::make_shared<std::map<ContentKey, PlaybackReadSource>>(*current);
-    next->erase(key);
-    auto old = std::atomic_exchange(&data_,
-        std::shared_ptr<const std::map<ContentKey, PlaybackReadSource>>(std::move(next)));
-    if (old) retiredMaps_.push_back(std::move(old));
-    current.reset();
-    collectRetiredMapsLocked();
+    std::lock_guard<std::mutex> lock(mutex_);
+    entries_.erase(key);
 }
 
 void PlaybackSourcePublisher::clear()
 {
-    std::lock_guard<std::mutex> lg(writerMutex_);
-    auto old = std::atomic_exchange(&data_,
-        std::shared_ptr<const std::map<ContentKey, PlaybackReadSource>>());
-    if (old) retiredMaps_.push_back(std::move(old));
-    collectRetiredMapsLocked();
+    std::lock_guard<std::mutex> lock(mutex_);
+    entries_.clear();
 }
 
-// ---- private helpers ----
-
-void PlaybackSourcePublisher::collectPlaybackSnapshots()
+void PlaybackSourcePublisher::prepareSourceDryLocked(PlaybackReadSource& source) const
 {
-    std::lock_guard<std::mutex> lg(writerMutex_);
-    collectRetiredMapsLocked();
-}
-
-void PlaybackSourcePublisher::collectRetiredMapsLocked()
-{
-    retiredMaps_.erase(
-        std::remove_if(retiredMaps_.begin(), retiredMaps_.end(),
-            [](const auto& p) { return p.use_count() == 1; }),
-        retiredMaps_.end());
-    recomputePreparedBytes();
-}
-
-void PlaybackSourcePublisher::prepareSourceDry(PlaybackReadSource& src, double targetSr)
-{
-    if (src.preparedDry.buffer && src.preparedDry.sampleRate == targetSr
-        && src.preparedDry.nativeSource == src.nativeSource) {
-        return;
+    const auto matches = [&](const PlaybackPreparedDry& dry) {
+        return dry.buffer && dry.sampleRate == playbackSampleRate_
+            && dry.nativeSource == source.nativeSource;
+    };
+    for (const auto& entry : entries_) {
+        const auto& dry = entry.second.preparedDry;
+        if (matches(dry)) {
+            source.preparedDry = dry;
+            return;
+        }
     }
-    src.preparedDry = prepareDry(src.nativeSource, targetSr);
+    if (!matches(source.preparedDry))
+        source.preparedDry = prepareDry(source.nativeSource, playbackSampleRate_);
 }
 
 PlaybackPreparedDry PlaybackSourcePublisher::prepareDry(const NativePcmSource& native, double targetSr)
@@ -210,17 +82,26 @@ PlaybackPreparedDry PlaybackSourcePublisher::prepareDry(const NativePcmSource& n
     const int64_t end = PlaybackSampleGeometry::projectRenderBoundary(
         native.firstSourceSample + native.buffer->getNumSamples(), native.sampleRate, targetSr);
     const int outputLength = static_cast<int>(end - dry.firstPreparedSample);
-    auto preparedBuf = std::make_shared<juce::AudioBuffer<float>>(
-        native.buffer->getNumChannels(), outputLength);
+    const int channels = native.buffer->getNumChannels();
+    auto* preparedBuf = new juce::AudioBuffer<float>(channels, outputLength);
+    const size_t bytes = static_cast<size_t>(channels) * static_cast<size_t>(outputLength) * sizeof(float);
+    if (bytes > 0)
+        RenderCache::globalCacheCurrentBytes().fetch_add(bytes, std::memory_order_relaxed);
+    dry.buffer.reset(preparedBuf, [bytes](const juce::AudioBuffer<float>* buffer) noexcept {
+        delete buffer;
+        if (bytes > 0)
+            RenderCache::globalCacheCurrentBytes().fetch_sub(bytes, std::memory_order_relaxed);
+    });
+    if (outputLength <= 0)
+        return dry;
     ResamplingManager resampler;
-    for (int ch = 0; ch < native.buffer->getNumChannels(); ++ch) {
+    for (int ch = 0; ch < channels; ++ch) {
         const auto resampled = resampler.resampleRange(
             native.buffer->getReadPointer(ch), native.buffer->getNumSamples(),
             native.sampleRate, targetSr, native.firstSourceSample,
             dry.firstPreparedSample, outputLength);
         preparedBuf->copyFrom(ch, 0, resampled.data(), outputLength);
     }
-    dry.buffer = std::move(preparedBuf);
     return dry;
 }
 

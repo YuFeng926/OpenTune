@@ -10,6 +10,7 @@
 #include "../Source/Render/RenderChunkPlanner.h"
 #include "../Source/Runtime/ProcessF0Runtime.h"
 #include "../Source/Runtime/ProcessRenderRuntime.h"
+#include "../Source/Utils/RealtimeSnapshot.h"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -372,8 +373,8 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
     // update the off-message-thread prepare posted).
     const auto pumpRenderPlans = [&]
     {
-        firstRenderer->collectPlaybackSnapshots();
-        secondRenderer->collectPlaybackSnapshots();
+        firstRenderer->applyPendingSampleRateUpdate();
+        secondRenderer->applyPendingSampleRateUpdate();
     };
 
     std::thread firstPrepare([&] { prepare(*firstRenderer, initialSampleRate); });
@@ -639,7 +640,7 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
 
     std::thread firstRateChange([&] { prepare(*firstRenderer, switchedSampleRate); });
     firstRateChange.join();
-    expectSilent(*firstRenderer, "renderer_rate_change_was_not_silent_before_collect");
+    expectSilent(*firstRenderer, "renderer_rate_change_was_not_silent_before_update");
 
     // A second renderer can prepare before the first pending plan is projected.
     // Its request must not leave the first renderer with a permanently stale
@@ -647,8 +648,8 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
     // below before that renderer's message-thread projection is consumed.
     std::thread secondReprepare([&] { prepare(*secondRenderer, initialSampleRate); });
     secondReprepare.join();
-    firstRenderer->collectPlaybackSnapshots();
-    expectAudible(*firstRenderer, "renderer_pcm_missing_after_rate_collect", false);
+    firstRenderer->applyPendingSampleRateUpdate();
+    expectAudible(*firstRenderer, "renderer_pcm_missing_after_rate_update", false);
 
     // Only the first renderer has claimed this rate. Move its plan from the
     // reader slot through the middle slot to the next slot to be overwritten.
@@ -656,19 +657,20 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
     const auto* switchedPlan = RendererAccess::claimPlanForBlock(*firstRenderer);
     if (!expect(switchedPlan != nullptr && !switchedPlan->items.empty(), "rate_plan_missing"))
         return false;
-    const std::weak_ptr<const void> oldMap = switchedPlan->items.front().source.lifetimeToken;
+    const std::weak_ptr<const juce::AudioBuffer<float>> oldDry =
+        switchedPlan->items.front().source.preparedDry.buffer;
     prepare(*firstRenderer, initialSampleRate);
     RendererAccess::claimPlanForBlock(*firstRenderer);
     prepare(*firstRenderer, initialSampleRate);
-    expect(!oldMap.expired(), "old_map_not_retained_by_plan_slot");
+    expect(!oldDry.expired(), "prepared_dry_not_retained_by_plan_slot");
     prepare(*firstRenderer, switchedSampleRate);
-    expect(oldMap.expired(), "rate_plan_publication_did_not_collect_old_map");
+    expect(oldDry.expired(), "overwritten_plan_slot_retained_prepared_dry");
 
     std::thread secondRateChange([&] { prepare(*secondRenderer, switchedSampleRate); });
     secondRateChange.join();
-    expectSilent(*secondRenderer, "second_renderer_rate_change_not_silent_before_collect");
-    secondRenderer->collectPlaybackSnapshots();
-    expectAudible(*secondRenderer, "second_renderer_pcm_missing_after_rate_collect", false);
+    expectSilent(*secondRenderer, "second_renderer_rate_change_not_silent_before_update");
+    secondRenderer->applyPendingSampleRateUpdate();
+    expectAudible(*secondRenderer, "second_renderer_pcm_missing_after_rate_update", false);
 
     prepare(*firstRenderer, switchedSampleRate);
     expectAudible(*firstRenderer, "message_thread_prepare_did_not_publish_ready_plan", false);
@@ -1065,8 +1067,7 @@ bool runRenderWorkSignalRegression(OpenTune::OpenTuneDocumentController& control
             advanceCache->reconcileFullPlanAndRequest({{0, hopSize}}, {{0, hopSize}}, 2);
         });
 
-    // Leave one unborrowed retired map on the DC's own service. Only the
-    // queued chunk settlements should collect it during this message pump.
+    // Keep the old cache generation borrowed until after the settlement retry.
     const auto documentService = controller.getContentRenderServiceShared();
     using CacheAccess = OpenTune::RenderCacheLifecycleTestAccess;
     using ControllerAccess = OpenTune::OpenTuneDocumentControllerTestAccess;
@@ -1076,23 +1077,53 @@ bool runRenderWorkSignalRegression(OpenTune::OpenTuneDocumentController& control
         documentService->preparePlaybackSampleRate(rate);
     expect(!ControllerAccess::collectionQueued(controller), "retry_queued_before_settlement");
 
-    std::weak_ptr<const void> retiredMap;
     {
-        OpenTune::PlaybackReadSource source;
-        source.contentSnapshot = makeSnapshot(hopSize, 1);
-        source.renderCache = documentCache;
-        auto pcm = std::make_shared<juce::AudioBuffer<float>>(1, static_cast<int>(hopSize));
-        pcm->clear();
-        source.nativeSource = OpenTune::NativePcmSource{pcm, sampleRate, 0, 1};
-        source.canonicalBuffer = pcm;
-        source.canonicalSampleRate = sampleRate;
-        documentService->publishPlaybackSource(settledKey, source);
-        OpenTune::PlaybackReadSource held;
-        expect(documentService->getPlaybackReadSource(settledKey, held), "settlement_map_missing");
-        retiredMap = held.lifetimeToken;
-        documentService->publishPlaybackSource(settledKey, std::move(source));
+        const OpenTune::ContentKey keptKey{OpenTune::DomainKind::ARAAudioModification, 9205, 0};
+        const auto publishClip = [&](OpenTune::ContentKey key) {
+            OpenTune::PlaybackReadSource source;
+            source.contentSnapshot = makeSnapshot(hopSize, 1);
+            source.renderCache = documentService->getOrCreateRenderCache(key);
+            auto pcm = std::make_shared<juce::AudioBuffer<float>>(1, static_cast<int>(hopSize));
+            pcm->clear();
+            source.nativeSource = OpenTune::NativePcmSource{pcm, sampleRate, 0, 1};
+            source.canonicalBuffer = pcm;
+            source.canonicalSampleRate = sampleRate;
+            documentService->publishPlaybackSource(key, std::move(source));
+        };
+        const auto cacheBytes = [] {
+            return OpenTune::RenderCache::globalCacheCurrentBytes().load(std::memory_order_relaxed);
+        };
+        publishClip(keptKey);
+        const auto keptBytes = cacheBytes();
+        publishClip(settledKey);
+
+        // Freeze both views before removal: the surviving clip must not pin its neighbour.
+        auto removed = std::make_shared<OpenTune::PlaybackReadSource>();
+        auto kept = std::make_shared<OpenTune::PlaybackReadSource>();
+        const bool ready = documentService->getPlaybackReadSource(settledKey, *removed)
+            && documentService->getPlaybackReadSource(keptKey, *kept)
+            && removed->preparedDry.buffer && kept->preparedDry.buffer
+            && removed->preparedDry.buffer != removed->nativeSource.buffer
+            && removed->preparedDry.buffer != kept->preparedDry.buffer;
+        const std::weak_ptr<const juce::AudioBuffer<float>> removedDry = removed->preparedDry.buffer;
+        OpenTune::RealtimeSnapshot<OpenTune::PlaybackReadSource> playback;
+        playback.publish(std::move(removed));
+        documentService->removePlaybackSource(settledKey);
+        if (expect(ready, "independent_prepared_clips_missing"))
+        {
+            const auto samples = playback.latestOwner()->preparedDry.buffer->getNumSamples();
+            const auto dryBytes = static_cast<size_t>(samples) * sizeof(float);
+            expect(!removedDry.expired() && dryBytes > 0 && cacheBytes() == keptBytes + dryBytes,
+                   "removed_clip_dry_released_before_snapshot_switch");
+            playback.publish(std::move(kept));
+            const auto playing = playback.read();
+            expect(playing && playing->contentKey == keptKey && playing->preparedDry.buffer
+                       && removedDry.expired() && cacheBytes() == keptBytes,
+                   "surviving_clip_retained_removed_dry_or_bytes");
+        }
+        documentService->removePlaybackSource(keptKey);
+
     }
-    expect(!retiredMap.expired(), "settlement_map_not_retired");
     bool queuedAtSettlement = false;
     const auto probe = controller.subscribeRenderTerminalCallback(
         [&](OpenTune::ContentKey key, RenderSignal signal) {
@@ -1106,7 +1137,6 @@ bool runRenderWorkSignalRegression(OpenTune::OpenTuneDocumentController& control
     pinned = {};
     const auto latest = CacheAccess::readPrepared(*documentCache);
     expect(latest && latest->sampleRate == 96000.0, "fifth_generation_stale_after_retry");
-    expect(retiredMap.expired(), "chunk_settlement_did_not_collect_document_snapshots");
 
     {
         const auto settledSignals = signalsFor(settledKey);        const auto stats = settledCache->getChunkStats();

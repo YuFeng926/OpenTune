@@ -38,19 +38,9 @@ struct PlaybackPreparedDry
  * element is firstCanonicalSample on the source's canonical grid.
  * preparedDry represents the active playback sample rate dry buffer.
  * contentSnapshot carries the only editable truth (pitchCurve/notes/timeGrid/envelope/revisions).
- *
- * lifecycle:
- * lifetimeToken is declared FIRST → destroyed LAST. It anchors the publisher map
- * snapshot so the map (and all nested shared_ptr resources) outlives any reader copy.
- * When out-parameter reuse triggers copy-and-swap assignment, old resource members
- * are released before the old token — so retiredMaps_ always owns the final map
- * reference and destructs on the writer thread.
  */
 struct PlaybackReadSource
 {
-    // Must be first member — reverse destruction order guarantees token dropped last.
-    std::shared_ptr<const void> lifetimeToken;
-
     ContentKey contentKey;
 
     // 唯一 editable 数据真相：pitchCurve / notes / timeGrid / volumeEnvelope / revisions
@@ -69,39 +59,10 @@ struct PlaybackReadSource
     // Immutable prepared dry at active playback rate
     PlaybackPreparedDry preparedDry;
 
-    PlaybackReadSource() = default;
-    PlaybackReadSource(const PlaybackReadSource&) = default;
-    PlaybackReadSource(PlaybackReadSource&&) = default;
-
-    // Copy-and-swap: replaces all members. Old resource members released before
-    // old lifetime token, so the map snapshot in retiredMaps_ retains sole ownership
-    // when the last reader copy is recycled.
-    PlaybackReadSource& operator=(PlaybackReadSource other) noexcept
-    {
-        swap(*this, other);
-        return *this;
-    }
-
-    friend void swap(PlaybackReadSource& a, PlaybackReadSource& b) noexcept
-    {
-        using std::swap;
-        swap(a.lifetimeToken, b.lifetimeToken);
-        swap(a.contentKey, b.contentKey);
-        swap(a.contentSnapshot, b.contentSnapshot);
-        swap(a.renderCache, b.renderCache);
-        swap(a.nativeSource, b.nativeSource);
-        swap(a.canonicalBuffer, b.canonicalBuffer);
-        swap(a.canonicalSampleRate, b.canonicalSampleRate);
-        swap(a.firstCanonicalSample, b.firstCanonicalSample);
-        swap(a.timeStretchCache, b.timeStretchCache);
-        swap(a.preparedDry, b.preparedDry);
-    }
-
     bool hasAudio() const noexcept
     {
         return nativeSource.buffer != nullptr && nativeSource.buffer->getNumSamples() > 0;
     }
-
 };
 
 /**

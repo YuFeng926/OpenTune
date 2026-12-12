@@ -165,20 +165,6 @@ public:
 
     std::size_t retiredCount() const noexcept { return retiredCount_; }
 
-    bool hasReaders() const noexcept
-    {
-        const auto state = published_.load(std::memory_order_acquire);
-        if (currentIdx_ != kEmptySlot
-            && slotAt(currentIdx_)->exits.load(std::memory_order_acquire) != (state & kEnterMask))
-            return true;
-        for (uint32_t i = 0; i < totalSlots(); ++i) {
-            const auto& slot = *slotAt(i);
-            if (slot.retired && slot.exits.load(std::memory_order_acquire) != slot.expectedEnters)
-                return true;
-        }
-        return false;
-    }
-
 private:
     struct Slot
     {

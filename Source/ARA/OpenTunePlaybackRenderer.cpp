@@ -143,7 +143,7 @@ void OpenTunePlaybackRenderer::refreshRenderPlanFromDocument()
                          hostSampleRate_.load(std::memory_order_acquire));
 }
 
-void OpenTunePlaybackRenderer::collectPlaybackSnapshots()
+void OpenTunePlaybackRenderer::applyPendingSampleRateUpdate()
 {
     requireMessageThread();
     const double requestedSampleRate =
@@ -163,7 +163,7 @@ void OpenTunePlaybackRenderer::collectPlaybackSnapshots()
 
 void OpenTunePlaybackRenderer::handleAsyncUpdate()
 {
-    collectPlaybackSnapshots();
+    applyPendingSampleRateUpdate();
 }
 
 std::shared_ptr<OpenTunePlaybackRenderer::RenderPlan> OpenTunePlaybackRenderer::buildRenderPlan(
@@ -304,7 +304,7 @@ void OpenTunePlaybackRenderer::prepareToPlay(double sampleRate,
     renderThreadId_ = {};
 #endif
     if (juce::MessageManager::existsAndIsCurrentThread())
-        collectPlaybackSnapshots();
+        applyPendingSampleRateUpdate();
     else
         triggerAsyncUpdate();
 }

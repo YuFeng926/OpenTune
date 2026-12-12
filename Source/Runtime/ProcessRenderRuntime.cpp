@@ -1736,14 +1736,15 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
                 originalF0Full.data(), originalF0Size, f0FrameRate,
                 static_cast<double>(f0StartFrame) + firstSampleFramePhase);
 
-        // snapMode 逐帧轨道：默认锁定（DSP 跳过 EMA 直接锁目标）。音符覆盖的帧取
-        // 已授权段快照的 retuneSpeed，其余读音符；授权来自任意 F0 选区参数编辑。
+        // snapMode 逐帧轨道：默认锁定（DSP 跳过 EMA 直接锁目标）。
+        // 仅已授权的 NoteBased 段可覆盖音符的 retuneSpeed。
         // 段的授权区间直接保留其帧坐标。
         const double f0SecondsPerFrame = OpenTune::TimeCoordinate::secondsPerFrameFor(
             pitchCurve->getHopSize(), pitchCurve->getSampleRate());
         std::vector<OpenTune::RetuneSpan> authoredRetuneSpans;
         for (const auto& segment : pitchCurve->getCorrectionSegments())
-            if (segment.parameterSnapshot.parametersAuthored)
+            if (segment.source == PitchCorrectionSegment::Source::NoteBased
+                && segment.parameterSnapshot.parametersAuthored)
                 authoredRetuneSpans.push_back(OpenTune::RetuneSpan{
                     segment.startFrame, segment.endFrame,
                     segment.parameterSnapshot.retuneSpeed});

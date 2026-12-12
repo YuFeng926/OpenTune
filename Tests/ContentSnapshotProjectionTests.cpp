@@ -1080,7 +1080,7 @@ bool testSegmentParameterEditKeepsNoteDomain()
     const auto result = OpenTune::ContentEditCommands::commitSegmentParameterEdit(
         &commands, OpenTune::ContentKey{OpenTune::DomainKind::StandaloneClip, 91, 0},
         presented.pitchCurve, presented.notes, {{0, 3}},
-        OpenTune::AudioEditingScheme::ParameterId::RetuneSpeed, 0.8f, 1.0f, "Edit segment");
+        OpenTune::AudioEditingScheme::ParameterId::VibratoDepth, 25.0f, 1.0f, "Edit segment");
 
     return result.status == OpenTune::ContentFrameParameterBakeResult::Status::Committed
         && commands.commitCount == 1
@@ -1090,7 +1090,8 @@ bool testSegmentParameterEditKeepsNoteDomain()
         && commands.writesSeen[0].startFrame == 0
         && commands.writesSeen[0].endFrameExclusive == 3
         && commands.segmentsSeen.size() == 1
-        && commands.segmentsSeen[0].parameterSnapshot.retuneSpeed == 0.8f
+        && !commands.segmentsSeen[0].parameterSnapshot.parametersAuthored
+        && commands.segmentsSeen[0].parameterSnapshot.vibratoDepth == 25.0f
         && published->notes.size() == 2
         && published->notesRevision == presented.notesRevision
         && published->noteTopologyInitialized == presented.noteTopologyInitialized;
@@ -1174,25 +1175,81 @@ bool testSegmentParameterEditWritesWholeSegment()
     curve->setOriginalF0(std::vector<float>(30, 200.0f));
     OpenTune::PitchCorrectionSegment manual(
         0, 10, std::vector<float>(10, 300.0f), OpenTune::PitchCorrectionSegment::Source::HandDraw);
+    manual.parameterSnapshot.retuneSpeed = 0.15f;
     curve->replaceCorrectionSegments({manual});
 
     OpenTune::EditableContentSnapshot presented;
     presented.pitchCurve = curve->getSnapshot();
+    const OpenTune::ContentKey key{OpenTune::DomainKind::StandaloneClip, 91, 0};
+    using Parameter = OpenTune::AudioEditingScheme::ParameterId;
+    using Status = OpenTune::ContentFrameParameterBakeResult::Status;
+    const std::pair<Parameter, float> noChanges[] = {
+        {Parameter::RetuneSpeed, 1.0f},
+        {Parameter::VibratoDepth, manual.parameterSnapshot.vibratoDepth},
+        {Parameter::VibratoRate, manual.parameterSnapshot.vibratoRate},
+    };
+    for (const auto& [parameter, value] : noChanges) {
+        RecordingBakeCommands ignored;
+        const auto edit = OpenTune::ContentEditCommands::commitSegmentParameterEdit(
+            &ignored, key, presented.pitchCurve, presented.notes, {{2, 3}},
+            parameter, value, 1.0f, "Edit manual segment");
+        if (edit.status != Status::NoChange || !ignored.writesSeen.empty() || !ignored.segmentsSeen.empty()
+            || presented.pitchCurve->getCorrectionSegments().front().parameterSnapshot.parametersAuthored)
+            return false;
+    }
+
     RecordingBakeCommands commands;
     commands.published = std::make_shared<const OpenTune::EditableContentSnapshot>(presented);
     const auto result = OpenTune::ContentEditCommands::commitSegmentParameterEdit(
-        &commands, OpenTune::ContentKey{OpenTune::DomainKind::StandaloneClip, 91, 0},
-        presented.pitchCurve, presented.notes, {{2, 3}},
-        OpenTune::AudioEditingScheme::ParameterId::VibratoDepth, 25.0f, 1.0f, "Edit segment");
+        &commands, key, presented.pitchCurve, presented.notes, {{2, 3}},
+        Parameter::VibratoDepth, 25.0f, 1.0f, "Edit segment");
 
-    return result.status == OpenTune::ContentFrameParameterBakeResult::Status::Committed
-        && commands.writesSeen.size() == 1
-        && commands.writesSeen[0].startFrame == 0
-        && commands.writesSeen[0].endFrameExclusive == 10
-        && commands.segmentsSeen.size() == 1
-        && commands.segmentsSeen[0].startFrame == 0
-        && commands.segmentsSeen[0].endFrame == 10
-        && commands.segmentsSeen[0].parameterSnapshot.vibratoDepth == 25.0f;
+    if (!(result.status == Status::Committed
+          && commands.writesSeen.size() == 1
+          && commands.writesSeen[0].startFrame == 0
+          && commands.writesSeen[0].endFrameExclusive == 10
+          && commands.segmentsSeen.size() == 1
+          && commands.segmentsSeen[0].startFrame == 0
+          && commands.segmentsSeen[0].endFrame == 10
+          && !commands.segmentsSeen[0].parameterSnapshot.parametersAuthored
+          && commands.segmentsSeen[0].parameterSnapshot.vibratoDepth == 25.0f))
+        return false;
+
+    OpenTune::PitchCorrectionSegment legacyManual = manual;
+    legacyManual.parameterSnapshot.parametersAuthored = true;
+    curve->replaceCorrectionSegments({legacyManual});
+    presented.pitchCurve = curve->getSnapshot();
+    for (const auto& [parameter, value] : noChanges) {
+        RecordingBakeCommands ignored;
+        const auto edit = OpenTune::ContentEditCommands::commitSegmentParameterEdit(
+            &ignored, key, presented.pitchCurve, presented.notes, {{2, 3}},
+            parameter, value, 1.0f, "Edit legacy manual segment");
+        if (edit.status != Status::NoChange || !ignored.writesSeen.empty() || !ignored.segmentsSeen.empty())
+            return false;
+    }
+
+    RecordingBakeCommands legacyCommands;
+    legacyCommands.published = std::make_shared<const OpenTune::EditableContentSnapshot>(presented);
+    const auto legacyEdit = OpenTune::ContentEditCommands::commitSegmentParameterEdit(
+        &legacyCommands, key, presented.pitchCurve, presented.notes, {{2, 3}},
+        Parameter::VibratoDepth, 25.0f, 1.0f, "Edit legacy manual segment");
+    if (legacyEdit.status != Status::Committed
+        || legacyCommands.segmentsSeen.size() != 1
+        || legacyCommands.segmentsSeen[0].parameterSnapshot.parametersAuthored
+        || legacyCommands.segmentsSeen[0].parameterSnapshot.vibratoDepth != 25.0f)
+        return false;
+
+    OpenTune::PitchCorrectionSegment noneSegment(
+        0, 10, std::vector<float>(10, 300.0f), OpenTune::PitchCorrectionSegment::Source::None);
+    curve->replaceCorrectionSegments({noneSegment});
+    presented.pitchCurve = curve->getSnapshot();
+    RecordingBakeCommands noneCommands;
+    const auto noneEdit = OpenTune::ContentEditCommands::commitSegmentParameterEdit(
+        &noneCommands, key, presented.pitchCurve, presented.notes, {{2, 3}},
+        Parameter::VibratoDepth, 25.0f, 1.0f, "Edit none segment");
+    return noneEdit.status == Status::NoChange
+        && noneCommands.writesSeen.empty()
+        && noneCommands.segmentsSeen.empty();
 }
 
 // NoteBased 段连续参数编辑：该段 parameterSnapshot 是本段权威参数集，

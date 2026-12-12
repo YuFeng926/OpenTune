@@ -355,12 +355,14 @@ ContentFrameParameterBakeResult ContentEditCommands::commitSegmentParameterEdit(
 
     for (const auto& target : targetSegments) {
         auto updated = target;
-        setSegmentParameter(updated.parameterSnapshot, parameterId, value);
-        updated.parameterSnapshot.parametersAuthored = true;
-        if (sameSegmentContent(updated, target))
-            continue;
-
         if (isManualCorrectionSource(updated.source)) {
+            if (parameterId == AudioEditingScheme::ParameterId::RetuneSpeed)
+                continue;
+            setSegmentParameter(updated.parameterSnapshot, parameterId, value);
+            if (sameSegmentContent(updated, target))
+                continue;
+
+            updated.parameterSnapshot.parametersAuthored = false;
             updated.f0Data = recomputeManualSegmentData(updated, timeline);
             if (updated.baseF0Data.empty())
                 updated.baseF0Data = target.f0Data;
@@ -369,6 +371,14 @@ ContentFrameParameterBakeResult ContentEditCommands::commitSegmentParameterEdit(
             anyChanged = true;
             continue;
         }
+
+        if (updated.source != PitchCorrectionSegment::Source::NoteBased)
+            continue;
+
+        setSegmentParameter(updated.parameterSnapshot, parameterId, value);
+        updated.parameterSnapshot.parametersAuthored = true;
+        if (sameSegmentContent(updated, target))
+            continue;
 
         // F0 选区参数编辑：该段的 parameterSnapshot 就是这一段生效的参数集，
         // 四个字段整体作为显式覆盖进入重算（段级参数是统一值）。

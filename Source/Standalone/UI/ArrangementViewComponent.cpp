@@ -1740,7 +1740,6 @@ void ArrangementViewComponent::commitPresentedPlayhead()
     const auto presented = playHeadState_.getPresentedSnapshot(
         OpenTune::TimeCoordinate::monotonicSeconds());
     playheadPresentation_.reset(presented.positionSeconds, presented.blockStartSeconds);
-    lastObservedPlayHeadPlaying_ = presented.transport.isPlaying;
     commitPlayheadPresentation(presented.transport.isPlaying);
 }
 
@@ -1838,23 +1837,7 @@ void ArrangementViewComponent::onHeartbeatTick()
         OpenTune::TimeCoordinate::monotonicSeconds());
     const bool playingNow = presented.transport.isPlaying;
 
-    const bool playStateChanged = playingNow != lastObservedPlayHeadPlaying_;
-    if (playStateChanged && playingNow) {
-        if (!playbackCoveragePreparationActive_)
-            preparePlaybackCoverage();
-        // Stop→play arms the viewport transition once; steady playback never re-arms it.
-        requestTransition_ = true;
-    }
-
-    if (playStateChanged || !playingNow) {
-        playheadPresentation_.step(presented, playStateChanged && !playingNow);
-        commitPlayheadPresentation(playingNow);
-        lastObservedPlayHeadPlaying_ = playingNow;
-        if (playStateChanged)
-            repaint();
-    }
-
-    // 非播放期 waveform 构建限频：低频小预算
+    // 播放中降低波形构建频率和预算。
     bool progressed = false;
     if (playingNow)
     {
@@ -1947,10 +1930,26 @@ void ArrangementViewComponent::onScrollVBlankCallback(double timestampSec)
     // VBlank 的播放门与呈现值来自同一次一致快照，不再裸读实时播放态。
     const auto presented = playHeadState_.getPresentedSnapshot(
         OpenTune::TimeCoordinate::monotonicSeconds());
-    if (!presented.transport.isPlaying)
-        return;
+    const bool playingNow = presented.transport.isPlaying;
+    const bool playStateChanged = playingNow != playheadIsPlayingForPaint_;
+    if (playStateChanged && playingNow) {
+        if (!playbackCoveragePreparationActive_)
+            preparePlaybackCoverage();
+        requestTransition_ = true;
+    }
 
-    const double playheadTime = playheadPresentation_.step(presented);
+    const double playheadTime = playheadPresentation_.step(presented, playStateChanged && !playingNow);
+    if (playingNow)
+        followPlayback(playheadTime, timestampSec);
+
+    // 用当帧最终相机结算脏区；即使矩形未变，播放态切换也要重绘。
+    commitPlayheadPresentation(playingNow);
+    if (playStateChanged)
+        repaint();
+}
+
+void ArrangementViewComponent::followPlayback(double playheadTime, double timestampSec)
+{
     const int64_t oldOriginPx = surfaceOriginPx_;
     const double oldPps = surfacePps_;
 
@@ -1997,7 +1996,6 @@ void ArrangementViewComponent::onScrollVBlankCallback(double timestampSec)
     requestTransition_ = false;
 
     camera_ = resolvedCamera;
-    commitPlayheadPresentation(presented.transport.isPlaying);
     const int64_t newOriginPx = static_cast<int64_t>(
         std::llround(resolvedCamera.visibleStartSeconds * resolvedCamera.pixelsPerSecond));
     const bool ppsChanged = static_cast<int64_t>(std::llround(oldPps * 1000.0))
@@ -2526,7 +2524,7 @@ void ArrangementViewComponent::dispatchMouseDrag(const juce::MouseEvent& e)
         const double newPosSeconds = juce::jmax(0.0, viewportXToAbsoluteTime(e.x));
         listeners_.call([newPosSeconds](Listener& l) { l.playheadPositionChangeRequested(newPosSeconds); });
         requestTransition_ = true;
-        repaint();
+        // 定位生效后由 VBlank 提交新位置，按播放头新旧矩形增量重绘。
         return;
     }
 

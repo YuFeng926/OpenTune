@@ -85,6 +85,18 @@ struct OpenTuneDocumentController::HostTransportRelayState
 {
     explicit HostTransportRelayState(OpenTuneDocumentController& document) : owner(document) {}
 
+    void revoke() noexcept
+    {
+        alive = false;
+#if JUCE_MAC
+        if (auto timer = std::exchange(pendingFlush, nullptr))
+        {
+            CFRunLoopTimerInvalidate(timer);
+            CFRelease(timer);
+        }
+#endif
+    }
+
     OpenTuneDocumentController& owner;
     bool alive = true;
     bool flushScheduled = false;
@@ -196,18 +208,8 @@ OpenTuneDocumentController::~OpenTuneDocumentController()
     documentReception_->controller.store(nullptr, std::memory_order_release);
     AppLogger::logNoThrow(araDiagnostic(this) + "DocumentController destructor begin");
     revokeDocumentF0();
-
-    transportRelay_->alive = false;
-#if JUCE_MAC
-    if (auto timer = std::exchange(transportRelay_->pendingFlush, nullptr))
-    {
-        CFRunLoopTimerInvalidate(timer);
-        CFRelease(timer);
-    }
-#endif
-
-    if (renderTerminalRelay_ != nullptr)
-        renderTerminalRelay_->clear();
+    transportRelay_->revoke();
+    renderTerminalRelay_->clear();
     auditionRoute_.keyboardAudition.store(nullptr, std::memory_order_release);
     auditionRoute_.keyboardMixer.store(nullptr, std::memory_order_release);
 
@@ -231,17 +233,9 @@ void OpenTuneDocumentController::willDestroyDocument(juce::ARADocument*)
     documentReception_->controller.store(nullptr, std::memory_order_release);
     // Same instant, same fence for the fan-out: subscribers stop receiving
     // signals even when the roles outlive the document.
-    if (renderTerminalRelay_ != nullptr)
-        renderTerminalRelay_->clear();
+    renderTerminalRelay_->clear();
     revokeDocumentF0();
-    transportRelay_->alive = false;
-#if JUCE_MAC
-    if (auto timer = std::exchange(transportRelay_->pendingFlush, nullptr))
-    {
-        CFRunLoopTimerInvalidate(timer);
-        CFRelease(timer);
-    }
-#endif
+    transportRelay_->revoke();
     AppLogger::logNoThrow(araDiagnostic(this) + "willDestroyDocument");
 }
 
@@ -352,16 +346,13 @@ OpenTuneDocumentController::RenderTerminalSubscription
 OpenTuneDocumentController::subscribeRenderTerminalCallback(RenderTerminalCallback callback)
 {
     JUCE_ASSERT_MESSAGE_THREAD
-    return renderTerminalRelay_ != nullptr
-        ? renderTerminalRelay_->subscribe(std::move(callback))
-        : 0;
+    return renderTerminalRelay_->subscribe(std::move(callback));
 }
 
 void OpenTuneDocumentController::unsubscribeRenderTerminalCallback(RenderTerminalSubscription subscription)
 {
     JUCE_ASSERT_MESSAGE_THREAD
-    if (renderTerminalRelay_ != nullptr)
-        renderTerminalRelay_->unsubscribe(subscription);
+    renderTerminalRelay_->unsubscribe(subscription);
 }
 
 OpenTuneDocumentController::RenderTerminalRelay::Subscription
@@ -589,8 +580,7 @@ void OpenTuneDocumentController::willDestroyAudioModification(juce::ARAAudioModi
         + modification.persistentId.quoted() + " reason=Orphaned");
     revokeF0Reception(modification);
     removeCRSArtifactsForModification(modification);
-    if (renderTerminalRelay_ != nullptr)
-        renderTerminalRelay_->forgetContent(modification.contentKey());
+    renderTerminalRelay_->forgetContent(modification.contentKey());
 
     // The host has already destroyed the associated playback regions.
     // Keep the persistent ID to ContentKey mapping for a future wrapper.
@@ -2142,24 +2132,30 @@ void OpenTuneDocumentController::removePlaybackRegion(juce::ARAPlaybackRegion* p
                            playbackRegions_.end());
 }
 
-bool OpenTuneDocumentController::hostSeekAvailable()
+auto OpenTuneDocumentController::resolveSeekablePlaybackController()
 {
     auto* dc = getDocumentController();
-    if (dc == nullptr)
-        return false;
+    auto* controller = dc != nullptr ? dc->getHostPlaybackController() : nullptr;
+    struct SeekablePlaybackController
+    {
+        decltype(controller) playbackController;
+        const ARA::ARAPlaybackControllerInterface* iface;
+        const char* reason;
+    };
 
-    auto* playbackController = dc->getHostPlaybackController();
-    if (playbackController == nullptr)
-        return false;
+    if (controller == nullptr)
+        return SeekablePlaybackController{nullptr, nullptr, "no_controller"};
 
-    const ARA::ARAPlaybackControllerInterface* iface = playbackController->getInterface();
+    const ARA::ARAPlaybackControllerInterface* iface = controller->getInterface();
     if (iface == nullptr)
-        return false;
+        return SeekablePlaybackController{nullptr, nullptr, "no_interface"};
 
-    return playbackMemberCallable(
-        iface,
-        ARA_IMPLEMENTS_FIELD(iface, ARAPlaybackControllerInterface, requestSetPlaybackPosition),
-        &ARA::ARAPlaybackControllerInterface::requestSetPlaybackPosition);
+    if (!playbackMemberCallable(iface,
+            ARA_IMPLEMENTS_FIELD(iface, ARAPlaybackControllerInterface, requestSetPlaybackPosition),
+            &ARA::ARAPlaybackControllerInterface::requestSetPlaybackPosition))
+        return SeekablePlaybackController{nullptr, nullptr, "missing_seek"};
+
+    return SeekablePlaybackController{controller, iface, nullptr};
 }
 
 bool OpenTuneDocumentController::logicHostIsPlaying() const noexcept
@@ -2172,7 +2168,7 @@ bool OpenTuneDocumentController::requestCommitPlaybackPosition(double timeInSeco
 {
     jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
     const auto& relay = transportRelay_;
-    if (!relay->alive || !hostSeekAvailable())
+    if (!relay->alive || resolveSeekablePlaybackController().reason != nullptr)
         return false;
 
     relay->pendingSeekSeconds = timeInSeconds;
@@ -2234,19 +2230,9 @@ bool OpenTuneDocumentController::flushHostTransport()
         return emitted;
     };
 
-    auto* dc = getDocumentController();
-    auto* playbackController = dc != nullptr ? dc->getHostPlaybackController() : nullptr;
-    if (playbackController == nullptr)
-        return logResult(false, "no_controller");
-
-    const ARA::ARAPlaybackControllerInterface* iface = playbackController->getInterface();
-    if (iface == nullptr)
-        return logResult(false, "no_interface");
-
-    if (!playbackMemberCallable(iface,
-            ARA_IMPLEMENTS_FIELD(iface, ARAPlaybackControllerInterface, requestSetPlaybackPosition),
-            &ARA::ARAPlaybackControllerInterface::requestSetPlaybackPosition))
-        return logResult(false, "missing_seek");
+    const auto [playbackController, iface, reason] = resolveSeekablePlaybackController();
+    if (reason != nullptr)
+        return logResult(false, reason);
 
     if (restartIfPlaying)
     {

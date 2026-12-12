@@ -208,6 +208,7 @@ private:
         double pps) const;
 
     void onScrollVBlankCallback(double timestampSec);
+    void followPlayback(double playheadTime, double timestampSec);
     PlayheadPresentationHold playheadPresentation_;
     bool playheadIsPlayingForPaint_ = false;
     void commitPlayheadPresentation(bool playing);
@@ -279,8 +280,6 @@ private:
     ScrollMode scrollMode_{ ScrollMode::Page };
 
     TimelineDisplayMode displayMode_ = TimelineDisplayMode::Time;
-
-    bool lastObservedPlayHeadPlaying_{false};
 
     juce::Colour playheadColour_{UIColors::playhead};
     int verticalScrollOffset_{0};
@@ -452,7 +451,7 @@ private:
     double fadeStartOutDuration_{0.0};
     uint64_t dragOperationPlacementId_{0};
 
-    // 滚动跟随独立 VBlank 附件（仅负责滚动，不影响 Overlay 的 VBlank）
+    // VBlank 统一推进播放头，播放中同时跟随视口。
     std::unique_ptr<juce::VBlankAttachment> scrollVBlankAttachment_;
 
     // Import drop preview state (transient, cleared on drop/cancel)
