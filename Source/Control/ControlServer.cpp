@@ -654,7 +654,7 @@ private:
         }
         const char* capability = controlMethodCapability(request.method);
         if (capability == nullptr) {
-            sendError(request.id, "UNSUPPORTED", "unknown_method", "the method is not defined by protocol version 1");
+            sendError(request.id, "UNSUPPORTED", "unknown_method", "the method is not defined by protocol version 2");
             return Next::Continue;
         }
         if (!shared_->reports(capability)) {

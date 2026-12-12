@@ -2491,5 +2491,5 @@ if(OPENTUNE_BUILD_TESTS)
 endif()
 
 # Optional local Control API entry point for Standalone.
-option(OPENTUNE_ENABLE_CONTROL_API "Build the local control API (OTCP v1) into OpenTune Standalone" OFF)
+option(OPENTUNE_ENABLE_CONTROL_API "Build the local control API (OTCP v2) into OpenTune Standalone" OFF)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/OpenTuneControl.cmake")

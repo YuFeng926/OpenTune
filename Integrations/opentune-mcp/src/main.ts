@@ -9,7 +9,7 @@ import { createServer } from './server.js';
 try {
   const { values } = parseArgs({ options: { 'discovery-dir': { type: 'string' }, help: { type: 'boolean' } } });
   if (values.help) {
-    process.stderr.write('Usage: opentune-mcp [--discovery-dir <absolute-directory>]\nNode 24+, MCP stdio, local OpenTune OTCP 1.0.\n');
+    process.stderr.write('Usage: opentune-mcp [--discovery-dir <absolute-directory>]\nNode 24+, MCP stdio, local OpenTune OTCP 2.0.\n');
   } else {
     const discovery = new Discovery(discoveryDirectory(values['discovery-dir']));
     const client = new OtcpClient(discovery);

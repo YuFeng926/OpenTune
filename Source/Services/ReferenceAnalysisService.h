@@ -2,14 +2,15 @@
 
 #include "../Content/ContentKey.h"
 #include "../DSP/ReferenceFeatures.h"
-#include <atomic>
 #include <condition_variable>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <vector>
 
 namespace OpenTune {
 
@@ -17,14 +18,14 @@ class ReferenceAnalysisService {
 public:
     struct AnalysisJobKey {
         ContentKey contentKey;
-        int64_t  inputFingerprint{0};
+        int64_t inputFingerprint{0};
+        uint64_t contentEpoch{0};
 
-        // pendingJobs_ stores the latest job per ContentKey. Equality identifies
-        // the exact active job so duplicate submissions do not restart analysis.
         bool operator==(const AnalysisJobKey& rhs) const noexcept
         {
             return contentKey == rhs.contentKey
-                && inputFingerprint == rhs.inputFingerprint;
+                && inputFingerprint == rhs.inputFingerprint
+                && contentEpoch == rhs.contentEpoch;
         }
     };
 
@@ -33,52 +34,50 @@ public:
     using CompletionFunc = std::function<void(
         const AnalysisJobKey& jobKey, const ReferenceFeatureSet& result)>;
 
-    // 每个 job 携带 analysis 与 completion 函数：不存在 service 级分析函数、
-    // Listener 或 raw-this 通知路径。analysis 在 worker 上执行（纯数据，不访问
-    // owner）；completion 由 worker 投递到消息线程，调用方在 completion gate
-    // 关闭后直接丢弃。
+    ReferenceAnalysisService();
+    ~ReferenceAnalysisService();
+
+    /// 相同的活跃请求共享一次分析，每份提交各自在消息线程收到一次终态。
+    /// 同一 ContentKey 只保留最新 pending job，被覆盖的请求以 Failed 结束。
+    void submitAnalysis(ContentKey key, int64_t inputFingerprint,
+                        AnalysisFunc analysis, CompletionFunc completion, uint64_t contentEpoch = 0);
+
+    /// 停止接收请求，等待活跃分析结束，再以 Failed 收口所有未执行的请求。
+    /// 消息线程关闭时同步排空全部终态；其他线程关闭时在消息循环活跃的前提下，
+    /// 由持有共享状态的消息线程回调排空，交付不依赖 service 的生命周期。
+    void shutdown();
+
+private:
     struct ReferenceJob {
         AnalysisJobKey key;
         AnalysisFunc analysis;
         CompletionFunc completion;
-
-        bool operator==(const ReferenceJob& rhs) const noexcept
-        {
-            return key == rhs.key;
-        }
     };
 
-    ReferenceAnalysisService();
-    ~ReferenceAnalysisService();
-
-    /// 提交分析 job：活跃 job 完全一致时不重启分析，同一 ContentKey 只保留
-    /// 最新 pending job。analysis 在 worker 上执行；completion 投递到消息线程。
-    void submitAnalysis(ContentKey key, int64_t inputFingerprint,
-                        AnalysisFunc analysis, CompletionFunc completion);
-
-    /// 关闭 owner：停止接受提交，清空 pending 与 active，唤醒并 join worker。
-    /// 异步任务不在本 worker 上执行；其进程级 owner 继续运行，关闭开始
-    /// 后经 owner-free gate 丢弃 completion。
-    void shutdown();
-
-private:
-    // worker 线程执行状态全部放入 shared state：worker 捕获 state（shared_ptr）
-    // 而非 service this；owner 销毁后 state 由 worker 自身持有直到其退出，因此
-    // worker 永不触碰已析构的 service。
     struct SharedState {
+        struct CompletedBatch {
+            AnalysisJobKey key;
+            ReferenceFeatureSet result;
+            std::vector<CompletionFunc> completions;
+        };
+
         std::mutex mutex;
         std::condition_variable cv;
-
         std::map<ContentKey, ReferenceJob> pendingJobs;
-        std::optional<ReferenceJob> activeJob;
-
-        std::atomic<bool> running{true};
+        std::optional<AnalysisJobKey> activeJob;
+        std::vector<CompletionFunc> activeCompletions;
+        std::deque<CompletedBatch> completedQueue;
+        bool running{true};
     };
 
     std::shared_ptr<SharedState> state_;
     std::mutex shutdownMutex_;
     std::thread worker_;
 
+    static void enqueueCompletion(std::shared_ptr<SharedState> state, const AnalysisJobKey& key,
+                                  ReferenceFeatureSet result, std::vector<CompletionFunc> completions);
+    static void scheduleDrain(std::shared_ptr<SharedState> state);
+    static void drainCompleted(std::shared_ptr<SharedState> state);
     static void workerLoop(std::shared_ptr<SharedState> state);
 };
 

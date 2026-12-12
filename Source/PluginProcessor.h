@@ -582,6 +582,7 @@ private:
 
     std::shared_ptr<ResamplingManager> resamplingManager_;
 
+    uint64_t contentTransientEpoch_{0}; // message-thread only
     std::unordered_set<ContentKey> pendingTimeToolSeedKeys_; // message-thread only
     std::deque<OriginalF0FailureEvent> pendingF0FailureEvents_; // message-thread only
 
@@ -627,7 +628,7 @@ private:
     ContentRenderService* resolveMutableLocalContentRenderService(ContentKey key) const noexcept;
     const ContentRenderService* resolveReadableContentRenderService(ContentKey key) const noexcept;
 
-    void analysisFinished(ContentKey key,
+    void analysisFinished(const ReferenceAnalysisService::AnalysisJobKey& jobKey,
                           const ReferenceFeatureSet& result);
 
     /** 混音全部试听源：pianoKeyAudition 无条件混入；notePitchAudition 仅实时处理时混入。 */
@@ -1054,6 +1055,13 @@ public:
      *  Defined in PluginProcessor.cpp (requires complete OpenTuneDocumentController type). */
     const PlayHeadState& getPlayHeadState() const noexcept;
 
+    static constexpr bool isValidTimeSignature(int numerator, int denominator) noexcept
+    {
+        return numerator >= 1 && numerator <= 64
+            && denominator >= 1 && denominator <= 64
+            && (denominator & (denominator - 1)) == 0;
+    }
+
 #if JucePlugin_Build_Standalone
     double getPlayStartPosition() const { return playStartPosition_.load(); }
 
@@ -1081,10 +1089,8 @@ public:
     // the processor-owned canonical bpm_.
     void setBpm(double bpm);
 
-    // Standalone canonical time signature setter. Validates numerator 1..64
-    // and denominator in {1,2,4,8,16,32,64}; writes processor-owned canonical
-    // state only.
-    void setTimeSignature(int numerator, int denominator);
+    // Returns true for any valid pair, including an unchanged signature.
+    bool setTimeSignature(int numerator, int denominator);
 
     // Each SharedCode target is single-format: the host-snapshot read path only
     // exists in host-plugin variants; Standalone reads its own canonical state.

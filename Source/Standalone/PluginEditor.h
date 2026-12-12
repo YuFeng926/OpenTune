@@ -219,7 +219,7 @@ private:
     void applyTransportPauseAtLastStart();
     void applyLoopEnabled(bool enabled);
     void applyBpm(double bpm);
-    void applyTimeSignature(int numerator, int denominator);
+    bool applyTimeSignature(int numerator, int denominator);
     bool dismissOnboarding();
 
     void timerCallback() override;

@@ -336,9 +336,13 @@ ReferenceFeatureSet OpenTuneAudioProcessor::buildStandardAutoReferenceFeatureSet
 }
 
 void OpenTuneAudioProcessor::analysisFinished(
-    ContentKey key,
+    const ReferenceAnalysisService::AnalysisJobKey& jobKey,
     const ReferenceFeatureSet& result)
 {
+    if (jobKey.contentEpoch != contentTransientEpoch_)
+        return;
+
+    const auto key = jobKey.contentKey;
     auto snap = getContentSnapshot(key);
     if (!snap) return;
 
@@ -1311,8 +1315,8 @@ OpenTuneAudioProcessor::~OpenTuneAudioProcessor() {
     // 2) 仅当运行时已初始化时才关闭 F0 / Reference owner 服务、解除 CRS execution
     //    lease；未初始化（scanner-only 生命周期）时不得构造进程 runtime 单例 —
     //    getInstance() 会启动 control worker。
-    // F0 / Reference shutdown 关闭 owner、丢弃排队任务、终止可取消的 F0 Run，
-    // 并 join 各自 worker；不可取消的 Reference 分析在此处完成收敛。
+    // F0 终止可取消的 Run；Reference 等待活跃分析结束并以 Failed 收口排队任务。
+    // completion gate 已关闭，析构期回调不再访问 processor。
     f0ExtractionService_->shutdown();
     referenceAnalysisService_->shutdown();
 
@@ -4023,21 +4027,15 @@ void OpenTuneAudioProcessor::setBpm(double bpm) {
     sendChangeMessage();
 }
 
-void OpenTuneAudioProcessor::setTimeSignature(int numerator, int denominator) {
-    // Denominator must be one of the valid powers-of-two from whole-note to 64th.
-    // Validate denominator FIRST; write numerator+denominator atomically
-    // to avoid numerator-only change on invalid denominator.
-    switch (denominator) {
-        case 1: case 2: case 4: case 8: case 16: case 32: case 64:
-            break;
-        default: return; // reject invalid denominator, keep previous canonical pair
-    }
-    const int canonicalNumerator = juce::jlimit(1, 64, numerator);
-    if (canonicalNumerator == timeSigNumerator_ && denominator == timeSigDenominator_)
-        return;
-    timeSigNumerator_ = canonicalNumerator;
+bool OpenTuneAudioProcessor::setTimeSignature(int numerator, int denominator) {
+    if (!isValidTimeSignature(numerator, denominator))
+        return false;
+    if (numerator == timeSigNumerator_ && denominator == timeSigDenominator_)
+        return true;
+    timeSigNumerator_ = numerator;
     timeSigDenominator_ = denominator;
     sendChangeMessage();
+    return true;
 }
 #endif // JucePlugin_Build_Standalone
 
@@ -4754,11 +4752,10 @@ OpenTuneAudioProcessor::preheatReferenceFeatures(ContentKey key)
     auto* processor = this;
     auto completion = [processor, gate](const ReferenceAnalysisService::AnalysisJobKey& jobKey,
                                          const ReferenceFeatureSet& result) {
-        // ReferenceAnalysisService posts this completion to the message thread.
         ProcessRenderRuntime::CompletionCallbackLease callbackLease(gate);
         if (!callbackLease)
             return;
-        processor->analysisFinished(jobKey.contentKey, result);
+        processor->analysisFinished(jobKey, result);
     };
 
     auto analysis = [analysisSnap](const ReferenceAnalysisService::AnalysisJobKey&) {
@@ -4766,7 +4763,7 @@ OpenTuneAudioProcessor::preheatReferenceFeatures(ContentKey key)
         };
 
     referenceAnalysisService_->submitAnalysis(key, inputFingerprint,
-                                              std::move(analysis), std::move(completion));
+                                              std::move(analysis), std::move(completion), contentTransientEpoch_);
     return ReferenceAnalysisPreheatStatus::Queued;
 }
 
@@ -4779,7 +4776,8 @@ void OpenTuneAudioProcessor::forgetContentTransientState(ContentKey key)
 void OpenTuneAudioProcessor::clearContentTransientState()
 {
     JUCE_ASSERT_MESSAGE_THREAD
-    // A project open can reuse both content keys and revisions. Discard the old project's F0 completions.
+    // A new project can reuse both content keys and revisions.
+    ++contentTransientEpoch_;
     f0ExtractionService_->cancelAllProcessorRequests();
     pendingTimeToolSeedKeys_.clear();
     lastCompletedRenderGeneration_.clear();

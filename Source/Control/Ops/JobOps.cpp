@@ -55,8 +55,7 @@ struct JobGetParams
 
 bool parseJobGet(const JsonValue& params, JobGetParams& out, std::string& why)
 {
-    // Any other member, waitMs included, is invalid: the snapshot is returned at once, and the client
-    // decides when to read it again.
+    // job.get returns the current snapshot immediately.
     ControlParamReader reader(params);
     if (!reader.onlyMembers({"jobId"}) || !readJobId(reader, out.jobId)) {
         why = reader.why();

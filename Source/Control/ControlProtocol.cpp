@@ -15,7 +15,7 @@ struct MethodCapability
     const char* capability;
 };
 
-// Every method defined by protocol version 1.
+// Every method defined by protocol version 2.
 constexpr MethodCapability kMethods[] = {
     {"session.hello", "session.v1"},
     {"session.info", "session.v1"},

@@ -216,7 +216,7 @@ void ControlJobStep::cancel(JsonValue result, bool changedState)
         return;
     jobs_.finish(
         *it->second, kCancelled,
-        ControlJobError{"CANCELLED", "cancelled_by_request", "job.cancel was called for the job", changedState},
+        ControlJobError{"CANCELLED", "cancelled_by_request", "cancellation was requested for the job", changedState},
         std::move(result));
     finished_ = true;
 }
@@ -433,6 +433,19 @@ JsonValue ControlJobs::jobRef(const std::string& jobId) const
     return ref;
 }
 
+ControlJobs::Cancel ControlJobs::requestCancel(Job& job)
+{
+    if (job.terminal())
+        return Cancel::Terminal;
+    if (job.cancelRequested)
+        return Cancel::AlreadyRequested;
+    if (!job.cancellable)
+        return Cancel::NotCancellable;
+    job.cancelRequested = true;
+    job.updatedAtMs = now();
+    return Cancel::Requested;
+}
+
 ControlJobs::Cancel ControlJobs::cancel(const std::string& jobId, JsonValue& job)
 {
     jassert(juce::MessageManager::existsAndIsCurrentThread());
@@ -441,22 +454,30 @@ ControlJobs::Cancel ControlJobs::cancel(const std::string& jobId, JsonValue& job
     Job* found = find(jobId);
     if (found == nullptr)
         return Cancel::NotFound;
-    Cancel outcome = Cancel::Terminal;
-    if (!found->terminal()) {
-        if (found->cancelRequested) {
-            outcome = Cancel::AlreadyRequested;
-        } else if (!found->cancellable) {
-            outcome = Cancel::NotCancellable;
-        } else {
-            found->cancelRequested = true;
-            found->updatedAtMs = now();
-            outcome = Cancel::Requested;
-        }
-    }
+    const auto outcome = requestCancel(*found);
     job = jobJson(*found);
     if (outcome == Cancel::Requested)
         wakeOnOwner();
     return outcome;
+}
+
+void ControlJobs::cancelActive()
+{
+    jassert(juce::MessageManager::existsAndIsCurrentThread());
+    if (stopped_)
+        return;
+
+    std::vector<std::pair<std::uint64_t, std::shared_ptr<ControlJobWork>>> cancellations;
+    for (auto& [seq, job] : jobs_) {
+        if (job->terminal())
+            continue;
+        if (job->cancellable && !job->cancelRequested)
+            requestCancel(*job);
+        if (job->cancelRequested)
+            cancellations.emplace_back(seq, job->work);
+    }
+    for (auto& [seq, work] : cancellations)
+        runJobStep(seq, std::move(work));
 }
 
 void ControlJobs::stop()
@@ -477,15 +498,23 @@ void ControlJobs::stop()
     works.clear();
 }
 
-std::vector<std::string> ControlJobs::activeKinds() const
+std::vector<std::string> ControlJobs::nonCancellableActiveKinds() const
 {
     jassert(juce::MessageManager::existsAndIsCurrentThread());
     std::vector<std::string> kinds;
-    // jobs_ is ordered by the sequence number, which is the order the jobs were started in.
-    for (const auto& entry : jobs_)
-        if (!entry.second->terminal())
-            kinds.push_back(entry.second->kind);
+    for (const auto& [seq, job] : jobs_)
+        if (!job->terminal() && !job->cancellable)
+            kinds.push_back(job->kind);
     return kinds;
+}
+
+bool ControlJobs::hasCancellableActiveKind(std::string_view kind) const
+{
+    jassert(juce::MessageManager::existsAndIsCurrentThread());
+    for (const auto& [seq, job] : jobs_)
+        if (!job->terminal() && job->cancellable && job->kind == kind)
+            return true;
+    return false;
 }
 
 void ControlJobs::handleAsyncUpdate()
@@ -499,32 +528,36 @@ void ControlJobs::tick()
         return;
 
     std::vector<std::pair<std::uint64_t, std::shared_ptr<ControlJobWork>>> active;
-    for (auto& [seq, job] : jobs_) {
-        if (job->terminal() || job->work == nullptr)
-            continue;
-        if (job->state == kQueued) {
-            job->state = kRunning;
-            job->updatedAtMs = now();
-        }
-        active.emplace_back(seq, job->work);
+    for (auto& [seq, job] : jobs_)
+        if (!job->terminal() && job->work != nullptr)
+            active.emplace_back(seq, job->work);
+    for (auto& [seq, work] : active)
+        runJobStep(seq, std::move(work));
+}
+
+void ControlJobs::runJobStep(std::uint64_t seq, std::shared_ptr<ControlJobWork> work)
+{
+    if (stopped_)
+        return;
+    const auto current = jobs_.find(seq);
+    if (current == jobs_.end() || current->second->terminal())
+        return;
+    if (current->second->state == kQueued) {
+        current->second->state = kRunning;
+        current->second->updatedAtMs = now();
     }
 
-    for (auto& [seq, work] : active) {
-        if (stopped_)
-            return;
-        ControlJobStep step(*this, seq);
-        try {
-            (*work)(step);
-        } catch (...) {
-            if (!step.finished())
-                step.fail({"INTERNAL", "", "the job failed", true});
-        }
-        if (step.finished()) {
-            const auto it = jobs_.find(seq);
-            if (it != jobs_.end())
-                it->second->work.reset();
-            work.reset();
-        }
+    ControlJobStep step(*this, seq);
+    try {
+        (*work)(step);
+    } catch (...) {
+        if (!step.finished())
+            step.fail({"INTERNAL", "", "the job failed", true});
+    }
+    if (step.finished()) {
+        const auto it = jobs_.find(seq);
+        if (it != jobs_.end())
+            it->second->work.reset();
     }
 }
 

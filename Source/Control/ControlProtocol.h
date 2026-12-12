@@ -12,8 +12,8 @@
 namespace OpenTune {
 
 /** Protocol version served by this implementation. */
-inline constexpr int kControlProtocolMajor = 1;
-inline constexpr const char* kControlProtocolVersion = "1.0";
+inline constexpr int kControlProtocolMajor = 2;
+inline constexpr const char* kControlProtocolVersion = "2.0";
 
 /** Longest detail of an error object: controlErrorResponse and the job error object reduce detail to it. */
 inline constexpr std::size_t kControlMaxDetailBytes = 1024;
@@ -39,7 +39,7 @@ struct ControlLimits
 /** The limits object of session.hello and session.info. */
 JsonValue controlLimitsToJson(const ControlLimits& limits);
 
-/** Capability of a method defined by protocol version 1, or nullptr when the name is not a defined method. */
+/** Capability of a method defined by protocol version 2, or nullptr when the name is not a defined method. */
 const char* controlMethodCapability(std::string_view method);
 
 /**

@@ -37,7 +37,7 @@ class Connection {
       this.socket.once('close', onError);
       this.socket.once('connect', () => {
         this.send('session.hello', {
-          token: record.token, protocol: '1.0', client: { name: 'opentune-mcp', version: '0.1.0' },
+          token: record.token, protocol: '2.0', client: { name: 'opentune-mcp', version: '0.1.0' },
         }).then(result => {
           const parsed = hello.safeParse(result);
           if (!parsed.success) throw new AdapterError('AUTHENTICATION_FAILED', 'OpenTune returned an invalid handshake.');
@@ -46,7 +46,7 @@ class Connection {
           const proof = Buffer.from(h.serverProof);
           if (proof.length !== expected.length || !timingSafeEqual(proof, expected))
             throw new AdapterError('AUTHENTICATION_FAILED', 'OpenTune server identity verification failed.');
-          if (h.instanceId !== record.instanceId || h.pid !== record.pid || h.protocol !== '1.0' || h.flavor !== 'standalone')
+          if (h.instanceId !== record.instanceId || h.pid !== record.pid || h.protocol !== '2.0' || h.flavor !== 'standalone')
             throw new AdapterError('INSTANCE_CHANGED', 'OpenTune handshake does not match the selected instance.');
           this.capabilities = new Set(h.capabilities);
           this.maxLineBytes = h.limits.maxLineBytes;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "WriteEnvelope.h"
 
+#include "Control/ControlJobs.h"
 #include "Standalone/StandaloneUiControl.h"
 #include "PluginProcessor.h"
 
@@ -77,15 +78,18 @@ std::optional<Error> controlCheckBusy(ControlOpContext& context, ControlBusyScop
     // OpenTuneAudioProcessor::isExportBusy(): the shared export busy state that the editor's export and
     // export.start keep on the processor. It belongs to the processor, so it is held also without an editor.
     const bool exportBusy = context.processor().isExportBusy();
+    auto* jobs = scope == ControlBusyScope::Quit ? context.jobs() : nullptr;
     if (busy && busy->pointerDown)
         return controlOpError("BUSY", "pointer_down", "the user is in the middle of a mouse or pen gesture");
     if (busy && busy->modalOpen && scope != ControlBusyScope::DialogDismiss)
         return controlOpError("BUSY", "modal_open", "a modal dialog is open in OpenTune");
     if (busy && busy->importRunning)
         return controlOpError("BUSY", "import_in_progress", "an import started in the OpenTune UI is running");
-    if (exportBusy || (busy && busy->exportRunning))
+    if ((exportBusy || (busy && busy->exportRunning))
+        && !(jobs != nullptr && jobs->hasCancellableActiveKind("export")))
         return controlOpError("BUSY", "export_in_progress", "an export is running");
-    if (busy && busy->operationRunning)
+    if (busy && busy->operationRunning
+        && !(jobs != nullptr && jobs->hasCancellableActiveKind("projectOpen")))
         return controlOpError("BUSY", "project_operation", "a project save or open is running");
     return std::nullopt;
 }

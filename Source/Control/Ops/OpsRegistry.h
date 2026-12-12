@@ -254,7 +254,7 @@ ControlMethod controlWriteMethod(std::string name, bool (*parse)(const JsonValue
 class ControlMethodTable
 {
 public:
-    /** Adds a method; its name must be a method of protocol version 1 that is not yet in the table. */
+    /** Adds a method; its name must be a method of protocol version 2 that is not yet in the table. */
     void add(ControlMethod method);
     /** The method, or nullptr when this build does not implement it. Thread-safe once filled. */
     const ControlMethod* find(std::string_view name) const;

@@ -8,7 +8,7 @@ import { AdapterError } from './errors.js';
 
 const secret = z.string().regex(/^(?:[0-9a-f]{2}){16,64}$/);
 const recordSchema = z.object({
-  protocolMajors: z.array(z.number().int()).refine(v => v.includes(1)),
+  protocolMajors: z.array(z.number().int()).refine(v => v.includes(2)),
   instanceId: z.string().min(1).max(128), pid: z.number().int().positive(),
   processStartTimeMs: z.number().int().nonnegative(),
   port: z.number().int().min(1).max(65535), token: secret, serverProof: secret,

@@ -13,11 +13,13 @@ namespace OpenTune {
 
 // ---- Checks before a write ------------------------------------------------------------------------
 
-/** Which busy conditions a write checks: every condition, or every one but modal_open for the method
-    whose purpose is closing dialogs (ui.dismiss). */
+/** Which busy conditions a write checks: every condition, every one but modal_open for the method
+    whose purpose is closing dialogs (ui.dismiss), or every condition except export/project flags held by
+    cancellable control jobs during app.quit (Quit). */
 enum class ControlBusyScope {
     Write,
-    DialogDismiss
+    DialogDismiss,
+    Quit
 };
 
 /**

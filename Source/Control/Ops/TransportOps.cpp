@@ -18,12 +18,8 @@ namespace {
 /** Positions closer than this are the same position: a position read twice during playback differs by the time
     between the reads, and the presented position is only as exact as the clock. */
 constexpr double kSamePositionSec = 1e-6;
-/** The tempo and time signature the schema expresses. The meter values are OpenTune's own domain (a numerator
-    from 1 to 64 and a denominator that is a power of two up to 64); which pairs the setter accepts is its decision,
-    and the result reports the pair it holds afterwards. */
 constexpr double kMinBpm = 1.0;
 constexpr double kMaxBpm = 999.0;
-constexpr int kMaxTimeSignatureValue = 64;
 
 JsonValue singletonRef(const char* name)
 {
@@ -232,16 +228,23 @@ bool parseTempo(const JsonValue& params, TempoParams& out, std::string& why)
         ControlParamReader signatureReader(*signature);
         std::optional<std::int64_t> numerator;
         std::optional<std::int64_t> denominator;
-        if (!signatureReader.onlyMembers({"numerator", "denominator"}) || signatureReader.member("numerator") == nullptr
-            || signatureReader.member("denominator") == nullptr
-            || !signatureReader.optionalInteger("numerator", 1, kMaxTimeSignatureValue, numerator)
-            || !signatureReader.optionalInteger("denominator", 1, kMaxTimeSignatureValue, denominator)) {
+        using IntLimits = std::numeric_limits<int>;
+        if (!signatureReader.onlyMembers({"numerator", "denominator"})
+            || !signatureReader.optionalInteger("numerator", IntLimits::min(), IntLimits::max(), numerator)
+            || !signatureReader.optionalInteger("denominator", IntLimits::min(), IntLimits::max(), denominator)
+            || !numerator || !denominator) {
             why = signatureReader.why().empty() ? "timeSignature needs a numerator and a denominator"
                                                 : signatureReader.why();
             return false;
         }
-        out.numerator = static_cast<int>(*numerator);
-        out.denominator = static_cast<int>(*denominator);
+        const int num = static_cast<int>(*numerator);
+        const int den = static_cast<int>(*denominator);
+        if (!OpenTuneAudioProcessor::isValidTimeSignature(num, den)) {
+            why = "timeSignature numerator must be 1..64 and denominator must be a power of two in 1..64";
+            return false;
+        }
+        out.numerator = num;
+        out.denominator = den;
     }
     return true;
 }

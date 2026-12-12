@@ -140,15 +140,14 @@ Result<JsonValue> runQuit(ControlOpContext& context, const QuitParams& params)
     if (!bridge->canQuit())
         return controlOpError("UNSUPPORTED", "capability_missing", "the editor does not close its window");
 
-    // 2. BUSY: the checks of every write, then the jobs that are not finished.
-    if (auto busy = controlCheckBusy(context))
+    // Only cancellable control jobs can release shared export/project busy flags during quit.
+    auto* jobs = context.jobs();
+    if (auto busy = controlCheckBusy(context, ControlBusyScope::Quit))
         return *busy;
-    if (auto* jobs = context.jobs())
-        if (const char* reason = busyReasonOfJobs(jobs->activeKinds()))
-            return controlOpError("BUSY", reason, "a job of the control API has not finished");
+    if (jobs != nullptr)
+        if (const char* reason = busyReasonOfJobs(jobs->nonCancellableActiveKinds()))
+            return controlOpError("BUSY", reason, "a job of the control API cannot be cancelled");
 
-    // 3. UNSAVED_CHANGES: the flag that project.open checks (StandaloneUiControl::projectInfo() reads
-    // ProjectSession::isDirty() of the editor).
     const auto project = bridge->projectInfo();
     if (!project)
         return controlOpError("UNSUPPORTED", "capability_missing", "the editor does not report its project");
@@ -156,6 +155,10 @@ Result<JsonValue> runQuit(ControlOpContext& context, const QuitParams& params)
     if (discarded && !params.discardUnsaved)
         return controlOpError("UNSAVED_CHANGES", "project_dirty",
                               "the project has unsaved changes, and discardUnsaved was not given");
+
+    // Quit is committed. ControlService::stop() joins any work still winding down.
+    if (jobs != nullptr)
+        jobs->cancelActive();
 
     auto result = JsonValue::object();
     result.appendMember("quitting", JsonValue::boolean(true));
@@ -171,8 +174,6 @@ Result<JsonValue> runQuit(ControlOpContext& context, const QuitParams& params)
         result.appendMember("nullReasons", std::move(nullReasons));
     }
 
-    // From here the call cannot fail: the dispatcher enters the stopping state when this function returns, writes the
-    // result and then runs the exit step.
     context.endInstanceAfterReply([environment = context.environment(), discardUnsaved = params.discardUnsaved] {
         endInstance(environment, discardUnsaved);
     });

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# Local control API of OpenTune Standalone (OTCP v1, loopback only).
+# Local control API of OpenTune Standalone (OTCP v2, loopback only).
 #
 # Included at the end of the top-level CMakeLists.txt. With the option ON this file adds the API's sources,
 # the factories the product calls and the build switch; with the option OFF (the default) it adds only the

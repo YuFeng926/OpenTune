@@ -13,6 +13,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace OpenTune {
@@ -43,7 +44,7 @@ class ControlJobs;
 class ControlJobStep
 {
 public:
-    /** True once job.cancel requested cancellation. */
+    /** True once job.cancel or app.quit requested cancellation. */
     bool cancelRequested() const;
     /** Ends the job's cancellability, for a job that passed the point after which it can no longer be
         cancelled. Returns false, and changes nothing, when cancellation was already requested. */
@@ -97,7 +98,7 @@ using ControlJobWork = std::function<void(ControlJobStep& step)>;
  *   is not terminal. There is no timer, no deadline, and no request that waits for a job: job.get reads
  *   the snapshot of a job at once, and the client decides when to read it again.
  * - Cancellation: a job created cancellable stays so until it ends, until its work calls
- *   ControlJobStep::endCancellability(), or until job.cancel requests cancellation; the work sees the
+ *   ControlJobStep::endCancellability(), or until cancellation is requested; the work sees the
  *   request at its next step and stops there.
  *
  * Threading: registry operations, stop() and destruction run on the message thread. Connection
@@ -168,6 +169,8 @@ public:
         ended: Requested, AlreadyRequested, Terminal, NotCancellable, NotFound or Stopped. The work sees the
         request at its next step; job.cancel answers at once. Message thread. */
     Cancel cancel(const std::string& jobId, JsonValue& job);
+    /** Runs one step of each newly or previously requested cancellation only. Message thread. */
+    void cancelActive();
 
     /**
      * Stops the registry: no job work runs again, and the work of every job is destroyed on this thread
@@ -181,9 +184,9 @@ public:
     /** A callback safe to retain beyond this registry's lifetime. Any thread. */
     std::function<void()> wakeCallback() const;
 
-    /** The kinds of the jobs that are not terminal (queued or running), one entry per job, in the order the jobs were
-        started. app.quit refuses while there is one. Message thread. */
-    std::vector<std::string> activeKinds() const;
+    /** Read-only app.quit preflight. Message thread. */
+    std::vector<std::string> nonCancellableActiveKinds() const;
+    bool hasCancellableActiveKind(std::string_view kind) const;
 
 private:
     friend class ControlJobStep;
@@ -196,11 +199,13 @@ private:
     std::int64_t steadyNow() const;
     /** Advances every active job once. Message thread. */
     void tick();
+    void runJobStep(std::uint64_t seq, std::shared_ptr<ControlJobWork> work);
     /** A terminal job retained beyond its time, which every reader treats as gone. */
     bool expired(const Job& job, std::int64_t steadyNowMs) const;
     void evict(std::int64_t steadyNowMs);
     Job* find(const std::string& jobId) const;
     JsonValue jobJson(const Job& job) const;
+    Cancel requestCancel(Job& job);
     void finish(Job& job, const char* state, std::optional<ControlJobError> error, JsonValue result);
     void wakeOnOwner() noexcept;
     void handleAsyncUpdate() override;

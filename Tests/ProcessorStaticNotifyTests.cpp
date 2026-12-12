@@ -81,23 +81,34 @@ int main()
     expect(processor.getBpm() == 1.0, "setBpm(0.5) clamps to 1.0");
 
     // 4. 首次写拍号：恰好一次通知，读回 (3,4)。
-    processor.setTimeSignature(3, 4);
+    for (int denominator : {1, 2, 4, 8, 16, 32, 64}) {
+        expect(processor.isValidTimeSignature(1, denominator), "accepts minimum numerator");
+        expect(processor.isValidTimeSignature(64, denominator), "accepts maximum numerator");
+    }
+    expect(processor.setTimeSignature(3, 4), "setTimeSignature(3,4) succeeds");
     drainMessages();
     expect(listener->count == 3, "setTimeSignature(3,4) notifies exactly once");
     expect(processor.getTimeSigNumerator() == 3 && processor.getTimeSigDenominator() == 4,
            "setTimeSignature(3,4) commits (3,4)");
 
     // 5. 同值写：不通知。
-    processor.setTimeSignature(3, 4);
+    expect(processor.setTimeSignature(3, 4), "same-value setTimeSignature succeeds");
     drainMessages();
     expect(listener->count == 3, "same-value setTimeSignature does not notify");
 
-    // 6. 非法分母：不通知，保持既有规范对。
-    processor.setTimeSignature(5, 5);
+    // 6. 非法拍号：拒绝整对，不修改状态，不通知。
+    const auto expectRejected = [&](int numerator, int denominator) {
+        expect(!processor.isValidTimeSignature(numerator, denominator), "invalid time signature fails validation");
+        expect(!processor.setTimeSignature(numerator, denominator), "invalid time signature is rejected");
+        expect(processor.getTimeSigNumerator() == 3 && processor.getTimeSigDenominator() == 4,
+               "invalid time signature keeps (3,4)");
+    };
+    for (int denominator : {0, 3, 5, 128})
+        expectRejected(5, denominator);
+    expectRejected(0, 4);
+    expectRejected(65, 4);
     drainMessages();
-    expect(listener->count == 3, "invalid denominator does not notify");
-    expect(processor.getTimeSigNumerator() == 3 && processor.getTimeSigDenominator() == 4,
-           "invalid denominator keeps (3,4)");
+    expect(listener->count == 3, "invalid time signatures do not notify");
 
     // 7. 两次写在同一消息循环推进内：ChangeBroadcaster 合并为一次通知。
     processor.setBpm(90.0);

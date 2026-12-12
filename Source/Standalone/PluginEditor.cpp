@@ -3589,14 +3589,15 @@ void OpenTuneAudioProcessorEditor::applyBpm(double bpm)
         projectSession_.markDirty();
 }
 
-void OpenTuneAudioProcessorEditor::applyTimeSignature(int numerator, int denominator)
+bool OpenTuneAudioProcessorEditor::applyTimeSignature(int numerator, int denominator)
 {
-    const int numeratorBefore = processorRef_.getTimeSigNumerator();
-    const int denominatorBefore = processorRef_.getTimeSigDenominator();
-    processorRef_.setTimeSignature(numerator, denominator);
-    if (processorRef_.getTimeSigNumerator() != numeratorBefore
-        || processorRef_.getTimeSigDenominator() != denominatorBefore)
+    const bool changed = numerator != processorRef_.getTimeSigNumerator()
+                      || denominator != processorRef_.getTimeSigDenominator();
+    if (!processorRef_.setTimeSignature(numerator, denominator))
+        return false;
+    if (changed)
         projectSession_.markDirty();
+    return true;
 }
 
 void OpenTuneAudioProcessorEditor::changeListenerCallback(juce::ChangeBroadcaster*)

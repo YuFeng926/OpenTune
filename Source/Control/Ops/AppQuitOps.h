@@ -13,17 +13,17 @@ class ControlMethodTable;
  * service stops, the listener closes and the discovery file is deleted. The call never saves the project or asks the
  * user; a dirty project requires explicit discardUnsaved authorization, which reaches the final close path.
  *
- * It checks, in this order, and changes nothing when one check fails (executed false):
+ * Preflight is read-only: refusals report executed: false and do not cancel any job.
  * 1. SHUTTING_DOWN, answered by the dispatcher before the method starts;
- * 2. UNSUPPORTED(no_editor_window) without an editor and UNSUPPORTED(capability_missing) with a bridge that cannot
- *    close the window (StandaloneUiControl::canQuit()): only the editor's window can end the Standalone application;
- * 3. BUSY, the five reasons of every write (controlCheckBusy()) and then any job that is not finished: its kind says
- *    the reason (import: import_in_progress, export: export_in_progress, projectOpen, projectSave and projectCopy:
- *    project_operation, any other kind: job_in_progress); with several jobs the specific reasons come first in the
- *    order import, export, project operation, and job_in_progress last. BUSY comes before UNSAVED_CHANGES: the user's open dialog
- *    or running operation must not be answered with a question about what to discard;
- * 4. UNSAVED_CHANGES(project_dirty) when the project has unsaved changes and discardUnsaved is not true. The flag is
- *    the one that project.open checks (ProjectSession::isDirty(), read through StandaloneUiControl::projectInfo()).
+ * 2. UNSUPPORTED if there is no editor or the bridge cannot close the window;
+ * 3. BUSY for a gesture, modal dialog, UI import, export or project operation not owned by a cancellable
+ *    control job, then for any non-cancellable job;
+ * 4. UNSAVED_CHANGES(project_dirty) for a dirty project without discardUnsaved authorization. A bridge that
+ *    cannot report project information returns UNSUPPORTED at this check.
+ *
+ * Passing preflight commits the quit. On the message thread app.quit requests cancellation of cancellable
+ * jobs and runs one step of each requested cancellation, including prior job.cancel requests. The control
+ * service stops after the reply, destroying and joining any work that still needs to finish.
  *
  * The result is {quitting, discardedUnsavedChanges, projectPath, exitDeadlineMs, warnings, nullReasons?}, not a write
  * envelope: the instance is going away, so there is no revision vector, undo or revert to report. Discarding changes

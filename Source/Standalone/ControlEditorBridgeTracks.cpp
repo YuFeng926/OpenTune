@@ -77,8 +77,7 @@ bool ControlEditorBridge::setBpm(double bpm)
 
 bool ControlEditorBridge::setTimeSignature(int numerator, int denominator)
 {
-    editor_.applyTimeSignature(numerator, denominator);
-    return true;
+    return editor_.applyTimeSignature(numerator, denominator);
 }
 
 } // namespace OpenTune
