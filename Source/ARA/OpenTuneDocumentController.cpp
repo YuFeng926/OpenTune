@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <exception>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -42,6 +43,15 @@ constexpr int kMaxContentPayloadRecords = 4096;
 juce::String araDiagnostic(const OpenTuneDocumentController* controller)
 {
     return "ARA-DIAG: dc=" + juce::String::toHexString(reinterpret_cast<uintptr_t>(controller)) + " ";
+}
+
+void requireMessageThread(const OpenTuneDocumentController* controller, const char* context) noexcept
+{
+    if (juce::MessageManager::existsAndIsCurrentThread())
+        return;
+
+    AppLogger::logNoThrow(araDiagnostic(controller) + context + " off message thread; ownership contract violated");
+    std::terminate();
 }
 
 juce::String f0Diagnostic(const OpenTuneDocumentController* controller,
@@ -184,7 +194,7 @@ OpenTuneDocumentController::~OpenTuneDocumentController()
 {
     cancelPendingUpdate();
     // DC/ARA model ownership、F0 completion 和 DC destruction 均在消息线程串行执行。
-    jassert(juce::MessageManager::existsAndIsCurrentThread());
+    requireMessageThread(this, "~OpenTuneDocumentController");
     documentReception_->controller.store(nullptr, std::memory_order_release);
     AppLogger::logNoThrow(araDiagnostic(this) + "DocumentController destructor begin");
     revokeDocumentF0();
@@ -219,7 +229,7 @@ OpenTuneDocumentController::~OpenTuneDocumentController()
 
 void OpenTuneDocumentController::willDestroyDocument(juce::ARADocument*)
 {
-    jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
+    requireMessageThread(this, "willDestroyDocument");
     // Revoke the document reception once: render callbacks the runtime still
     // holds resolve it on the message thread and drop late deliveries.
     documentReception_->controller.store(nullptr, std::memory_order_release);
