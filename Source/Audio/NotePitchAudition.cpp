@@ -393,7 +393,14 @@ void NotePitchAudition::close()
 
 void NotePitchAudition::shutdown()
 {
-    close();
+    {
+        std::lock_guard lock(controlMutex_);
+        closed_ = true;
+        revokeLocked();
+        if (shutDown_)
+            return;
+        shutDown_ = true;
+    }
     signalThreadShouldExit();
     wakeup_.signal();
     waitForThreadToExit(-1);

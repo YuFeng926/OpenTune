@@ -15,6 +15,7 @@
 //
 // 本文件只断言产品语义（转移动作与公开状态），不钉死逐块基线。
 
+#include "../Source/Audio/NotePitchAudition.h"
 #include "../Source/PluginProcessor.h"
 #include "../Source/StandaloneArrangement.h"
 #include "../Source/Utils/PlayHeadState.h"
@@ -592,7 +593,7 @@ void casePauseAtLastStart()
 
 namespace OpenTune {
 
-struct ProcessorAuditionTestAccess
+struct PluginProcessorARALifecycleTestAccess
 {
     static NotePitchAudition* localAudition(OpenTuneAudioProcessor& processor) noexcept
     {
@@ -606,17 +607,29 @@ struct AuditionRealtimeTestAccess
     {
         PlaybackReadSource source;
         source.contentKey = key;
-        audition.requestLocal(source, 0.0, 1.0, 440.0f, sampleRate);
-        NotePitchAudition::Request request;
+        if (audition.requestLocal(source, 0.0, 1.0, 440.0f, sampleRate) == 0)
+            return false;
+        NotePitchAudition::Request work;
         {
             std::lock_guard lock(audition.controlMutex_);
-            if (!audition.hasPending_)
-                return false;
-            request = std::move(audition.pending_);
             audition.hasPending_ = false;
+            audition.stopRequested_.store(false, std::memory_order_release);
+            work.source = source;
+            work.generation = audition.routeGeneration_;
+            work.serial = audition.serial_;
         }
-        audition.publish(request, {std::vector<float>(2048, sampleValue), sampleRate});
-        return true;
+        audition.publish(work, {std::vector<float>(4096, sampleValue), sampleRate});
+        return work.generation != 0
+            && NotePitchAudition::unpackGen(audition.ready_.load(std::memory_order_acquire)) == work.generation;
+    }
+
+    static int voiceCount(const NotePitchAudition& audition)
+    {
+        int count = 0;
+        for (const auto& voice : audition.voices_)
+            if (voice.active())
+                ++count;
+        return count;
     }
 };
 
@@ -624,74 +637,97 @@ struct AuditionRealtimeTestAccess
 
 namespace {
 
-std::shared_ptr<juce::AudioBuffer<float>> makeConstantBuffer(int numSamples, float value)
+juce::AudioBuffer<float> makeConstantBuffer(int numSamples, float value)
 {
-    auto buf = std::make_shared<juce::AudioBuffer<float>>(2, numSamples);
+    juce::AudioBuffer<float> buf(2, numSamples);
     for (int ch = 0; ch < 2; ++ch)
-        juce::FloatVectorOperations::fill(buf->getWritePointer(ch), value, numSamples);
+        juce::FloatVectorOperations::fill(buf.getWritePointer(ch), value, numSamples);
     return buf;
 }
 
-bool testStandaloneLocalAuditionFirstBlockAndRelease()
+void caseStandaloneLocalAuditionFirstBlockAndRelease()
 {
-    OpenTune::OpenTuneAudioProcessor processor;
-    processor.prepareToPlay(kSampleRate, kBlockSize);
+    const std::string group = "standalone_local_audition";
+    juce::ScopedJuceInitialiser_GUI juceInitialiser;
+    OpenTuneAudioProcessor processor;
+    processor.prepareToPlay(kSampleRate, kSteadyBlock);
+    processor.getStandaloneArrangement()->setVisibleTrackCount(2);
 
-    auto* localAudition = OpenTune::ProcessorAuditionTestAccess::localAudition(processor);
-    if (!check(localAudition != nullptr, "standalone_has_local_audition")) return false;
+    auto* localAudition = OpenTune::PluginProcessorARALifecycleTestAccess::localAudition(processor);
+    expect(localAudition != nullptr, group + " missing localNotePitchAudition_");
+    if (localAudition == nullptr)
+        return;
 
-    auto& arrangement = processor.getStandaloneArrangement();
-    const int clipSamples = static_cast<int>(kSampleRate * 4.0);
-    const auto clipA = arrangement.addClip(0, 0.0, makeConstantBuffer(clipSamples, 0.2f), kSampleRate, "ClipA");
-    const auto clipB = arrangement.addClip(1, 0.0, makeConstantBuffer(clipSamples, 0.3f), kSampleRate, "ClipB");
-    const auto* clipAInfo = arrangement.getClip(clipA);
-    if (!check(clipA != 0 && clipB != 0 && clipAInfo != nullptr, "standalone_clips_added")) return false;
+    const int clipSamples = static_cast<int>(kSampleRate * 2.0);
+    OpenTuneAudioProcessor::PreparedImport prepA;
+    OpenTuneAudioProcessor::PreparedImport prepB;
+    expect(OpenTuneAudioProcessor::prepareImport(makeConstantBuffer(clipSamples, 0.2f), kSampleRate, "ClipA", {}, prepA),
+           group + " prepareImport ClipA failed");
+    expect(OpenTuneAudioProcessor::prepareImport(makeConstantBuffer(clipSamples, 0.3f), kSampleRate, "ClipB", {}, prepB),
+           group + " prepareImport ClipB failed");
+    const auto clipA = processor.commitPreparedImportAsPlacement(std::move(prepA), {0, 0.0}, false);
+    const auto clipB = processor.commitPreparedImportAsPlacement(std::move(prepB), {1, 0.0}, false);
+    expect(clipA.isValid() && clipB.isValid(), group + " commitPreparedImportAsPlacement failed");
+    if (!clipA.isValid() || !clipB.isValid())
+        return;
+    processor.refreshStandalonePlaybackSnapshot();
 
-    processor.seekToTime(0.0);
-    processor.startPlayback();
+    processor.setPosition(0.0);
+    processor.play();
 
-    juce::AudioBuffer<float> audio(2, kBlockSize);
+    juce::AudioBuffer<float> audio(2, kSteadyBlock);
     juce::MidiBuffer midi;
-    for (int i = 0; i < 10; ++i)
+    for (int i = 0; i < 6; ++i) {
+        audio.clear();
         processor.processBlock(audio, midi);
+    }
 
-    const float drySum = audio.getSample(0, kBlockSize - 1);
-    if (!check(std::abs(drySum - 0.5f) < 1e-4f, "dry_two_track_sum_is_0_5")) return false;
+    const float drySum = audio.getSample(0, kSteadyBlock - 1);
+    expect(std::abs(drySum - 0.5f) < 1e-4f,
+           group + " dry_two_track_sum expected=0.5 actual=" + fixed(drySum, 6));
 
-    if (!check(OpenTune::AuditionRealtimeTestAccess::stageLocal(*localAudition, clipAInfo->contentKey, 0.4f, kSampleRate),
-               "stage_standalone_audition")) return false;
+    expect(OpenTune::AuditionRealtimeTestAccess::stageLocal(*localAudition, clipA.contentKey, 0.4f, kSampleRate),
+           group + " stageLocal failed");
 
     // Offline block must not claim or mix audition and must keep both dry tracks.
     processor.setNonRealtime(true);
+    audio.clear();
     processor.processBlock(audio, midi);
-    if (!check(std::abs(audio.getSample(0, 0) - 0.5f) < 1e-4f, "offline_block_keeps_dry_and_skips_audition"))
-        return false;
+    expect(std::abs(audio.getSample(0, 0) - 0.5f) < 1e-4f
+               && OpenTune::AuditionRealtimeTestAccess::voiceCount(*localAudition) == 0,
+           group + " offline_block_keeps_dry_and_skips_audition actual=" + fixed(audio.getSample(0, 0), 6));
 
     // First realtime block suppresses target ClipA (0.2), preserves non-target ClipB (0.3), and mixes audition (0.4).
     processor.setNonRealtime(false);
+    audio.clear();
     processor.processBlock(audio, midi);
-    if (!check(std::abs(audio.getSample(0, 0) - 0.7f) < 1e-4f
-                   && std::abs(audio.getSample(0, kBlockSize - 1) - 0.7f) < 1e-4f,
-               "first_realtime_block_suppresses_target_and_keeps_other_track"))
-        return false;
+    expect(std::abs(audio.getSample(0, 0) - 0.7f) < 1e-4f
+               && std::abs(audio.getSample(0, kSteadyBlock - 1) - 0.7f) < 1e-4f,
+           group + " first_realtime_block expected=0.7 actual=" + fixed(audio.getSample(0, 0), 6)
+               + "/" + fixed(audio.getSample(0, kSteadyBlock - 1), 6));
 
     // Same-rate releaseResources + prepareToPlay must hard-revoke with zero tail on the first realtime block.
     processor.releaseResources();
-    processor.prepareToPlay(kSampleRate, kBlockSize);
+    expect(localAudition->suppressionView().phase == 0,
+           group + " releaseResources did not revoke local audition");
+    processor.prepareToPlay(kSampleRate, kSteadyBlock);
     audio.clear();
     processor.processBlock(audio, midi);
-    if (!check(audio.getMagnitude(0, 0, kBlockSize) == 0.0f, "same_rate_reprepare_has_no_audition_tail"))
-        return false;
+    expect(audio.getMagnitude(0, 0, kSteadyBlock) == 0.0f
+               && OpenTune::AuditionRealtimeTestAccess::voiceCount(*localAudition) == 0,
+           group + " same_rate_reprepare_has_no_audition_tail");
 
-    processor.startPlayback();
-    for (int i = 0; i < 10; ++i)
+    processor.setPosition(0.0);
+    processor.play();
+    for (int i = 0; i < 6; ++i) {
+        audio.clear();
         processor.processBlock(audio, midi);
-    if (!check(std::abs(audio.getSample(0, kBlockSize - 1) - 0.5f) < 1e-4f,
-               "same_rate_reprepare_restores_both_dry_tracks"))
-        return false;
+    }
+    expect(std::abs(audio.getSample(0, kSteadyBlock - 1) - 0.5f) < 1e-4f,
+           group + " same_rate_reprepare_restores_both_dry_tracks actual="
+               + fixed(audio.getSample(0, kSteadyBlock - 1), 6));
 
     processor.releaseResources();
-    return true;
 }
 
 } // namespace
@@ -706,6 +742,7 @@ int main()
     caseSingleCommand();
     casePlayFromLastStartAfterStop();
     casePauseAtLastStart();
+    caseStandaloneLocalAuditionFirstBlockAndRelease();
 
     if (gFailures != 0) {
         std::cerr << gFailures << " failure(s)\n";
