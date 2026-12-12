@@ -26,6 +26,7 @@
 #include "Utils/AudioEditingScheme.h"
 #include "Utils/ContentTimelineProjection.h"
 #include "Utils/PianoRollVisualPreferences.h"
+#include "Utils/PlayHeadState.h"
 #include "Utils/PitchCurve.h"
 #include "Utils/Note.h"
 #include "Utils/NoteGeneratorTypes.h"
@@ -64,7 +65,6 @@ class NoteAudition;
 class RenderCache;
 class AppPreferences;
 class OpenTuneAudioProcessor;
-struct PlayHeadState;
 
 struct PianoRollComponentTestProbe;
 
@@ -492,9 +492,6 @@ private:
     bool handlePointerShortcut(const KeyShortcutConfig::KeyBinding& binding);
 
     void onScrollVBlankCallback(double timestampSec);
-    /** 播放头呈现唯一提交点：写呈现位置与同帧播放态，按传入脏区 repaint（空脏区不 repaint）。 */
-    void commitPlayheadPresentation(double seconds, bool playing,
-                                    const juce::Rectangle<int>& dirtyArea);
     int getTimelineContentViewportWidth() const;
     int getTimelineContentViewportHeight() const;
 
@@ -824,14 +821,10 @@ private:
     // EQ 工具 cursor：构造函数初始化列表中从 ToolbarIcons::createEqIconImage 构造一次并 resolveCursor。
     juce::MouseCursor eqCursor_;
 
-    double playheadTimeForPaint_ = 0.0;
-    bool playheadIsPlayingForPaint_ = false;  // 与 playheadTimeForPaint_ 同帧提交的播放态
-    double lastDisplayedPlayheadSeconds_ = -1.0;
-    double paintedBlockStartSeconds_ = -1.0;  // 产出当前显示值那份投影的块起点
+    PlayheadPresentationHold playheadPresentation_;
+    bool playheadIsPlayingForPaint_ = false;
     double pendingSeekTime_ = -1.0;  // -1.0 sentinel：无本地编辑光标落点
     double pendingSeekHostTimeAtGesture_ = 0.0;  // 手势时宿主 canonical，宿主一动即交还
-    bool pauseHoldArmed_ = false;                  // 停播边沿的保持是否在途
-    double pauseStoppedPositionSeconds_ = -1.0;    // 本次停播事件的停点（重基准后为最近一次定位）
     bool transportControlsEnabled_ = true;
     bool trackCaptureTint_ = false;
 

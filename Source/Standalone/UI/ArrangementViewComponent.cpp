@@ -1662,7 +1662,7 @@ void ArrangementViewComponent::drawPlayhead(juce::Graphics& g)
 {
     const auto viewportBounds = getContentViewportBounds();
 
-    const int timeDerivedX = makeViewMapper().timeToX(playheadTimeForPaint_);
+    const int timeDerivedX = makeViewMapper().timeToX(playheadPresentation_.displayedSeconds());
     const int viewportCentreX = viewportBounds.getCentreX();
     const int viewportRight = viewportBounds.getRight();
     const int viewLeftGuardX = viewportBounds.getX();
@@ -1702,7 +1702,7 @@ void ArrangementViewComponent::drawPlayhead(juce::Graphics& g)
 juce::Rectangle<int> ArrangementViewComponent::playheadDirtyRect() const
 {
     const auto viewportBounds = getContentViewportBounds();
-    const int timeDerivedX = makeViewMapper().timeToX(playheadTimeForPaint_);
+    const int timeDerivedX = makeViewMapper().timeToX(playheadPresentation_.displayedSeconds());
     const auto presentation = TimelineViewportPolicy::computePlayheadPresentation(
         timeDerivedX,
         viewportBounds.getCentreX(),
@@ -1718,13 +1718,12 @@ juce::Rectangle<int> ArrangementViewComponent::playheadDirtyRect() const
         .getIntersection(getLocalBounds());
 }
 
-void ArrangementViewComponent::commitPlayheadPresentation(double seconds, bool playing)
+void ArrangementViewComponent::commitPlayheadPresentation(bool playing)
 {
     // 呈现位置与相机都可能单独变化（相机亚像素移动同样改变播放头像素），
     // 因此总是重算矩形；重绘判据是矩形是否变化，而不是秒是否变化。
     // 播放态与位置一起提交，paint/dirty 几何只使用这里缓存的同帧值。
     const auto oldRect = lastPlayheadRect_;
-    playheadTimeForPaint_ = seconds;
     playheadIsPlayingForPaint_ = playing;
     const auto newRect = playheadDirtyRect();
     lastPlayheadRect_ = newRect;
@@ -1740,9 +1739,9 @@ void ArrangementViewComponent::commitPresentedPlayhead()
     // 初始呈现：一次取一致快照，位置与投影块起点成对提交。
     const auto presented = playHeadState_.getPresentedSnapshot(
         OpenTune::TimeCoordinate::monotonicSeconds());
-    lastDisplayedPlayheadSeconds_ = presented.positionSeconds;
-    paintedBlockStartSeconds_ = presented.fromProjection ? presented.blockStartSeconds : -1.0;
-    commitPlayheadPresentation(lastDisplayedPlayheadSeconds_, presented.transport.isPlaying);
+    playheadPresentation_.reset(presented.positionSeconds, presented.blockStartSeconds);
+    lastObservedPlayHeadPlaying_ = presented.transport.isPlaying;
+    commitPlayheadPresentation(presented.transport.isPlaying);
 }
 
 void ArrangementViewComponent::paint(juce::Graphics& g)
@@ -1839,26 +1838,20 @@ void ArrangementViewComponent::onHeartbeatTick()
         OpenTune::TimeCoordinate::monotonicSeconds());
     const bool playingNow = presented.transport.isPlaying;
 
-    if (playingNow != lastObservedPlayHeadPlaying_) {
-        if (playingNow) {
-            if (!playbackCoveragePreparationActive_)
-                preparePlaybackCoverage();
-            // Stop→play edge: arm a one-shot transition so the viewport eases
-            // from the current visible origin to the playhead-anchored target
-            // instead of snapping. Normal playback afterwards never re-arms it.
-            requestTransition_ = true;
-        }
+    const bool playStateChanged = playingNow != lastObservedPlayHeadPlaying_;
+    if (playStateChanged && playingNow) {
+        if (!playbackCoveragePreparationActive_)
+            preparePlaybackCoverage();
+        // Stop→play arms the viewport transition once; steady playback never re-arms it.
+        requestTransition_ = true;
+    }
 
+    if (playStateChanged || !playingNow) {
+        playheadPresentation_.step(presented, playStateChanged && !playingNow);
+        commitPlayheadPresentation(playingNow);
         lastObservedPlayHeadPlaying_ = playingNow;
-        commitPlayheadPresentation(resolveDisplayedPlayheadSeconds(presented.positionSeconds,
-                                                                        presented.blockStartSeconds,
-                                                                        presented.fromProjection), playingNow);
-        repaint();
-    } else if (!playingNow) {
-        // 暂停期每帧只有一次提交：边沿帧的提交已在上面完成。
-        commitPlayheadPresentation(resolveDisplayedPlayheadSeconds(presented.positionSeconds,
-                                                                        presented.blockStartSeconds,
-                                                                        presented.fromProjection), playingNow);
+        if (playStateChanged)
+            repaint();
     }
 
     // 非播放期 waveform 构建限频：低频小预算
@@ -1957,9 +1950,7 @@ void ArrangementViewComponent::onScrollVBlankCallback(double timestampSec)
     if (!presented.transport.isPlaying)
         return;
 
-    const double playheadTime = resolveDisplayedPlayheadSeconds(presented.positionSeconds,
-                                                                        presented.blockStartSeconds,
-                                                                        presented.fromProjection);
+    const double playheadTime = playheadPresentation_.step(presented);
     const int64_t oldOriginPx = surfaceOriginPx_;
     const double oldPps = surfacePps_;
 
@@ -2006,7 +1997,7 @@ void ArrangementViewComponent::onScrollVBlankCallback(double timestampSec)
     requestTransition_ = false;
 
     camera_ = resolvedCamera;
-    commitPlayheadPresentation(playheadTime, presented.transport.isPlaying);
+    commitPlayheadPresentation(presented.transport.isPlaying);
     const int64_t newOriginPx = static_cast<int64_t>(
         std::llround(resolvedCamera.visibleStartSeconds * resolvedCamera.pixelsPerSecond));
     const bool ppsChanged = static_cast<int64_t>(std::llround(oldPps * 1000.0))
@@ -2048,26 +2039,6 @@ void ArrangementViewComponent::onScrollVBlankCallback(double timestampSec)
         repaint(timeAxisRect());
         return;
     }
-}
-
-double ArrangementViewComponent::resolveDisplayedPlayheadSeconds(double candidateSeconds,
-                                                                   double blockStartSeconds,
-                                                                   bool fromProjection)
-{
-    // 显示值与块起点一次读齐：只有播放中的投影才做块内保持；
-    // 暂停与显式跳转（Standalone 的落点就是显示位置）直接跟随。
-    if (!fromProjection) {
-        lastDisplayedPlayheadSeconds_ = candidateSeconds;
-        paintedBlockStartSeconds_ = -1.0;
-        return lastDisplayedPlayheadSeconds_;
-    }
-
-    const auto step = OpenTune::resolvePlayingPlayheadSeconds(
-        candidateSeconds, lastDisplayedPlayheadSeconds_, paintedBlockStartSeconds_);
-    lastDisplayedPlayheadSeconds_ = step.seconds;
-    if (!step.heldBackward)
-        paintedBlockStartSeconds_ = blockStartSeconds;
-    return lastDisplayedPlayheadSeconds_;
 }
 
 void ArrangementViewComponent::mouseMove(const juce::MouseEvent& e)

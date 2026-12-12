@@ -1834,7 +1834,7 @@ void PianoRollComponent::drawPlayheadOverlay(juce::Graphics& g)
     const auto mapper = makeViewMapper();
 
     const int contentViewportLeft = mapper.contentStartX;
-    const int timeDerivedX = mapper.timeToX(playheadTimeForPaint_);
+    const int timeDerivedX = mapper.timeToX(playheadPresentation_.displayedSeconds());
     const int contentViewportRight = viewportBounds.getRight();
     const int viewportCentreX = (contentViewportLeft + contentViewportRight) / 2;
 
@@ -1875,7 +1875,8 @@ void PianoRollComponent::drawPlayheadOverlay(juce::Graphics& g)
 void PianoRollComponent::drawPlayheadNoteHighlight(juce::Graphics& g, OverlayPassItems& pass)
 {
     // 命中高亮与播放头线使用同一次提交的播放态与呈现位置。
-    if (!playheadIsPlayingForPaint_ || playheadTimeForPaint_ <= 0.0) return;
+    const double playheadTime = playheadPresentation_.displayedSeconds();
+    if (!playheadIsPlayingForPaint_ || playheadTime <= 0.0) return;
 
     const auto placed = activeContent(pass);
     if (!placed.has_value() || placed->content.displayNotes == nullptr) return;
@@ -1897,10 +1898,10 @@ void PianoRollComponent::drawPlayheadNoteHighlight(juce::Graphics& g, OverlayPas
 
     for (const auto& placement : timelineContentPlacements_) {
         if (!placement.isValid() || placement.contentKey != editedContentKey_) continue;
-        // playheadTimeForPaint_ 是 timeline；Note start/end 是 source。
+        // 显示位置是 timeline；Note start/end 是 source。
         // 必须按 placement 自己的 projection + committed timeGrid 逆映射后再比较。
         const PianoRollTimeMap map(placement.projection, *item.committedSnapshot->timeGrid, ctx.coords);
-        const double sourcePlayhead = map.timelineToSource(playheadTimeForPaint_);
+        const double sourcePlayhead = map.timelineToSource(playheadTime);
         std::vector<int> hitIndices;
         const auto* notes = item.displayNotes;
         for (int i = 0; i < static_cast<int>(notes->size()); ++i) {
@@ -4261,7 +4262,7 @@ void PianoRollComponent::onScrollVBlankCallback(double timestampSec)
         transport.canonicalSeconds,
         transport.isPlaying};
     const bool playingNow = hostObservation.isPlaying;
-    bool playStateChanged = (playingNow != lastObservedPlayHeadPlaying_);
+    const bool playStateChanged = (playingNow != lastObservedPlayHeadPlaying_);
 
     // ── Playhead hit bookkeeping ──
     // 命中判定在 source 域完成，但各活动 placement 有各自的 projection + committed
@@ -4367,7 +4368,7 @@ void PianoRollComponent::onScrollVBlankCallback(double timestampSec)
     const double oldCameraStart = oldCamera.visibleStartSeconds;
     const bool oldIsContFollow = scrollMode_ == ScrollMode::Continuous && !userScrollHold_;
     const bool oldPlaying = playheadIsPlayingForPaint_;
-    const double oldPlayheadTime = playheadTimeForPaint_;
+    const double oldPlayheadTime = playheadPresentation_.displayedSeconds();
 
     const auto oldPH = playheadBoundsAt(oldPlayheadTime, oldPlaying, oldIsContFollow);
 
@@ -4378,72 +4379,22 @@ void PianoRollComponent::onScrollVBlankCallback(double timestampSec)
     }
     trackReaperTransport();
 
-    // 停播边沿：画面留在最后一帧真正画出的值，宿主停点只进走带状态。停点随产出
-    // 这次停播的走带提交携带，UI 错过下降沿也能取回真实停点。
-    if (playStateChanged && !playingNow) {
-        pauseHoldArmed_ = true;
-        pauseStoppedPositionSeconds_ = transport.lastStoppedPositionSeconds;
-    }
-
     // 落点归属：停播态的画面是插件自己的编辑光标；宿主已在播或已在停播中自己移动，
     // 当帧交回宿主绝对秒。判据与绘制同源，两者都不从呈现投影回填。
-    double playheadTime = presented.positionSeconds;
+    double playheadTime;
     if (pendingSeekTime_ >= 0.0) {
         PendingSeekPolicy::Input pendingSeekInput;
         pendingSeekInput.host = hostObservation;
         pendingSeekInput.pendingTimeSeconds = pendingSeekTime_;
         pendingSeekInput.hostTimeAtGestureSeconds = pendingSeekHostTimeAtGesture_;
         const PendingSeekPolicy::Decision decision = PendingSeekPolicy::evaluate(pendingSeekInput);
-        playheadTime = decision.paintSeconds;
-        if (decision.clearPending) {
+        if (decision.clearPending)
             pendingSeekTime_ = -1.0;
-            // 交还宿主的那一帧与本次观测的块同源配对，下一帧的块内保持沿用同一窗口。
-            paintedBlockStartSeconds_ = presented.blockStartSeconds;
-        } else {
-            // 手势落点不来自投影，不参与块内保持。
-            paintedBlockStartSeconds_ = -1.0;
-        }
-        // 显式落点取消停播保持。
-        pauseHoldArmed_ = false;
-    } else if (!playingNow) {
-        // 停播：同一个停播事件的块量化余量保持最后一帧画面；宿主另行定位当帧跟随。
-        if (pauseHoldArmed_) {
-            const auto held = resolvePausedPlayheadSeconds(
-                hostObservation.canonicalTimeSeconds, playheadTimeForPaint_,
-                pauseStoppedPositionSeconds_);
-            playheadTime = held.seconds;
-            if (held.relocated) {
-                pauseStoppedPositionSeconds_ = hostObservation.canonicalTimeSeconds;
-                paintedBlockStartSeconds_ = -1.0;
-            }
-        } else {
-            paintedBlockStartSeconds_ = -1.0;
-        }
-    } else if (pauseHoldArmed_) {
-        // 起播交还：候选仍在停点之后、还没追上冻结画面，就是同一段走带的块量化
-        // 余量，继续画冻结帧；候选退到停点之前（宿主另行起播）或投影追上冻结值，
-        // 当帧交还。
-        if (playheadTime >= playheadTimeForPaint_
-            || playheadTime < pauseStoppedPositionSeconds_) {
-            pauseHoldArmed_ = false;
-            paintedBlockStartSeconds_ = presented.fromProjection ? presented.blockStartSeconds : -1.0;
-        } else {
-            playheadTime = playheadTimeForPaint_;
-        }
+        playheadTime = playheadPresentation_.reset(
+            decision.paintSeconds, decision.clearPending ? presented.blockStartSeconds : -1.0);
     } else {
-        if (!presented.fromProjection) {
-            // 本代没有投影锚：候选是 canonical 真值，不参与块内保持。
-            paintedBlockStartSeconds_ = -1.0;
-        } else {
-            const auto step = resolvePlayingPlayheadSeconds(
-                playheadTime, lastDisplayedPlayheadSeconds_, paintedBlockStartSeconds_);
-            playheadTime = step.seconds;
-            // 块起点随画面走：只有采用这一帧的候选才换配对，保持帧沿用原窗口。
-            if (!step.heldBackward)
-                paintedBlockStartSeconds_ = presented.blockStartSeconds;
-        }
+        playheadTime = playheadPresentation_.step(presented, playStateChanged && !playingNow);
     }
-    lastDisplayedPlayheadSeconds_ = playheadTime;
 
     // 自动跟随：仅 playing && !userScrollHold_
     if (playingNow && !userScrollHold_) {
@@ -4457,8 +4408,7 @@ void PianoRollComponent::onScrollVBlankCallback(double timestampSec)
             activateTimelineCamera(resolved);
     }
 
-    // 呈现提交：手势预览与 VBlank 都经唯一 commitPlayheadPresentation 写呈现位置。
-    const bool timeChanged = (playheadTime != playheadTimeForPaint_);
+    const bool timeChanged = (playheadTime != oldPlayheadTime);
 
     const bool cameraChanged = (camera_.visibleStartSeconds != oldCameraStart);
     const bool newIsContFollow = scrollMode_ == ScrollMode::Continuous && !userScrollHold_;
@@ -4503,16 +4453,9 @@ void PianoRollComponent::onScrollVBlankCallback(double timestampSec)
             damage = damage.getUnion(noteHighlightBounds(hit, camera_));
     }
 
-    commitPlayheadPresentation(playheadTime, playingNow, damage);
-}
-
-void PianoRollComponent::commitPlayheadPresentation(double seconds, bool playing,
-                                                    const juce::Rectangle<int>& dirtyArea)
-{
-    playheadTimeForPaint_ = seconds;
-    playheadIsPlayingForPaint_ = playing;
-    if (!dirtyArea.isEmpty())
-        repaint(dirtyArea);
+    playheadIsPlayingForPaint_ = playingNow;
+    if (!damage.isEmpty())
+        repaint(damage);
 }
 
 void PianoRollComponent::commitViewportRequest(TimelineViewportRequest req)

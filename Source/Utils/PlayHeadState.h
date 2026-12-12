@@ -22,6 +22,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <optional>
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #include "TimeCoordinate.h"
@@ -562,6 +563,62 @@ private:
         presentationEpoch.store(epoch, std::memory_order_release);
         transportSequence.fetch_add(1, std::memory_order_release);  // commit (even)
     }
+};
+
+// 每个视图各持有一份。块起点与显示值配对；停点只在观察到的下降沿起算。
+class PlayheadPresentationHold
+{
+public:
+    double displayedSeconds() const noexcept { return displayedSeconds_; }
+
+    // 构造呈现或显式落点：取消停播保持，并建立新画面的块配对。
+    double reset(double seconds, double blockStartSeconds = -1.0) noexcept
+    {
+        stoppedPosition_.reset();
+        paintedBlockStart_ = blockStartSeconds;
+        return displayedSeconds_ = seconds;
+    }
+
+    double step(const PlayHeadState::PresentedSnapshot& presented, bool stoppedEdge = false) noexcept
+    {
+        const auto& transport = presented.transport;
+        if (stoppedEdge)
+            stoppedPosition_ = transport.lastStoppedPositionSeconds;
+
+        if (stoppedPosition_)
+        {
+            if (!transport.isPlaying)
+            {
+                const auto held = resolvePausedPlayheadSeconds(
+                    transport.canonicalSeconds, displayedSeconds_, *stoppedPosition_);
+                if (held.relocated)
+                {
+                    stoppedPosition_ = transport.canonicalSeconds;
+                    paintedBlockStart_ = -1.0;
+                }
+                return displayedSeconds_ = held.seconds;
+            }
+
+            // 同一停点起播，候选追上冻结帧才交还；从停点之前起播则立即交还。
+            if (presented.positionSeconds >= *stoppedPosition_ && presented.positionSeconds < displayedSeconds_)
+                return displayedSeconds_;
+            return reset(presented.positionSeconds, presented.blockStartSeconds);
+        }
+
+        if (!presented.fromProjection)
+            return reset(presented.positionSeconds);
+
+        const auto playing = resolvePlayingPlayheadSeconds(
+            presented.positionSeconds, displayedSeconds_, paintedBlockStart_);
+        if (!playing.heldBackward)
+            paintedBlockStart_ = presented.blockStartSeconds;
+        return displayedSeconds_ = playing.seconds;
+    }
+
+private:
+    double displayedSeconds_ = 0.0;
+    double paintedBlockStart_ = -1.0;
+    std::optional<double> stoppedPosition_;
 };
 
 } // namespace OpenTune

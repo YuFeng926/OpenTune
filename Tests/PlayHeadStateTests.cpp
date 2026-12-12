@@ -481,6 +481,39 @@ void testResolvePausedPlayheadSeconds()
     expect(!ahead.relocated, "15 paused-hold", "an unchanged stop point is not a relocation");
 }
 
+// 整帧转移：停点与块起点分别决定何时交还；不通过内部字段断言状态。
+void testPlayheadPresentationHold()
+{
+    using Snapshot = OpenTune::PlayHeadState::PresentedSnapshot;
+    const auto playing = [](double seconds, double blockStart) -> Snapshot {
+        return { seconds, blockStart, true, { blockStart, -1.0, 0, true } };
+    };
+    const auto paused = [](double canonical, double stop) -> Snapshot {
+        return { canonical, -1.0, false, { canonical, stop, 0, false } };
+    };
+    constexpr auto group = "presentation-hold";
+    OpenTune::PlayheadPresentationHold hold;
+    hold.step(playing(10.02, 10.0));
+    expect(hold.step(paused(10.01, 10.01), true) == 10.02, group, "falling edge keeps the painted frame");
+    expect(hold.step(paused(10.01, 10.01)) == 10.02, group, "same stop remains frozen");
+    expect(hold.step(playing(10.01, 10.01)) == 10.02, group, "restart at stop remains frozen");
+    expect(hold.step(playing(10.015, 10.01)) == 10.02, group, "restart below the frame remains frozen");
+    expect(hold.step(playing(10.02, 10.015)) == 10.02, group, "catching the frame releases the hold");
+    expect(hold.step(playing(10.012, 10.01)) == 10.012, group, "catch-up pairs the new block start");
+
+    expect(hold.step(paused(10.03, 10.03), true) == 10.03, group, "same stop ahead aligns forward");
+    expect(hold.step(paused(12.0, 10.03)) == 12.0, group, "paused relocation follows immediately");
+    expect(hold.step(playing(11.0, 11.0)) == 11.0, group, "restart before rebased stop releases immediately");
+
+    hold.step(playing(5.5, 5.0));
+    expect(hold.step(playing(5.2, 5.1)) == 5.5, group, "in-block regression keeps the frame");
+    expect(hold.step(playing(5.05, 5.0)) == 5.5, group, "held frame keeps its original block pairing");
+    expect(hold.step(playing(4.9, 4.9)) == 4.9, group, "real backward seek is followed");
+    hold.step(paused(4.8, 4.8), true);
+    hold.reset(8.0);
+    expect(hold.step(paused(4.8, 4.8)) == 4.8, group, "explicit landing cancels the stop hold");
+}
+
 // 16) 一致提交：一份观测的 tuple 整体生效，播放态与位置来自同一次提交。
 void testCoherentTransportCommit()
 {
@@ -782,6 +815,7 @@ int main()
     testEarlyPlaybackRendererObservation();
     testResolvePlayingPlayheadSeconds();
     testResolvePausedPlayheadSeconds();
+    testPlayheadPresentationHold();
     testCoherentTransportCommit();
     testWriterGateContention();
     testConcurrentTransportSnapshotCoherence();

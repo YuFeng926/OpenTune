@@ -29,13 +29,13 @@
 #include "../../StandaloneArrangement.h"
 #include "../Utils/ZoomSensitivityConfig.h"
 #include "../Utils/KeyShortcutConfig.h"
+#include "../../Utils/PlayHeadState.h"
 #include "../../Utils/TimelineDisplayMode.h"
 #include "../../Utils/TrackConstants.h"
 
 namespace OpenTune {
 
 class OpenTuneAudioProcessor;
-struct PlayHeadState;
 
 struct ArrangementViewComponentTestProbe;
 
@@ -208,16 +208,9 @@ private:
         double pps) const;
 
     void onScrollVBlankCallback(double timestampSec);
-    double paintedBlockStartSeconds_ = -1.0;  // 产出当前显示值那份投影的块起点
-    bool playheadIsPlayingForPaint_ = false;  // 与 playheadTimeForPaint_ 同帧提交的播放态
-    // 应用「显示不回退」规则并记录本帧显示值；块内回退保持，真实回退跟随。
-    // 显示值与块起点必须来自调用方传入的同一次一致快照。
-    double resolveDisplayedPlayheadSeconds(double candidateSeconds,
-                                            double blockStartSeconds,
-                                            bool fromProjection);
-
-    // 播放头呈现提交：缓存（位置与播放态）、脏区账本与重绘的唯一写点。
-    void commitPlayheadPresentation(double seconds, bool playing);
+    PlayheadPresentationHold playheadPresentation_;
+    bool playheadIsPlayingForPaint_ = false;
+    void commitPlayheadPresentation(bool playing);
 
 private:
     void updateScrollBars();
@@ -461,10 +454,6 @@ private:
 
     // 滚动跟随独立 VBlank 附件（仅负责滚动，不影响 Overlay 的 VBlank）
     std::unique_ptr<juce::VBlankAttachment> scrollVBlankAttachment_;
-
-    // 播放头展示缓存（retained drawing），由 processor-owned PlayHeadState 驱动
-    double playheadTimeForPaint_ = 0.0;
-    double lastDisplayedPlayheadSeconds_ = -1.0;
 
     // Import drop preview state (transient, cleared on drop/cancel)
     ImportDropPreview importDropPreview_;

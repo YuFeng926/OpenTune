@@ -14,7 +14,7 @@ namespace OpenTune {
 // 测试专用观测探针：只读取生产状态并驱动真实 paint，不复制任何私有呈现逻辑。
 struct ArrangementViewComponentTestProbe
 {
-    static double playheadTime(const ArrangementViewComponent& view) { return view.playheadTimeForPaint_; }
+    static double playheadTime(const ArrangementViewComponent& view) { return view.playheadPresentation_.displayedSeconds(); }
     static juce::Rectangle<int> lastPlayheadRect(const ArrangementViewComponent& view) { return view.lastPlayheadRect_; }
     static juce::Rectangle<int> playheadDirtyRect(const ArrangementViewComponent& view) { return view.playheadDirtyRect(); }
     // 相机与瓦片观测：转发既有成员，不复制范围/几何公式。
@@ -183,8 +183,31 @@ void runPausedPresentationBaseline()
                 rectAtTwo.getX() - rectAtOne.getX());
 }
 
-} // namespace
+// Construct during playback so the first heartbeat observes the stop edge.
+void runStopEdgePresentation()
+{
+    TestSupport::ProcessorFixture fixture(4);
+    auto& processor = fixture.processor;
+    processor.setPosition(2.02);
+    processor.play();
+    ArrangementViewComponent view(processor);
+    view.setSize(kWidth, kHeight);
+    view.addToDesktop(juce::ComponentPeer::windowIsTemporary);
+    view.setVisible(true);
+    expect(ArrangementViewComponentTestProbe::playheadTime(view) == 2.02, "g: initial playing frame");
 
+    processor.setPosition(2.0);
+    processor.pause();
+    expect(processor.getPlayHeadState().getTransportSnapshot().lastStoppedPositionSeconds == 2.0,
+           "g: committed stop is behind the painted frame");
+    view.onHeartbeatTick();
+    expect(ArrangementViewComponentTestProbe::playheadTime(view) == 2.02, "g: stop edge keeps the last painted frame");
+    processor.setPosition(1.99);
+    view.onHeartbeatTick();
+    expect(ArrangementViewComponentTestProbe::playheadTime(view) == 1.99, "g: paused seek follows on the same tick");
+}
+
+} // namespace
 } // namespace OpenTune
 
 int main()
@@ -192,6 +215,7 @@ int main()
     juce::ScopedJuceInitialiser_GUI gui;
     OpenTune::runCommitAssertions();
     OpenTune::runPausedPresentationBaseline();
+    OpenTune::runStopEdgePresentation();
     if (OpenTune::failureCount != 0)
     {
         std::fprintf(stderr, "ArrangementPlayheadCommitTests failed with %d assertion(s)\n",
@@ -200,6 +224,6 @@ int main()
     }
     std::puts("ArrangementPlayheadCommitTests passed (single playhead presentation commit point, "
               "dirty-ledger bookkeeping, explicit presented-playhead commit advance, bidirectional dirty rect, "
-              "paused per-frame camera/tile/pixel baseline).");
+              "paused per-frame camera/tile/pixel baseline, stop-edge hold and paused relocation).");
     return 0;
 }
