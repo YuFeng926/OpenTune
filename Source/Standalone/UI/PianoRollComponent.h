@@ -100,11 +100,6 @@ public:
 
         virtual ~Listener() = default;
         virtual bool playheadPositionChangeRequested(double timeSeconds) = 0;
-        // Drag preview. The default commits immediately so standalone keeps a live seek.
-        virtual bool playheadPositionPreviewRequested(double timeSeconds)
-        {
-            return playheadPositionChangeRequested(timeSeconds);
-        }
         virtual void playPauseToggleRequested() = 0;
         virtual void stopPlaybackRequested() = 0;
         virtual void pitchCurveEdited(int startFrame, int endFrame) { (void)startFrame; (void)endFrame; }

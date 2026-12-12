@@ -1612,16 +1612,6 @@ bool OpenTuneAudioProcessorEditor::playheadPositionChangeRequested(double timeSe
     return false;
 }
 
-bool OpenTuneAudioProcessorEditor::playheadPositionPreviewRequested(double timeSeconds)
-{
-#if JucePlugin_Enable_ARA
-    if (auto* docController = processorRef_.getDocumentController())
-        return docController->requestSetPlaybackPosition(timeSeconds);
-#endif
-    juce::ignoreUnused(timeSeconds);
-    return false;
-}
-
 void OpenTuneAudioProcessorEditor::playPauseToggleRequested()
 {
 }

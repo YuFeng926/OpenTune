@@ -76,10 +76,10 @@ struct OpenTuneDocumentController::HostTransportRelayState
     explicit HostTransportRelayState(OpenTuneDocumentController& document) : owner(document) {}
 
     OpenTuneDocumentController& owner;
-    std::atomic<bool> alive { true };
-    std::mutex mutex;
-    HostTransportCoalescer coalescer;
+    bool alive = true;
     bool flushScheduled = false;
+    double pendingSeekSeconds = 0.0;
+    bool pendingRestartIfPlaying = false;
 #if JUCE_MAC
     CFRunLoopTimerRef pendingFlush = nullptr;
 #endif
@@ -123,42 +123,12 @@ bool deferTransportFlush(CFRunLoopTimerRef& pendingFlush, std::function<void()> 
 }
 #endif
 
-// Log form of a plan: "stop,seek,start"; an empty plan is "none".
-std::string describeHostTransportPlan(const std::vector<HostTransportCall>& calls)
-{
-    std::string description;
-    for (const auto& call : calls)
-    {
-        if (!description.empty())
-            description += ',';
-        switch (call.kind)
-        {
-            case HostTransportCall::Kind::Stop: description += "stop"; break;
-            case HostTransportCall::Kind::Seek: description += "seek"; break;
-            case HostTransportCall::Kind::Start: description += "start"; break;
-        }
-    }
-    return description.empty() ? "none" : description;
-}
-
-const char* hostTransportRejectionName(HostTransportRejection rejection) noexcept
-{
-    switch (rejection)
-    {
-        case HostTransportRejection::None: return "none";
-        case HostTransportRejection::MissingStop: return "missing_stop";
-        case HostTransportRejection::MissingSeek: return "missing_seek";
-        case HostTransportRejection::MissingStart: return "missing_start";
-    }
-    return "unknown";
-}
-
 template <typename Member>
 bool playbackMemberCallable(const ARA::ARAPlaybackControllerInterface* iface,
                             bool fieldPresent,
                             Member member) noexcept
 {
-    if (iface == nullptr || !fieldPresent)
+    if (!fieldPresent)
         return false;
     return iface->*member != nullptr;
 }
@@ -217,7 +187,7 @@ OpenTuneDocumentController::~OpenTuneDocumentController()
     AppLogger::logNoThrow(araDiagnostic(this) + "DocumentController destructor begin");
     revokeDocumentF0();
 
-    transportRelay_->alive.store(false, std::memory_order_release);
+    transportRelay_->alive = false;
 #if JUCE_MAC
     if (auto timer = std::exchange(transportRelay_->pendingFlush, nullptr))
     {
@@ -256,7 +226,7 @@ void OpenTuneDocumentController::willDestroyDocument(juce::ARADocument*)
     if (renderTerminalRelay_ != nullptr)
         renderTerminalRelay_->clear();
     revokeDocumentF0();
-    transportRelay_->alive.store(false, std::memory_order_release);
+    transportRelay_->alive = false;
 #if JUCE_MAC
     if (auto timer = std::exchange(transportRelay_->pendingFlush, nullptr))
     {
@@ -2143,31 +2113,24 @@ bool OpenTuneDocumentController::hostSeekAvailable()
 
 bool OpenTuneDocumentController::logicHostIsPlaying() const noexcept
 {
-    return logicCommitRestartsPlayback(
-        juce::PluginHostType{}.isLogic(),
-        sharedPlayHeadState_.isPlaying.load(std::memory_order_acquire));
+    return juce::PluginHostType{}.isLogic()
+        && sharedPlayHeadState_.isPlaying.load(std::memory_order_acquire);
 }
 
-bool OpenTuneDocumentController::enqueueHostTransport(
-    const std::function<void(HostTransportCoalescer&)>& mutate)
+bool OpenTuneDocumentController::requestCommitPlaybackPosition(double timeInSeconds)
 {
-    auto relay = transportRelay_;
-    if (relay == nullptr || !relay->alive.load(std::memory_order_acquire) || !mutate)
+    jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
+    const auto& relay = transportRelay_;
+    if (relay == nullptr || !relay->alive || !hostSeekAvailable())
         return false;
 
-    bool schedule = false;
-    {
-        std::lock_guard<std::mutex> lock(relay->mutex);
-        mutate(relay->coalescer);
-        if (!relay->flushScheduled)
-        {
-            relay->flushScheduled = true;
-            schedule = true;
-        }
-    }
+    relay->pendingSeekSeconds = timeInSeconds;
+    relay->pendingRestartIfPlaying = logicHostIsPlaying();
+    if (relay->flushScheduled)
+        return true;
 
-    // A flush is already pending: the coalesced request rides along with it.
-    return schedule ? scheduleHostTransportFlush() : true;
+    relay->flushScheduled = true;
+    return scheduleHostTransportFlush();
 }
 
 // 一次手势只记录一次请求，宿主调用放在消息循环下一拍发出，调用栈不嵌在鼠标事件里。
@@ -2178,7 +2141,7 @@ bool OpenTuneDocumentController::scheduleHostTransportFlush()
    #if JUCE_MAC
     // Logic 在 mouse tracking 模式（kCFRunLoopCommonModes）里丢弃播放控制调用，
     // flush 必须等到默认模式：CFRunLoopTimer 投递，仍走同一个 flushHostTransport()。
-    const bool deferred = deferTransportFlush(transportRelay_->pendingFlush,
+    const bool queued = deferTransportFlush(transportRelay_->pendingFlush,
         [weak = std::weak_ptr<HostTransportRelayState>(transportRelay_)]
         {
             const auto relay = weak.lock();
@@ -2186,158 +2149,76 @@ bool OpenTuneDocumentController::scheduleHostTransportFlush()
                 return;
             if (auto timer = std::exchange(relay->pendingFlush, nullptr))
                 CFRelease(timer);
-            if (relay->alive.load(std::memory_order_acquire))
+            if (relay->alive)
                 relay->owner.flushHostTransport();
         });
-    if (!deferred)
-    {
-        // Timer creation failed: drop the pending slot instead of emitting from
-        // the run-loop mode Logic ignores.
-        if (auto timer = std::exchange(transportRelay_->pendingFlush, nullptr))
-        {
-            CFRunLoopTimerInvalidate(timer);
-            CFRelease(timer);
-        }
-        std::lock_guard<std::mutex> lock(transportRelay_->mutex);
-        transportRelay_->flushScheduled = false;
-    }
-    return deferred;
    #else
     const auto weak = std::weak_ptr<HostTransportRelayState>(transportRelay_);
-    juce::MessageManager::callAsync([weak]()
+    const bool queued = juce::MessageManager::callAsync([weak]()
     {
-        const auto relay = weak.lock();
-        if (relay == nullptr || !relay->alive.load(std::memory_order_acquire))
-            return;
-        relay->owner.flushHostTransport();
+        if (const auto relay = weak.lock(); relay && relay->alive)
+            relay->owner.flushHostTransport();
     });
-    return true;
    #endif
+    if (!queued)
+        transportRelay_->flushScheduled = false;
+    return queued;
 }
 
 bool OpenTuneDocumentController::flushHostTransport()
 {
     jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
-    const auto relay = transportRelay_;
-    if (relay == nullptr || !relay->alive.load(std::memory_order_acquire))
+    const auto& relay = transportRelay_;
+    if (relay == nullptr || !relay->alive || !relay->flushScheduled)
         return false;
 
-    HostTransportBatch batch;
+    const double seekSeconds = relay->pendingSeekSeconds;
+    const bool restartIfPlaying = relay->pendingRestartIfPlaying;
+    relay->flushScheduled = false;
+
+    const auto logResult = [seekSeconds, restartIfPlaying](bool emitted, const char* reason)
     {
-        std::lock_guard<std::mutex> lock(relay->mutex);
-        batch = relay->coalescer.take();
-        relay->flushScheduled = false;
-    }
-
-    return performHostTransportBatch(batch);
-}
-
-bool OpenTuneDocumentController::performHostTransportBatch(const HostTransportBatch& batch)
-{
-    const auto calls = planHostTransportCalls(batch);
-
-    // Every non-empty batch reports exactly one result line, successful preview
-    // flushes included; every rejection names its reason.
-    const auto logResult = [&batch, &calls](bool emitted, const char* reason)
-    {
-        auto line = "ARA-TRANSPORT: host=" + juce::String(batch.seekSeconds, 6)
-            + " plan=" + juce::String(describeHostTransportPlan(calls))
-            + " restart=" + juce::String(batch.restartIfPlaying ? "true" : "false")
+        auto line = "ARA-TRANSPORT: host=" + juce::String(seekSeconds, 6)
+            + " restart=" + juce::String(restartIfPlaying ? "true" : "false")
             + " emitted=" + juce::String(emitted ? "true" : "false");
         if (reason != nullptr)
             line += juce::String(" reason=") + reason;
         AppLogger::log(line);
+        return emitted;
     };
 
-    if (calls.empty())
-    {
-        logResult(false, "empty_plan");
-        return false;
-    }
-
     auto* dc = getDocumentController();
-    if (dc == nullptr)
-    {
-        logResult(false, "no_controller");
-        return false;
-    }
-
-    auto* playbackController = dc->getHostPlaybackController();
+    auto* playbackController = dc != nullptr ? dc->getHostPlaybackController() : nullptr;
     if (playbackController == nullptr)
-    {
-        logResult(false, "no_controller");
-        return false;
-    }
+        return logResult(false, "no_controller");
 
     const ARA::ARAPlaybackControllerInterface* iface = playbackController->getInterface();
     if (iface == nullptr)
-    {
-        logResult(false, "no_interface");
-        return false;
-    }
+        return logResult(false, "no_interface");
 
-    const HostTransportCapabilities capabilities {
-        playbackMemberCallable(iface,
-            ARA_IMPLEMENTS_FIELD(iface, ARAPlaybackControllerInterface, requestStopPlayback),
-            &ARA::ARAPlaybackControllerInterface::requestStopPlayback),
-        playbackMemberCallable(iface,
+    if (!playbackMemberCallable(iface,
             ARA_IMPLEMENTS_FIELD(iface, ARAPlaybackControllerInterface, requestSetPlaybackPosition),
-            &ARA::ARAPlaybackControllerInterface::requestSetPlaybackPosition),
-        playbackMemberCallable(iface,
-            ARA_IMPLEMENTS_FIELD(iface, ARAPlaybackControllerInterface, requestStartPlayback),
-            &ARA::ARAPlaybackControllerInterface::requestStartPlayback)
-    };
+            &ARA::ARAPlaybackControllerInterface::requestSetPlaybackPosition))
+        return logResult(false, "missing_seek");
 
-    // 整批一次性校验所需接口；缺任一项则零调用（不允许发出半序列）。
-    if (const auto rejection = hostTransportPlanRejection(calls, capabilities);
-        rejection != HostTransportRejection::None)
+    if (restartIfPlaying)
     {
-        logResult(false, hostTransportRejectionName(rejection));
-        return false;
+        if (!playbackMemberCallable(iface,
+                ARA_IMPLEMENTS_FIELD(iface, ARAPlaybackControllerInterface, requestStopPlayback),
+                &ARA::ARAPlaybackControllerInterface::requestStopPlayback))
+            return logResult(false, "missing_stop");
+        if (!playbackMemberCallable(iface,
+                ARA_IMPLEMENTS_FIELD(iface, ARAPlaybackControllerInterface, requestStartPlayback),
+                &ARA::ARAPlaybackControllerInterface::requestStartPlayback))
+            return logResult(false, "missing_start");
+
+        playbackController->requestStopPlayback();
     }
+    playbackController->requestSetPlaybackPosition(seekSeconds);
+    if (restartIfPlaying)
+        playbackController->requestStartPlayback();
 
-    for (const auto& call : calls)
-    {
-        switch (call.kind)
-        {
-            case HostTransportCall::Kind::Stop:
-                playbackController->requestStopPlayback();
-                break;
-            case HostTransportCall::Kind::Seek:
-                playbackController->requestSetPlaybackPosition(call.seconds);
-                break;
-            case HostTransportCall::Kind::Start:
-                playbackController->requestStartPlayback();
-                break;
-        }
-    }
-
-    logResult(true, nullptr);
-    return true;
-}
-
-bool OpenTuneDocumentController::requestSetPlaybackPosition(double timeInSeconds)
-{
-    if (!hostSeekAvailable())
-        return false;
-
-    return enqueueHostTransport([timeInSeconds](HostTransportCoalescer& coalescer)
-    {
-        coalescer.previewSeek(timeInSeconds);
-    });
-}
-
-bool OpenTuneDocumentController::requestCommitPlaybackPosition(double timeInSeconds)
-{
-    if (!hostSeekAvailable())
-        return false;
-
-    const bool restart = logicHostIsPlaying();
-
-    return enqueueHostTransport([timeInSeconds, restart](HostTransportCoalescer& coalescer)
-    {
-        coalescer.commitSeek(timeInSeconds, restart);
-    });
+    return logResult(true, nullptr);
 }
 
 // -----------------------------------------------------------------------

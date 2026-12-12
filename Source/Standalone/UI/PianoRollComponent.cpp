@@ -688,12 +688,8 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
             pendingSeekTime_ = time;
             pendingSeekHostTimeAtGesture_ = transport.canonicalSeconds;
         }
-        listeners_.call([time, commit](Listener& l) {
-            if (commit)
-                l.playheadPositionChangeRequested(time);
-            else
-                l.playheadPositionPreviewRequested(time);
-        });
+        if (commit)
+            listeners_.call([time](Listener& l) { l.playheadPositionChangeRequested(time); });
     };
     toolCtx.notifyPitchCurveEdited = [this](int s, int e) {
         listeners_.call([s, e](Listener& l) { l.pitchCurveEdited(s, e); });

@@ -12,7 +12,6 @@
 #include <vector>
 #include <deque>
 #include <functional>
-#include <mutex>
 #include <string>
 #include <utility>
 
@@ -28,7 +27,6 @@
 #include "../Utils/Note.h"
 #include "../Utils/PlaybackSampleGeometry.h"
 #include "../Utils/PlayHeadState.h"
-#include "../Utils/HostTransportCoalescer.h"
 #include "PlaybackRegion.h"
 
 namespace OpenTune {
@@ -155,11 +153,6 @@ public:
 
     void willDestroyAudioSource(juce::ARAAudioSource* audioSource) override;
 
-    // Preview seek. A gesture only records the request and the host call is
-    // issued on the next message-loop turn, so true means the request was
-    // queued, not that the host has already run it. false means rejected (no
-    // playback controller or missing seek interface).
-    bool requestSetPlaybackPosition(double timeInSeconds);
     // Committed seek. On Logic, a seek issued while the host is playing is
     // flushed as stop, then position, then start. Other hosts get a position
     // request only. A gesture only records the request and the host call is
@@ -208,13 +201,11 @@ private:
 
     struct HostTransportRelayState;
     std::shared_ptr<HostTransportRelayState> transportRelay_;
-    bool enqueueHostTransport(const std::function<void(HostTransportCoalescer&)>& mutate);
     // Message thread. Records one flush for the current gesture and reports
     // whether it was accepted; the host call is issued on the next message-loop
     // turn, never on the mouse event's stack.
     bool scheduleHostTransportFlush();
     bool flushHostTransport();
-    bool performHostTransportBatch(const HostTransportBatch& batch);
     bool hostSeekAvailable();
 
     AraF0DocumentFlights f0Flights_;
