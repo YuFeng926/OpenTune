@@ -205,6 +205,7 @@ OpenTuneDocumentController::~OpenTuneDocumentController()
     cancelPendingUpdate();
     // DC/ARA model ownership、F0 completion 和 DC destruction 均在消息线程串行执行。
     requireMessageThread(this, "~OpenTuneDocumentController");
+    notePitchAudition_.shutdown();
     documentReception_->controller.store(nullptr, std::memory_order_release);
     AppLogger::logNoThrow(araDiagnostic(this) + "DocumentController destructor begin");
     revokeDocumentF0();
@@ -228,6 +229,7 @@ OpenTuneDocumentController::~OpenTuneDocumentController()
 void OpenTuneDocumentController::willDestroyDocument(juce::ARADocument*)
 {
     requireMessageThread(this, "willDestroyDocument");
+    notePitchAudition_.close();
     // Revoke the document reception once: render callbacks the runtime still
     // holds resolve it on the message thread and drop late deliveries.
     documentReception_->controller.store(nullptr, std::memory_order_release);
@@ -284,21 +286,24 @@ uint64_t OpenTuneDocumentController::requestNotePitchAudition(
     double startSeconds, double endSeconds, float targetHz)
 {
     JUCE_ASSERT_MESSAGE_THREAD
-    for (auto* renderer : getDocumentController()->getEditorRenderers<OpenTuneEditorRenderer>())
+    const auto* placement = region != nullptr ? findPlaybackRegion(region) : nullptr;
+    if (placement == nullptr)
+        return 0;
+
+    const auto& renderers = getDocumentController()->getEditorRenderers<OpenTuneEditorRenderer>();
+    for (auto* renderer : renderers)
     {
         const double rate = renderer->preparedSampleRate_.load(std::memory_order_acquire);
         if (rate <= 0.0 || !editorRendererOwnsRegion(renderer, region))
             continue;
 
-        if (activeAuditionRenderer_ != renderer)
-        {
-            stopNotePitchAudition(activeAuditionSessionId_);
-            activeAuditionRenderer_ = renderer;
-        }
-        renderer->notePitchAudition_.request(std::move(source), startSeconds, endSeconds,
-                                             targetHz, rate, region);
-        activeAuditionSessionId_ = nextAuditionSessionId_++;
-        return activeAuditionSessionId_;
+        // A concurrent release can reject this owner after the rate check.
+        const auto token = notePitchAudition_.requestForRoute(
+            renderer->auditionGrant_, placement->regionId,
+            renderer == renderers.back() ? std::move(source) : source,
+            startSeconds, endSeconds, targetHz, renderer->preparedSampleRate_);
+        if (token != 0)
+            return token;
     }
 
     // Only the requesting window can cancel its previous session on failure.
@@ -308,21 +313,42 @@ uint64_t OpenTuneDocumentController::requestNotePitchAudition(
 void OpenTuneDocumentController::stopNotePitchAudition(uint64_t sessionId)
 {
     JUCE_ASSERT_MESSAGE_THREAD
-    if (sessionId == 0 || sessionId != activeAuditionSessionId_)
-        return;
-    activeAuditionRenderer_->notePitchAudition_.stop();
-    activeAuditionSessionId_ = 0;
-    activeAuditionRenderer_ = nullptr;
+    notePitchAudition_.stopSession(sessionId);
 }
 
-void OpenTuneDocumentController::editorRendererDestroyed(OpenTuneEditorRenderer& renderer) noexcept
+void OpenTuneDocumentController::verifyActiveAuditionOwnership()
 {
-    renderer.suppressionSlot_.inUse = false;
-    if (activeAuditionRenderer_ == &renderer)
+    JUCE_ASSERT_MESSAGE_THREAD
+    const auto view = notePitchAudition_.suppressionView();
+    const auto activeGen = view.phase.load(std::memory_order_acquire) >> 1;
+    if (activeGen == 0)
+        return;
+
+    const auto activeRegionId = view.target.load(std::memory_order_acquire);
+    juce::ARAPlaybackRegion* activeRegion = nullptr;
+    for (const auto& entry : playbackRegions_)
     {
-        activeAuditionRenderer_ = nullptr;
-        activeAuditionSessionId_ = 0;
+        if (entry.regionId == activeRegionId)
+        {
+            activeRegion = entry.playbackRegion;
+            break;
+        }
     }
+
+    OpenTuneEditorRenderer* owner = nullptr;
+    for (auto* renderer : getDocumentController()->getEditorRenderers<OpenTuneEditorRenderer>())
+    {
+        if (renderer->auditionGrant_.load(std::memory_order_acquire) == activeGen)
+        {
+            owner = renderer;
+            break;
+        }
+    }
+
+    if (owner != nullptr && activeRegion != nullptr && editorRendererOwnsRegion(owner, activeRegion))
+        return;
+
+    notePitchAudition_.revokeAll();
 }
 
 void OpenTuneDocumentController::setKeyboardAuditionSource(std::shared_ptr<NoteAudition> source)
@@ -594,17 +620,13 @@ void OpenTuneDocumentController::willDestroyAudioModification(juce::ARAAudioModi
 
 void OpenTuneDocumentController::didUpdatePlaybackRegionProperties(juce::ARAPlaybackRegion* playbackRegion)
 {
-    for (auto* renderer : getDocumentController()->getEditorRenderers<OpenTuneEditorRenderer>())
-        if (!editorRendererOwnsRegion(renderer, playbackRegion))
-            renderer->removeAuditionRegion(playbackRegion);
+    verifyActiveAuditionOwnership();
     ensurePlaybackRegion(playbackRegion);
     publishDocumentChanges();
 }
 
 void OpenTuneDocumentController::willDestroyPlaybackRegion(juce::ARAPlaybackRegion* playbackRegion)
 {
-    for (auto* renderer : getDocumentController()->getEditorRenderers<OpenTuneEditorRenderer>())
-        renderer->removeAuditionRegion(playbackRegion);
     removePlaybackRegion(playbackRegion);
     publishDocumentChanges();
 }
@@ -1019,24 +1041,15 @@ juce::ARAAudioModification* OpenTuneDocumentController::doCreateAudioModificatio
 
 juce::ARAPlaybackRenderer* OpenTuneDocumentController::doCreatePlaybackRenderer()
 {
-    auto* renderer = new OpenTunePlaybackRenderer(getDocumentController(), this, suppressionSlotHead_);
+    auto* renderer = new OpenTunePlaybackRenderer(getDocumentController(), this,
+                                                   notePitchAudition_.suppressionView());
     renderer->refreshRenderPlanFromDocument();
     return renderer;
 }
 
 juce::ARAEditorRenderer* OpenTuneDocumentController::doCreateEditorRenderer()
 {
-    auto free = std::find_if(auditionSuppressionSlots_.begin(), auditionSuppressionSlots_.end(),
-                             [](const auto& slot) { return !slot.inUse; });
-    auto* slot = free == auditionSuppressionSlots_.end() ? nullptr : &*free;
-    if (slot == nullptr)
-    {
-        slot = &auditionSuppressionSlots_.emplace_back();
-        slot->next = suppressionSlotHead_.load(std::memory_order_relaxed);
-        suppressionSlotHead_.store(slot, std::memory_order_release);
-    }
-    slot->inUse = true;
-    return new OpenTuneEditorRenderer(getDocumentController(), *this, *slot);
+    return new OpenTuneEditorRenderer(getDocumentController(), *this, notePitchAudition_);
 }
 
 juce::ARAEditorView* OpenTuneDocumentController::doCreateEditorView()
@@ -1199,6 +1212,7 @@ PlaybackRegion& OpenTuneDocumentController::ensurePlaybackRegion(juce::ARAPlayba
 
     PlaybackRegion region;
     region.playbackRegion = playbackRegion;
+    region.regionId = nextPlaybackRegionId_++;
     playbackRegions_.push_back(std::move(region));
     return playbackRegions_.back();
 }
@@ -1213,6 +1227,7 @@ OpenTuneDocumentController::makeProjection(const PlaybackRegion& placement) cons
         return projection;
 
     projection.playbackRegion = playbackRegion;
+    projection.regionId = placement.regionId;
 
     // 唯一读取点：DC 消息线程 projection/render plan 构建路径。
     // 音频线程/RenderWorker 只消费 projection 快照，不访问 SDK object。
@@ -2124,12 +2139,12 @@ void OpenTuneDocumentController::invalidateAllModificationCaches()
 
 void OpenTuneDocumentController::removePlaybackRegion(juce::ARAPlaybackRegion* playbackRegion)
 {
-    playbackRegions_.erase(std::remove_if(playbackRegions_.begin(), playbackRegions_.end(),
-                                          [playbackRegion](const PlaybackRegion& region)
-                                          {
-                                              return region.playbackRegion == playbackRegion;
-                                          }),
-                           playbackRegions_.end());
+    const auto* found = findPlaybackRegion(playbackRegion);
+    if (found == nullptr)
+        return;
+
+    notePitchAudition_.revokeRegion(found->regionId);
+    playbackRegions_.erase(playbackRegions_.begin() + (found - playbackRegions_.data()));
 }
 
 auto OpenTuneDocumentController::resolveSeekablePlaybackController()

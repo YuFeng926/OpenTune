@@ -49,17 +49,10 @@ class OpenTuneDocumentController : public juce::ARADocumentControllerSpecialisat
                                    private juce::AsyncUpdater
 {
 public:
-    // Published once, never unlinked: a block can outlive the owning renderer.
-    struct AuditionSuppressionSlot
-    {
-        NotePitchAudition::SuppressionSlots regions{};
-        const AuditionSuppressionSlot* next = nullptr;
-        bool inUse = false; // Message thread only.
-    };
-
     struct PlaybackRegionProjection
     {
         juce::ARAPlaybackRegion* playbackRegion{nullptr};
+        uint64_t regionId{0};
         std::optional<juce::Colour> displayColour;
         double startInPlaybackTime{0.0};
         double endInPlaybackTime{0.0};
@@ -197,6 +190,7 @@ private:
     std::vector<AudioSource> audioSources_;
     std::list<AudioModification> audioModifications_;
     std::vector<PlaybackRegion> playbackRegions_;
+    uint64_t nextPlaybackRegionId_{1};
     std::map<uint64_t, juce::String> araPersistentIdsByObjectId_;
     std::map<juce::String, uint64_t> araObjectIdsByPersistentId_;
 
@@ -381,14 +375,9 @@ private:
     void removePlaybackRegion(juce::ARAPlaybackRegion* playbackRegion);
 
     friend class OpenTuneEditorRenderer;
-    void editorRendererDestroyed(OpenTuneEditorRenderer& renderer) noexcept;
+    void verifyActiveAuditionOwnership();
 
-    std::deque<AuditionSuppressionSlot> auditionSuppressionSlots_;
-    std::atomic<const AuditionSuppressionSlot*> suppressionSlotHead_{nullptr};
-    // Message thread only. A session ends before the audio fade does.
-    OpenTuneEditorRenderer* activeAuditionRenderer_ = nullptr;
-    uint64_t activeAuditionSessionId_ = 0;
-    uint64_t nextAuditionSessionId_ = 1;
+    NotePitchAudition notePitchAudition_;
 
     AuditionRoute auditionRoute_;
     std::vector<std::shared_ptr<NoteAudition>> keyboardAuditionSources_;
@@ -420,6 +409,7 @@ private:
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(OpenTuneDocumentController)
     friend struct OpenTuneDocumentControllerTestAccess;
+    friend struct AuditionRealtimeTestAccess;
 };
 
 const ARA::ARAFactory* JUCE_CALLTYPE createARAFactory();

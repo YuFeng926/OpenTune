@@ -31,17 +31,16 @@ class OpenTunePlaybackRenderer : public juce::ARAPlaybackRenderer,
                                  private juce::AsyncUpdater
 {
 public:
-    using SuppressionSlot = OpenTuneDocumentController::AuditionSuppressionSlot;
     OpenTunePlaybackRenderer(ARA::PlugIn::DocumentController* araDc,
                              OpenTuneDocumentController* docController,
-                             const std::atomic<const SuppressionSlot*>& suppressionSlotHead);
+                             NotePitchAudition::SuppressionView auditionSuppression);
 
     // Published projection of one playback region. The semantic time fields are
     // immutable snapshots of the authoritative owner values; the placement is
     // the fixed integer mapping derived from them at the plan's target rate.
     struct PlaybackRegionRenderItem
     {
-        juce::ARAPlaybackRegion* playbackRegion{nullptr};
+        uint64_t regionId{0};
         double startInPlaybackTime{0.0};
         double endInPlaybackTime{0.0};
         double startInModificationTime{0.0};
@@ -100,7 +99,6 @@ private:
     friend struct OpenTunePlaybackRendererTestAccess;
 
     static_assert(std::atomic<double>::is_always_lock_free);
-    static_assert(std::atomic<const SuppressionSlot*>::is_always_lock_free);
     static_assert(std::atomic<int>::is_always_lock_free,
                   "ARA render plan handoff must be lock-free");
 
@@ -162,7 +160,7 @@ private:
 
     OpenTuneDocumentController* documentController_ = nullptr;
     std::shared_ptr<ContentRenderService> contentRenderService_;
-    const std::atomic<const SuppressionSlot*>& suppressionSlotHead_;
+    NotePitchAudition::SuppressionView auditionSuppression_;
 
     PlanPublication planPublication_;
     // Debug-only pin for the single audio thread that owns readerSlot_.

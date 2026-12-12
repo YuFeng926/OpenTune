@@ -590,6 +590,112 @@ void casePauseAtLastStart()
 }
 } // namespace
 
+namespace OpenTune {
+
+struct ProcessorAuditionTestAccess
+{
+    static NotePitchAudition* localAudition(OpenTuneAudioProcessor& processor) noexcept
+    {
+        return processor.localNotePitchAudition_.get();
+    }
+};
+
+struct AuditionRealtimeTestAccess
+{
+    static bool stageLocal(NotePitchAudition& audition, ContentKey key, float sampleValue, double sampleRate)
+    {
+        PlaybackReadSource source;
+        source.contentKey = key;
+        audition.requestLocal(source, 0.0, 1.0, 440.0f, sampleRate);
+        NotePitchAudition::Request request;
+        {
+            std::lock_guard lock(audition.controlMutex_);
+            if (!audition.hasPending_)
+                return false;
+            request = std::move(audition.pending_);
+            audition.hasPending_ = false;
+        }
+        audition.publish(request, {std::vector<float>(2048, sampleValue), sampleRate});
+        return true;
+    }
+};
+
+} // namespace OpenTune
+
+namespace {
+
+std::shared_ptr<juce::AudioBuffer<float>> makeConstantBuffer(int numSamples, float value)
+{
+    auto buf = std::make_shared<juce::AudioBuffer<float>>(2, numSamples);
+    for (int ch = 0; ch < 2; ++ch)
+        juce::FloatVectorOperations::fill(buf->getWritePointer(ch), value, numSamples);
+    return buf;
+}
+
+bool testStandaloneLocalAuditionFirstBlockAndRelease()
+{
+    OpenTune::OpenTuneAudioProcessor processor;
+    processor.prepareToPlay(kSampleRate, kBlockSize);
+
+    auto* localAudition = OpenTune::ProcessorAuditionTestAccess::localAudition(processor);
+    if (!check(localAudition != nullptr, "standalone_has_local_audition")) return false;
+
+    auto& arrangement = processor.getStandaloneArrangement();
+    const int clipSamples = static_cast<int>(kSampleRate * 4.0);
+    const auto clipA = arrangement.addClip(0, 0.0, makeConstantBuffer(clipSamples, 0.2f), kSampleRate, "ClipA");
+    const auto clipB = arrangement.addClip(1, 0.0, makeConstantBuffer(clipSamples, 0.3f), kSampleRate, "ClipB");
+    const auto* clipAInfo = arrangement.getClip(clipA);
+    if (!check(clipA != 0 && clipB != 0 && clipAInfo != nullptr, "standalone_clips_added")) return false;
+
+    processor.seekToTime(0.0);
+    processor.startPlayback();
+
+    juce::AudioBuffer<float> audio(2, kBlockSize);
+    juce::MidiBuffer midi;
+    for (int i = 0; i < 10; ++i)
+        processor.processBlock(audio, midi);
+
+    const float drySum = audio.getSample(0, kBlockSize - 1);
+    if (!check(std::abs(drySum - 0.5f) < 1e-4f, "dry_two_track_sum_is_0_5")) return false;
+
+    if (!check(OpenTune::AuditionRealtimeTestAccess::stageLocal(*localAudition, clipAInfo->contentKey, 0.4f, kSampleRate),
+               "stage_standalone_audition")) return false;
+
+    // Offline block must not claim or mix audition and must keep both dry tracks.
+    processor.setNonRealtime(true);
+    processor.processBlock(audio, midi);
+    if (!check(std::abs(audio.getSample(0, 0) - 0.5f) < 1e-4f, "offline_block_keeps_dry_and_skips_audition"))
+        return false;
+
+    // First realtime block suppresses target ClipA (0.2), preserves non-target ClipB (0.3), and mixes audition (0.4).
+    processor.setNonRealtime(false);
+    processor.processBlock(audio, midi);
+    if (!check(std::abs(audio.getSample(0, 0) - 0.7f) < 1e-4f
+                   && std::abs(audio.getSample(0, kBlockSize - 1) - 0.7f) < 1e-4f,
+               "first_realtime_block_suppresses_target_and_keeps_other_track"))
+        return false;
+
+    // Same-rate releaseResources + prepareToPlay must hard-revoke with zero tail on the first realtime block.
+    processor.releaseResources();
+    processor.prepareToPlay(kSampleRate, kBlockSize);
+    audio.clear();
+    processor.processBlock(audio, midi);
+    if (!check(audio.getMagnitude(0, 0, kBlockSize) == 0.0f, "same_rate_reprepare_has_no_audition_tail"))
+        return false;
+
+    processor.startPlayback();
+    for (int i = 0; i < 10; ++i)
+        processor.processBlock(audio, midi);
+    if (!check(std::abs(audio.getSample(0, kBlockSize - 1) - 0.5f) < 1e-4f,
+               "same_rate_reprepare_restores_both_dry_tracks"))
+        return false;
+
+    processor.releaseResources();
+    return true;
+}
+
+} // namespace
+
 int main()
 {
     caseIdle();

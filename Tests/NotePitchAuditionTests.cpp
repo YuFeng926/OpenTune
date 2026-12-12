@@ -1,8 +1,33 @@
 #include "Audio/NotePitchAudition.h"
 
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <mutex>
+#include <new>
+#include <thread>
+
+namespace {
+thread_local bool countAllocations = false;
+thread_local std::size_t allocations = 0;
+}
+
+void* operator new(std::size_t size)
+{
+    if (countAllocations)
+        ++allocations;
+    if (void* ptr = std::malloc(size == 0 ? 1 : size))
+        return ptr;
+    throw std::bad_alloc{};
+}
+
+void* operator new[](std::size_t size) { return ::operator new(size); }
+void operator delete(void* ptr) noexcept { std::free(ptr); }
+void operator delete[](void* ptr) noexcept { std::free(ptr); }
+void operator delete(void* ptr, std::size_t) noexcept { std::free(ptr); }
+void operator delete[](void* ptr, std::size_t) noexcept { std::free(ptr); }
 
 namespace {
 int g_failures = 0;
@@ -14,6 +39,16 @@ void expect(bool condition, const char* message)
         std::fprintf(stderr, "FAIL: %s\n", message);
         ++g_failures;
     }
+}
+
+template <typename Callback>
+void expectNoAllocation(Callback callback, const char* message)
+{
+    allocations = 0;
+    countAllocations = true;
+    callback();
+    countAllocations = false;
+    expect(allocations == 0, message);
 }
 
 juce::AudioBuffer<float> makeSineSource(int numSamples)
@@ -37,6 +72,328 @@ OpenTune::NotePitchPreview render(const juce::AudioBuffer<float>& source, double
                                             hop, f0SampleRate, origin);
 }
 } // namespace
+
+namespace OpenTune {
+struct AuditionRealtimeTestAccess {
+    static_assert(NotePitchAudition::kNumSlots == 4);
+    static constexpr uint64_t region = 0x100000001ULL;
+    std::atomic<uint64_t> grant{0}, nextGrant{0};
+    std::atomic<double> rate{kSampleRate};
+    NotePitchAudition engine;
+    const NotePitchAudition::SuppressionView view = engine.suppressionView();
+    juce::AudioBuffer<float> output{1, 2048};
+
+    uint64_t request()
+    {
+        return engine.requestForRoute(grant, region, {}, 0.0, 1.0, 440.0f, rate);
+    }
+
+    // Empty sources keep DSP out of these tests. Stand in for the worker at
+    // dequeue, then use the real locked publication path with known PCM.
+    NotePitchAudition::Request takeRequest(ContentKey key = {})
+    {
+        std::lock_guard lock(engine.controlMutex_);
+        engine.hasPending_ = false;
+        engine.stopRequested_.store(false);
+        NotePitchAudition::Request work;
+        work.generation = engine.routeGeneration_;
+        work.serial = engine.serial_;
+        work.source.contentKey = key;
+        return work;
+    }
+
+    void publish(float value, ContentKey key = {})
+    {
+        engine.publish(takeRequest(key), {std::vector<float>(4096, value), rate.load()});
+        expect(engine.ready_.load() != 0, "current request published");
+    }
+
+    float mix(uint64_t generation, int size, bool playing)
+    {
+        output.clear();
+        engine.mixForGrant(generation, output, size, rate.load(), playing);
+        return output.getMagnitude(0, 0, size);
+    }
+
+    int position(uint64_t token) const
+    {
+        for (const auto& voice : engine.voices_)
+            if (voice.active() && voice.serial == token)
+                return voice.position;
+        return -1;
+    }
+
+    int occupied() const
+    {
+        int count = 0;
+        for (const auto& slot : engine.slots_)
+            count += slot.state.load() == NotePitchAudition::SlotState::InUse;
+        return count;
+    }
+
+    void firstBlock(bool playing)
+    {
+        const auto first = request();
+        publish(0.25f);
+        const auto generation = grant.load();
+        expect(generation != 0 && view.phase.load() == 2 * generation && !view.suppressedRegion(),
+               "publication alone does not suppress");
+        float peak = 0.0f;
+        expectNoAllocation([&] { peak = mix(generation, 64, playing); },
+                           "first grant claim allocated on audio thread");
+        uint64_t suppressed = 0;
+        expectNoAllocation([&] { suppressed = engine.suppressionView().suppressedRegion(); },
+                           "suppression snapshot allocated on audio thread");
+        expect(view.phase.load() == 2 * generation + 1 && suppressed == region,
+               "first block activates suppression");
+        if (playing) {
+            expect(peak == 0 && position(first) == 0, "playing first block leaves PCM untouched");
+            expect(mix(generation, 64, true) == 0.25f && position(first) == 64,
+                   "playing second block starts at PCM zero");
+        } else {
+            expect(peak == 0.25f && position(first) == 64, "stopped first block sounds immediately");
+        }
+
+        const auto second = request();
+        publish(0.5f);
+        expectNoAllocation([&] { peak = mix(generation, 80, true); },
+                           "two-voice crossfade allocated on audio thread");
+        expect(grant == generation && peak > 0.5f
+                   && output.getSample(0, 79) == 0.625f && position(second) == 80
+                   && position(first) == 144 && occupied() == 2,
+               "same route mixes new voice immediately and halves old gain at 5 ms");
+        expect(mix(generation, 80, true) > 0.5f && output.getSample(0, 79) == 0.5f
+                   && position(first) == -1 && occupied() == 1 && view.suppressedRegion() == region,
+               "only the replacement survives the 10 ms boundary");
+    }
+
+    void latestWins(bool playing)
+    {
+        request();
+        publish(0.25f);
+        const auto current = request();
+        expect(engine.ready_ == 0 && occupied() == 0 && mix(grant, 32, playing) == 0
+                   && !view.suppressedRegion() && !engine.isActive(),
+               "new request withdraws unclaimed result before its first block");
+        publish(0.5f);
+        expect(mix(grant, 32, false) == 0.5f, "latest request starts");
+        request();
+        publish(0.75f);
+        request();
+        expect(engine.ready_ == 0 && mix(grant, 32, playing) == 0.5f
+                   && position(current) == 64 && occupied() == 1,
+               "withdrawal leaves the already playing voice intact");
+    }
+
+    void fadeBoundary(double sampleRate, int samples)
+    {
+        rate = sampleRate;
+        const auto token = request();
+        publish(0.5f);
+        expect(mix(grant, 1, false) == 0.5f, "high-rate voice started");
+        engine.stopSession(token);
+        expect(mix(grant, samples, true) > 0.0f && output.getSample(0, samples - 2) > 0.0f
+                   && output.getSample(0, samples - 1) == 0 && !engine.isActive()
+                   && !view.suppressedRegion() && occupied() == 0,
+               "exact 10 ms fade block releases the last slot and suppression");
+    }
+
+    void stopRestart()
+    {
+        const auto old = request();
+        publish(0.25f);
+        expect(mix(grant, 1, false) == 0.25f, "stop/restart voice started");
+        engine.stopSession(old);
+        const auto fresh = request();
+        publish(0.5f);
+        expect(engine.stopThrough_ == old && fresh > old && mix(grant, 80, true) > 0.5f
+                   && position(old) == 81 && position(fresh) == 80 && output.getSample(0, 79) == 0.625f,
+               "stop immediately followed by request fades only the older serial");
+        expect(mix(grant, 80, true) > 0.5f && position(old) == -1 && mix(grant, 160, true) == 0.5f
+                   && position(fresh) == 320 && view.suppressedRegion() == region,
+               "replacement keeps sounding after the stop threshold");
+    }
+
+    void localBlocks()
+    {
+        const ContentKey key{DomainKind::StandaloneClip, 41, 0};
+        PlaybackReadSource source;
+        source.contentKey = key;
+        engine.requestLocal(source, 0, 1, 440.0f, kSampleRate);
+        publish(0.5f, key);
+        output.clear();
+        bool suppressed = false;
+        expectNoAllocation([&] {
+            auto first = engine.beginLocalBlock(kSampleRate);
+            suppressed = first && first.isActive() && first.isContentActive(key) && !first.isContentActive({});
+            first.mix(output, 64, kSampleRate);
+        }, "local claim and mix allocated on audio thread");
+        expect(suppressed, "local suppression is active before the first dry mix");
+        expect(output.getMagnitude(0, 0, 64) == 0.5f, "local first block is audible");
+        {
+            auto early = engine.beginLocalBlock(kSampleRate);
+            expect(early && early.isActive() && !engine.beginLocalBlock(kSampleRate),
+                   "early-return block holds the only lease");
+        }
+        engine.stopLocal();
+        auto fade = engine.beginLocalBlock(kSampleRate);
+        expect(fade && fade.isActive(), "unmixed block returned its lease");
+        output.clear();
+        fade.mix(output, 160, kSampleRate);
+        auto silent = engine.beginLocalBlock(kSampleRate);
+        expect(output.getMagnitude(0, 0, 160) > 0.0f && silent && !silent.isActive()
+                   && !silent.isContentActive(key), "local fade releases dry suppression");
+    }
+
+    void abandonedGrants()
+    {
+        std::array<std::atomic<uint64_t>, 11> editors{};
+        for (size_t i = 0; i < editors.size(); ++i) {
+            auto& slot = editors[i];
+            const auto token = engine.requestForRoute(slot, region + i, {}, 0, 1, 440.0f, rate);
+            publish(0.25f);
+            expect((i == 0 || editors[i - 1] == 0) && mix(slot, 16, false) == 0.25f
+                       && view.suppressedRegion() == region + i && position(token) == 16
+                       && occupied() == 1, "new grant alone reclaims all abandoned voices");
+        }
+        engine.revokeAll(); // grant storage must outlive the active route
+    }
+
+    using Point = NotePitchAudition::TestHookPoint;
+    struct CallbackBarrier {
+        NotePitchAudition& engine;
+        const Point point;
+        std::atomic<int> holders{0}, peakHolders{0};
+        std::atomic<bool> paused{false};
+        juce::WaitableEvent reached, resume;
+
+        CallbackBarrier(NotePitchAudition& audition, Point at) : engine(audition), point(at)
+        {
+            engine.testHookContext_.store(this);
+            engine.testHook_.store([](Point where, void* context) noexcept {
+                auto& gate = *static_cast<CallbackBarrier*>(context);
+                if (where == Point::AfterLeaseAcquired) {
+                    const int count = ++gate.holders;
+                    int peak = gate.peakHolders.load();
+                    while (count > peak && !gate.peakHolders.compare_exchange_strong(peak, count)) {}
+                }
+                if (where == gate.point && !gate.paused.exchange(true)) {
+                    gate.reached.signal();
+                    gate.resume.wait();
+                }
+                if (where == Point::BeforeLeaseReleased)
+                    --gate.holders;
+            });
+        }
+
+        ~CallbackBarrier()
+        {
+            engine.testHook_.store(nullptr);
+            engine.testHookContext_.store(nullptr);
+        }
+    };
+
+    void leaseHandoff()
+    {
+        const auto old = request();
+        publish(0.25f);
+        expect(mix(grant, 16, false) == 0.25f, "old editor is playing");
+        CallbackBarrier gate(engine, Point::AfterLeaseAcquired);
+        juce::AudioBuffer<float> oldOutput(1, 16);
+        oldOutput.clear();
+        std::thread previous([&] { engine.mixForGrant(grant, oldOutput, 16, kSampleRate, false); });
+        gate.reached.wait();
+        engine.requestForRoute(nextGrant, region + 1, {}, 0, 1, 440.0f, rate);
+        publish(0.5f);
+        const auto ready = engine.ready_.load();
+        // Join before releasing: a waiting contender could never finish here.
+        std::thread contender([&] { mix(nextGrant, 16, false); });
+        contender.join();
+        expect(output.getMagnitude(0, 0, 16) == 0 && gate.holders == 1 && gate.peakHolders == 1
+                   && engine.ready_ == ready && position(old) == 16 && !view.suppressedRegion(),
+               "only one lease holder: busy editor cannot consume, mix or release");
+        gate.resume.signal();
+        previous.join();
+        expect(oldOutput.getMagnitude(0, 0, 16) == 0 && gate.holders == 0 && engine.ready_ == ready
+                   && view.phase == 2 * nextGrant.load(), "old callback cannot claim or demote new grant");
+        std::thread retry([&] { mix(nextGrant, 16, false); });
+        retry.join();
+        expect(output.getMagnitude(0, 0, 16) == 0.5f && occupied() == 1 && position(old) == -1
+                   && gate.peakHolders == 1 && gate.holders == 0 && !engine.ready_.load()
+                   && view.suppressedRegion() == region + 1, "next block takes over without old tail");
+    }
+
+    void revokeDuringClaim(bool switchRoute)
+    {
+        request();
+        publish(0.25f);
+        CallbackBarrier gate(engine, Point::AfterReceiveReadyBeforePhaseCommit);
+        std::thread previous([&] { mix(grant, 16, false); });
+        gate.reached.wait();
+        expect(engine.ready_ == 0 && occupied() == 1 && view.phase == 2 * grant.load(),
+               "old callback has claimed its PCM but not activated suppression");
+        if (switchRoute) {
+            engine.requestForRoute(nextGrant, region + 1, {}, 0, 1, 440.0f, rate);
+            publish(0.5f);
+        } else {
+            engine.revokeRegion(region);
+        }
+        const auto ready = engine.ready_.load();
+        gate.resume.signal();
+        previous.join();
+        expect(output.getMagnitude(0, 0, 16) == 0 && !engine.isActive() && !view.suppressedRegion()
+                   && view.phase == 2 * nextGrant.load() && engine.ready_ == ready
+                   && occupied() == (switchRoute ? 1 : 0),
+               "revoked claim fails phase commit, releases only its own slot and stays silent");
+        if (switchRoute)
+            expect(mix(nextGrant, 16, false) == 0.5f && occupied() == 1
+                       && view.suppressedRegion() == region + 1, "new publication survives old claim");
+    }
+
+    void latePublication()
+    {
+        request();
+        const auto old = takeRequest();
+        juce::WaitableEvent resume;
+        std::thread worker([&] {
+            resume.wait();
+            engine.publish(old, {std::vector<float>(256, 0.25f), kSampleRate});
+        });
+        engine.revokeRegion(region);
+        engine.requestForRoute(nextGrant, region + 1, {}, 0, 1, 440.0f, rate);
+        publish(0.5f);
+        const auto ready = engine.ready_.load();
+        resume.signal();
+        worker.join();
+        expect(engine.ready_ == ready && NotePitchAudition::unpackGen(ready) == nextGrant
+                   && occupied() == 1 && mix(nextGrant, 16, false) == 0.5f,
+               "revoked worker cannot overwrite a newer publication");
+    }
+
+    void lateRelease()
+    {
+        request();
+        engine.publish(takeRequest(), {{0.25f, 0.25f}, kSampleRate});
+        const auto old = grant.load();
+        expect(mix(old, 1, false) == 0.25f, "old voice has one sample left");
+        CallbackBarrier gate(engine, Point::BeforeFinalPhaseDemote);
+        std::thread previous([&] { mix(old, 1, false); });
+        gate.reached.wait();
+        expect(output.getSample(0, 0) == 0.25f && !engine.isActive() && view.suppressedRegion() == region,
+               "old final sample mixed before demotion");
+        engine.requestForRoute(nextGrant, region + 1, {}, 0, 1, 440.0f, rate);
+        const auto authorised = 2 * nextGrant.load();
+        expect(authorised != 0 && view.phase == authorised, "switch arms the new generation");
+        gate.resume.signal();
+        previous.join();
+        expect(view.phase == authorised && !view.suppressedRegion() && occupied() == 0,
+               "old final sample cannot demote a newer grant");
+        publish(0.5f);
+        expect(mix(nextGrant, 16, false) == 0.5f && view.phase == authorised + 1
+                   && view.suppressedRegion() == region + 1, "new grant activates after old final CAS");
+    }
+};
+} // namespace OpenTune
 
 int main()
 {
@@ -71,6 +428,22 @@ int main()
     const auto longSource = makeSineSource(16000);
     expect(render(longSource, 0, 63, 0.64, 0.70).mono.empty(),
            "start past the F0 track end has no covering frame");
+
+    using Probe = OpenTune::AuditionRealtimeTestAccess;
+    for (const bool playing : {false, true}) {
+        Probe{}.firstBlock(playing);
+        Probe{}.latestWins(playing);
+    }
+    Probe{}.fadeBoundary(96000.0, 960);
+    Probe{}.fadeBoundary(192000.0, 1920);
+    Probe{}.localBlocks();
+    Probe{}.stopRestart();
+    Probe{}.abandonedGrants();
+    Probe{}.leaseHandoff();
+    Probe{}.revokeDuringClaim(false);
+    Probe{}.revokeDuringClaim(true);
+    Probe{}.lateRelease();
+    Probe{}.latePublication();
 
     std::printf("NotePitchAuditionTests: %d failures\n", g_failures);
     return g_failures;

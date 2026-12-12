@@ -444,6 +444,7 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
 #endif
 
     auto appPreferences = araBound ? std::unique_ptr<AppPreferences>{} : std::make_unique<AppPreferences>();
+    std::unique_ptr<NotePitchAudition> localNotePitchAudition;
     std::shared_ptr<ContentRenderService> crs;
 #if JucePlugin_Build_Standalone
     auto srcStore = std::make_shared<SourceStore>();
@@ -452,6 +453,7 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
     // Bind processor's render callback to CRS via ExecutionLease (ARA 重构路由改制)
     if (!araBound)
     {
+        localNotePitchAudition = std::make_unique<NotePitchAudition>();
         crs = std::make_shared<ContentRenderService>();
         ContentRenderService::ExecutionLease lease;
         lease.owner = this;
@@ -1222,6 +1224,7 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
     f0ExtractionService_ = std::move(f0SvcOwner);
     referenceAnalysisService_ = std::move(refSvc);
     appPreferences_ = std::move(appPreferences);
+    localNotePitchAudition_ = std::move(localNotePitchAudition);
 #if JucePlugin_Build_Standalone
     sourceStore_ = std::move(srcStore);
 #endif
@@ -1571,8 +1574,8 @@ void OpenTuneAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBloc
     currentSampleRate_ = sampleRate;
     currentBlockSize_ = samplesPerBlock;
 
-    // ARA audition resources belong to the editor renderer, not the UI instance.
-    notePitchAudition_.stop();
+    if (localNotePitchAudition_ != nullptr)
+        localNotePitchAudition_->revokeAll();
 
     // Real sample rate change: project transportCursor_ from old rate to new rate
     if (realRateChange) {
@@ -1644,8 +1647,8 @@ void OpenTuneAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBloc
 }
 
 void OpenTuneAudioProcessor::releaseResources() {
-    // 停止可能仍在进行的音符移调试听（设备即将释放）
-    notePitchAudition_.stop();
+    if (localNotePitchAudition_ != nullptr)
+        localNotePitchAudition_->revokeAll();
 
     const RuntimePhase entryPhase = phase_;  // snapshot before any mutation
     // Cancel transition; align cursors, gain=0
@@ -1804,6 +1807,7 @@ void OpenTuneAudioProcessor::didBindToARA() noexcept
     // processor-local 路径）。若 runtime 在绑定前已初始化（prepareToPlay /
     // createEditor 先到），这里一次性拆掉旧 regular 路径；若初始化时就已绑定，
     // 以下成员全为空，清理为 no-op。放在 replay 之后，保持既有 restore 顺序。
+    localNotePitchAudition_.reset();
     if (contentRenderService_) {
         // detach 必须先于 clearAll：先摘掉 processor lease，render worker 才不会
         // 在清理中途进入 processor 回调。
@@ -2079,6 +2083,11 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     // of truth for audio positioning. No fallback from timeInSeconds.
     if (auto* captureSession = getCaptureSession())
     {
+        const double rate = getSampleRate();
+        auto localAudition = (!isNonRealtime() && localNotePitchAudition_ != nullptr)
+            ? localNotePitchAudition_->beginLocalBlock(rate)
+            : NotePitchAudition::LocalBlock{};
+
         if (hostPosOpt.hasValue())
             updateHostTransportSnapshot(*hostPosOpt);
 
@@ -2090,10 +2099,10 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
             isPlaying = hostPosOpt->getIsPlaying();
         }
 
-        captureSession->processBlock(buffer, hostAbsoluteSample, getSampleRate(), isPlaying);
-        if (!isNonRealtime() && notePitchAudition_.isActive())
+        captureSession->processBlock(buffer, hostAbsoluteSample, rate, isPlaying);
+        if (localAudition.isActive())
             buffer.clear();
-        mixAuditions(buffer, numSamples, static_cast<double>(getSampleRate()));
+        mixAuditions(buffer, numSamples, rate, &localAudition);
         outputSpectrumAnalyzer_.push(buffer);
         return;
     }
@@ -2151,9 +2160,13 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     // Determine read cursor for this block (fixed from audioReadCursor_)
     const int64_t blockStartSample = audioReadCursor_;
 
-    // Stopped/Paused with no active transition — only piano audition
+    auto localAudition = (!isNonRealtime() && localNotePitchAudition_ != nullptr)
+        ? localNotePitchAudition_->beginLocalBlock(deviceSampleRate)
+        : NotePitchAudition::LocalBlock{};
+
+    // Stopped/Paused with no active transition: auditions only.
     if (phase_ != RuntimePhase::Playing && !transitionActive_) {
-        mixAuditions(buffer, numSamples, deviceSampleRate);
+        mixAuditions(buffer, numSamples, deviceSampleRate, &localAudition);
         outputSpectrumAnalyzer_.push(buffer);
         jassert(standaloneArrangement_ != nullptr);
         for (int trackId = 0; trackId < MAX_TRACKS; ++trackId) {
@@ -2221,8 +2234,7 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
             bool trackHasOutput = false;
 
             for (const auto& placement : track.placements) {
-                if (!isNonRealtime()
-                    && notePitchAudition_.isContentActive(placement.contentKey))
+                if (localAudition.isContentActive(placement.contentKey))
                     continue;
 
                 // 快照在 prepare/来源/TimeGrid/编排变化时冻结来源视图与固定几何；
@@ -2329,7 +2341,7 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         }
     }
 
-    mixAuditions(buffer, numSamples, deviceSampleRate);
+    mixAuditions(buffer, numSamples, deviceSampleRate, &localAudition);
 
     // Standalone 频谱分析：接收最终输出（含 pianoKeyAudition 混音）
     outputSpectrumAnalyzer_.push(buffer);
@@ -3515,7 +3527,8 @@ void OpenTuneAudioProcessor::mixDocumentAuditions(juce::AudioBuffer<float>& buff
 #endif
 }
 
-void OpenTuneAudioProcessor::mixAuditions(juce::AudioBuffer<float>& buffer, int numSamples, double sampleRate)
+void OpenTuneAudioProcessor::mixAuditions(juce::AudioBuffer<float>& buffer, int numSamples, double sampleRate,
+                                         NotePitchAudition::LocalBlock* localAudition)
 {
     pianoKeyAudition_.mixIntoBuffer(buffer, numSamples, sampleRate);
 #if JucePlugin_Enable_ARA
@@ -3526,9 +3539,8 @@ void OpenTuneAudioProcessor::mixAuditions(juce::AudioBuffer<float>& buffer, int 
     }
 #endif
     noteAudition_->mixIntoBuffer(buffer, numSamples, sampleRate);
-    // 音符移调预览仅在实时处理时混入；离线（宿主 bounce/export）渲染静音。
-    if (!isNonRealtime())
-        notePitchAudition_.mixIntoBuffer(buffer, numSamples, sampleRate);
+    if (localAudition != nullptr)
+        localAudition->mix(buffer, numSamples, sampleRate);
 }
 
 void OpenTuneAudioProcessor::auditionNotePitch(ContentKey key, double startSeconds, double endSeconds, float targetHz)
@@ -3566,8 +3578,8 @@ void OpenTuneAudioProcessor::auditionNotePitch(ContentKey key, double startSecon
         return;
     }
 #endif
-    notePitchAudition_.request(std::move(source), startSeconds, endSeconds, targetHz,
-                               static_cast<double>(getSampleRate()));
+    localNotePitchAudition_->requestLocal(std::move(source), startSeconds, endSeconds, targetHz,
+                                          static_cast<double>(getSampleRate()));
 }
 
 void OpenTuneAudioProcessor::stopNotePitchAudition()
@@ -3583,7 +3595,8 @@ void OpenTuneAudioProcessor::stopNotePitchAudition()
         return;
     }
 #endif
-    notePitchAudition_.stop();
+    if (localNotePitchAudition_ != nullptr)
+        localNotePitchAudition_->stopLocal();
 }
 
 RenderCache::ChunkStats OpenTuneAudioProcessor::getReadableContentChunkStats(ContentKey key) const noexcept

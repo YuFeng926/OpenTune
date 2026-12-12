@@ -84,11 +84,11 @@ RegionAnchors makeRegionAnchors(const PlaybackReadSource& source,
 OpenTunePlaybackRenderer::OpenTunePlaybackRenderer(
     ARA::PlugIn::DocumentController* araDc,
     OpenTuneDocumentController* docController,
-    const std::atomic<const SuppressionSlot*>& suppressionSlotHead)
+    NotePitchAudition::SuppressionView auditionSuppression)
     : juce::ARAPlaybackRenderer(araDc)
     , documentController_(docController)
     , contentRenderService_(docController->getContentRenderServiceShared())
-    , suppressionSlotHead_(suppressionSlotHead)
+    , auditionSuppression_(auditionSuppression)
 {
 }
 
@@ -193,7 +193,7 @@ std::shared_ptr<OpenTunePlaybackRenderer::RenderPlan> OpenTunePlaybackRenderer::
             continue;
 
         PlaybackRegionRenderItem item;
-        item.playbackRegion = projection.playbackRegion;
+        item.regionId = projection.regionId;
         item.startInPlaybackTime = projection.startInPlaybackTime;
         item.endInPlaybackTime = projection.endInPlaybackTime;
         item.startInModificationTime = projection.startInModificationTime;
@@ -330,6 +330,8 @@ bool OpenTunePlaybackRenderer::processBlock(juce::AudioBuffer<float>& buffer,
     renderThreadId_ = blockThread;
 #endif
 
+    const uint64_t suppressedRegionId = (realtime == juce::AudioProcessor::Realtime::yes)
+        ? auditionSuppression_.suppressedRegion() : 0;
     const int numSamples = buffer.getNumSamples();
     buffer.clear();
 
@@ -355,21 +357,11 @@ bool OpenTunePlaybackRenderer::processBlock(juce::AudioBuffer<float>& buffer,
         blockStartSample,
         blockStartSample + static_cast<int64_t>(numSamples)};
 
-    const auto* head = realtime == juce::AudioProcessor::Realtime::yes
-        ? suppressionSlotHead_.load(std::memory_order_acquire) : nullptr;
-    const auto suppressed = [head](const void* region) noexcept {
-        for (auto* slot = head; slot != nullptr; slot = slot->next)
-            for (const auto& target : slot->regions)
-                if (target.load(std::memory_order_acquire) == region)
-                    return true;
-        return false;
-    };
-
     for (const auto& item : plan->items)
     {
         const auto overlap = PlaybackSampleGeometry::intersect(
             PlaybackSampleGeometry::hostPlaybackSpan(item.placement), blockSpan);
-        if (overlap.empty() || suppressed(item.playbackRegion))
+        if (overlap.empty() || (suppressedRegionId != 0 && item.regionId == suppressedRegionId))
             continue;
 
         const int destinationStartSample =

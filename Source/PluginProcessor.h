@@ -627,8 +627,9 @@ private:
 
     /** 始终混入 pianoKeyAudition_。ARA 模式另混入文档键盘试听，移调试听由
         OpenTuneEditorRenderer 负责。非 ARA 模式混入本地 noteAudition_，
-        仅在实时处理时混入 notePitchAudition_。 */
-    void mixAuditions(juce::AudioBuffer<float>& buffer, int numSamples, double sampleRate);
+        移调试听仅使用当前实时块已领取的租约。 */
+    void mixAuditions(juce::AudioBuffer<float>& buffer, int numSamples, double sampleRate,
+                      NotePitchAudition::LocalBlock* localAudition = nullptr);
 
 public:
     // Track State Management
@@ -1164,7 +1165,7 @@ private:
     UndoManager undoManager_;
     PianoKeyAudition pianoKeyAudition_;
     std::shared_ptr<NoteAudition> noteAudition_ = std::make_shared<NoteAudition>();
-    NotePitchAudition notePitchAudition_;
+    std::unique_ptr<NotePitchAudition> localNotePitchAudition_;
     PlacementChangedCallback placementChangedCallback_;
 #if JucePlugin_Build_Standalone
     ContentChangedCallback contentChangedCallback_;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <juce_audio_processors/juce_audio_processors.h>
 
 namespace OpenTune {
@@ -11,6 +12,7 @@ namespace OpenTune {
 struct PlaybackRegion
 {
     juce::ARAPlaybackRegion* playbackRegion{nullptr};
+    uint64_t regionId{0};
 
     bool hasValidPlacement() const noexcept;
 };

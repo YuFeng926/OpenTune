@@ -13,7 +13,7 @@
 #include <cmath>
 #include <limits>
 #include <mutex>
-#include <thread>
+#include <utility>
 
 #include "CDSPResampler.h"
 #include "../DSP/PhaseVocoderPitchShifter.h"
@@ -262,113 +262,184 @@ NotePitchPreview renderNotePitchPreview(
 // NotePitchAudition
 // ============================================================================
 
-NotePitchAudition::NotePitchAudition(SuppressionSlots* suppressionSlots)
-    : juce::Thread("NotePitchAudition"), suppressionSlots_(suppressionSlots)
+NotePitchAudition::NotePitchAudition() : juce::Thread("NotePitchAudition")
 {
 }
 
 NotePitchAudition::~NotePitchAudition()
 {
-    {
-        std::lock_guard<std::mutex> lock(requestMutex_);
-        cancelRequestLocked();
+    shutdown();
+}
+
+uint64_t NotePitchAudition::requestLocal(PlaybackReadSource source, double startSeconds,
+                                         double endSeconds, float targetHz, double outputSampleRate)
+{
+    std::lock_guard lock(controlMutex_);
+    return requestLocked(localGrant_, kLocalRegionId,
+                         {std::move(source), startSeconds, endSeconds, targetHz, outputSampleRate});
+}
+
+uint64_t NotePitchAudition::requestForRoute(std::atomic<uint64_t>& grantSlot, uint64_t regionId,
+                                            PlaybackReadSource source, double startSeconds,
+                                            double endSeconds, float targetHz,
+                                            const std::atomic<double>& preparedSampleRate)
+{
+    std::lock_guard lock(controlMutex_);
+    return requestLocked(grantSlot, regionId,
+                         {std::move(source), startSeconds, endSeconds, targetHz,
+                          preparedSampleRate.load(std::memory_order_acquire)});
+}
+
+uint64_t NotePitchAudition::requestLocked(std::atomic<uint64_t>& grantSlot, uint64_t regionId,
+                                          Request&& request)
+{
+    if (closed_ || request.outputSampleRate <= 0.0)
+        return 0;
+
+    request.serial = ++serial_;
+    const bool sameRoute = routeGeneration_ != 0 && activeGrant_ == &grantSlot
+        && activeTarget_ == regionId && activeSampleRate_ == request.outputSampleRate;
+    if (sameRoute) {
+        cancelPendingLocked();
+    } else {
+        revokeLocked();
+        routeGeneration_ = request.serial;
+        activeGrant_ = &grantSlot;
+        activeTarget_ = regionId;
+        activeSampleRate_ = request.outputSampleRate;
+        target_.store(regionId, std::memory_order_release);
+        grantSlot.store(routeGeneration_, std::memory_order_release);
+        phase_.store(2 * routeGeneration_, std::memory_order_release);
     }
+
+    request.generation = routeGeneration_;
+    pending_ = std::move(request);
+    hasPending_ = true;
+    if (!isThreadRunning())
+        startThread(juce::Thread::Priority::low);
+    wakeup_.signal();
+    return serial_;
+}
+
+void NotePitchAudition::cancelPendingLocked()
+{
+    recycleReady(ready_.exchange(0, std::memory_order_acq_rel));
+    stopRequested_.store(true, std::memory_order_release);
+    pending_ = {};
+    hasPending_ = false;
+}
+
+void NotePitchAudition::stopLocked()
+{
+    cancelPendingLocked();
+    stopThrough_.store(serial_, std::memory_order_release);
+}
+
+void NotePitchAudition::stopSession(uint64_t sessionToken)
+{
+    std::lock_guard lock(controlMutex_);
+    if (sessionToken != 0 && sessionToken == serial_ && routeGeneration_ != 0)
+        stopLocked();
+}
+
+void NotePitchAudition::stopLocal()
+{
+    std::lock_guard lock(controlMutex_);
+    if (routeGeneration_ != 0)
+        stopLocked();
+}
+
+void NotePitchAudition::revokeLocked()
+{
+    phase_.store(0, std::memory_order_release);
+    cancelPendingLocked();
+    if (activeGrant_ != nullptr)
+        activeGrant_->store(0, std::memory_order_release);
+    routeGeneration_ = 0;
+    activeTarget_ = 0;
+    activeGrant_ = nullptr;
+    activeSampleRate_ = 0.0;
+}
+
+void NotePitchAudition::updatePreparedSampleRate(std::atomic<uint64_t>& grantSlot,
+                                                 std::atomic<double>& preparedSampleRate,
+                                                 double sampleRate)
+{
+    std::lock_guard lock(controlMutex_);
+    if (activeGrant_ == &grantSlot && (sampleRate <= 0.0 || sampleRate != activeSampleRate_))
+        revokeLocked();
+    preparedSampleRate.store(sampleRate, std::memory_order_release);
+}
+
+void NotePitchAudition::revokeRegion(uint64_t regionId)
+{
+    std::lock_guard lock(controlMutex_);
+    if (routeGeneration_ != 0 && activeTarget_ == regionId)
+        revokeLocked();
+}
+
+void NotePitchAudition::revokeAll()
+{
+    std::lock_guard lock(controlMutex_);
+    revokeLocked();
+}
+
+void NotePitchAudition::close()
+{
+    std::lock_guard lock(controlMutex_);
+    closed_ = true;
+    revokeLocked();
+}
+
+void NotePitchAudition::shutdown()
+{
+    close();
     signalThreadShouldExit();
     wakeup_.signal();
-
     waitForThreadToExit(-1);
     reclaimReturnedSlots();
 }
 
-void NotePitchAudition::request(PlaybackReadSource source,
-                                double startSeconds,
-                                double endSeconds,
-                                float targetHz,
-                                double outputSampleRate,
-                                const void* targetRegion)
+uint64_t NotePitchAudition::SuppressionView::suppressedRegion() const noexcept
 {
-    {
-        std::lock_guard<std::mutex> lock(requestMutex_);
-        const uint64_t generation =
-            controlGeneration_.load(std::memory_order_relaxed) + 1;
-        stopRequested_.store(true, std::memory_order_release);
-        controlGeneration_.store(generation, std::memory_order_seq_cst);
-        pending_.source = std::move(source);
-        pending_.startSeconds = startSeconds;
-        pending_.endSeconds = endSeconds;
-        pending_.targetHz = targetHz;
-        pending_.outputSampleRate = outputSampleRate;
-        pending_.targetRegion = targetRegion;
-        latestRequestTarget_ = targetRegion;
-        pending_.generation = generation;
-        hasPending_ = true;
-    }
-    reclaimReturnedSlots();
-    if (!isThreadRunning())
-        startThread(juce::Thread::Priority::low);
-    wakeup_.signal();
+    const auto a = phase.load(std::memory_order_acquire);
+    if ((a & 1u) == 0)
+        return 0;
+    const auto region = target.load(std::memory_order_acquire);
+    const auto b = phase.load(std::memory_order_acquire);
+    return a == b ? region : 0;
 }
 
-uint64_t NotePitchAudition::cancelRequestLocked()
+void NotePitchAudition::Voice::fadeOut(double outputSampleRate) noexcept
 {
-    stopRequested_.store(true, std::memory_order_release);
-    const auto generation = controlGeneration_.load(std::memory_order_relaxed) + 1;
-    controlGeneration_.store(generation, std::memory_order_seq_cst);
-    hasPending_ = false;
-    pending_ = Request{};
-    latestRequestTarget_ = nullptr;
-    return generation;
-}
-
-void NotePitchAudition::stop()
-{
-    {
-        std::lock_guard<std::mutex> lock(requestMutex_);
-        stopGeneration_.store(cancelRequestLocked(), std::memory_order_seq_cst);
-    }
-    reclaimReturnedSlots();
-    wakeup_.signal();
-}
-
-void NotePitchAudition::cancelTargetRegion(const void* region)
-{
-    {
-        std::lock_guard<std::mutex> lock(requestMutex_);
-        if (latestRequestTarget_ == region)
-            cancelRequestLocked();
-    }
-    if (suppressionSlots_ != nullptr) {
-        for (auto& slot : *suppressionSlots_) {
-            const void* expected = region;
-            slot.compare_exchange_strong(expected, nullptr, std::memory_order_seq_cst);
-        }
-    }
-}
-
-void NotePitchAudition::resetAudioState()
-{
-    stop();
-    for (int v = 0; v < kNumVoices; ++v)
-        releaseVoice(v);
-    appliedStopGeneration_ = stopGeneration_.load(std::memory_order_acquire);
-    reclaimReturnedSlots();
+    if (slotIndex < 0 || fadeRemaining >= 0)
+        return;
+    fadeTotal = std::max(1, static_cast<int>(
+        TimeCoordinate::secondsToSamplesExact(kFadeSeconds, outputSampleRate)));
+    fadeRemaining = fadeTotal;
 }
 
 bool NotePitchAudition::isActive() const noexcept
 {
     for (const auto& voice : voices_) {
-        if (voice.slotIndex >= 0 && (voice.gain > 0.0f || voice.targetGain > 0.0f))
+        if (voice.active())
             return true;
     }
     return false;
 }
 
-bool NotePitchAudition::isContentActive(const ContentKey& key) const noexcept
+bool NotePitchAudition::LocalBlock::isActive() const noexcept
 {
-    for (const auto& voice : voices_) {
-        if (voice.slotIndex >= 0
-                && slots_[static_cast<size_t>(voice.slotIndex)].snippet.contentKey == key
-                && (voice.gain > 0.0f || voice.targetGain > 0.0f))
+    return owner_ != nullptr && owner_->isActive();
+}
+
+bool NotePitchAudition::LocalBlock::isContentActive(const ContentKey& key) const noexcept
+{
+    if (owner_ == nullptr)
+        return false;
+    for (const auto& voice : owner_->voices_) {
+        if (voice.active()
+            && owner_->slots_[static_cast<size_t>(voice.slotIndex)].snippet.contentKey == key)
             return true;
     }
     return false;
@@ -377,286 +448,262 @@ bool NotePitchAudition::isContentActive(const ContentKey& key) const noexcept
 int NotePitchAudition::claimBuildSlot() noexcept
 {
     for (int i = 0; i < kNumSlots; ++i) {
-        auto& slot = slots_[static_cast<size_t>(i)];
-        for (const SlotState available : {SlotState::Free, SlotState::Returned}) {
-            uint8_t expected = static_cast<uint8_t>(available);
-            if (!slot.state.compare_exchange_strong(
-                    expected, static_cast<uint8_t>(SlotState::Building),
-                    std::memory_order_acq_rel, std::memory_order_acquire))
-                continue;
-            slot.snippet = Snippet{};
+        const auto state = slots_[static_cast<size_t>(i)].state.load(std::memory_order_acquire);
+        if (state == SlotState::Free || state == SlotState::Returned)
             return i;
-        }
-    }
-
-    for (int i = 0; i < kNumSlots; ++i) {
-        auto& slot = slots_[static_cast<size_t>(i)];
-        uint8_t expected = static_cast<uint8_t>(SlotState::Pending);
-        if (!slot.state.compare_exchange_strong(
-                expected, static_cast<uint8_t>(SlotState::Building),
-                std::memory_order_acq_rel, std::memory_order_acquire))
-            continue;
-        slot.snippet = Snippet{};
-        return i;
     }
     return -1;
 }
 
-void NotePitchAudition::discardPendingSlots() noexcept
+void NotePitchAudition::recycleReady(uint64_t packed) noexcept
 {
-    for (auto& slot : slots_) {
-        uint8_t expected = static_cast<uint8_t>(SlotState::Pending);
-        if (!slot.state.compare_exchange_strong(
-                expected, static_cast<uint8_t>(SlotState::Building),
-                std::memory_order_acq_rel, std::memory_order_acquire))
-            continue;
-        slot.snippet = Snippet{};
-        slot.state.store(static_cast<uint8_t>(SlotState::Free),
-                         std::memory_order_release);
-    }
+    if (packed == 0)
+        return;
+    auto& slot = slots_[static_cast<size_t>(unpackSlot(packed))];
+    slot.snippet = {};
+    slot.state.store(SlotState::Free, std::memory_order_release);
 }
 
 void NotePitchAudition::returnSlot(int slotIndex) noexcept
 {
-    slots_[static_cast<size_t>(slotIndex)].state.store(
-        static_cast<uint8_t>(SlotState::Returned), std::memory_order_release);
+    slots_[static_cast<size_t>(slotIndex)].state.store(SlotState::Returned, std::memory_order_release);
 }
 
-void NotePitchAudition::releaseVoice(int voiceIndex) noexcept
+void NotePitchAudition::releaseVoice(Voice& voice) noexcept
 {
-    auto& voice = voices_[voiceIndex];
-    if (suppressionSlots_ != nullptr)
-        (*suppressionSlots_)[static_cast<size_t>(voiceIndex)].store(nullptr, std::memory_order_release);
     if (voice.slotIndex >= 0)
         returnSlot(voice.slotIndex);
-    voice = Voice{};
+    voice = {};
 }
 
 void NotePitchAudition::reclaimReturnedSlots() noexcept
 {
     for (auto& slot : slots_) {
-        uint8_t expected = static_cast<uint8_t>(SlotState::Returned);
-        if (!slot.state.compare_exchange_strong(
-                expected, static_cast<uint8_t>(SlotState::Building),
-                std::memory_order_acq_rel, std::memory_order_acquire))
-            continue;
-        slot.snippet = Snippet{};
-        slot.state.store(static_cast<uint8_t>(SlotState::Free),
-                         std::memory_order_release);
+        if (slot.state.load(std::memory_order_acquire) == SlotState::Returned) {
+            slot.snippet = {};
+            slot.state.store(SlotState::Free, std::memory_order_release);
+        }
     }
 }
 
 void NotePitchAudition::run()
 {
-    Request request;
-    bool hasRequest = false;
-
     while (!threadShouldExit()) {
-        reclaimReturnedSlots();
-
-        if (!hasRequest) {
-            std::lock_guard<std::mutex> lock(requestMutex_);
+        Request request;
+        {
+            std::lock_guard lock(controlMutex_);
+            reclaimReturnedSlots();
             if (hasPending_) {
                 request = std::move(pending_);
-                pending_ = Request{};
+                pending_ = {};
                 hasPending_ = false;
-                if (request.generation == controlGeneration_.load(std::memory_order_acquire)) {
-                    stopRequested_.store(false, std::memory_order_release);
-                    hasRequest = true;
-                }
+                stopRequested_.store(false, std::memory_order_release);
             }
         }
-
-        if (!hasRequest) {
+        if (request.serial == 0) {
             wakeup_.wait();
             continue;
         }
 
-        if (threadShouldExit())
-            break;
-
-        if (request.generation != controlGeneration_.load(std::memory_order_acquire)) {
-            request = Request{};
-            hasRequest = false;
-            continue;
-        }
-
-        const int slotIndex = claimBuildSlot();
-        if (slotIndex < 0) {
-            if (threadShouldExit()
-                    || request.generation != controlGeneration_.load(std::memory_order_acquire)
-                    || stopRequested_.load(std::memory_order_acquire)) {
-                request = Request{};
-                hasRequest = false;
-                continue;
-            }
-            std::this_thread::yield();
-            continue;
-        }
-
         const auto& source = request.source;
-        NotePitchPreview preview;
-        if (source.hasAudio() && source.contentSnapshot != nullptr
-                && source.contentSnapshot->pitchCurve != nullptr) {
-            // 快照保留完整的 F0 曲线，试听范围由 F0Timeline 按曲线原点相位定位。
-            const auto& curve = *source.contentSnapshot->pitchCurve;
-            const auto& track = curve.getOriginalF0();
-            preview = renderNotePitchPreview(
-                *source.canonicalBuffer,
-                source.canonicalSampleRate,
-                request.startSeconds,
-                request.endSeconds,
-                request.targetHz,
-                request.outputSampleRate,
-                track.data(), static_cast<int>(track.size()),
-                curve.getHopSize(), curve.getSampleRate(), curve.getOriginSeconds(),
-                &stopRequested_);
-        }
-
-        auto& slot = slots_[static_cast<size_t>(slotIndex)];
-        const bool stale = request.generation
-            != controlGeneration_.load(std::memory_order_acquire);
-        if (stale || stopRequested_.load(std::memory_order_acquire)
-                || preview.mono.empty() || preview.sampleRate <= 0.0) {
-            slot.snippet = Snippet{};
-            slot.state.store(static_cast<uint8_t>(SlotState::Free), std::memory_order_release);
-            request = Request{};
-            hasRequest = false;
+        if (!source.hasAudio() || source.contentSnapshot == nullptr
+            || source.contentSnapshot->pitchCurve == nullptr)
             continue;
-        }
 
-        discardPendingSlots();
-        if (request.generation != controlGeneration_.load(std::memory_order_acquire)
-                || stopRequested_.load(std::memory_order_acquire)) {
-            slot.snippet = Snippet{};
-            slot.state.store(static_cast<uint8_t>(SlotState::Free), std::memory_order_release);
-            request = Request{};
-            hasRequest = false;
-            continue;
-        }
-
-        slot.snippet = Snippet{std::move(preview.mono), preview.sampleRate,
-                               source.contentKey, request.targetRegion};
-        slot.generation = request.generation;
-        slot.state.store(static_cast<uint8_t>(SlotState::Pending), std::memory_order_release);
-        request = Request{};
-        hasRequest = false;
+        const auto& curve = *source.contentSnapshot->pitchCurve;
+        const auto& track = curve.getOriginalF0();
+        auto preview = renderNotePitchPreview(
+            *source.canonicalBuffer, source.canonicalSampleRate,
+            request.startSeconds, request.endSeconds, request.targetHz, request.outputSampleRate,
+            track.data(), static_cast<int>(track.size()),
+            curve.getHopSize(), curve.getSampleRate(), curve.getOriginSeconds(), &stopRequested_);
+        if (!preview.mono.empty())
+            publish(request, std::move(preview));
     }
 }
 
-void NotePitchAudition::mixIntoBuffer(juce::AudioBuffer<float>& output,
-                                      int numSamples,
-                                      double outputSampleRate) noexcept
+void NotePitchAudition::publish(const Request& request, NotePitchPreview preview)
 {
-    if (numSamples <= 0 || outputSampleRate <= 0.0)
+    std::lock_guard lock(controlMutex_);
+    if (closed_ || routeGeneration_ != request.generation || serial_ != request.serial
+        || stopRequested_.load(std::memory_order_acquire))
         return;
 
-    const uint64_t generation = controlGeneration_.load(std::memory_order_acquire);
-    const uint64_t stopGeneration = stopGeneration_.load(std::memory_order_acquire);
-    if (stopGeneration > appliedStopGeneration_) {
-        for (auto& voice : voices_) {
-            if (voice.slotIndex >= 0 && voice.generation < stopGeneration)
-                voice.targetGain = 0.0f;
-        }
-        appliedStopGeneration_ = stopGeneration;
+    // Every new request withdrew the mailbox. At most two voices and one
+    // in-flight audio claim can still own slots when this result is published.
+    const int slotIndex = claimBuildSlot();
+    jassert(slotIndex >= 0);
+    auto& slot = slots_[static_cast<size_t>(slotIndex)];
+    slot.snippet = {std::move(preview.mono), preview.sampleRate, request.source.contentKey};
+    slot.generation = request.generation;
+    slot.serial = request.serial;
+    slot.state.store(SlotState::InUse, std::memory_order_release);
+    ready_.store(packReady(request.generation, slotIndex), std::memory_order_release);
+}
+
+void NotePitchAudition::receiveReady(uint64_t grant, uint64_t stopThreshold,
+                                      double outputSampleRate) noexcept
+{
+    auto packed = ready_.load(std::memory_order_acquire);
+    if (packed == 0 || unpackGen(packed) != grant
+        || !ready_.compare_exchange_strong(packed, 0, std::memory_order_acq_rel,
+                                            std::memory_order_acquire))
+        return;
+
+    const int index = unpackSlot(packed);
+    auto& slot = slots_[static_cast<size_t>(index)];
+    if (slot.serial <= stopThreshold || slot.snippet.sampleRate != outputSampleRate) {
+        returnSlot(index);
+        return;
     }
 
-    int incomingSlot = -1;
-    for (int i = 0; i < kNumSlots; ++i) {
-        auto& slot = slots_[static_cast<size_t>(i)];
-        uint8_t expected = static_cast<uint8_t>(SlotState::Pending);
-        if (!slot.state.compare_exchange_strong(
-                expected, static_cast<uint8_t>(SlotState::AudioOwned),
-                std::memory_order_acq_rel, std::memory_order_acquire))
-            continue;
+    // The preview already has a 10 ms fade-in. Fade out the louder old voice.
+    const auto priority = [](const Voice& voice) {
+        return voice.slotIndex < 0 ? 0 : voice.fadeRemaining < 0 ? std::numeric_limits<int>::max() : voice.fadeRemaining;
+    };
+    const int incoming = priority(voices_[0]) <= priority(voices_[1]) ? 0 : 1;
+    releaseVoice(voices_[incoming]);
+    voices_[incoming] = {index, slot.generation, slot.serial};
+    voices_[1 - incoming].fadeOut(outputSampleRate);
+}
 
-        if (slot.generation < generation || slot.generation < stopGeneration) {
-            returnSlot(i);
-            continue;
-        }
-        if (slot.generation > generation) {
-            slot.state.store(static_cast<uint8_t>(SlotState::Pending), std::memory_order_release);
-            continue;
-        }
-        if (slot.snippet.sampleRate != outputSampleRate) {
-            returnSlot(i);
-            continue;
-        }
-        if (incomingSlot < 0)
-            incomingSlot = i;
-        else
-            returnSlot(i);
+bool NotePitchAudition::prepareVoices(uint64_t grant, double outputSampleRate,
+                                       bool hostIsPlaying) noexcept
+{
+    const auto phaseNow = phase_.load(std::memory_order_acquire);
+    const auto current = phaseNow >> 1;
+    for (auto& voice : voices_) {
+        if (voice.generation != current)
+            releaseVoice(voice);
     }
+    if (current != grant || grant == 0)
+        return false;
 
-    if (incomingSlot >= 0) {
-        // An unused voice has zero gain. Replace the quieter one during a crossfade.
-        const int incomingVoiceIndex = voices_[0].gain <= voices_[1].gain ? 0 : 1;
-        releaseVoice(incomingVoiceIndex);
-        auto& incoming = voices_[incomingVoiceIndex];
-        const auto& slot = slots_[static_cast<size_t>(incomingSlot)];
-        incoming.slotIndex = incomingSlot;
-        incoming.generation = slot.generation;
-        incoming.gain = 1.0f;
-        incoming.targetGain = 1.0f;
-        if (suppressionSlots_ != nullptr) {
-            // Either cancelTargetRegion sees this publication, or we see its generation.
-            auto& voiceSlot = (*suppressionSlots_)[static_cast<size_t>(incomingVoiceIndex)];
-            voiceSlot.store(slot.snippet.targetRegion, std::memory_order_seq_cst);
-            if (controlGeneration_.load(std::memory_order_seq_cst) != incoming.generation)
-                releaseVoice(incomingVoiceIndex);
-        }
-        if (incoming.slotIndex >= 0)
-            voices_[1 - incomingVoiceIndex].targetGain = 0.0f;
-    }
-
-    const double fadeRate =
-        1.0 / std::max(1.0, kVoiceFadeSeconds * outputSampleRate);
-
-    for (int v = 0; v < kNumVoices; ++v) {
-        auto& voice = voices_[v];
+    const auto stopThreshold = stopThrough_.load(std::memory_order_acquire);
+    for (auto& voice : voices_) {
         if (voice.slotIndex < 0)
             continue;
-        const auto& snippet = slots_[static_cast<size_t>(voice.slotIndex)].snippet;
-        if (snippet.sampleRate != outputSampleRate) {
-            releaseVoice(v);
-            continue;
+        if (slots_[static_cast<size_t>(voice.slotIndex)].snippet.sampleRate != outputSampleRate)
+            releaseVoice(voice);
+        else if (voice.serial <= stopThreshold)
+            voice.fadeOut(outputSampleRate);
+    }
+    receiveReady(grant, stopThreshold, outputSampleRate);
+#if defined(OPENTUNE_AUDITION_TEST_HOOKS)
+    invokeTestHook(TestHookPoint::AfterReceiveReadyBeforePhaseCommit);
+#endif
+
+    if ((phaseNow & 1u) == 0) {
+        if (!isActive())
+            return false;
+        auto expected = 2 * grant;
+        if (!phase_.compare_exchange_strong(expected, expected + 1, std::memory_order_acq_rel,
+                                             std::memory_order_acquire)) {
+            for (auto& voice : voices_)
+                releaseVoice(voice);
+            return false;
         }
-        if (suppressionSlots_ != nullptr && snippet.targetRegion != nullptr
-                && (*suppressionSlots_)[static_cast<size_t>(v)].load(std::memory_order_acquire) != snippet.targetRegion)
-            voice.targetGain = 0.0f;
-        if (voice.gain <= 0.0f) {
-            if (voice.targetGain == 0.0f)
-                releaseVoice(v);
+        // A playing host already rendered dry audio for this block.
+        return !hostIsPlaying;
+    }
+    return true;
+}
+
+void NotePitchAudition::mixForGrant(uint64_t grant, juce::AudioBuffer<float>& output,
+                                     int numSamples, double outputSampleRate,
+                                     bool hostIsPlaying) noexcept
+{
+    if (grant == 0 || numSamples <= 0 || outputSampleRate <= 0.0)
+        return;
+    if ((phase_.load(std::memory_order_acquire) >> 1) != grant)
+        return;
+    if (mixing_.test_and_set(std::memory_order_acquire))
+        return;
+#if defined(OPENTUNE_AUDITION_TEST_HOOKS)
+    invokeTestHook(TestHookPoint::AfterLeaseAcquired);
+#endif
+    if (prepareVoices(grant, outputSampleRate, hostIsPlaying))
+        mixVoices(grant, output, numSamples);
+#if defined(OPENTUNE_AUDITION_TEST_HOOKS)
+    invokeTestHook(TestHookPoint::BeforeLeaseReleased);
+#endif
+    mixing_.clear(std::memory_order_release);
+}
+
+NotePitchAudition::LocalBlock NotePitchAudition::beginLocalBlock(double outputSampleRate) noexcept
+{
+    if (mixing_.test_and_set(std::memory_order_acquire))
+        return {};
+    prepareVoices(localGrant_.load(std::memory_order_acquire), outputSampleRate, false);
+    return LocalBlock(*this);
+}
+
+NotePitchAudition::LocalBlock::LocalBlock(LocalBlock&& other) noexcept
+    : owner_(std::exchange(other.owner_, nullptr))
+{
+}
+
+NotePitchAudition::LocalBlock& NotePitchAudition::LocalBlock::operator=(LocalBlock&& other) noexcept
+{
+    release();
+    owner_ = std::exchange(other.owner_, nullptr);
+    return *this;
+}
+
+NotePitchAudition::LocalBlock::~LocalBlock() noexcept
+{
+    release();
+}
+
+void NotePitchAudition::LocalBlock::release() noexcept
+{
+    if (auto* owner = std::exchange(owner_, nullptr))
+        owner->mixing_.clear(std::memory_order_release);
+}
+
+void NotePitchAudition::LocalBlock::mix(juce::AudioBuffer<float>& output, int numSamples,
+                                       double outputSampleRate) noexcept
+{
+    if (owner_ == nullptr)
+        return;
+
+    const auto grant = owner_->localGrant_.load(std::memory_order_acquire);
+    if (outputSampleRate > 0.0 && grant != 0
+        && owner_->phase_.load(std::memory_order_acquire) == 2 * grant + 1)
+        owner_->mixVoices(grant, output, numSamples);
+    release();
+}
+
+void NotePitchAudition::mixVoices(uint64_t grant, juce::AudioBuffer<float>& output,
+                                   int numSamples) noexcept
+{
+    for (auto& voice : voices_) {
+        if (voice.slotIndex < 0)
             continue;
-        }
-        const auto& mono = snippet.mono;
+        const auto& mono = slots_[static_cast<size_t>(voice.slotIndex)].snippet.mono;
         const int totalSamples = static_cast<int>(mono.size());
-
-        for (int i = 0; i < numSamples; ++i) {
-            if (voice.position >= totalSamples)
-                break;
-            const int index = voice.position;
-            const float sample = mono[static_cast<size_t>(index)];
-            ++voice.position;
-
-            // Per-sample linear gain ramp toward the target.
-            if (voice.gain < voice.targetGain)
-                voice.gain = std::min(voice.gain + static_cast<float>(fadeRate),
-                                      voice.targetGain);
-            else if (voice.gain > voice.targetGain)
-                voice.gain = std::max(voice.gain - static_cast<float>(fadeRate),
-                                      voice.targetGain);
-
-            const float value = sample * voice.gain;
-            if (value != 0.0f) {
-                for (int ch = 0; ch < output.getNumChannels(); ++ch)
-                    output.addSample(ch, i, value);
+        for (int i = 0; i < numSamples && voice.position < totalSamples; ++i) {
+            float gain = 1.0f;
+            if (voice.fadeRemaining >= 0) {
+                if (voice.fadeRemaining == 0 || --voice.fadeRemaining == 0)
+                    break;
+                gain = static_cast<float>(voice.fadeRemaining) / static_cast<float>(voice.fadeTotal);
             }
+            const float value = mono[static_cast<size_t>(voice.position++)] * gain;
+            for (int ch = 0; ch < output.getNumChannels(); ++ch)
+                output.addSample(ch, i, value);
         }
+        if (voice.position >= totalSamples || voice.fadeRemaining == 0)
+            releaseVoice(voice);
+    }
 
-        if (voice.position >= totalSamples
-                || (voice.gain <= 0.0f && voice.targetGain == 0.0f))
-            releaseVoice(v);
+    if (!isActive()) {
+#if defined(OPENTUNE_AUDITION_TEST_HOOKS)
+        invokeTestHook(TestHookPoint::BeforeFinalPhaseDemote);
+#endif
+        auto expected = 2 * grant + 1;
+        phase_.compare_exchange_strong(expected, 2 * grant, std::memory_order_acq_rel,
+                                        std::memory_order_acquire);
     }
 }
 

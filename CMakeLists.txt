@@ -1922,6 +1922,8 @@ if(OPENTUNE_BUILD_TESTS)
     )
     target_link_libraries(OpenTuneNotePitchAuditionTests PRIVATE
         juce::juce_audio_basics juce::juce_dsp juce::juce_events)
+    target_compile_definitions(OpenTuneNotePitchAuditionTests PRIVATE
+        OPENTUNE_AUDITION_TEST_HOOKS=1)
     add_test(NAME NotePitchAuditionTests COMMAND OpenTuneNotePitchAuditionTests)
 
     # 真实 include 生产 Note/PitchControlConfig/PitchUtils/AudioEditingScheme 的契约测试（纯标准库）：字段/常量漂移即编译失败
