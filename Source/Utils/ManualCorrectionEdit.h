@@ -26,7 +26,7 @@ struct ManualCorrectionStrokePoint
 struct ManualCorrectionStrokePlan
 {
     std::vector<ManualCorrectionOp> ops;
-    AudioEditingScheme::FrameRange actualRange;
+    F0FrameRange actualRange;
 };
 
 using ManualCorrectionFrameQuery = std::function<float(int)>;
@@ -52,7 +52,7 @@ struct ManualCorrectionEditResult
 std::vector<ManualCorrectionOp> planManualCorrectionOps(
     AudioEditingScheme::Scheme scheme,
     const std::vector<float>& originalF0,
-    AudioEditingScheme::FrameRange requestedRange,
+    F0FrameRange requestedRange,
     const ManualCorrectionFrameQuery& valueForFrame,
     PitchCorrectionSegment::Source source,
     PitchCorrectionSegment::ParameterSnapshot parameterSnapshot);
@@ -60,7 +60,7 @@ std::vector<ManualCorrectionOp> planManualCorrectionOps(
 inline std::vector<ManualCorrectionOp> planManualCorrectionOps(
     AudioEditingScheme::Scheme scheme,
     const std::vector<float>& originalF0,
-    AudioEditingScheme::FrameRange requestedRange,
+    F0FrameRange requestedRange,
     const ManualCorrectionFrameQuery& valueForFrame,
     PitchCorrectionSegment::Source source)
 {

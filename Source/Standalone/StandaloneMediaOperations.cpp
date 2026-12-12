@@ -308,8 +308,7 @@ struct ImportOperation::State {
         refresh.contentKey = item.contentKey;
         if (generateNotes) {
             refresh.generateNotesWholeContentOnReady = true;
-            if (request.noteParams.has_value())
-                refresh.noteGenerationParams = *request.noteParams;
+            refresh.noteGenerationParams = request.noteParams;
         }
         item.notesRequested = generateNotes;
         item.notesBy = request.generateNotes ? "request" : schemeNotes ? "focus" : nullptr;
@@ -326,6 +325,11 @@ ImportOperation::~ImportOperation() = default;
 
 void ImportOperation::start()
 {
+    start(planImport(state_->processor, state_->request));
+}
+
+void ImportOperation::start(ImportPlan plan)
+{
     auto& state = *state_;
     if (state.started)
         return;
@@ -335,18 +339,11 @@ void ImportOperation::start()
     for (std::size_t index = 0; index < state.items.size(); ++index)
         state.items[index].file = state.request.files[index];
 
-    state.plan = planImport(state.processor, state.request);
-    if (state.plan.rejection.has_value()) {
-        // The request itself names a target that does not exist: every file fails with that reason.
+    state.plan = std::move(plan);
+    const auto& error = state.plan.rejection ? state.plan.rejection : state.plan.itemRejection;
+    if (error) {
         for (auto& item : state.items)
-            item.error = state.plan.rejection;
-        state.finish();
-        return;
-    }
-    if (state.plan.itemRejection.has_value()) {
-        // R2：newTrack 已无空槽，每个文件以同一原因失败，不计 trimmed。
-        for (auto& item : state.items)
-            item.error = state.plan.itemRejection;
+            item.error = error;
         state.finish();
         return;
     }
@@ -431,15 +428,9 @@ int ImportOperation::failedCount() const
                                           }));
 }
 
-int ImportOperation::trimmedCount() const
-{
-    return static_cast<int>(std::count_if(state_->items.begin(), state_->items.end(),
-                                          [](const ImportItem& item) { return item.trimmed; }));
-}
+int ImportOperation::trimmedCount() const { return state_->plan.trimmedCount; }
 
 std::vector<int> ImportOperation::revealedTracks() const { return state_->revealed; }
-
-const std::optional<ImportError>& ImportOperation::rejection() const { return state_->plan.rejection; }
 
 void ImportOperation::setWakeCallback(std::function<void()> wake) { state_->wake = std::move(wake); }
 

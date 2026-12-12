@@ -161,7 +161,7 @@ public:
     void timelineDisplayModeChanged(TimelineDisplayMode mode) override;
 
     // PianoRollComponent::Listener
-    bool playheadPositionChangeRequested(double timeSeconds) override;
+    void playheadPositionChangeRequested(double timeSeconds) override;
     void playPauseToggleRequested() override;
     void stopPlaybackRequested() override;
     bool pointerShortcutRequested(KeyShortcutConfig::ShortcutId id) override;

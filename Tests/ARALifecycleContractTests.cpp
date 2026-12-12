@@ -83,6 +83,27 @@ struct OpenTuneDocumentControllerTestAccess
 {
     using RenderSignal = OpenTune::OpenTuneDocumentController::RenderSignal;
 
+    static bool collectionQueued(const OpenTuneDocumentController& controller)
+    {
+        return controller.isUpdatePending();
+    }
+
+    static bool hostTransportRetriesRejectedPost()
+    {
+        bool scheduled = false;
+        int attempts = 0;
+        const auto post = [&attempts] {
+            return ++attempts > 1 && juce::MessageManager::callAsync([] {});
+        };
+        const auto request = [&] {
+            return OpenTuneDocumentController::scheduleHostTransportFlush(scheduled, post);
+        };
+
+        return !request() && !scheduled && attempts == 1
+            && request() && scheduled && attempts == 2
+            && request() && attempts == 2;
+    }
+
     // The single render-signal entry: synchronous on the message thread, one
     // cross-thread delivery from any other thread.
     static void dispatchRenderSignal(OpenTune::OpenTuneDocumentController& controller,
@@ -123,7 +144,6 @@ struct OpenTuneDocumentControllerTestAccess
 struct AuditionRealtimeTestAccess
 {
     static int stagePitch(NotePitchAudition& audition,
-                          uint64_t generation,
                           float value,
                           double sampleRate,
                           const void* targetRegion)
@@ -133,6 +153,7 @@ struct AuditionRealtimeTestAccess
             return -1;
 
         audition.discardPendingSlots();
+        const auto generation = audition.controlGeneration_.load(std::memory_order_acquire) + 1;
         auto& slot = audition.slots_[static_cast<size_t>(index)];
         slot.snippet.mono.assign(2048, value);
         slot.snippet.sampleRate = sampleRate;
@@ -157,6 +178,11 @@ struct AuditionRealtimeTestAccess
 
 struct PluginProcessorARALifecycleTestAccess
 {
+    static bool timerRunning(const OpenTuneAudioProcessor& processor)
+    {
+        return processor.isTimerRunning();
+    }
+
     static bool releaseOwnedNotePitchMixer(AuditionRoute& route,
                                            juce::ARAEditorRenderer* owner)
     {
@@ -234,7 +260,10 @@ bool check (bool value, const char* name)
 // Drains the queued render terminal deliveries: the stopper lands behind them.
 void pumpMessageQueue()
 {
-    juce::MessageManager::callAsync([] { juce::MessageManager::getInstance()->stopDispatchLoop(); });
+    // Let the AsyncUpdater posted by a settlement run before stopping.
+    juce::MessageManager::callAsync([] {
+        juce::MessageManager::callAsync([] { juce::MessageManager::getInstance()->stopDispatchLoop(); });
+    });
     juce::MessageManager::getInstance()->runDispatchLoop();
 }
 
@@ -263,6 +292,27 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
     const auto* firstInstance = firstProcessor->bindToARA(documentControllerRef,
                                                          playbackAndEditorRole,
                                                          playbackAndEditorRole);
+    using ProcessorAccess = OpenTune::PluginProcessorARALifecycleTestAccess;
+    {
+        auto processor = std::make_unique<OpenTune::OpenTuneAudioProcessor>();
+        processor->prepareToPlay(initialSampleRate, blockSize);
+        expect(ProcessorAccess::timerRunning(*processor), "unbound_capture_timer_missing");
+        processor->releaseResources();
+        if (!expect(processor->bindToARA(documentControllerRef, playbackRole, playbackRole) != nullptr,
+                    "late_timer_binding_failed"))
+            return false;
+        expect(!ProcessorAccess::timerRunning(*processor), "prepare_then_bind_left_capture_timer_running");
+    }
+    {
+        auto processor = std::make_unique<OpenTune::OpenTuneAudioProcessor>();
+        if (!expect(processor->bindToARA(documentControllerRef, playbackRole, playbackRole) != nullptr,
+                    "early_timer_binding_failed"))
+            return false;
+        processor->prepareToPlay(initialSampleRate, blockSize);
+        expect(!ProcessorAccess::timerRunning(*processor), "bind_then_prepare_started_ara_timer");
+        processor->releaseResources();
+    }
+
     const auto* secondInstance = secondProcessor->bindToARA(documentControllerRef, playbackRole, playbackRole);
     if (!expect(firstInstance != nullptr && secondInstance != nullptr,
                 "renderer_plugin_binding_failed"))
@@ -355,7 +405,7 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
     route->notePitchMixer.store(ownerToken, std::memory_order_release);
 
     if (!expect(OpenTune::AuditionRealtimeTestAccess::stagePitch(
-                    audition, 1, 0.4f, initialSampleRate, playbackRegion) >= 0,
+                    audition, 0.4f, initialSampleRate, playbackRegion) >= 0,
                 "note_pitch_target_voice_stage_failed"))
         return false;
     juce::AudioBuffer<float> auditionBlock(1, 1);
@@ -430,6 +480,20 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
     secondReprepare.join();
     firstRenderer->collectPlaybackSnapshots();
     expectAudible(*firstRenderer, "renderer_pcm_missing_after_rate_collect", false);
+
+    // Only the first renderer has claimed this rate. Move its plan from the
+    // reader slot through the middle slot to the next slot to be overwritten.
+    using RendererAccess = OpenTune::OpenTunePlaybackRendererTestAccess;
+    const auto* switchedPlan = RendererAccess::claimPlanForBlock(*firstRenderer);
+    if (!expect(switchedPlan != nullptr && !switchedPlan->items.empty(), "rate_plan_missing"))
+        return false;
+    const std::weak_ptr<const void> oldMap = switchedPlan->items.front().source.lifetimeToken;
+    prepare(*firstRenderer, initialSampleRate);
+    RendererAccess::claimPlanForBlock(*firstRenderer);
+    prepare(*firstRenderer, initialSampleRate);
+    expect(!oldMap.expired(), "old_map_not_retained_by_plan_slot");
+    prepare(*firstRenderer, switchedSampleRate);
+    expect(oldMap.expired(), "rate_plan_publication_did_not_collect_old_map");
 
     std::thread secondRateChange([&] { prepare(*secondRenderer, switchedSampleRate); });
     secondRateChange.join();
@@ -845,7 +909,48 @@ bool runRenderWorkSignalRegression(OpenTune::OpenTuneDocumentController& control
             advanceCache->reconcileFullPlanAndRequest({{0, hopSize}}, {{0, hopSize}}, 2);
         });
 
+    // Leave one unborrowed retired map on the DC's own service. Only the
+    // queued chunk settlements should collect it during this message pump.
+    const auto documentService = controller.getContentRenderServiceShared();
+    using CacheAccess = OpenTune::RenderCacheLifecycleTestAccess;
+    using ControllerAccess = OpenTune::OpenTuneDocumentControllerTestAccess;
+    const auto documentCache = documentService->getOrCreateRenderCache(settledKey);
+    auto pinned = CacheAccess::readPrepared(*documentCache);
+    for (double rate : {48000.0, 44100.0, 48000.0, 44100.0, 96000.0})
+        documentService->preparePlaybackSampleRate(rate);
+    expect(!ControllerAccess::collectionQueued(controller), "retry_queued_before_settlement");
+
+    std::weak_ptr<const void> retiredMap;
+    {
+        OpenTune::PlaybackReadSource source;
+        source.contentSnapshot = makeSnapshot(hopSize, 1);
+        source.renderCache = documentCache;
+        auto pcm = std::make_shared<juce::AudioBuffer<float>>(1, static_cast<int>(hopSize));
+        pcm->clear();
+        source.nativeSource = OpenTune::NativePcmSource{pcm, sampleRate, 0, 1};
+        source.canonicalBuffer = pcm;
+        source.canonicalSampleRate = sampleRate;
+        documentService->publishPlaybackSource(settledKey, source);
+        OpenTune::PlaybackReadSource held;
+        expect(documentService->getPlaybackReadSource(settledKey, held), "settlement_map_missing");
+        retiredMap = held.lifetimeToken;
+        documentService->publishPlaybackSource(settledKey, std::move(source));
+    }
+    expect(!retiredMap.expired(), "settlement_map_not_retired");
+    bool queuedAtSettlement = false;
+    const auto probe = controller.subscribeRenderTerminalCallback(
+        [&](OpenTune::ContentKey key, RenderSignal signal) {
+            if (key == settledKey && signal == RenderSignal::WorkChanged)
+                queuedAtSettlement |= ControllerAccess::collectionQueued(controller);
+        });
     pumpMessageQueue();
+    controller.unsubscribeRenderTerminalCallback(probe);
+    expect(queuedAtSettlement && !ControllerAccess::collectionQueued(controller),
+           "settlement_did_not_run_one_shot_collection");
+    pinned = {};
+    const auto latest = CacheAccess::readPrepared(*documentCache);
+    expect(latest && latest->sampleRate == 96000.0, "fifth_generation_stale_after_retry");
+    expect(retiredMap.expired(), "chunk_settlement_did_not_collect_document_snapshots");
 
     {
         const auto settledSignals = signalsFor(settledKey);        const auto stats = settledCache->getChunkStats();
@@ -2302,6 +2407,9 @@ bool runDocumentScenario()
         return false;
 
     juce::ScopedJuceInitialiser_GUI juceInitialiser;
+    if (!check(OpenTune::OpenTuneDocumentControllerTestAccess::hostTransportRetriesRejectedPost(),
+               "host_transport_rejected_post_must_allow_retry_then_coalesce"))
+        return false;
     const auto* factory = createARAFactory();
     if (! check (factory != nullptr, "sdk_link_contract_unavailable"))
         return false;

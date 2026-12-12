@@ -933,6 +933,30 @@ bool runClearDropsPcmWithoutQueueingContract()
                                "clear_left_pending_or_running_chunks");
 }
 
+bool runPlaybackSnapshotRetirementContract()
+{
+    OpenTune::ContentRenderService service;
+    const OpenTune::ContentKey key{OpenTune::DomainKind::StandaloneClip, 906, 0};
+    auto cache = service.getOrCreateRenderCache(key);
+    using Access = OpenTune::RenderCacheLifecycleTestAccess;
+    {
+        const auto held = Access::readPrepared(*cache);
+        if (!checkRenderContract(!service.collectPlaybackSnapshots(), "idle_reader_requested_retry"))
+            return false;
+        for (double rate : {48000.0, 44100.0, 48000.0, 44100.0, 96000.0})
+            service.preparePlaybackSampleRate(rate);
+        if (!checkRenderContract(Access::readPrepared(*cache)->sampleRate == 96000.0,
+                                 "active_reader_blocked_latest_snapshot"))
+            return false;
+        const bool first = service.collectPlaybackSnapshots();
+        const bool retry = service.collectPlaybackSnapshots();
+        if (!checkRenderContract(first && retry, "pinned_snapshot_not_retained_across_both_sweeps"))
+            return false;
+    }
+    return checkRenderContract(Access::readPrepared(*cache)->sampleRate == 96000.0,
+                               "latest_snapshot_required_another_sweep");
+}
+
 int runChild(int argc, char** argv)
 {
     juce::ignoreUnused(argc, argv);
@@ -961,6 +985,8 @@ int runChild(int argc, char** argv)
     if (!runClaimBeyondAudioSettlesFailureContract())
         return 1;
     if (!runClearDropsPcmWithoutQueueingContract())
+        return 1;
+    if (!runPlaybackSnapshotRetirementContract())
         return 1;
     OpenTuneTest::trace("RenderRuntimeLifecycleTests", "render_cache_capacity_passed", {
         {"renderCacheBytes", OpenTuneTest::jsonNumber(static_cast<long long>(

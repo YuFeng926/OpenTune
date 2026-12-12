@@ -127,7 +127,7 @@ bool RenderCache::markFailureNotificationForContentRevision(uint64_t contentRevi
 }
 
 void RenderCache::publishLocked(CanonicalOwner snapshot) noexcept {
-    publishedSnapshot_.publish(std::move(snapshot));
+    publishedSnapshot_.publishNoReclaim(std::move(snapshot));
 }
 
 RenderCache::CanonicalOwner RenderCache::buildCanonicalSnapshotFor(const Chunk* projected) const {
@@ -606,39 +606,42 @@ void RenderCache::overlayCanonicalAudio(juce::AudioBuffer<float>& destination,
 }
 
 void RenderCache::clear() {
+    auto emptySnapshot = std::make_shared<PublishedRenderSnapshot>();
     std::map<int64_t, Chunk> chunksToRelease;
     {
         std::lock_guard<std::mutex> transactionGuard(snapshotTransactionMutex_);
         {
             const juce::SpinLock::ScopedLockType guard(lock_);
             chunksToRelease = std::move(chunks_);
-            publishLocked(std::make_shared<PublishedRenderSnapshot>());
-            publishedSnapshot_.collect();
+            publishedSnapshot_.publish(std::move(emptySnapshot));
         }
         {
             std::lock_guard<std::mutex> lg(preparedBuildMutex_);
             preparedSnapshot_.clear();
-            preparedSnapshot_.collect();
         }
     }
 }
 
-void RenderCache::collectPlaybackSnapshotsLocked_()
+bool RenderCache::collectPlaybackSnapshotsLocked_()
 {
+    bool pending;
     {
         const juce::SpinLock::ScopedLockType guard(lock_);
         publishedSnapshot_.collect();
+        pending = publishedSnapshot_.retiredCount() > 0;
     }
     {
         std::lock_guard<std::mutex> lg(preparedBuildMutex_);
         preparedSnapshot_.collect();
+        pending |= preparedSnapshot_.retiredCount() > 0;
     }
+    return pending;
 }
 
-void RenderCache::collectPlaybackSnapshots()
+bool RenderCache::collectPlaybackSnapshots()
 {
     std::lock_guard<std::mutex> transactionGuard(snapshotTransactionMutex_);
-    collectPlaybackSnapshotsLocked_();
+    return collectPlaybackSnapshotsLocked_();
 }
 
 // ---------------------------------------------------------------------------
@@ -942,8 +945,10 @@ ChunkCompletionTransaction RenderCache::prepareChunkCompletion(int64_t startSamp
             projected.runningRevision = 0;
         }
         tx.settled_ = isCanonicalSettledLocked_(&projected);
-        if (tx.settled_)
+        if (tx.settled_) {
             tx.canonicalCandidate_ = buildCanonicalSnapshotFor(&projected);
+            publishedSnapshot_.ensureFreeSlots(2); // commit and possible prepared rollback
+        }
     }
 
     tx.commitReady_ = true;
@@ -992,8 +997,7 @@ RenderCache::ChunkRenderResult ChunkCompletionTransaction::finish()
     if (!committed_)
         return outcome_;
 
-    // 发布后、SRC 前：canonical 收集（等价基线 publishLocked 的 publish+collect，
-    // 只有 settled 才发布；域锁内禁止 collect，故在域锁外恢复）。
+    // Reclaim the previous canonical generation outside the commit's domain lock.
     if (settled_) {
         const juce::SpinLock::ScopedLockType guard(cache_->lock_);
         cache_->publishedSnapshot_.collect();
@@ -1040,7 +1044,7 @@ void ChunkCompletionTransaction::rollbackPreparedFailure() noexcept
     chunk.status = projectedChunk_.status;
     chunk.runningRevision = revision_;
     chunk.publishedRevision = audioCompletion_ ? previousPublishedRevision_ : 0;
-    cache_->publishedSnapshot_.publish(replacedCanonical_);
+    cache_->publishedSnapshot_.publishNoReclaim(replacedCanonical_);
     cache_->publishedSnapshot_.collect();
 }
 

@@ -1237,7 +1237,7 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
         captureSession_ = std::move(capture);
         // CaptureSession 存在性变化：外部编辑可用性/录制按钮的唯一离散读取点。
         markEditorDiscreteDirty(EditorDiscrete::Capture);
-        startTimerHz(30);
+        syncProcessorTimer();
     }
 #endif
 
@@ -1337,13 +1337,7 @@ OpenTuneAudioProcessor::~OpenTuneAudioProcessor() {
 #endif
 
 #if !JucePlugin_Build_Standalone
-    // Processor 生命周期结束：清理尚未返回的外部编辑会话目录（消息线程，
-    // 析构时 MessageManager 已在；Timer 已先停止，不再有 pollReturnedExternalEdit）。
-    if (externalEditSessionDir_.isDirectory()) {
-        externalEditSessionDir_.deleteRecursively();
-        externalEditSessionDir_ = juce::File();
-        externalEditContentKey_ = {};
-    }
+    clearExternalEditSession();
 #endif
 
     ProcessRenderRuntime::getInstance().releaseOwner();
@@ -1649,16 +1643,6 @@ void OpenTuneAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBloc
 #if !JucePlugin_Build_Standalone
     if (auto* captureSession = getCaptureSession())
         captureSession->prepareToPlay(sampleRate, samplesPerBlock, getMainBusNumInputChannels());
-
-    // 退休收集的唯一周期 owner：capture 实例（采集 tick）与 ARA 绑定实例（ARA 对象模型）
-    // 由同一个 30 Hz tick 驱动；已启动则不重复启动。
-#if JucePlugin_Enable_ARA
-    const bool araBound = isBoundToARA();
-#else
-    const bool araBound = false;
-#endif
-    if ((captureSession_ != nullptr || araBound) && !isTimerRunning())
-        startTimerHz(30);
 #endif
 }
 
@@ -1753,8 +1737,21 @@ bool OpenTuneAudioProcessor::externalEditLaunchRequested(ContentKey key, const E
     externalEditContentKey_ = key;
     externalEditCorruptCurveShown_ = false;
     externalEditEqCorruptShown_ = false;
+    syncProcessorTimer();
     AppLogger::log("External edit launched " + directory.getFullPathName());
     return true;
+}
+
+void OpenTuneAudioProcessor::clearExternalEditSession()
+{
+    if (!externalEditSessionActive())
+        return;
+
+    externalEditSessionDir_.deleteRecursively();
+    externalEditSessionDir_ = juce::File();
+    externalEditContentKey_ = {};
+    externalEditCorruptCurveShown_ = false;
+    externalEditEqCorruptShown_ = false;
 }
 #endif // !JucePlugin_Build_Standalone
 
@@ -1830,9 +1827,6 @@ void OpenTuneAudioProcessor::didBindToARA() noexcept
     // processor-local 路径）。若 runtime 在绑定前已初始化（prepareToPlay /
     // createEditor 先到），这里一次性拆掉旧 regular 路径；若初始化时就已绑定，
     // 以下成员全为空，清理为 no-op。放在 replay 之后，保持既有 restore 顺序。
-#if !JucePlugin_Build_Standalone
-    stopTimer();
-#endif
     if (contentRenderService_) {
         // detach 必须先于 clearAll：先摘掉 processor lease，render worker 才不会
         // 在清理中途进入 processor 回调。
@@ -1843,11 +1837,9 @@ void OpenTuneAudioProcessor::didBindToARA() noexcept
     }
 #if !JucePlugin_Build_Standalone
     captureSession_.reset();
+    clearExternalEditSession();
+    syncProcessorTimer();
     markEditorDiscreteDirty(EditorDiscrete::Capture);
-    // ARA 接管渲染后，退休收集仍由 processor 的 30 Hz tick 驱动；
-    // 绑定晚于 prepareToPlay 时在这里接上（绑定早于 prepareToPlay 时那里会启动）。
-    if (isBoundToARA() && !isTimerRunning())
-        startTimerHz(30);
 #endif
     contentRenderService_.reset();
 
@@ -3157,6 +3149,15 @@ void OpenTuneAudioProcessor::handleAsyncUpdate()
 #endif // JucePlugin_Build_Standalone
 
 #if !JucePlugin_Build_Standalone
+void OpenTuneAudioProcessor::syncProcessorTimer()
+{
+    const bool shouldRun = (captureSession_ != nullptr) || externalEditSessionActive();
+    if (shouldRun && !isTimerRunning())
+        startTimerHz(30);
+    else if (!shouldRun && isTimerRunning())
+        stopTimer();
+}
+
 void OpenTuneAudioProcessor::timerCallback()
 {
     collectPlaybackSnapshots();
@@ -3165,9 +3166,7 @@ void OpenTuneAudioProcessor::timerCallback()
 
     pollReturnedExternalEdit();
 }
-#endif // !JucePlugin_Build_Standalone
 
-#if !JucePlugin_Build_Standalone
 void OpenTuneAudioProcessor::pollReturnedExternalEdit()
 {
     jassert(juce::MessageManager::existsAndIsCurrentThread());
@@ -3218,11 +3217,8 @@ void OpenTuneAudioProcessor::pollReturnedExternalEdit()
     const bool applied = applyReturnedExternalEdit(externalEditContentKey_, check.document);
     if (applied) {
         const auto completedPath = externalEditSessionDir_.getFullPathName();
-        externalEditSessionDir_.deleteRecursively();
-        externalEditSessionDir_ = juce::File();
-        externalEditContentKey_ = {};
-        externalEditCorruptCurveShown_ = false;
-        externalEditEqCorruptShown_ = false;
+        clearExternalEditSession();
+        syncProcessorTimer();
         ++externalEditAppliedCount_;
         // 外部编辑应用完成：编辑器心跳的唯一播报读取点。
         markEditorDiscreteDirty(EditorDiscrete::ExternalEdit);
@@ -4490,8 +4486,6 @@ bool OpenTuneAudioProcessor::requestContentRefresh(const OpenTuneAudioProcessor:
             if (capturedRequest.generateNotesWholeContentOnReady) {
                 if (processor->contentCommands_->generateNotesOnly(capturedRequest.contentKey,
                                                                    capturedRequest.noteGenerationParams)) {
-                    if (capturedRequest.onNotesGenerated)
-                        capturedRequest.onNotesGenerated();
                     return;
                 }
                 AppLogger::log("ContentRefresh: note generation failed contentKey objectId="

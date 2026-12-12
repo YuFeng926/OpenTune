@@ -64,7 +64,7 @@ void RenderCacheRegistry::clear()
         entry.second->clear();
 }
 
-void RenderCacheRegistry::collectPlaybackSnapshots()
+bool RenderCacheRegistry::collectPlaybackSnapshots()
 {
     std::vector<std::shared_ptr<RenderCache>> caches;
     {
@@ -77,8 +77,10 @@ void RenderCacheRegistry::collectPlaybackSnapshots()
         }
     }
 
+    bool pending = false;
     for (const auto& cache : caches)
-        cache->collectPlaybackSnapshots();
+        pending |= cache->collectPlaybackSnapshots();
+    return pending;
 }
 
 bool RenderCacheRegistry::preparePlaybackSampleRate(double targetSr)

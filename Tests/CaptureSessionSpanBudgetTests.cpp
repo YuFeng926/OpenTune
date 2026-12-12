@@ -619,7 +619,7 @@ bool testRetireHappensAfterAudioReadersExitOnce()
     return true;
 }
 
-bool testRetireCoalescedPendingSegmentAfterReaderExit()
+bool testRetirePublishedSegmentAfterReaderExit()
 {
     CaptureSession archiveSource({});
     auto audio = std::make_shared<juce::AudioBuffer<float>>(2, 48000);
@@ -649,23 +649,35 @@ bool testRetireCoalescedPendingSegmentAfterReaderExit()
     const uint64_t countAfterRetiredViews = session.testPublishedViewCount();
 
     if (!session.deserialize(segmentArchive)
-        || session.testPublishedViewCount() != countAfterRetiredViews
+        || session.testPublishedViewCount() != countAfterRetiredViews + 1
         || published.size() != 1
         || published.front().objectId != 17) {
         return false;
     }
-    if (!session.deserialize(emptyArchive)
-        || session.testPublishedViewCount() != countAfterRetiredViews) {
+    auto segmentReader = session.testHoldPublishedView();
+    if (!segmentReader || segmentReader->snapshot.size() != 1
+        || segmentReader->snapshot.front()->contentKey.objectId != 17)
         return false;
-    }
+
+    if (!session.deserialize(emptyArchive)
+        || session.testPublishedViewCount() != countAfterRetiredViews + 2)
+        return false;
+    const auto emptyReader = session.testHoldPublishedView();
+    if (!emptyReader || !emptyReader->snapshot.empty())
+        return false;
 
     session.tick();
     if (!retired.empty())
         return false;
 
     reader = {};
+    segmentReader = {};
     session.tick();
-    return retired.size() == 1 && retired.front().objectId == 17;
+    if (retired.size() != 1 || retired.front().objectId != 17)
+        return false;
+    for (int i = 0; i < 4; ++i)
+        session.tick();
+    return retired.size() == 1;
 }
 
 bool testPublishCountTracksStructuralChanges()
@@ -1157,8 +1169,8 @@ int main()
         std::fputs("FAIL: retire happens once after audio readers exit\n", stderr);
         ++failed;
     }
-    if (!testRetireCoalescedPendingSegmentAfterReaderExit()) {
-        std::fputs("FAIL: retire coalesced pending segment after reader exit\n", stderr);
+    if (!testRetirePublishedSegmentAfterReaderExit()) {
+        std::fputs("FAIL: retire published segment once after readers exit\n", stderr);
         ++failed;
     }
     if (!testPublishCountTracksStructuralChanges()) {

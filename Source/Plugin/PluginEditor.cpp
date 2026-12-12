@@ -1602,22 +1602,14 @@ void OpenTuneAudioProcessorEditor::recordRequested()
 #endif
 }
 
-bool OpenTuneAudioProcessorEditor::playheadPositionChangeRequested(double timeSeconds)
+void OpenTuneAudioProcessorEditor::playheadPositionChangeRequested(double timeSeconds)
 {
 #if JucePlugin_Enable_ARA
     if (auto* docController = processorRef_.getDocumentController())
-        return docController->requestCommitPlaybackPosition(timeSeconds);
-#endif
+        docController->requestCommitPlaybackPosition(timeSeconds);
+#else
     juce::ignoreUnused(timeSeconds);
-    return false;
-}
-
-void OpenTuneAudioProcessorEditor::playPauseToggleRequested()
-{
-}
-
-void OpenTuneAudioProcessorEditor::stopPlaybackRequested()
-{
+#endif
 }
 
 bool OpenTuneAudioProcessorEditor::pointerShortcutRequested(KeyShortcutConfig::ShortcutId id)

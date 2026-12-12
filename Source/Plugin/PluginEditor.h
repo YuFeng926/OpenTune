@@ -106,9 +106,7 @@ public:
     void externalEditRequested() override;
     void timelineDisplayModeChanged(TimelineDisplayMode mode) override;
 
-    bool playheadPositionChangeRequested(double timeSeconds) override;
-    void playPauseToggleRequested() override;
-    void stopPlaybackRequested() override;
+    void playheadPositionChangeRequested(double timeSeconds) override;
     bool pointerShortcutRequested(KeyShortcutConfig::ShortcutId id) override;
     void autoTuneRequested() override;
     void pitchShiftRequested() override;

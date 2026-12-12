@@ -354,6 +354,9 @@ constexpr const char* kExportFailed = "Export Failed";
 constexpr const char* kOpenProjectDialog = "Open Project";
 constexpr const char* kAutoDialog = "AUTO";
 constexpr const char* kAudioImportInProgress = "Audio import is already in progress. Please try again later.";
+constexpr const char* kUnsupportedFileType = "Unsupported file type.\nSupported extensions: {0}";
+constexpr const char* kImportFileNotFound = "The selected audio file could not be found.";
+constexpr const char* kImportReadFailed = "Failed to read the audio file.";
 constexpr const char* kMultipleFilesDetected = "Multiple files detected. Only the first file will be imported.";
 constexpr const char* kImportCountTrimmed = "Only {0} tracks are available after the current track. Extra files were not queued.";
 constexpr const char* kAudioImportPreprocessingFailed = "Audio import preprocessing failed. Please try again.";
@@ -668,6 +671,9 @@ inline juce::String get(Language lang, const char* key)
         { Keys::kOpenProjectDialog, "Open Project", "打开工程", "プロジェクトを開く", "Открыть проект", "Abrir proyecto" },
         { Keys::kAutoDialog, "AUTO", "AUTO", "AUTO", "AUTO", "AUTO" },
         { Keys::kAudioImportInProgress, "Audio import is already in progress. Please try again later.", "音频导入正在进行中，请稍后再试。", "オーディオのインポートは既に進行中です。後でもう一度お試しください。", "Импорт аудио уже выполняется. Повторите попытку позже.", "La importación de audio ya está en curso. Inténtalo de nuevo más tarde." },
+        { Keys::kUnsupportedFileType, "Unsupported file type.\nSupported extensions: {0}", "不支持的文件类型。\n支持的扩展名：{0}", "サポートされていないファイル形式です。\n対応する拡張子：{0}", "Неподдерживаемый тип файла.\nПоддерживаемые расширения: {0}", "Tipo de archivo no compatible.\nExtensiones compatibles: {0}" },
+        { Keys::kImportFileNotFound, "The selected audio file could not be found.", "找不到所选的音频文件。", "選択したオーディオファイルが見つかりません。", "Выбранный аудиофайл не найден.", "No se encontró el archivo de audio seleccionado." },
+        { Keys::kImportReadFailed, "Failed to read the audio file.", "无法读取音频文件。", "オーディオファイルを読み込めませんでした。", "Не удалось прочитать аудиофайл.", "No se pudo leer el archivo de audio." },
         { Keys::kMultipleFilesDetected, "Multiple files detected. Only the first file will be imported.", "检测到多个文件。只会导入第一个文件。", "複数のファイルが検出されました。最初のファイルのみインポートされます。", "Обнаружено несколько файлов. Будет импортирован только первый файл.", "Se detectaron varios archivos. Solo se importará el primero." },
         { Keys::kImportCountTrimmed, "Only {0} tracks are available after the current track. Extra files were not queued.", "当前轨道之后只有 {0} 条可用轨道，多余文件未加入队列。", "現在のトラック以降で使用できるトラックは {0} 個だけです。余分なファイルはキューに追加されませんでした。", "После текущей дорожки доступно только {0} дорожек. Лишние файлы не добавлены в очередь.", "Solo hay {0} pistas disponibles después de la pista actual. Los archivos adicionales no se añadieron a la cola." },
         { Keys::kAudioImportPreprocessingFailed, "Audio import preprocessing failed. Please try again.", "音频导入预处理失败，请重试。", "オーディオのインポート前処理に失敗しました。もう一度お試しください。", "Не удалось выполнить предварительную обработку импорта аудио. Повторите попытку.", "Falló el preprocesamiento de la importación de audio. Inténtalo de nuevo." },

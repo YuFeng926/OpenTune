@@ -9,7 +9,6 @@
 #include "Standalone/StandaloneUiControl.h"
 #include "PluginProcessor.h"
 #include "Standalone/StandaloneMediaOperations.h"
-#include "Utils/AppPreferences.h"
 #include "Utils/TimeCoordinate.h"
 
 #include <cstdint>
@@ -138,8 +137,7 @@ bool readKey(ControlParamReader& reader, std::string& out)
     return true;
 }
 
-/** Parses import.start params on the connection thread. Paths are checked on the message thread: the
-    accepted path form here, the file's existence and every import rule on the message thread. */
+/** Parse the wire schema only. Path policy runs after idempotency lookup on the message thread. */
 bool parseImport(const JsonValue& params, ImportParams& out, std::string& why)
 {
     ControlParamReader reader(params);
@@ -170,9 +168,6 @@ juce::File fileOf(const std::string& path)
     return juce::File(juce::String::fromUTF8(path.c_str()));
 }
 
-/** The product request of the params: the protocol fields as they are, plus the editor's current
-    note-generation values (`notesBy: "focus"` when the product's commit uses them). No placement,
-    capacity or decoding rule is decided here. */
 ImportRequest importRequestOf(ControlOpContext& context, const ImportParams& params)
 {
     ImportRequest request;
@@ -185,12 +180,7 @@ ImportRequest importRequestOf(ControlOpContext& context, const ImportParams& par
     request.startTimelineSec = params.startTimelineSec;
     request.generateNotes = params.generateNotes;
     request.focus = params.focus;
-    // The UI's current generation params travel with the request whether or not the scheme generates notes now:
-    // the product decides at commit time (requestRefresh) whether the scheme uses them, so both callers sample
-    // the same way and no scheme judgment happens here.
-    NoteGeneratorParams noteParams;
-    if (auto* bridge = context.bridge(); bridge != nullptr && bridge->currentNoteGenerationParams(noteParams))
-        request.noteParams = noteParams;
+    request.noteParams = productNoteGenerationDefaults(context);
     return request;
 }
 
@@ -221,7 +211,7 @@ public:
         operation_->setWakeCallback(std::move(wake));
     }
 
-    void start() { operation_->start(); }
+    void start(StandaloneMediaOperations::ImportPlan plan) { operation_->start(std::move(plan)); }
 
     void step(ControlJobStep& step)
     {
@@ -394,11 +384,11 @@ Result<JsonValue> runImportStart(ControlOpContext& context, const ImportParams& 
     if (auto busy = controlCheckBusy(context))
         return *busy;
 
-    auto& processor = context.processor();
     auto request = importRequestOf(context, params);
+    auto plan = StandaloneMediaOperations::planImport(context.processor(), request);
     // A method-level rejection is a parameter error of the request itself (an explicit trackId that names no
     // track). Capacity and every per-file failure are per-item facts of the result.
-    if (const auto plan = StandaloneMediaOperations::planImport(processor, request); plan.rejection.has_value())
+    if (plan.rejection)
         return controlOpError(plan.rejection->kind, plan.rejection->reason, plan.rejection->detail);
 
     // The envelope of the job's result starts here: its revisionDiff and dirty flag cover the whole job.
@@ -411,7 +401,7 @@ Result<JsonValue> runImportStart(ControlOpContext& context, const ImportParams& 
         return started.refusal == "job_limit"
                    ? controlOpError("BUSY", "job_limit", "every retained job is still active")
                    : controlOpError("SHUTTING_DOWN", "", "the control API is stopping");
-    job->start();
+    job->start(std::move(plan));
     ControlWriteEnvelope envelope(context);
     return envelope.handedToJob(context, jobs->jobRef(started.jobId));
 }

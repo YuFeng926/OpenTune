@@ -257,7 +257,7 @@ public:
     void handleAsyncUpdate() override;
 #endif
 #if !JucePlugin_Build_Standalone
-    // Host-plugin Capture session tick.
+    // Host-plugin Capture and external edit tick.
     void timerCallback() override;
 #endif
 
@@ -353,8 +353,6 @@ public:
         // 仅生成音符（不写修正曲线、不吸附），不请求 render。
         bool generateNotesWholeContentOnReady{false};
         NoteGeneratorParams noteGenerationParams;
-        // 音符生成成功后的 message-thread completion event.
-        std::function<void()> onNotesGenerated;
     };
 
     bool requestContentRefresh(const ContentRefreshRequest& request);
@@ -468,7 +466,7 @@ private:
 
     // External edit session state (message thread only). Lives on the processor
     // so the check-and-apply flow survives editor destruction (host closing the
-    // plugin window) and continues on the processor's existing 30Hz timer.
+    // plugin window) and keeps the processor timer active until the session ends.
     juce::File externalEditSessionDir_;
     ContentKey externalEditContentKey_;
     bool externalEditCorruptCurveShown_ = false;
@@ -714,7 +712,7 @@ public:
 
     // ── External edit session ownership (message thread only) ──────────────────
     // 会话状态唯一真相在 Processor：Editor 销毁（宿主关窗）不清会话，返回检查与
-    // 应用继续在 Processor 的 30Hz timerCallback 内进行；Processor 析构时清理。
+    // 应用由会话驱动的 30Hz tick 执行；绑定 ARA 或析构时清理会话。
     // 启动会话 / 按钮可用性仍由 Editor 委托到 Processor。
     bool externalEditSessionActive() const noexcept
     {
@@ -726,10 +724,10 @@ public:
     bool externalEditLaunchRequested(ContentKey key, const EditableContentSnapshot& snapshot);
 
 private:
-#if !JucePlugin_Build_Standalone
+    void syncProcessorTimer();
+    void clearExternalEditSession();
     /** 30Hz timer 内的返回检查与应用（消息线程唯一所有权）。 */
     void pollReturnedExternalEdit();
-#endif
 public:
     /** RT-safe host metadata generation counter: bumped by the audio thread in
      *  updateHostTransportSnapshot when BPM/time signature change. The editor

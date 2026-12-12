@@ -290,7 +290,7 @@ private:
      *  must NOT be held; the method locks it internally while constructing it. */
     void publishSegmentsView();
 
-    /** Collect safe views and count actual view publications. */
+    /** True once all previous views have been reclaimed. */
     bool collectPublishedView();
 
     /** Finalize a Pending capture: merge spans, read the host window, publish segments. */
@@ -323,7 +323,7 @@ private:
     // Audio reads the raw immutable view through a bounded, lock-free snapshot.
     RealtimeSnapshot<SegmentsView> publishedSegments_;
 
-    // Retire candidates follow requested views, including a coalesced pending view.
+    // Removed keys wait for readers of earlier published views to exit.
     std::vector<ContentKey> pendingRetireKeys_;
     std::vector<ContentKey> requestedKeys_;
     uint64_t publishedViewCount_ = 0;

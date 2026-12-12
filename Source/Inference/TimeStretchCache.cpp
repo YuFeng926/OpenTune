@@ -288,10 +288,11 @@ void TimeStretchCache::clear()
     readerMap_.collect();
 }
 
-void TimeStretchCache::collectPlaybackSnapshots()
+bool TimeStretchCache::collectPlaybackSnapshots()
 {
     std::lock_guard<std::mutex> lg(mutex_);
     readerMap_.collect();
+    return readerMap_.retiredCount() > 0;
 }
 
 } // namespace OpenTune

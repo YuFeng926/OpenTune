@@ -169,7 +169,7 @@ public:
                                 int64_t readStartSample) const;
 
     void clear();
-    void collectPlaybackSnapshots();
+    bool collectPlaybackSnapshots();
 
 private:
     struct PublishedChunk {
@@ -220,6 +220,7 @@ private:
     };
 
     friend class ChunkCompletionTransaction;
+    friend struct RenderCacheLifecycleTestAccess;
 
     using CanonicalOwner = std::shared_ptr<const PublishedRenderSnapshot>;
     using PreparedOwner = std::shared_ptr<const PublishedPreparedSnapshot>;
@@ -257,7 +258,7 @@ private:
     bool isCanonicalSettledLocked_(const Chunk* projected = nullptr) const;
     // 要求调用方已持 snapshotTransactionMutex_：canonical 收集取 lock_，
     // prepared 收集取 preparedBuildMutex_。
-    void collectPlaybackSnapshotsLocked_();
+    bool collectPlaybackSnapshotsLocked_();
 
     bool rebuildPrepared(double requestedSampleRate = -1.0);
     // Prepared range SRC helpers. Callable only while preparedBuildMutex_ is held.

@@ -99,9 +99,9 @@ public:
         enum class ParameterTargetChangePolicy { Commit, Cancel };
 
         virtual ~Listener() = default;
-        virtual bool playheadPositionChangeRequested(double timeSeconds) = 0;
-        virtual void playPauseToggleRequested() = 0;
-        virtual void stopPlaybackRequested() = 0;
+        virtual void playheadPositionChangeRequested(double timeSeconds) = 0;
+        virtual void playPauseToggleRequested() {}
+        virtual void stopPlaybackRequested() {}
         virtual void pitchCurveEdited(int startFrame, int endFrame) { (void)startFrame; (void)endFrame; }
         virtual void contentEdited() {}
         virtual void autoTuneRequested() {}

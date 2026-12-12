@@ -58,8 +58,8 @@ class CaptureSession;
  *   ]
  *   [u32 CAPTURE_END_MAGIC = 'xCAP' (0x78434150)]
  *
- * The metadata XML is a redundant header mirror (id/creationOrder plus the
- * presentation fields); the per-segment binary records below are authoritative.
+ * Each XML Segment stores id and creationOrder for validation against the
+ * binary record, plus noteTopologyInitialized.
  *
  * CaptureSegmentContent is the persisted content owner. ContentRenderService is
  * republished from the restored owner snapshot; it is not persistence state.

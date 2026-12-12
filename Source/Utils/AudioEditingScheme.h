@@ -1,5 +1,6 @@
 #pragma once
 
+#include "F0Timeline.h"
 #include <algorithm>
 #include <vector>
 
@@ -9,17 +10,6 @@ enum class Scheme
 {
     CorrectedF0Primary = 0,
     NotesPrimary = 1
-};
-
-struct FrameRange
-{
-    int startFrame = 0;
-    int endFrameExclusive = 0;
-
-    bool isValid() const noexcept
-    {
-        return endFrameExclusive > startFrame;
-    }
 };
 
 enum class ParameterTarget
@@ -66,13 +56,10 @@ inline bool isEditableVoicedFrame(float frequencyHz) noexcept
     return frequencyHz > 0.0f;
 }
 
-inline FrameRange clampFrameRange(FrameRange range, int totalFrameCount) noexcept
+inline F0FrameRange clampFrameRange(F0FrameRange range, int totalFrameCount) noexcept
 {
     range.startFrame = std::clamp(range.startFrame, 0, totalFrameCount);
-    range.endFrameExclusive = std::clamp(range.endFrameExclusive, 0, totalFrameCount);
-    if (range.endFrameExclusive < range.startFrame) {
-        range.endFrameExclusive = range.startFrame;
-    }
+    range.endFrameExclusive = std::clamp(range.endFrameExclusive, range.startFrame, totalFrameCount);
     return range;
 }
 
@@ -88,21 +75,21 @@ inline bool canEditFrame(Scheme scheme, const std::vector<float>& originalF0, in
     return isEditableVoicedFrame(originalF0[static_cast<std::size_t>(frameIndex)]);
 }
 
-inline FrameRange trimFrameRangeToEditableBounds(Scheme scheme,
-                                                 const std::vector<float>& originalF0,
-                                                 FrameRange requestedRange) noexcept
+inline F0FrameRange trimFrameRangeToEditableBounds(Scheme scheme,
+                                                   const std::vector<float>& originalF0,
+                                                   F0FrameRange requestedRange) noexcept
 {
     auto trimmedRange = clampFrameRange(requestedRange, static_cast<int>(originalF0.size()));
-    if (!trimmedRange.isValid() || !usesNotesPrimaryScheme(scheme)) {
+    if (!usesNotesPrimaryScheme(scheme)) {
         return trimmedRange;
     }
 
-    while (trimmedRange.startFrame < trimmedRange.endFrameExclusive
+    while (!trimmedRange.isEmpty()
            && !canEditFrame(scheme, originalF0, trimmedRange.startFrame)) {
         ++trimmedRange.startFrame;
     }
 
-    while (trimmedRange.endFrameExclusive > trimmedRange.startFrame
+    while (!trimmedRange.isEmpty()
            && !canEditFrame(scheme, originalF0, trimmedRange.endFrameExclusive - 1)) {
         --trimmedRange.endFrameExclusive;
     }

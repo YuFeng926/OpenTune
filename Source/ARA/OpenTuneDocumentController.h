@@ -50,7 +50,8 @@ struct AuditionRoute
     std::atomic<juce::ARAEditorRenderer*> keyboardMixer{nullptr};
 };
 
-class OpenTuneDocumentController : public juce::ARADocumentControllerSpecialisation
+class OpenTuneDocumentController : public juce::ARADocumentControllerSpecialisation,
+                                   private juce::AsyncUpdater
 {
 public:
     struct PlaybackRegionProjection
@@ -174,6 +175,8 @@ protected:
     juce::ARAEditorView* doCreateEditorView() override;
 
 private:
+    void handleAsyncUpdate() override;
+
     // Single submission entry for every render-range request: clamps the spans
     // once against the resolved canonical buffer, republishes the source and
     // then submits. The request* entries only resolve the source and translate
@@ -201,22 +204,28 @@ private:
 
     struct HostTransportRelayState;
     std::shared_ptr<HostTransportRelayState> transportRelay_;
-    // Message thread. Records one flush for the current gesture and reports
-    // whether it was accepted; the host call is issued on the next message-loop
-    // turn, never on the mouse event's stack.
-    bool scheduleHostTransportFlush();
+    // Message thread only: only an accepted post coalesces subsequent seeks.
+    template <typename Post>
+    static bool scheduleHostTransportFlush(bool& flushScheduled, Post post)
+    {
+        if (!flushScheduled)
+            flushScheduled = post();
+        return flushScheduled;
+    }
+    bool postHostTransportFlush();
     bool flushHostTransport();
     bool hostSeekAvailable();
 
     AraF0DocumentFlights f0Flights_;
     std::deque<OriginalF0FailureEvent> pendingF0FailureEvents_;
-    // Render callbacks the runtime still holds resolve this token before they
-    // touch the controller; willDestroyDocument clears it once.
+    // Only the message thread dereferences the controller. Revoke it at
+    // document teardown, before a queued settlement can touch the controller.
     struct DocumentReception
     {
-        std::atomic<bool> alive{true};
+        explicit DocumentReception(OpenTuneDocumentController& owner) : controller(&owner) {}
+        std::atomic<OpenTuneDocumentController*> controller;
     };
-    std::shared_ptr<DocumentReception> documentReception_ = std::make_shared<DocumentReception>();
+    std::shared_ptr<DocumentReception> documentReception_ = std::make_shared<DocumentReception>(*this);
     uint64_t nextWrapperGeneration_{1};
 
     // Document-level shared PlayHeadState: all ARA roles within this document

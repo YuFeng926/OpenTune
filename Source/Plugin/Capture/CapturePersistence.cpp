@@ -169,10 +169,6 @@ juce::MemoryBlock CapturePersistence::serialize(const CaptureSession& session)
             juce::ValueTree segNode("Segment");
             segNode.setProperty("id", juce::String(seg->contentKey.objectId), nullptr);
             segNode.setProperty("creationOrder", juce::String(seg->creationOrder), nullptr);
-            segNode.setProperty("T_start", seg->T_start.load(std::memory_order_acquire), nullptr);
-            segNode.setProperty("durationSeconds", seg->durationSeconds, nullptr);
-            segNode.setProperty("captureSampleRate", seg->captureSampleRate, nullptr);
-            segNode.setProperty("captureChannels", seg->captureChannels, nullptr);
             segNode.setProperty("noteTopologyInitialized",
                                 seg->content->content().noteTopologyInitialized ? 1 : 0, nullptr);
             root.appendChild(segNode, nullptr);

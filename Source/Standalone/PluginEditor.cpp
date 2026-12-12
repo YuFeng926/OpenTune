@@ -46,6 +46,7 @@
 #include "Content/StandaloneClipContent.h"
 #include "Content/StandaloneContentRepository.h"
 #include "StandaloneMediaOperations.h"
+#include "Standalone/UI/ImportErrorMessage.h"
 #include "Utils/KeyShortcutConfig.h"
 #include "Utils/PlacementActions.h"
 #include "Standalone/StandaloneControlFactory.h"
@@ -2704,30 +2705,6 @@ void OpenTuneAudioProcessorEditor::finishImport()
         }
     }
 
-    // 产品错误文案：新轨满槽、解码/prepare 与提交失败各自的既有提示。
-    const auto showImportError = [this](const StandaloneMediaOperations::ImportError& error) {
-        if (error.reason == "track_capacity")
-            ConfirmDialogContent::showMessage(
-                &contentRoot_,
-                LOC(kImportFailed),
-                Loc::format(LOC(kMaximumTrackCountReached),
-                            juce::String(OpenTuneAudioProcessor::MAX_TRACKS)));
-        else if (error.reason == "too_many_channels")
-            ConfirmDialogContent::showMessage(&contentRoot_, LOC(kImportFailed),
-                                              LOC(kAudioImportPreprocessingFailed));
-        else if (error.reason == "import_failed")
-            ConfirmDialogContent::showMessage(&contentRoot_, LOC(kImportFailed),
-                                              LOC(kAudioImportCommitFailed));
-        else
-            ConfirmDialogContent::showMessage(&contentRoot_, LOC(kImportFailed),
-                                              juce::String::fromUTF8(error.detail.c_str()));
-    };
-
-    // 受理时即被产品拒绝：整批同一原因，其余项不进入解码。
-    if (const auto& rejection = operation->rejection(); rejection.has_value()) {
-        showImportError(*rejection);
-        return;
-    }
     if (const int trimmed = operation->trimmedCount(); trimmed > 0)
         ConfirmDialogContent::showMessage(
             &contentRoot_,
@@ -2737,7 +2714,9 @@ void OpenTuneAudioProcessorEditor::finishImport()
     for (const auto& item : operation->items()) {
         if (item.imported || item.trimmed || !item.error.has_value())
             continue;
-        showImportError(*item.error);
+        ConfirmDialogContent::showMessage(
+            &contentRoot_, LOC(kImportFailed),
+            importErrorMessage(item.error->reason, OpenTuneAudioProcessor::MAX_TRACKS));
         break;
     }
 }
@@ -4218,10 +4197,9 @@ void OpenTuneAudioProcessorEditor::openSelectedPlacementInPianoRoll()
 // PianoRollComponent::Listener Implementation
 // ============================================================================
 
-bool OpenTuneAudioProcessorEditor::playheadPositionChangeRequested(double timeSeconds)
+void OpenTuneAudioProcessorEditor::playheadPositionChangeRequested(double timeSeconds)
 {
     applyTransportSeek(timeSeconds);
-    return false;
 }
 
 void OpenTuneAudioProcessorEditor::playPauseToggleRequested()

@@ -92,7 +92,8 @@ public:
 
     void clearAll();
     void preparePlaybackSampleRate(double targetSr);
-    void collectPlaybackSnapshots();
+    // True if a cache still has retired snapshots after collection.
+    bool collectPlaybackSnapshots();
 
 private:
     // notes/silentGaps 从 job.contentSnapshot 读取，不复制、不额外传参。

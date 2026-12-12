@@ -182,8 +182,10 @@ OpenTuneDocumentController::OpenTuneDocumentController(const ARA::PlugIn::PlugIn
 
 OpenTuneDocumentController::~OpenTuneDocumentController()
 {
+    cancelPendingUpdate();
     // DC/ARA model ownership、F0 completion 和 DC destruction 均在消息线程串行执行。
     jassert(juce::MessageManager::existsAndIsCurrentThread());
+    documentReception_->controller.store(nullptr, std::memory_order_release);
     AppLogger::logNoThrow(araDiagnostic(this) + "DocumentController destructor begin");
     revokeDocumentF0();
 
@@ -220,7 +222,7 @@ void OpenTuneDocumentController::willDestroyDocument(juce::ARADocument*)
     jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
     // Revoke the document reception once: render callbacks the runtime still
     // holds resolve it on the message thread and drop late deliveries.
-    documentReception_->alive.store(false, std::memory_order_release);
+    documentReception_->controller.store(nullptr, std::memory_order_release);
     // Same instant, same fence for the fan-out: subscribers stop receiving
     // signals even when the roles outlive the document.
     if (renderTerminalRelay_ != nullptr)
@@ -484,6 +486,13 @@ int OpenTuneDocumentController::requestReadAudioForPlaybackRegion(
 void OpenTuneDocumentController::collectPlaybackSnapshots()
 {
     jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
+    if (contentRenderService_ != nullptr && contentRenderService_->collectPlaybackSnapshots())
+        triggerAsyncUpdate();
+}
+
+void OpenTuneDocumentController::handleAsyncUpdate()
+{
+    // Retry once; any remaining readers defer reclamation to the next change.
     if (contentRenderService_ != nullptr)
         contentRenderService_->collectPlaybackSnapshots();
 }
@@ -1839,13 +1848,10 @@ void OpenTuneDocumentController::installDocumentRenderExecution()
             reason, job.renderCache);
         dispatchRenderSignal(reception, renderTerminalRelay, job.contentKey, RenderSignal::Failed);
     };
-    // `this` 在下一次 detach 之前一直有效：析构函数先 detachExecutionLease
-    // （撤租并等 inFlight_ 归零）再销毁成员，worker 不会在外层对象死后进入回调。
-    lease.backendChangedCallback = [this, reception]() {
-        if (auto alive = reception.lock(); alive == nullptr
-            || !alive->alive.load(std::memory_order_acquire))
-            return;
-        invalidateAllModificationCaches();
+    lease.backendChangedCallback = [reception]() {
+        const auto token = reception.lock();
+        if (auto* controller = token ? token->controller.load(std::memory_order_acquire) : nullptr)
+            controller->invalidateAllModificationCaches();
     };
 
     contentRenderService_->attachExecutionLease(std::move(lease));
@@ -1873,7 +1879,7 @@ void OpenTuneDocumentController::dispatchRenderSignal(
     }
 
     if (auto alive = reception.lock(); alive == nullptr
-        || !alive->alive.load(std::memory_order_acquire))
+        || alive->controller.load(std::memory_order_acquire) == nullptr)
         return;
     if (auto terminalRelay = renderTerminalRelay.lock())
         terminalRelay->invoke(key, signal, renderGeneration);
@@ -1891,7 +1897,7 @@ void OpenTuneDocumentController::postApplicationRenderFailure(
          renderCache = std::move(renderCache)]() mutable
     {
         if (auto alive = reception.lock(); alive == nullptr
-            || !alive->alive.load(std::memory_order_acquire))
+            || alive->controller.load(std::memory_order_acquire) == nullptr)
             return;
         ProcessRenderRuntime::displayApplicationRenderFailure(
             key, contentRevision, reason, std::move(renderCache));
@@ -1935,8 +1941,12 @@ void OpenTuneDocumentController::processDocumentRenderJob(
     completion.chunkSettled = [reception, renderTerminalRelay, renderCache, contentKey](
         ContentKey, std::shared_ptr<const EditableContentSnapshot>,
         std::shared_ptr<const juce::AudioBuffer<float>>, double) {
-        if (renderCache == nullptr)
+        const auto token = reception.lock();
+        auto* controller = token ? token->controller.load(std::memory_order_acquire) : nullptr;
+        if (controller == nullptr)
             return;
+        controller->collectPlaybackSnapshots();
+
         // Take the settled state before fanning out: a subscriber may advance the
         // cache generation synchronously from its callback (the next edit), and
         // the Completed claim must name the generation this settlement finished.
@@ -2121,59 +2131,55 @@ bool OpenTuneDocumentController::requestCommitPlaybackPosition(double timeInSeco
 {
     jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
     const auto& relay = transportRelay_;
-    if (relay == nullptr || !relay->alive || !hostSeekAvailable())
+    if (!relay->alive || !hostSeekAvailable())
         return false;
 
     relay->pendingSeekSeconds = timeInSeconds;
     relay->pendingRestartIfPlaying = logicHostIsPlaying();
-    if (relay->flushScheduled)
-        return true;
-
-    relay->flushScheduled = true;
-    return scheduleHostTransportFlush();
+    return scheduleHostTransportFlush(relay->flushScheduled, [this] { return postHostTransportFlush(); });
 }
 
 // 一次手势只记录一次请求，宿主调用放在消息循环下一拍发出，调用栈不嵌在鼠标事件里。
 // 这是 REAPER / Cubase 播放中定位生效的前提：宿主在自己的事件循环里收到定位请求。
-bool OpenTuneDocumentController::scheduleHostTransportFlush()
+bool OpenTuneDocumentController::postHostTransportFlush()
 {
     jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
    #if JUCE_MAC
     // Logic 在 mouse tracking 模式（kCFRunLoopCommonModes）里丢弃播放控制调用，
     // flush 必须等到默认模式：CFRunLoopTimer 投递，仍走同一个 flushHostTransport()。
-    const bool queued = deferTransportFlush(transportRelay_->pendingFlush,
+    return deferTransportFlush(transportRelay_->pendingFlush,
         [weak = std::weak_ptr<HostTransportRelayState>(transportRelay_)]
         {
             const auto relay = weak.lock();
             if (!relay)
                 return;
             if (auto timer = std::exchange(relay->pendingFlush, nullptr))
+            {
+                CFRunLoopTimerInvalidate(timer);
                 CFRelease(timer);
+            }
             if (relay->alive)
                 relay->owner.flushHostTransport();
         });
    #else
     const auto weak = std::weak_ptr<HostTransportRelayState>(transportRelay_);
-    const bool queued = juce::MessageManager::callAsync([weak]()
+    return juce::MessageManager::callAsync([weak]()
     {
         if (const auto relay = weak.lock(); relay && relay->alive)
             relay->owner.flushHostTransport();
     });
    #endif
-    if (!queued)
-        transportRelay_->flushScheduled = false;
-    return queued;
 }
 
 bool OpenTuneDocumentController::flushHostTransport()
 {
     jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
     const auto& relay = transportRelay_;
-    if (relay == nullptr || !relay->alive || !relay->flushScheduled)
+    if (!relay->alive || !relay->flushScheduled)
         return false;
 
-    const double seekSeconds = relay->pendingSeekSeconds;
-    const bool restartIfPlaying = relay->pendingRestartIfPlaying;
+    const double seekSeconds = std::exchange(relay->pendingSeekSeconds, 0.0);
+    const bool restartIfPlaying = std::exchange(relay->pendingRestartIfPlaying, false);
     relay->flushScheduled = false;
 
     const auto logResult = [seekSeconds, restartIfPlaying](bool emitted, const char* reason)

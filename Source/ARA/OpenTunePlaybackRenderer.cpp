@@ -163,6 +163,7 @@ void OpenTunePlaybackRenderer::collectPlaybackSnapshots()
         contentRenderService_->preparePlaybackSampleRate(requestedSampleRate);
 
     publishRenderPlanFor(getPlaybackRegions(), requestedSampleRate);
+    documentController_->collectPlaybackSnapshots();
 }
 
 void OpenTunePlaybackRenderer::handleAsyncUpdate()

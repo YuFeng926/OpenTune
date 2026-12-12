@@ -13,7 +13,6 @@ namespace OpenTune {
 namespace {
 
 constexpr const char* kSharedLanguageKey = "shared.language";
-constexpr const char* kSharedThemeKey = "shared.theme.activeTheme";
 constexpr const char* kSharedAudioEditingSchemeKey = "shared.audioEditing.scheme";
 constexpr const char* kSharedPianoRollNoteNameModeKey = "shared.pianoRoll.noteNameMode";
 constexpr const char* kSharedPianoRollShowUnvoicedFramesKey = "shared.pianoRoll.showUnvoicedFrames";
@@ -35,7 +34,6 @@ constexpr const char* kSharedSnapEnabledKey = "shared.snap.enabled";
 constexpr const char* kSharedSnapModeKey = "shared.snap.mode";
 constexpr const char* kSharedTrackColorModeKey = "shared.trackColor.mode";
 constexpr const char* kSharedLightPitchCorrectionEnabledKey = "shared.rendering.lightPitchCorrection";
-constexpr const char* kSharedF0ModelTypeKey = "shared.f0.modelType";
 constexpr const char* kSharedTimelineDisplayModeKey = "shared.timeline.displayMode";
 constexpr const char* kSharedTuningHzKey = "shared.tuning.hz";
 constexpr const char* kSharedGridStyleKey = "shared.pianoRoll.gridStyle";
@@ -131,18 +129,6 @@ Language languageFromToken(const juce::String& token)
     if (token == "russian") return Language::Russian;
     if (token == "spanish") return Language::Spanish;
     return Language::Chinese;
-}
-
-const char* toThemeToken(ThemeId theme)
-{
-    switch (theme) {
-        case ThemeId::BlueBreeze: return "blue-breeze";
-        case ThemeId::DarkBlueGrey: return "dark-blue-grey";
-        case ThemeId::Aurora: return "aurora";
-        case ThemeId::Overdose: return "overdose";
-    }
-
-    return "aurora";
 }
 
 const char* toAudioEditingSchemeToken(AudioEditingScheme::Scheme scheme)
@@ -475,7 +461,6 @@ AppPreferencesState loadStateFromProperties(const juce::PropertiesFile& properti
 void writeStateToProperties(juce::PropertiesFile& properties, const AppPreferencesState& state)
 {
     properties.setValue(kSharedLanguageKey, toLanguageToken(state.shared.language));
-    properties.setValue(kSharedThemeKey, toThemeToken(state.shared.theme));
     properties.setValue(kSharedAudioEditingSchemeKey, toAudioEditingSchemeToken(state.shared.audioEditingScheme));
     properties.setValue(kSharedPianoRollNoteNameModeKey,
                         toNoteNameModeToken(state.shared.pianoRollVisualPreferences.noteNameMode));
@@ -507,8 +492,6 @@ void writeStateToProperties(juce::PropertiesFile& properties, const AppPreferenc
                         state.shared.noteTransposePreviewEnabled);
     properties.setValue(kSharedAccessibilityModeEnabledKey,
                         state.shared.accessibilityModeEnabled);
-    // 唯一模型 FCPE；线上键名与写入值保留，历史 "rmvpe" 仍按 FCPE 读（读路径无分支）。
-    properties.setValue(kSharedF0ModelTypeKey, "fcpe");
     properties.setValue(kSharedEqSuppressRemoveConfirmationKey,
                         state.shared.suppressEqRemoveConfirmation);
     properties.setValue(kSharedOnboardingShownKey, state.shared.onboardingShown);

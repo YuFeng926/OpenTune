@@ -129,11 +129,13 @@ void ContentRenderService::removeRenderCache(ContentKey key)
     collectPlaybackSnapshots();
 }
 
-void ContentRenderService::collectPlaybackSnapshots()
+bool ContentRenderService::collectPlaybackSnapshots()
 {
+    // A frozen plan can retain its map until the next publication, not just one block.
     playbackSources_.collectPlaybackSnapshots();
-    renderCaches_.collectPlaybackSnapshots();
-    timeStretchCache_.collectPlaybackSnapshots();
+    bool pending = renderCaches_.collectPlaybackSnapshots();
+    pending |= timeStretchCache_.collectPlaybackSnapshots();
+    return pending;
 }
 
 void ContentRenderService::attachExecutionLease(ExecutionLease lease)

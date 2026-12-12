@@ -502,9 +502,8 @@ void CaptureSession::tick()
     if (anyChange)
         publishSegmentsView();
 
-    // Retire source keys only after the requested view is actually current and
-    // every reader that could have loaded the previous view has exited.
-    if (collectPublishedView() && !publishedSegments_.hasPending()) {
+    // Retire source keys once all readers of previous views have exited.
+    if (collectPublishedView()) {
         if (bindings_.retireSegment) {
             for (const auto& key : pendingRetireKeys_)
                 bindings_.retireSegment(key);
@@ -901,9 +900,6 @@ uint64_t CaptureSession::testInjectSegment(OpenTune::ContentState state,
 
 void CaptureSession::publishSegmentsView()
 {
-    // Message-thread only. First drain completed retirements and promote any
-    // coalesced publication, then construct the newest immutable view.
-    collectPublishedView();
     auto view = std::make_shared<SegmentsView>();
     {
         std::lock_guard<std::mutex> lock(mutableMutex_);
@@ -973,9 +969,7 @@ void CaptureSession::publishSegmentsView()
     requestedKeys_ = std::move(nextKeys);
 
     publishedSegments_.publish(std::move(view));
-    if (!publishedSegments_.hasPending())
-        ++publishedViewCount_;
-    collectPublishedView();
+    ++publishedViewCount_;
 
     // 片段集合/状态已发布（消息线程唯一发布点）：置 Capture 位供编辑器心跳消费。
     notifyCaptureDiscreteState();
@@ -989,13 +983,7 @@ void CaptureSession::notifyCaptureDiscreteState() const
 
 bool CaptureSession::collectPublishedView()
 {
-    const bool hadPending = publishedSegments_.hasPending();
-    const bool readersClear = publishedSegments_.collect();
-    if (publishedSegments_.hasPending())
-        return false;
-    if (hadPending)
-        ++publishedViewCount_;
-    return readersClear;
+    return publishedSegments_.collect();
 }
 
 bool CaptureSession::finalizePendingCapture(CaptureSegment& pending)

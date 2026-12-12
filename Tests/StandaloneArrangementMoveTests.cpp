@@ -1,4 +1,6 @@
 #include "../Source/StandaloneArrangement.h"
+#include "../Source/Standalone/StandaloneMediaOperations.h"
+#include "../Source/Standalone/UI/ImportErrorMessage.h"
 #include "../Source/PluginProcessor.h"
 #include "../Source/DSP/ReferenceFeatures.h"
 #include "../Source/Utils/PlacementActions.h"
@@ -1558,11 +1560,55 @@ bool testProjectSwitchDropsQueuedF0Completion()
                   "old F0 completion must leave the restored Ready F0 and origin unchanged");
 }
 
+bool testImportErrorMessages()
+{
+    using namespace OpenTune;
+    using namespace OpenTune::Loc::Keys;
+    constexpr int maxTracks = OpenTuneAudioProcessor::MAX_TRACKS;
+    const auto wildcard = AudioFormatRegistry::getImportWildcardFilter();
+    if (!expect(wildcard.isNotEmpty(), "expected registered import formats")) return false;
+
+    const struct {
+        const char* reason;
+        const char* key;
+        juce::String argument;
+    } cases[] = {
+        {"track_capacity", kMaximumTrackCountReached, juce::String(maxTracks)},
+        {"too_many_channels", kAudioImportPreprocessingFailed, {}},
+        {"unsupported_format", kUnsupportedFileType, wildcard},
+        {"file_not_found", kImportFileNotFound, {}},
+        {"read_failed", kImportReadFailed, {}},
+        {"import_failed", kAudioImportCommitFailed, {}},
+        {"unknown_handle", kAudioImportCommitFailed, {}},
+    };
+
+    auto state = std::make_shared<LocalizationManager::LanguageState>();
+    LocalizationManager::ScopedLanguageBinding binding(state);
+    for (int index = 0; index < static_cast<int>(Language::Count); ++index) {
+        const auto language = static_cast<Language>(index);
+        state->language = language;
+        for (const auto& test : cases) {
+            const StandaloneMediaOperations::ImportError error{"", test.reason, "Private wire detail"};
+            const auto message = importErrorMessage(error.reason, maxTracks);
+            const auto pattern = Loc::get(language, test.key);
+            if (message.isEmpty() || message != pattern.replace("{0}", test.argument)
+                || message.contains("{0}") || message.contains(error.detail.c_str())
+                || (test.argument.isNotEmpty() && !message.contains(test.argument))
+                || (language != Language::English && pattern == Loc::get(Language::English, test.key))) {
+                std::cerr << "Import message mismatch: " << test.reason << ", language " << index << '\n';
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 int main()
 {
-    bool passed = testAppliedMovePublishesOnce()
+    bool passed = testImportErrorMessages()
+        && testAppliedMovePublishesOnce()
         && testRejectedMoveIsAtomic()
         && testUnchangedMoveDoesNotPublish()
         && testMoveRevealsTheTargetTrack()

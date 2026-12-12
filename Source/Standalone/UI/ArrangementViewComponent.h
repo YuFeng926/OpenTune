@@ -94,7 +94,7 @@ public:
         virtual void arrangementViewportChanged() {}
         // View emits playhead position requests only (ruler seek / empty-space seek).
         // The editor owns transport decisions; the view never drives transport state.
-        virtual bool playheadPositionChangeRequested(double /*timeSeconds*/) { return false; }
+        virtual void playheadPositionChangeRequested(double /*timeSeconds*/) {}
         virtual bool pointerShortcutRequested(KeyShortcutConfig::ShortcutId /*id*/) { return false; }
         virtual void playPauseToggleRequested() {}
     };

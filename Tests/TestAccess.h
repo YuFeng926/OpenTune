@@ -8,6 +8,14 @@
 
 namespace OpenTune
 {
+struct RenderCacheLifecycleTestAccess
+{
+    static auto readPrepared(RenderCache& cache)
+    {
+        return cache.preparedSnapshot_.read();
+    }
+};
+
 // Shared test-only access to ProcessRenderRuntime internals. Both
 // RenderRuntimeLifecycleTests and ARALifecycleContractTests include this so the
 // ProcessRenderRuntime friend struct has exactly one definition.

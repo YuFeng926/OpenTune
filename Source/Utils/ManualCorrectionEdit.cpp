@@ -9,7 +9,7 @@ namespace OpenTune {
 std::vector<ManualCorrectionOp> planManualCorrectionOps(
     AudioEditingScheme::Scheme scheme,
     const std::vector<float>& originalF0,
-    AudioEditingScheme::FrameRange requestedRange,
+    F0FrameRange requestedRange,
     const ManualCorrectionFrameQuery& valueForFrame,
     PitchCorrectionSegment::Source source,
     PitchCorrectionSegment::ParameterSnapshot parameterSnapshot)
@@ -17,7 +17,7 @@ std::vector<ManualCorrectionOp> planManualCorrectionOps(
     std::vector<ManualCorrectionOp> ops;
     const auto trimmedRange = AudioEditingScheme::trimFrameRangeToEditableBounds(
         scheme, originalF0, requestedRange);
-    if (!trimmedRange.isValid())
+    if (trimmedRange.isEmpty())
         return ops;
 
     int currentOpStart = -1;

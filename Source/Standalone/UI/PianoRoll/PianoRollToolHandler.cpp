@@ -2075,7 +2075,7 @@ void PianoRollToolHandler::handleDrawCurveTool(const juce::MouseEvent& e)
         originalF0,
         { lastDrawFrame_, lastDrawF0_ },
         { frameIndex, targetF0 });
-    if (stroke.actualRange.isValid()) {
+    if (!stroke.actualRange.isEmpty()) {
         drawing.handDrawStartFrame = drawing.handDrawStartFrame < 0
             ? stroke.actualRange.startFrame
             : std::min(drawing.handDrawStartFrame, stroke.actualRange.startFrame);
