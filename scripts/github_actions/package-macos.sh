@@ -335,20 +335,12 @@ build_pkg() {
     echo "  Copying Standalone.app (including models)"
     cp -R "${STAGING}/${APP_NAME}.app" "${payload_dir}/Applications/${APP_NAME}.app"
 
-    echo "  Copying VST3 (without a model copy)"
+    echo "  Copying VST3 (including models)"
     cp -R "${STAGING}/${APP_NAME}.vst3" "${payload_dir}/Library/Audio/Plug-Ins/VST3/${APP_NAME}.vst3"
 
-    echo "  Copying AU component (keeping its bundled models)"
+    echo "  Copying AU component (including models)"
     cp -R "${STAGING}/${APP_NAME}.component" "${payload_dir}/Library/Audio/Plug-Ins/Components/${APP_NAME}.component"
     codesign --verify --deep --strict --verbose=2 "${payload_dir}/Library/Audio/Plug-Ins/Components/${APP_NAME}.component"
-
-    # 模型只保留 app bundle 内一份：VST3 通过 ModelPathResolver 的
-    # /Applications/OpenTune.app/Contents/Resources/models 回退路径直接读取。
-    local models_src="${payload_dir}/Applications/${APP_NAME}.app/Contents/Resources/models"
-    if [ ! -d "${models_src}" ]; then
-        echo "Model directory not found: ${models_src}"
-        exit 1
-    fi
 
     echo "  Copying license and notice files"
     for doc in LICENSE NOTICE.txt NOTICE.zh-CN.txt STATEMENTS.txt; do
@@ -508,24 +500,10 @@ echo "Preparing installer staging"
 rm -rf "${STAGING}"
 mkdir -p "${STAGING}"
 
-# ── 复制 Standalone.app（保留完整 bundle，含模型）──────────────────────────────
+# ── 复制 Standalone、VST3 和 AU（保留完整 bundle，含自带模型）─────────────────
 cp -R "${APP_BUNDLE}" "${STAGING}/${APP_NAME}.app"
-
-# ── 复制 VST3，剥离重复模型 ──────────────────────────────────────────────────
-# VST3 运行时通过 ModelPathResolver 回退到 Standalone.app 内的模型目录，
-# 无需自带模型副本。
 cp -R "${VST3_BUNDLE}" "${STAGING}/${APP_NAME}.vst3"
-
-# ── 复制 AU component（保留 bundle 自带模型）───────────────────────────────────
 cp -R "${AU_BUNDLE}" "${STAGING}/${APP_NAME}.component"
-
-# 删除 VST3 bundle 中与 Standalone 重复的模型（节省 ~570MB）
-VST3_RESOURCES="${STAGING}/${APP_NAME}.vst3/Contents/Resources"
-if [ -d "${VST3_RESOURCES}/models" ]; then
-    MODELS_SIZE=$(du -sh "${VST3_RESOURCES}/models" | cut -f1)
-    rm -rf "${VST3_RESOURCES}/models"
-    echo "  Removed duplicate VST3 models: -${MODELS_SIZE}"
-fi
 
 # ── 清理 bundle 中未引用的旧版 ONNX Runtime 动态库 ────────────────────────────
 # 构建目录切换 ORT 版本后，旧版 libonnxruntime.<old>.dylib 可能残留在
@@ -774,11 +752,13 @@ validate_bundle_linkage "${STAGING}/${APP_NAME}.app" "@executable_path/../Framew
 validate_bundle_linkage "${STAGING}/${APP_NAME}.vst3" "@loader_path/../Frameworks" "Staged VST3"
 validate_bundle_linkage "${STAGING}/${APP_NAME}.component" "@loader_path/../Frameworks" "Staged AU"
 
-for model in hifigan.onnx fcpe.onnx; do
-    if [ ! -f "${STAGING}/${APP_NAME}.component/Contents/Resources/models/${model}" ]; then
-        echo "AU bundle is missing bundled model: ${model}"
-        exit 1
-    fi
+for bundle in "${APP_NAME}.app" "${APP_NAME}.vst3" "${APP_NAME}.component"; do
+    for model in hifigan.onnx fcpe.onnx; do
+        if [ ! -f "${STAGING}/${bundle}/Contents/Resources/models/${model}" ]; then
+            echo "${bundle} is missing bundled model: ${model}"
+            exit 1
+        fi
+    done
 done
 
 # ── 在最终双架构产物合并、复制和校验后签名 ────────────────────────────────────

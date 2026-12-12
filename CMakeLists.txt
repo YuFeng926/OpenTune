@@ -1165,6 +1165,8 @@ set(OPENTUNE_ARA_SOURCES
     Source/ARA/AraContentArchive.h
     Source/ARA/OpenTuneDocumentController.cpp
     Source/ARA/OpenTuneDocumentController.h
+    Source/ARA/OpenTuneEditorRenderer.cpp
+    Source/ARA/OpenTuneEditorRenderer.h
     Source/ARA/OpenTunePlaybackRenderer.cpp
     Source/ARA/OpenTunePlaybackRenderer.h
 )

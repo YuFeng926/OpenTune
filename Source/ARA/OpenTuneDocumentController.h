@@ -18,6 +18,7 @@
 #include "AudioModification.h"
 #include "AudioSource.h"
 #include "AraContentArchive.h"
+#include "../Audio/NotePitchAudition.h"
 #include "../Render/ContentRenderService.h"
 #include "../Runtime/ProcessRenderRuntime.h"
 #include "../Services/F0ExtractionService.h"
@@ -32,21 +33,15 @@
 namespace OpenTune {
 
 class ResamplingManager;
-class NotePitchAudition;
+class OpenTuneEditorRenderer;
 class NoteAudition;
 struct RenderJob;
 struct NoteGeneratorParams;
 
-/**
- * Document-shared audition routing published for the audio callbacks.
- * The message thread publishes sources and the note-pitch mixer; processBlock
- * only loads atomics and claims the single keyboard mixer with a CAS.
- */
+// Only the keyboard source is shared. Its single mixer is claimed with a CAS.
 struct AuditionRoute
 {
-    std::atomic<NotePitchAudition*> notePitchAudition{nullptr};
     std::atomic<NoteAudition*> keyboardAudition{nullptr};
-    std::atomic<juce::ARAEditorRenderer*> notePitchMixer{nullptr};
     std::atomic<juce::ARAEditorRenderer*> keyboardMixer{nullptr};
 };
 
@@ -54,6 +49,14 @@ class OpenTuneDocumentController : public juce::ARADocumentControllerSpecialisat
                                    private juce::AsyncUpdater
 {
 public:
+    // Published once, never unlinked: a block can outlive the owning renderer.
+    struct AuditionSuppressionSlot
+    {
+        NotePitchAudition::SuppressionSlots regions{};
+        const AuditionSuppressionSlot* next = nullptr;
+        bool inUse = false; // Message thread only.
+    };
+
     struct PlaybackRegionProjection
     {
         juce::ARAPlaybackRegion* playbackRegion{nullptr};
@@ -172,6 +175,7 @@ protected:
         ARA::ARAAudioModificationHostRef hostRef,
         const juce::ARAAudioModification* optionalModificationToClone) override;
     juce::ARAPlaybackRenderer* doCreatePlaybackRenderer() override;
+    juce::ARAEditorRenderer* doCreateEditorRenderer() override;
     juce::ARAEditorView* doCreateEditorView() override;
 
 private:
@@ -253,8 +257,9 @@ private:
 
 public:
     // 文档级音符移调试听：UI 实例投递请求，拥有当前编辑 region 的 editor renderer 混音。
-    NotePitchAudition& getNotePitchAudition() noexcept;
-    bool selectNotePitchAuditionRendererForRegion(juce::ARAPlaybackRegion* region) noexcept;
+    uint64_t requestNotePitchAudition(juce::ARAPlaybackRegion* region, PlaybackReadSource source,
+                                      double startSeconds, double endSeconds, float targetHz);
+    void stopNotePitchAudition(uint64_t sessionId);
 
     // Keyboard note audition. The editor view owns it, but as an item FX in REAPER that
     // instance is a playback renderer and gets no audio blocks while stopped, so the
@@ -374,7 +379,17 @@ private:
                                          std::weak_ptr<DocumentReception> reception,
                                          std::weak_ptr<RenderTerminalRelay> renderTerminalRelay);
     void removePlaybackRegion(juce::ARAPlaybackRegion* playbackRegion);
-    std::unique_ptr<NotePitchAudition> notePitchAudition_;
+
+    friend class OpenTuneEditorRenderer;
+    void editorRendererDestroyed(OpenTuneEditorRenderer& renderer) noexcept;
+
+    std::deque<AuditionSuppressionSlot> auditionSuppressionSlots_;
+    std::atomic<const AuditionSuppressionSlot*> suppressionSlotHead_{nullptr};
+    // Message thread only. A session ends before the audio fade does.
+    OpenTuneEditorRenderer* activeAuditionRenderer_ = nullptr;
+    uint64_t activeAuditionSessionId_ = 0;
+    uint64_t nextAuditionSessionId_ = 1;
+
     AuditionRoute auditionRoute_;
     std::vector<std::shared_ptr<NoteAudition>> keyboardAuditionSources_;
 

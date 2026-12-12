@@ -1,9 +1,9 @@
 #include "OpenTuneDocumentController.h"
 
 #include "AraContentArchive.h"
+#include "OpenTuneEditorRenderer.h"
 #include "OpenTunePlaybackRenderer.h"
 
-#include "../Audio/NotePitchAudition.h"
 #include "../Utils/NoteAudition.h"
 
 #include "../Runtime/ProcessF0Runtime.h"
@@ -173,10 +173,8 @@ OpenTuneDocumentController::OpenTuneDocumentController(const ARA::PlugIn::PlugIn
     , contentRenderService_(std::make_shared<ContentRenderService>())
     , resamplingManager_(std::make_shared<ResamplingManager>())
     , transportRelay_(std::make_shared<HostTransportRelayState>(*this))
-    , notePitchAudition_(std::make_unique<NotePitchAudition>())
     , renderTerminalRelay_(std::make_shared<RenderTerminalRelay>())
 {
-    auditionRoute_.notePitchAudition.store(notePitchAudition_.get(), std::memory_order_release);
     ProcessRenderRuntime::getInstance().retainOwner();
     installDocumentRenderExecution();
     f0Flights_.sink = std::make_shared<AraF0DocumentFlights::CompletionSink>(
@@ -210,10 +208,8 @@ OpenTuneDocumentController::~OpenTuneDocumentController()
 
     if (renderTerminalRelay_ != nullptr)
         renderTerminalRelay_->clear();
-    auditionRoute_.notePitchAudition.store(nullptr, std::memory_order_release);
     auditionRoute_.keyboardAudition.store(nullptr, std::memory_order_release);
     auditionRoute_.keyboardMixer.store(nullptr, std::memory_order_release);
-    auditionRoute_.notePitchMixer.store(nullptr, std::memory_order_release);
 
     // 停止渲染服务：detach execution lease（清 lease、失败收敛排队 job，
     // 等待同步回调和异步 completion 全部归还）。
@@ -289,35 +285,50 @@ std::shared_ptr<ContentRenderService> OpenTuneDocumentController::getContentRend
     return contentRenderService_;
 }
 
-NotePitchAudition& OpenTuneDocumentController::getNotePitchAudition() noexcept
-{
-    return *notePitchAudition_;
-}
-
-bool OpenTuneDocumentController::selectNotePitchAuditionRendererForRegion(
-    juce::ARAPlaybackRegion* region) noexcept
+uint64_t OpenTuneDocumentController::requestNotePitchAudition(
+    juce::ARAPlaybackRegion* region, PlaybackReadSource source,
+    double startSeconds, double endSeconds, float targetHz)
 {
     JUCE_ASSERT_MESSAGE_THREAD
-    juce::ARAEditorRenderer* selected = nullptr;
-    if (region != nullptr)
+    for (auto* renderer : getDocumentController()->getEditorRenderers<OpenTuneEditorRenderer>())
     {
-        if (auto* controller = getDocumentController())
+        const double rate = renderer->preparedSampleRate_.load(std::memory_order_acquire);
+        if (rate <= 0.0 || !editorRendererOwnsRegion(renderer, region))
+            continue;
+
+        if (activeAuditionRenderer_ != renderer)
         {
-            for (auto* renderer : controller->getEditorRenderers<juce::ARAEditorRenderer>())
-            {
-                if (editorRendererOwnsRegion(renderer, region))
-                {
-                    selected = renderer;
-                    break;
-                }
-            }
+            stopNotePitchAudition(activeAuditionSessionId_);
+            activeAuditionRenderer_ = renderer;
         }
+        renderer->notePitchAudition_.request(std::move(source), startSeconds, endSeconds,
+                                             targetHz, rate, region);
+        activeAuditionSessionId_ = nextAuditionSessionId_++;
+        return activeAuditionSessionId_;
     }
 
-    auditionRoute_.notePitchMixer.store(selected, std::memory_order_release);
-    notePitchAudition_->setTargetRegion(selected != nullptr ? region : nullptr);
+    // Only the requesting window can cancel its previous session on failure.
+    return 0;
+}
 
-    return selected != nullptr;
+void OpenTuneDocumentController::stopNotePitchAudition(uint64_t sessionId)
+{
+    JUCE_ASSERT_MESSAGE_THREAD
+    if (sessionId == 0 || sessionId != activeAuditionSessionId_)
+        return;
+    activeAuditionRenderer_->notePitchAudition_.stop();
+    activeAuditionSessionId_ = 0;
+    activeAuditionRenderer_ = nullptr;
+}
+
+void OpenTuneDocumentController::editorRendererDestroyed(OpenTuneEditorRenderer& renderer) noexcept
+{
+    renderer.suppressionSlot_.inUse = false;
+    if (activeAuditionRenderer_ == &renderer)
+    {
+        activeAuditionRenderer_ = nullptr;
+        activeAuditionSessionId_ = 0;
+    }
 }
 
 void OpenTuneDocumentController::setKeyboardAuditionSource(std::shared_ptr<NoteAudition> source)
@@ -593,12 +604,17 @@ void OpenTuneDocumentController::willDestroyAudioModification(juce::ARAAudioModi
 
 void OpenTuneDocumentController::didUpdatePlaybackRegionProperties(juce::ARAPlaybackRegion* playbackRegion)
 {
+    for (auto* renderer : getDocumentController()->getEditorRenderers<OpenTuneEditorRenderer>())
+        if (!editorRendererOwnsRegion(renderer, playbackRegion))
+            renderer->removeAuditionRegion(playbackRegion);
     ensurePlaybackRegion(playbackRegion);
     publishDocumentChanges();
 }
 
 void OpenTuneDocumentController::willDestroyPlaybackRegion(juce::ARAPlaybackRegion* playbackRegion)
 {
+    for (auto* renderer : getDocumentController()->getEditorRenderers<OpenTuneEditorRenderer>())
+        renderer->removeAuditionRegion(playbackRegion);
     removePlaybackRegion(playbackRegion);
     publishDocumentChanges();
 }
@@ -1013,9 +1029,24 @@ juce::ARAAudioModification* OpenTuneDocumentController::doCreateAudioModificatio
 
 juce::ARAPlaybackRenderer* OpenTuneDocumentController::doCreatePlaybackRenderer()
 {
-    auto* renderer = new OpenTunePlaybackRenderer(getDocumentController(), this);
+    auto* renderer = new OpenTunePlaybackRenderer(getDocumentController(), this, suppressionSlotHead_);
     renderer->refreshRenderPlanFromDocument();
     return renderer;
+}
+
+juce::ARAEditorRenderer* OpenTuneDocumentController::doCreateEditorRenderer()
+{
+    auto free = std::find_if(auditionSuppressionSlots_.begin(), auditionSuppressionSlots_.end(),
+                             [](const auto& slot) { return !slot.inUse; });
+    auto* slot = free == auditionSuppressionSlots_.end() ? nullptr : &*free;
+    if (slot == nullptr)
+    {
+        slot = &auditionSuppressionSlots_.emplace_back();
+        slot->next = suppressionSlotHead_.load(std::memory_order_relaxed);
+        suppressionSlotHead_.store(slot, std::memory_order_release);
+    }
+    slot->inUse = true;
+    return new OpenTuneEditorRenderer(getDocumentController(), *this, *slot);
 }
 
 juce::ARAEditorView* OpenTuneDocumentController::doCreateEditorView()

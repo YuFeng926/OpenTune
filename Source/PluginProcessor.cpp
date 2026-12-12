@@ -1294,9 +1294,6 @@ OpenTuneAudioProcessor::~OpenTuneAudioProcessor() {
             route->keyboardMixer.compare_exchange_strong(expectedMixer, nullptr,
                                                          std::memory_order_acq_rel,
                                                          std::memory_order_relaxed);
-            releaseOwnedNotePitchMixer(route->notePitchMixer,
-                                       route->notePitchAudition,
-                                       editorRenderer);
         }
     }
     auditionRoute_.store(nullptr, std::memory_order_release);
@@ -1574,8 +1571,8 @@ void OpenTuneAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBloc
     currentSampleRate_ = sampleRate;
     currentBlockSize_ = samplesPerBlock;
 
-    // Any in-flight note pitch audition is bound to the previous device rate; stop it.
-    stopNotePitchAudition();
+    // ARA audition resources belong to the editor renderer, not the UI instance.
+    notePitchAudition_.stop();
 
     // Real sample rate change: project transportCursor_ from old rate to new rate
     if (realRateChange) {
@@ -1648,7 +1645,7 @@ void OpenTuneAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBloc
 
 void OpenTuneAudioProcessor::releaseResources() {
     // 停止可能仍在进行的音符移调试听（设备即将释放）
-    stopNotePitchAudition();
+    notePitchAudition_.stop();
 
     const RuntimePhase entryPhase = phase_;  // snapshot before any mutation
     // Cancel transition; align cursors, gain=0
@@ -1756,26 +1753,6 @@ void OpenTuneAudioProcessor::clearExternalEditSession()
 #endif // !JucePlugin_Build_Standalone
 
 #if JucePlugin_Enable_ARA
-bool OpenTuneAudioProcessor::releaseOwnedNotePitchMixer(
-    std::atomic<juce::ARAEditorRenderer*>& mixer,
-    std::atomic<NotePitchAudition*>& auditionSource,
-    juce::ARAEditorRenderer* owner) noexcept
-{
-    auto* expected = owner;
-    if (!mixer.compare_exchange_strong(expected, nullptr,
-                                       std::memory_order_acq_rel,
-                                       std::memory_order_relaxed))
-        return false;
-
-    if (auto* audition = auditionSource.load(std::memory_order_acquire))
-    {
-        audition->setTargetRegion(nullptr);
-        audition->stop();
-        audition->clearActiveTargetRegion();
-    }
-    return true;
-}
-
 OpenTuneDocumentController* OpenTuneAudioProcessor::getDocumentController() const
 {
     auto* controller = AudioProcessorARAExtension::getDocumentController();
@@ -1857,11 +1834,9 @@ void OpenTuneAudioProcessor::didBindToARA() noexcept
         if (isEditorView())
             dc->setKeyboardAuditionSource(noteAudition_);
 
-        // Both document roles keep the DC alive for as long as the role exists,
-        // so both borrow the audition route: the note-pitch stop path runs on
-        // prepare/release/audio calls and reads the route instead of the DC. An
-        // instance holding no role borrows nothing. The shared play head stays
-        // with the editor renderer, the only role that publishes transport.
+        // The route is only for keyboard audition. The editor view publishes
+        // and clears keyboardAudition; one editor renderer claims keyboardMixer
+        // and mixes that source. Only editor renderers publish transport.
         if (isEditorRenderer() || isEditorView())
             auditionRoute_.store(dc->getAuditionRoute(), std::memory_order_release);
         if (isEditorRenderer())
@@ -3525,10 +3500,6 @@ void OpenTuneAudioProcessor::mixDocumentAuditions(juce::AudioBuffer<float>& buff
     if (route == nullptr || editorRenderer == nullptr)
         return;
 
-    if (auto* audition = route->notePitchAudition.load(std::memory_order_acquire))
-        if (route->notePitchMixer.load(std::memory_order_acquire) == editorRenderer)
-            audition->mixIntoBuffer(buffer, numSamples, sampleRate);
-
     if (auto* audition = route->keyboardAudition.load(std::memory_order_acquire))
     {
         // One mixer per document: a second one would advance the clip twice per block.
@@ -3583,25 +3554,15 @@ void OpenTuneAudioProcessor::auditionNotePitch(ContentKey key, double startSecon
 #if JucePlugin_Enable_ARA
     if (isBoundToARA())
     {
-        auto* dc = getDocumentController();
-        if (dc == nullptr
-            || !dc->selectNotePitchAuditionRendererForRegion(notePitchAuditionTargetRegion_))
+        if (auto* dc = getDocumentController())
         {
-            stopNotePitchAudition();
-            return;
+            const auto nextSession = dc->requestNotePitchAudition(
+                notePitchAuditionTargetRegion_, std::move(source), startSeconds, endSeconds, targetHz);
+            if (nextSession == 0)
+                stopNotePitchAudition();
+            else
+                notePitchAuditionSessionId_ = nextSession;
         }
-
-        auto* route = auditionRoute_.load(std::memory_order_acquire);
-        auto* audition = route != nullptr
-            ? route->notePitchAudition.load(std::memory_order_acquire) : nullptr;
-        if (audition == nullptr)
-        {
-            stopNotePitchAudition();
-            return;
-        }
-
-        audition->request(std::move(source), startSeconds, endSeconds, targetHz,
-                          static_cast<double>(getSampleRate()));
         return;
     }
 #endif
@@ -3614,13 +3575,10 @@ void OpenTuneAudioProcessor::stopNotePitchAudition()
 #if JucePlugin_Enable_ARA
     if (isBoundToARA())
     {
-        auto* route = auditionRoute_.load(std::memory_order_acquire);
-        if (route == nullptr)
-            return;
-        if (auto* audition = route->notePitchAudition.load(std::memory_order_acquire))
+        if (notePitchAuditionSessionId_ != 0)
         {
-            audition->setTargetRegion(nullptr);
-            audition->stop();
+            getDocumentController()->stopNotePitchAudition(notePitchAuditionSessionId_);
+            notePitchAuditionSessionId_ = 0;
         }
         return;
     }

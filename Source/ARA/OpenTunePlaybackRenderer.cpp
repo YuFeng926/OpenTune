@@ -1,7 +1,5 @@
 #include "OpenTunePlaybackRenderer.h"
 
-#include "OpenTuneDocumentController.h"
-#include "../Audio/NotePitchAudition.h"
 #include "../Render/ContentRenderService.h"
 #include "../Utils/PlaybackAudioReader.h"
 #include "../Utils/PlaybackSampleGeometry.h"
@@ -83,17 +81,15 @@ RegionAnchors makeRegionAnchors(const PlaybackReadSource& source,
 
 } // namespace
 
-OpenTunePlaybackRenderer::OpenTunePlaybackRenderer(ARA::PlugIn::DocumentController* araDc,
-                                                   OpenTuneDocumentController* docController)
+OpenTunePlaybackRenderer::OpenTunePlaybackRenderer(
+    ARA::PlugIn::DocumentController* araDc,
+    OpenTuneDocumentController* docController,
+    const std::atomic<const SuppressionSlot*>& suppressionSlotHead)
     : juce::ARAPlaybackRenderer(araDc)
     , documentController_(docController)
-    , contentRenderService_(docController != nullptr
-                                ? docController->getContentRenderServiceShared()
-                                : nullptr)
+    , contentRenderService_(docController->getContentRenderServiceShared())
+    , suppressionSlotHead_(suppressionSlotHead)
 {
-    if (docController != nullptr)
-        notePitchAudition_.store(&docController->getNotePitchAudition(),
-                                 std::memory_order_release);
 }
 
 OpenTunePlaybackRenderer::~OpenTunePlaybackRenderer()
@@ -101,7 +97,6 @@ OpenTunePlaybackRenderer::~OpenTunePlaybackRenderer()
     requireMessageThread();
     cancelPendingUpdate();
     pendingRenderPlanSampleRate_.store(0.0, std::memory_order_release);
-    notePitchAudition_.store(nullptr, std::memory_order_release);
     contentRenderService_.reset();
 }
 
@@ -360,19 +355,21 @@ bool OpenTunePlaybackRenderer::processBlock(juce::AudioBuffer<float>& buffer,
         blockStartSample,
         blockStartSample + static_cast<int64_t>(numSamples)};
 
-    const auto* audition = notePitchAudition_.load(std::memory_order_acquire);
-    const void* suppressedRegion =
-        (realtime == juce::AudioProcessor::Realtime::yes && audition != nullptr)
-            ? audition->activeTargetRegion() : nullptr;
+    const auto* head = realtime == juce::AudioProcessor::Realtime::yes
+        ? suppressionSlotHead_.load(std::memory_order_acquire) : nullptr;
+    const auto suppressed = [head](const void* region) noexcept {
+        for (auto* slot = head; slot != nullptr; slot = slot->next)
+            for (const auto& target : slot->regions)
+                if (target.load(std::memory_order_acquire) == region)
+                    return true;
+        return false;
+    };
 
     for (const auto& item : plan->items)
     {
-        if (static_cast<const void*>(item.playbackRegion) == suppressedRegion)
-            continue;
-
         const auto overlap = PlaybackSampleGeometry::intersect(
             PlaybackSampleGeometry::hostPlaybackSpan(item.placement), blockSpan);
-        if (overlap.empty())
+        if (overlap.empty() || suppressed(item.playbackRegion))
             continue;
 
         const int destinationStartSample =

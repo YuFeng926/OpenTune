@@ -2,11 +2,11 @@
 
 /**
  * ModelPathResolver - 模型路径解析器
- * 
+ *
  * 负责解析 ONNX Runtime 动态库路径和模型目录路径。
- * 自带优先：模块所在目录（随应用分发的那一份）永远第一，共享安装目录只作兜底，
- * 避免旧安装静默遮蔽便携包/开发构建。
- * 搜索顺序：模块目录 > Resources > OpenTune.app 内置模型（macOS）> Program Files > ProgramData > 当前工作目录 > exe 目录
+ * macOS 的 Standalone、VST3 和 AU 均严格从各自 bundle 的 Contents/Resources/models 加载模型。
+ * Windows/其他平台查找顺序：模块同级 models > ../Resources/models > 全局应用目录下的 OpenTune/models
+ * > 公共应用数据目录下的 OpenTune/models > 工作目录下的 models > 可执行文件同级 models。
  */
 
 #if defined(_WIN32)
@@ -27,11 +27,6 @@
 
 #include <string>
 #include <juce_core/juce_core.h>
-
-#if defined(__APPLE__) && JucePlugin_Build_AU \
-    && !JucePlugin_Build_VST3 && !JucePlugin_Build_Standalone
-#include <dlfcn.h>
-#endif
 
 namespace OpenTune {
 
@@ -90,9 +85,8 @@ public:
     }
 
     static std::string getModelsDirectory() {
-#if defined(__APPLE__) && JucePlugin_Build_AU \
-    && !JucePlugin_Build_VST3 && !JucePlugin_Build_Standalone
         const juce::File moduleFile = getCurrentModuleFile();
+#if JUCE_MAC
         if (moduleFile.getFullPathName().isEmpty()) {
             return {};
         }
@@ -101,34 +95,17 @@ public:
             .getChildFile("Resources").getChildFile("models")
             .getFullPathName().toStdString();
 #else
-        const juce::File moduleFile = getCurrentModuleFile();
+        const auto moduleDir = moduleFile.getParentDirectory();
 
-        // 自带优先：模块目录（Standalone 与 VST3 bundle 随包分发）> bundle Resources；
-        // macOS 追加 OpenTune.app 内置模型回退（VST3 宿主进程定位不到自身 bundle）；
-        // Program Files / ProgramData 共享安装只作兜底。
-        juce::File modelsDir = moduleFile.getParentDirectory().getChildFile("models");
+        juce::File modelsDir = moduleDir.getChildFile("models");
         if (modelsDir.isDirectory()) {
             return modelsDir.getFullPathName().toStdString();
         }
 
-        modelsDir = moduleFile.getParentDirectory().getParentDirectory().getChildFile("Resources").getChildFile("models");
+        modelsDir = moduleDir.getParentDirectory().getChildFile("Resources").getChildFile("models");
         if (modelsDir.isDirectory()) {
             return modelsDir.getFullPathName().toStdString();
         }
-
-#if defined(__APPLE__)
-        // macOS VST3 在宿主进程内运行，currentExecutableFile 指向宿主而非插件 bundle，
-        // 前两个候选都会落空。回退到随 Standalone 分发的模型目录
-        //（/Applications/OpenTune.app/Contents/Resources/models），两个产品共用同一份模型。
-        modelsDir = juce::File::getSpecialLocation(juce::File::globalApplicationsDirectory)
-            .getChildFile("OpenTune.app")
-            .getChildFile("Contents")
-            .getChildFile("Resources")
-            .getChildFile("models");
-        if (modelsDir.isDirectory()) {
-            return modelsDir.getFullPathName().toStdString();
-        }
-#endif
 
         const juce::File programFilesModelsDir = juce::File::getSpecialLocation(juce::File::globalApplicationsDirectory)
             .getChildFile("OpenTune")
@@ -187,14 +164,6 @@ private:
                 return juce::File(path);
             }
         }
-#elif defined(__APPLE__) && JucePlugin_Build_AU \
-    && !JucePlugin_Build_VST3 && !JucePlugin_Build_Standalone
-        Dl_info moduleInfo {};
-        if (::dladdr(reinterpret_cast<const void*>(&ModelPathResolver::getModelsDirectory), &moduleInfo) != 0
-                && moduleInfo.dli_fname != nullptr) {
-            return juce::File(juce::String::fromUTF8(moduleInfo.dli_fname));
-        }
-        return {};
 #endif
         return juce::File::getSpecialLocation(juce::File::currentExecutableFile);
     }

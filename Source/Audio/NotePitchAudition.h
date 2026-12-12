@@ -62,7 +62,10 @@ NotePitchPreview renderNotePitchPreview(
 class NotePitchAudition : private juce::Thread
 {
 public:
-    NotePitchAudition();
+    static constexpr int kNumVoices = 2;
+    using SuppressionSlots = std::array<std::atomic<const void*>, kNumVoices>;
+
+    explicit NotePitchAudition(SuppressionSlots* suppressionSlots = nullptr);
     ~NotePitchAudition() override;
 
     /// Request an audition render (producer thread). Latest request wins.
@@ -70,10 +73,17 @@ public:
                  double startSeconds,
                  double endSeconds,
                  float targetHz,
-                 double outputSampleRate);
+                 double outputSampleRate,
+                 const void* targetRegion = nullptr);
 
     /// Stop auditioning: drop pending work and fade all voices out.
     void stop();
+
+    /// Model thread: revoke this region without cancelling a newer target.
+    void cancelTargetRegion(const void* region);
+
+    /// Only while the audio callback is stopped (renderer release).
+    void resetAudioState();
 
     /// Audio thread: mix audition voices into all channels of @p output.
     void mixIntoBuffer(juce::AudioBuffer<float>& output,
@@ -88,15 +98,6 @@ public:
     /// Audio-thread state query: true when any voice is sounding or fading
     /// for @p key. Same threading contract as isActive().
     bool isContentActive(const ContentKey& key) const noexcept;
-
-    /// Message thread: set the target region carried by the next request.
-    void setTargetRegion(const void* region) noexcept;
-
-    /// Owner teardown: clear suppression after its mixer claim has been released.
-    void clearActiveTargetRegion() noexcept;
-
-    /// Any thread: target region currently sounding or fading to suppress.
-    const void* activeTargetRegion() const noexcept;
 
 private:
     enum class SlotState : uint8_t { Free, Building, Pending, AudioOwned, Returned };
@@ -124,29 +125,25 @@ private:
         uint64_t generation = 0;
     };
 
-    struct Voice;
-
     void run() override;
+    uint64_t cancelRequestLocked();
     int claimBuildSlot() noexcept;
     void discardPendingSlots() noexcept;
     void returnSlot(int slotIndex) noexcept;
-    void releaseVoice(Voice& voice) noexcept;
-    void processRejectedResult();
+    void releaseVoice(int voiceIndex) noexcept;
     void reclaimReturnedSlots() noexcept;
 
     juce::WaitableEvent wakeup_;
     std::mutex requestMutex_;
     Request pending_;
+    const void* latestRequestTarget_ = nullptr;
     bool hasPending_ = false;
 
     std::atomic<bool> stopRequested_{false};
     std::atomic<uint64_t> controlGeneration_{0};
     std::atomic<uint64_t> stopGeneration_{0};
-    std::atomic<uint64_t> rejectedGeneration_{0};
-    uint64_t workerRejectedGeneration_ = 0;
 
-    std::atomic<const void*> nextTargetRegion_{nullptr};
-    std::atomic<const void*> activeTargetRegion_{nullptr};
+    SuppressionSlots* const suppressionSlots_;
 
     // Audio-thread state -----------------------------------------------------
     struct Voice {
@@ -158,7 +155,6 @@ private:
     };
 
     static constexpr int kNumSlots = 4;
-    static constexpr int kNumVoices = 2;
     static constexpr double kVoiceFadeSeconds = 0.01;
 
     std::array<Slot, kNumSlots> slots_{};

@@ -372,6 +372,7 @@ OpenTuneAudioProcessorEditor::~OpenTuneAudioProcessorEditor()
 {
 #if JucePlugin_Enable_ARA
     if (auto* dc = processorRef_.getDocumentController()) {
+        processorRef_.setNotePitchAuditionTargetRegion(nullptr);
         dc->presentationChanges().removeChangeListener(this);
         if (auto* view = getARAEditorView())
             view->removeListener(this);
@@ -1039,17 +1040,19 @@ OpenTuneAudioProcessorEditor::resolveCurrentContentSync()
 #if JucePlugin_Enable_ARA
     if (const auto* dc = processorRef_.getDocumentController()) {
         const auto projections = dc->getPlaybackRegionProjectionsFor(resolveContentScopeRegions());
-        processorRef_.setNotePitchAuditionTargetRegion(
-            projections.empty() ? nullptr : projections.front().playbackRegion);
+        juce::ARAPlaybackRegion* auditionTarget = nullptr;
         for (const auto& region : projections) {
             if (!region.contentKey.isValid())
                 continue;
             const auto projection = makePianoRollLocalProjection(processorRef_, region);
             if (!projection.isValid())
                 continue;
+            if (sync.placements.empty())
+                auditionTarget = region.playbackRegion;
             sync.placements.push_back(makePlacement(region.contentKey, projection,
                 region.displayColour.value_or(UIColors::noteBlock)));
         }
+        processorRef_.setNotePitchAuditionTargetRegion(auditionTarget);
 
         if (sync.placements.empty())
             return sync;
@@ -1794,6 +1797,10 @@ OpenTuneAudioProcessorEditor::syncContentProjectionToPianoRoll()
     // 活动内容切换（投影 identity 的 owner 修改点）：由返回值同拍并入心跳消费；
     // 事件路径（ARA/撤销/外部编辑）在调用点置 ActiveContent 位。
     sync.presentedIdentityChanged = identityChanged;
+#if JucePlugin_Enable_ARA
+    if (identityChanged && !sync.isRegularVst3Capture)
+        processorRef_.stopNotePitchAudition();
+#endif
     // Save old placement viewport before switch
     if (identityChanged)
         rememberPresentedPianoRollViewport();
