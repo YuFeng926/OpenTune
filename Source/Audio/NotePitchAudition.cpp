@@ -262,8 +262,8 @@ NotePitchPreview renderNotePitchPreview(
 // NotePitchAudition
 // ============================================================================
 
-NotePitchAudition::NotePitchAudition()
-    : juce::Thread("NotePitchAudition")
+NotePitchAudition::NotePitchAudition(SuppressionSlots* suppressionSlots)
+    : juce::Thread("NotePitchAudition"), suppressionSlots_(suppressionSlots)
 {
 }
 
@@ -271,12 +271,7 @@ NotePitchAudition::~NotePitchAudition()
 {
     {
         std::lock_guard<std::mutex> lock(requestMutex_);
-        stopRequested_.store(true, std::memory_order_release);
-        const uint64_t generation =
-            controlGeneration_.fetch_add(1, std::memory_order_acq_rel) + 1;
-        stopGeneration_.store(generation, std::memory_order_release);
-        hasPending_ = false;
-        pending_ = Request{};
+        cancelRequestLocked();
     }
     signalThreadShouldExit();
     wakeup_.signal();
@@ -289,20 +284,22 @@ void NotePitchAudition::request(PlaybackReadSource source,
                                 double startSeconds,
                                 double endSeconds,
                                 float targetHz,
-                                double outputSampleRate)
+                                double outputSampleRate,
+                                const void* targetRegion)
 {
     {
         std::lock_guard<std::mutex> lock(requestMutex_);
         const uint64_t generation =
             controlGeneration_.load(std::memory_order_relaxed) + 1;
         stopRequested_.store(true, std::memory_order_release);
-        controlGeneration_.store(generation, std::memory_order_release);
+        controlGeneration_.store(generation, std::memory_order_seq_cst);
         pending_.source = std::move(source);
         pending_.startSeconds = startSeconds;
         pending_.endSeconds = endSeconds;
         pending_.targetHz = targetHz;
         pending_.outputSampleRate = outputSampleRate;
-        pending_.targetRegion = nextTargetRegion_.load(std::memory_order_acquire);
+        pending_.targetRegion = targetRegion;
+        latestRequestTarget_ = targetRegion;
         pending_.generation = generation;
         hasPending_ = true;
     }
@@ -312,20 +309,49 @@ void NotePitchAudition::request(PlaybackReadSource source,
     wakeup_.signal();
 }
 
+uint64_t NotePitchAudition::cancelRequestLocked()
+{
+    stopRequested_.store(true, std::memory_order_release);
+    const auto generation = controlGeneration_.load(std::memory_order_relaxed) + 1;
+    controlGeneration_.store(generation, std::memory_order_seq_cst);
+    hasPending_ = false;
+    pending_ = Request{};
+    latestRequestTarget_ = nullptr;
+    return generation;
+}
+
 void NotePitchAudition::stop()
 {
     {
         std::lock_guard<std::mutex> lock(requestMutex_);
-        stopRequested_.store(true, std::memory_order_release);
-        const uint64_t generation =
-            controlGeneration_.load(std::memory_order_relaxed) + 1;
-        controlGeneration_.store(generation, std::memory_order_release);
-        stopGeneration_.store(generation, std::memory_order_release);
-        hasPending_ = false;
-        pending_ = Request{};
+        stopGeneration_.store(cancelRequestLocked(), std::memory_order_seq_cst);
     }
     reclaimReturnedSlots();
     wakeup_.signal();
+}
+
+void NotePitchAudition::cancelTargetRegion(const void* region)
+{
+    {
+        std::lock_guard<std::mutex> lock(requestMutex_);
+        if (latestRequestTarget_ == region)
+            cancelRequestLocked();
+    }
+    if (suppressionSlots_ != nullptr) {
+        for (auto& slot : *suppressionSlots_) {
+            const void* expected = region;
+            slot.compare_exchange_strong(expected, nullptr, std::memory_order_seq_cst);
+        }
+    }
+}
+
+void NotePitchAudition::resetAudioState()
+{
+    stop();
+    for (int v = 0; v < kNumVoices; ++v)
+        releaseVoice(v);
+    appliedStopGeneration_ = stopGeneration_.load(std::memory_order_acquire);
+    reclaimReturnedSlots();
 }
 
 bool NotePitchAudition::isActive() const noexcept
@@ -346,21 +372,6 @@ bool NotePitchAudition::isContentActive(const ContentKey& key) const noexcept
             return true;
     }
     return false;
-}
-
-void NotePitchAudition::setTargetRegion(const void* region) noexcept
-{
-    nextTargetRegion_.store(region, std::memory_order_release);
-}
-
-void NotePitchAudition::clearActiveTargetRegion() noexcept
-{
-    activeTargetRegion_.store(nullptr, std::memory_order_release);
-}
-
-const void* NotePitchAudition::activeTargetRegion() const noexcept
-{
-    return activeTargetRegion_.load(std::memory_order_acquire);
 }
 
 int NotePitchAudition::claimBuildSlot() noexcept
@@ -411,25 +422,14 @@ void NotePitchAudition::returnSlot(int slotIndex) noexcept
         static_cast<uint8_t>(SlotState::Returned), std::memory_order_release);
 }
 
-void NotePitchAudition::releaseVoice(Voice& voice) noexcept
+void NotePitchAudition::releaseVoice(int voiceIndex) noexcept
 {
+    auto& voice = voices_[voiceIndex];
+    if (suppressionSlots_ != nullptr)
+        (*suppressionSlots_)[static_cast<size_t>(voiceIndex)].store(nullptr, std::memory_order_release);
     if (voice.slotIndex >= 0)
         returnSlot(voice.slotIndex);
     voice = Voice{};
-}
-
-void NotePitchAudition::processRejectedResult()
-{
-    const uint64_t rejected = rejectedGeneration_.exchange(0, std::memory_order_acq_rel);
-    if (rejected <= workerRejectedGeneration_)
-        return;
-
-    workerRejectedGeneration_ = rejected;
-    std::lock_guard<std::mutex> lock(requestMutex_);
-    if (hasPending_ && pending_.generation == rejected) {
-        hasPending_ = false;
-        pending_ = Request{};
-    }
 }
 
 void NotePitchAudition::reclaimReturnedSlots() noexcept
@@ -452,7 +452,6 @@ void NotePitchAudition::run()
     bool hasRequest = false;
 
     while (!threadShouldExit()) {
-        processRejectedResult();
         reclaimReturnedSlots();
 
         if (!hasRequest) {
@@ -571,7 +570,7 @@ void NotePitchAudition::mixIntoBuffer(juce::AudioBuffer<float>& output,
                 std::memory_order_acq_rel, std::memory_order_acquire))
             continue;
 
-        if (slot.generation < generation) {
+        if (slot.generation < generation || slot.generation < stopGeneration) {
             returnSlot(i);
             continue;
         }
@@ -580,9 +579,6 @@ void NotePitchAudition::mixIntoBuffer(juce::AudioBuffer<float>& output,
             continue;
         }
         if (slot.snippet.sampleRate != outputSampleRate) {
-            const uint64_t previous = rejectedGeneration_.load(std::memory_order_relaxed);
-            if (slot.generation > previous)
-                rejectedGeneration_.store(slot.generation, std::memory_order_release);
             returnSlot(i);
             continue;
         }
@@ -593,44 +589,44 @@ void NotePitchAudition::mixIntoBuffer(juce::AudioBuffer<float>& output,
     }
 
     if (incomingSlot >= 0) {
-        Voice* incoming = nullptr;
-        for (auto& voice : voices_) {
-            if (voice.slotIndex < 0 || voice.gain <= 0.0f) {
-                incoming = &voice;
-                break;
-            }
+        // An unused voice has zero gain. Replace the quieter one during a crossfade.
+        const int incomingVoiceIndex = voices_[0].gain <= voices_[1].gain ? 0 : 1;
+        releaseVoice(incomingVoiceIndex);
+        auto& incoming = voices_[incomingVoiceIndex];
+        const auto& slot = slots_[static_cast<size_t>(incomingSlot)];
+        incoming.slotIndex = incomingSlot;
+        incoming.generation = slot.generation;
+        incoming.gain = 1.0f;
+        incoming.targetGain = 1.0f;
+        if (suppressionSlots_ != nullptr) {
+            // Either cancelTargetRegion sees this publication, or we see its generation.
+            auto& voiceSlot = (*suppressionSlots_)[static_cast<size_t>(incomingVoiceIndex)];
+            voiceSlot.store(slot.snippet.targetRegion, std::memory_order_seq_cst);
+            if (controlGeneration_.load(std::memory_order_seq_cst) != incoming.generation)
+                releaseVoice(incomingVoiceIndex);
         }
-        if (incoming == nullptr)
-            incoming = voices_[0].gain <= voices_[1].gain ? &voices_[0] : &voices_[1];
-
-        Voice& previous = incoming == &voices_[0] ? voices_[1] : voices_[0];
-        if (previous.slotIndex >= 0)
-            previous.targetGain = 0.0f;
-        releaseVoice(*incoming);
-        incoming->slotIndex = incomingSlot;
-        incoming->generation = slots_[static_cast<size_t>(incomingSlot)].generation;
-        incoming->position = 0;
-        incoming->gain = 1.0f;
-        incoming->targetGain = 1.0f;
-        activeTargetRegion_.store(
-            slots_[static_cast<size_t>(incomingSlot)].snippet.targetRegion,
-            std::memory_order_release);
+        if (incoming.slotIndex >= 0)
+            voices_[1 - incomingVoiceIndex].targetGain = 0.0f;
     }
 
     const double fadeRate =
         1.0 / std::max(1.0, kVoiceFadeSeconds * outputSampleRate);
 
-    for (auto& voice : voices_) {
+    for (int v = 0; v < kNumVoices; ++v) {
+        auto& voice = voices_[v];
         if (voice.slotIndex < 0)
             continue;
         const auto& snippet = slots_[static_cast<size_t>(voice.slotIndex)].snippet;
         if (snippet.sampleRate != outputSampleRate) {
-            releaseVoice(voice);
+            releaseVoice(v);
             continue;
         }
+        if (suppressionSlots_ != nullptr && snippet.targetRegion != nullptr
+                && (*suppressionSlots_)[static_cast<size_t>(v)].load(std::memory_order_acquire) != snippet.targetRegion)
+            voice.targetGain = 0.0f;
         if (voice.gain <= 0.0f) {
             if (voice.targetGain == 0.0f)
-                releaseVoice(voice);
+                releaseVoice(v);
             continue;
         }
         const auto& mono = snippet.mono;
@@ -660,11 +656,8 @@ void NotePitchAudition::mixIntoBuffer(juce::AudioBuffer<float>& output,
 
         if (voice.position >= totalSamples
                 || (voice.gain <= 0.0f && voice.targetGain == 0.0f))
-            releaseVoice(voice);
+            releaseVoice(v);
     }
-
-    if (!isActive())
-        activeTargetRegion_.store(nullptr, std::memory_order_release);
 }
 
 } // namespace OpenTune

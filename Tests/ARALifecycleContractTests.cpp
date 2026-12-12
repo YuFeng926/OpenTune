@@ -4,6 +4,7 @@
 #include "../Source/PluginProcessor.h"
 #include "../Source/ARA/AraContentArchive.h"
 #include "../Source/ARA/OpenTuneDocumentController.h"
+#include "../Source/ARA/OpenTuneEditorRenderer.h"
 #include "../Source/ARA/OpenTunePlaybackRenderer.h"
 #include "../Source/Render/ContentRenderService.h"
 #include "../Source/Render/RenderChunkPlanner.h"
@@ -85,6 +86,11 @@ struct OpenTuneDocumentControllerTestAccess
 {
     using RenderSignal = OpenTune::OpenTuneDocumentController::RenderSignal;
 
+    static bool auditionDetached(const OpenTuneDocumentController& controller)
+    {
+        return controller.activeAuditionRenderer_ == nullptr && controller.activeAuditionSessionId_ == 0;
+    }
+
     static bool collectionQueued(const OpenTuneDocumentController& controller)
     {
         return controller.isUpdatePending();
@@ -155,13 +161,12 @@ struct AuditionRealtimeTestAccess
             return -1;
 
         audition.discardPendingSlots();
-        const auto generation = audition.controlGeneration_.load(std::memory_order_acquire) + 1;
+        const auto generation = audition.controlGeneration_.load(std::memory_order_acquire);
         auto& slot = audition.slots_[static_cast<size_t>(index)];
         slot.snippet.mono.assign(2048, value);
         slot.snippet.sampleRate = sampleRate;
         slot.snippet.targetRegion = targetRegion;
         slot.generation = generation;
-        audition.controlGeneration_.store(generation, std::memory_order_release);
         slot.state.store(static_cast<uint8_t>(NotePitchAudition::SlotState::Pending),
                          std::memory_order_release);
         return index;
@@ -172,9 +177,24 @@ struct AuditionRealtimeTestAccess
         return audition.stopGeneration_.load(std::memory_order_acquire);
     }
 
-    static void setActiveTargetRegion(NotePitchAudition& audition, const void* region)
+    static NotePitchAudition& audition(OpenTuneEditorRenderer& renderer)
     {
-        audition.activeTargetRegion_.store(region, std::memory_order_release);
+        return renderer.notePitchAudition_;
+    }
+
+    struct Slots
+    {
+        const NotePitchAudition::SuppressionSlots& regions;
+        bool suppresses(const void* region) const
+        {
+            return regions[0].load() == region || regions[1].load() == region;
+        }
+        bool empty() const { return !regions[0].load() && !regions[1].load(); }
+    };
+
+    static Slots slots(OpenTuneEditorRenderer& renderer)
+    {
+        return {renderer.suppressionSlot_.regions};
     }
 };
 
@@ -185,11 +205,9 @@ struct PluginProcessorARALifecycleTestAccess
         return processor.isTimerRunning();
     }
 
-    static bool releaseOwnedNotePitchMixer(AuditionRoute& route,
-                                           juce::ARAEditorRenderer* owner)
+    static uint64_t session(const OpenTuneAudioProcessor& processor)
     {
-        return OpenTuneAudioProcessor::releaseOwnedNotePitchMixer(
-            route.notePitchMixer, route.notePitchAudition, owner);
+        return processor.notePitchAuditionSessionId_;
     }
 
     static AuditionRoute* auditionRoute(OpenTuneAudioProcessor& processor)
@@ -272,7 +290,10 @@ void pumpMessageQueue()
 bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef documentControllerRef,
                                             ARA::Host::DocumentController& hostDocumentController,
                                             ARA::ARAAudioSourceRef audioSource,
-                                            ARA::ARAPlaybackRegionRef playbackRegionRef)
+                                            ARA::ARAPlaybackRegionRef playbackRegionRef,
+                                            ARA::ARAAudioModificationRef modification,
+                                            ARA::ARAPlaybackRegionProperties regionProperties,
+                                            ARA::ARARegionSequenceProperties sequenceProperties)
 {
     constexpr double initialSampleRate = 48000.0;
     constexpr double switchedSampleRate = 44100.0;
@@ -287,8 +308,6 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
     auto firstProcessor = std::make_unique<OpenTune::OpenTuneAudioProcessor>();
     auto secondProcessor = std::make_unique<OpenTune::OpenTuneAudioProcessor>();
     const auto playbackRole = static_cast<ARA::ARAPlugInInstanceRoleFlags>(ARA::kARAPlaybackRendererRole);
-    // The audition route is borrowed by the editor renderer role; the first
-    // instance owns both roles so ordinary stop reaches the document audition.
     const auto playbackAndEditorRole = static_cast<ARA::ARAPlugInInstanceRoleFlags>(
         ARA::kARAPlaybackRendererRole | ARA::kARAEditorRendererRole);
     const auto* firstInstance = firstProcessor->bindToARA(documentControllerRef,
@@ -315,7 +334,8 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
         processor->releaseResources();
     }
 
-    const auto* secondInstance = secondProcessor->bindToARA(documentControllerRef, playbackRole, playbackRole);
+    const auto* secondInstance = secondProcessor->bindToARA(documentControllerRef,
+                                                           playbackAndEditorRole, playbackAndEditorRole);
     if (!expect(firstInstance != nullptr && secondInstance != nullptr,
                 "renderer_plugin_binding_failed"))
         return false;
@@ -340,7 +360,7 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
     secondInstance->playbackRendererInterface->addPlaybackRegion(
         secondInstance->playbackRendererRef, playbackRegionRef);
 
-    const auto prepare = [=](OpenTune::OpenTunePlaybackRenderer& renderer, double sampleRate)
+    const auto prepare = [=](auto& renderer, double sampleRate)
     {
         renderer.prepareToPlay(sampleRate, blockSize, 1,
                                juce::AudioProcessor::ProcessingPrecision::singlePrecision,
@@ -396,74 +416,221 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
     expectAudible(*firstRenderer, "same_rate_first_renderer_pcm_missing", true);
     expectAudible(*secondRenderer, "same_rate_second_renderer_pcm_missing", true);
 
-    auto* route = controller->getAuditionRoute();
-    auto& audition = controller->getNotePitchAudition();
-    static int ownerTokenStorage = 0;
-    static int replacementOwnerTokenStorage = 0;
-    static const int teardownRegionToken = 0;
-    auto* ownerToken = reinterpret_cast<juce::ARAEditorRenderer*>(&ownerTokenStorage);
-    auto* replacementOwnerToken =
-        reinterpret_cast<juce::ARAEditorRenderer*>(&replacementOwnerTokenStorage);
-    route->notePitchMixer.store(ownerToken, std::memory_order_release);
+    using PitchAccess = OpenTune::AuditionRealtimeTestAccess;
+    using Realtime = juce::AudioProcessor::Realtime;
+    auto& firstEditor = static_cast<OpenTune::OpenTuneEditorRenderer&>(*firstProcessor->getEditorRenderer());
+    auto& secondEditor = static_cast<OpenTune::OpenTuneEditorRenderer&>(*secondProcessor->getEditorRenderer());
+    auto& audition = PitchAccess::audition(firstEditor);
+    auto& otherAudition = PitchAccess::audition(secondEditor);
+    const auto firstSlots = PitchAccess::slots(firstEditor);
+    const auto secondSlots = PitchAccess::slots(secondEditor);
+    const auto request = [&](juce::ARAPlaybackRegion* region) {
+        // Stage deterministic PCM instead of depending on an asynchronous F0 analysis.
+        return controller->requestNotePitchAudition(region, {}, 0.0, 1.0, 440.0f);
+    };
+    const auto mix = [&](OpenTune::OpenTuneEditorRenderer& editor, int size,
+                         Realtime realtime = Realtime::yes) {
+        juce::AudioBuffer<float> output(1, size);
+        output.clear();
+        editor.processBlock(output, realtime, positionInfo);
+        return output.getMagnitude(0, 0, size);
+    };
+    const auto startFirst = [&] {
+        const auto id = request(playbackRegion);
+        expect(id != 0 && PitchAccess::stagePitch(audition, 0.4f, initialSampleRate, playbackRegion) >= 0
+                   && mix(firstEditor, 1) > 0.0f && firstSlots.suppresses(playbackRegion),
+               "note_pitch_target_voice_not_started");
+        return id;
+    };
+    const auto expectFade = [&] {
+        expect(mix(firstEditor, 128) > 0.0f && audition.isActive() && firstSlots.suppresses(playbackRegion),
+               "stop_cleared_target_before_audio_fade_completed");
+        expectSilent(*firstRenderer, "playback_resumed_during_note_pitch_fade");
+        expect(mix(firstEditor, 512) > 0.0f && !audition.isActive() && firstSlots.empty(),
+               "note_pitch_fade_did_not_clear_its_target");
+        expectAudible(*firstRenderer, "playback_did_not_resume_after_note_pitch_stop", true);
+    };
 
-    if (!expect(OpenTune::AuditionRealtimeTestAccess::stagePitch(
-                    audition, 0.4f, initialSampleRate, playbackRegion) >= 0,
-                "note_pitch_target_voice_stage_failed"))
-        return false;
-    juce::AudioBuffer<float> auditionBlock(1, 1);
-    auditionBlock.clear();
-    audition.mixIntoBuffer(auditionBlock, auditionBlock.getNumSamples(), initialSampleRate);
-    if (!expect(audition.activeTargetRegion() == playbackRegion,
-                "note_pitch_target_region_not_published"))
-        return false;
+    expect(request(playbackRegion) == 0, "missing_editor_accepted_request");
+    firstInstance->editorRendererInterface->addPlaybackRegion(
+        firstInstance->editorRendererRef, playbackRegionRef);
+    expect(request(playbackRegion) == 0, "unprepared_editor_accepted_request");
+    prepare(firstEditor, initialSampleRate);
+    expect(request(playbackRegion) != 0
+               && PitchAccess::stagePitch(audition, 0.4f, initialSampleRate, playbackRegion) >= 0,
+           "pending_preview_setup_failed");
+    firstInstance->editorRendererInterface->removePlaybackRegion(
+        firstInstance->editorRendererRef, playbackRegionRef);
+    expect(mix(firstEditor, 128) == 0.0f && firstSlots.empty(),
+           "removed_pending_region_was_published");
+    firstInstance->editorRendererInterface->addPlaybackRegion(
+        firstInstance->editorRendererRef, playbackRegionRef);
+    const auto session = startFirst();
     expectSilent(*firstRenderer, "note_pitch_target_region_not_suppressed");
+    juce::AudioBuffer<float> offline(1, blockSize);
+    firstRenderer->processBlock(offline, Realtime::no, positionInfo);
+    expect(std::abs(offline.getSample(0, 0) - 0.25f) < 0.000001f
+               && mix(firstEditor, 2048, Realtime::no) == 0.0f
+               && firstSlots.suppresses(playbackRegion), "offline_render_consumed_or_suppressed_preview");
+    controller->stopNotePitchAudition(session);
+    expectFade();
 
-    const uint64_t stopGenerationBefore =
-        OpenTune::AuditionRealtimeTestAccess::pitchStopGeneration(audition);
-    firstProcessor->stopNotePitchAudition();
-    expect(route->notePitchMixer.load(std::memory_order_acquire) == ownerToken,
-           "ordinary_stop_released_the_editor_mixer_owner");
-    expect(OpenTune::AuditionRealtimeTestAccess::pitchStopGeneration(audition)
-               > stopGenerationBefore,
-           "ordinary_stop_did_not_publish_a_stop_generation");
+    const auto retrySession = startFirst();
+    expect(request(nullptr) == 0, "invalid_region_accepted_request");
+    controller->stopNotePitchAudition(retrySession);
+    expectFade();
+    startFirst();
+    expect(mix(firstEditor, 2048) > 0.0f && firstSlots.empty(),
+           "natural_completion_kept_suppression");
+    expectAudible(*firstRenderer, "natural_completion_did_not_restore_playback", true);
 
-    juce::AudioBuffer<float> fadeBlock(1, 128);
-    fadeBlock.clear();
-    audition.mixIntoBuffer(fadeBlock, fadeBlock.getNumSamples(), initialSampleRate);
-    expect(audition.isActive() && audition.activeTargetRegion() == playbackRegion,
-           "stop_cleared_target_before_audio_fade_completed");
-    expectSilent(*firstRenderer, "playback_resumed_during_note_pitch_fade");
+    startFirst();
+    firstEditor.releaseResources();
+    expect(firstSlots.empty() && mix(firstEditor, 128) == 0.0f && request(playbackRegion) == 0,
+           "released_renderer_kept_suppression_or_accepted_request");
+    expectAudible(*firstRenderer, "release_did_not_restore_playback", true);
+    prepare(firstEditor, initialSampleRate);
+    expect(mix(firstEditor, 128) == 0.0f && firstSlots.empty(), "reprepare_replayed_old_tail");
 
-    juce::AudioBuffer<float> fadeRemainder(1, 512);
-    fadeRemainder.clear();
-    audition.mixIntoBuffer(fadeRemainder, fadeRemainder.getNumSamples(), initialSampleRate);
-    expect(!audition.isActive() && audition.activeTargetRegion() == nullptr,
-           "note_pitch_fade_did_not_clear_its_target");
-    expectAudible(*firstRenderer, "playback_did_not_resume_after_note_pitch_stop", true);
+    hostDocumentController.beginEditing();
+    regionProperties.startInPlaybackTime = 2.0;
+    const auto otherRef = hostDocumentController.createPlaybackRegion(modification, nullptr, &regionProperties);
+    hostDocumentController.endEditing();
+    auto* other = ARA::PlugIn::fromRef<juce::ARAPlaybackRegion>(otherRef);
+    const auto placements = controller->getPlaybackRegionProjectionsFor({playbackRegion, other});
+    if (!expect(placements.size() == 2 && placements.front().contentKey == placements.back().contentKey,
+                "same_content_placement_setup_failed"))
+        return false;
+    // A second request is still outstanding. An unrelated property update must
+    // not fade the first generation while the new one is being built.
+    startFirst();
+    expect(request(playbackRegion) != 0, "same_region_retry_failed");
+    controller->didUpdatePlaybackRegionProperties(other);
+    expect(mix(firstEditor, 512) > 0.0f && firstSlots.suppresses(playbackRegion)
+               && mix(firstEditor, 1) == 0.4f, "unrelated_update_stopped_previous_generation");
+    expectSilent(*firstRenderer, "unrelated_update_released_suppression");
 
-    OpenTune::AuditionRealtimeTestAccess::setActiveTargetRegion(
-        audition, &teardownRegionToken);
-    route->notePitchMixer.store(replacementOwnerToken, std::memory_order_release);
-    const uint64_t beforeForeignRelease =
-        OpenTune::AuditionRealtimeTestAccess::pitchStopGeneration(audition);
-    expect(!OpenTune::PluginProcessorARALifecycleTestAccess::releaseOwnedNotePitchMixer(
-               *route, ownerToken)
-               && route->notePitchMixer.load(std::memory_order_acquire) == replacementOwnerToken
-               && audition.activeTargetRegion() == &teardownRegionToken
-               && OpenTune::AuditionRealtimeTestAccess::pitchStopGeneration(audition)
-                   == beforeForeignRelease,
-           "owner_teardown_cleared_a_new_renderer_route");
+    firstInstance->editorRendererInterface->addPlaybackRegion(firstInstance->editorRendererRef, otherRef);
+    // Both voices have a target during a same-renderer crossfade.
+    const auto crossfadeSession = request(other);
+    expect(crossfadeSession != 0 && PitchAccess::stagePitch(audition, 0.6f, initialSampleRate, other) >= 0
+               && mix(firstEditor, 128) > 0.6f && firstSlots.suppresses(playbackRegion)
+               && firstSlots.suppresses(other), "same_renderer_crossfade_lost_one_target");
+    expectSilent(*firstRenderer, "same_renderer_crossfade_unmuted_previous_region");
+    mix(firstEditor, 512);
+    expect(!firstSlots.suppresses(playbackRegion) && firstSlots.suppresses(other),
+           "same_renderer_fade_cleared_wrong_target");
+    expectAudible(*firstRenderer, "same_renderer_crossfade_did_not_restore_previous_region", true);
+    controller->stopNotePitchAudition(crossfadeSession);
+    mix(firstEditor, 512);
 
-    route->notePitchMixer.store(ownerToken, std::memory_order_release);
-    const uint64_t beforeOwnerRelease =
-        OpenTune::AuditionRealtimeTestAccess::pitchStopGeneration(audition);
-    expect(OpenTune::PluginProcessorARALifecycleTestAccess::releaseOwnedNotePitchMixer(
-               *route, ownerToken)
-               && route->notePitchMixer.load(std::memory_order_acquire) == nullptr
-               && audition.activeTargetRegion() == nullptr
-               && OpenTune::AuditionRealtimeTestAccess::pitchStopGeneration(audition)
-                   > beforeOwnerRelease,
-           "owner_teardown_did_not_clear_its_route_and_suppression_target");
+    startFirst();
+    expect(request(other) != 0 && PitchAccess::stagePitch(audition, 0.6f, initialSampleRate, other) >= 0,
+           "same_renderer_replacement_setup_failed");
+    firstInstance->editorRendererInterface->removePlaybackRegion(
+        firstInstance->editorRendererRef, playbackRegionRef);
+    expect(firstSlots.empty() && mix(firstEditor, 512) > 0.5f && firstSlots.suppresses(other),
+           "removing_old_region_cancelled_newer_target");
+    firstInstance->editorRendererInterface->removePlaybackRegion(firstInstance->editorRendererRef, otherRef);
+    mix(firstEditor, 512);
+    firstInstance->editorRendererInterface->addPlaybackRegion(
+        firstInstance->editorRendererRef, playbackRegionRef);
+
+    secondInstance->editorRendererInterface->addPlaybackRegion(secondInstance->editorRendererRef, otherRef);
+    prepare(secondEditor, switchedSampleRate);
+    const auto oldSession = startFirst();
+    const auto newSession = request(other);
+    expect(newSession > oldSession
+               && PitchAccess::stagePitch(otherAudition, 0.6f, switchedSampleRate, other) >= 0,
+           "second_editor_did_not_accept_its_region");
+    expect(mix(firstEditor, 128) > 0.0f && firstSlots.suppresses(playbackRegion),
+           "renderer_switch_interrupted_previous_fade");
+    expectSilent(*firstRenderer, "renderer_switch_unmuted_region_during_previous_fade");
+    float oldPcm = 0.0f, newPcm = 0.0f;
+    std::thread oldMix([&] { oldPcm = mix(firstEditor, 512); });
+    std::thread newMix([&] { newPcm = mix(secondEditor, 512); });
+    oldMix.join();
+    newMix.join();
+    expect(oldPcm > 0.0f && newPcm == 0.6f && firstSlots.empty() && secondSlots.suppresses(other),
+           "parallel_editors_shared_voices_or_suppression");
+    expectAudible(*firstRenderer, "other_placement_suppressed_first_region", true);
+    const auto stopBefore = PitchAccess::pitchStopGeneration(otherAudition);
+    controller->stopNotePitchAudition(oldSession);
+    expect(PitchAccess::pitchStopGeneration(otherAudition) == stopBefore, "late_stop_killed_new_window");
+    secondInstance->editorRendererInterface->removePlaybackRegion(secondInstance->editorRendererRef, otherRef);
+    expect(secondSlots.empty() && PitchAccess::pitchStopGeneration(otherAudition) == stopBefore
+               && mix(secondEditor, 512) > 0.0f && !otherAudition.isActive(),
+           "editor_region_removal_did_not_revoke_suppression");
+
+    const auto key = placements.front().contentKey;
+    auto& prefs = controller->getAppPreferences();
+    const bool previewEnabled = prefs.getNoteTransposePreviewEnabled();
+    prefs.setNoteTransposePreviewEnabled(true);
+    firstProcessor->setNotePitchAuditionTargetRegion(playbackRegion);
+    firstProcessor->auditionNotePitch(key, 0.0, 1.0, 440.0f);
+    const auto windowSession = ProcessorAccess::session(*firstProcessor);
+    const auto beforePlacementChange = PitchAccess::pitchStopGeneration(audition);
+    firstProcessor->setNotePitchAuditionTargetRegion(playbackRegion);
+    expect(windowSession != 0 && ProcessorAccess::session(*firstProcessor) == windowSession,
+           "stable_placement_cancelled_audition");
+    firstProcessor->setNotePitchAuditionTargetRegion(other);
+    expect(ProcessorAccess::session(*firstProcessor) == 0
+               && PitchAccess::pitchStopGeneration(audition) > beforePlacementChange,
+           "same_content_new_placement_kept_old_session");
+    firstProcessor->setNotePitchAuditionTargetRegion(playbackRegion);
+    firstProcessor->auditionNotePitch(key, 0.0, 1.0, 440.0f);
+    secondProcessor->setNotePitchAuditionTargetRegion(playbackRegion);
+    secondProcessor->auditionNotePitch(key, 0.0, 1.0, 440.0f);
+    const auto beforeClose = PitchAccess::pitchStopGeneration(audition);
+    firstProcessor->setNotePitchAuditionTargetRegion(nullptr);
+    expect(ProcessorAccess::session(*secondProcessor) > windowSession
+               && PitchAccess::pitchStopGeneration(audition) == beforeClose,
+           "old_window_teardown_stopped_new_session_on_same_renderer");
+    firstProcessor->setNotePitchAuditionTargetRegion(other);
+    firstProcessor->auditionNotePitch(key, 0.0, 1.0, 440.0f);
+    expect(ProcessorAccess::session(*firstProcessor) == 0
+               && PitchAccess::pitchStopGeneration(audition) == beforeClose,
+           "unowned_region_request_stopped_other_window");
+    secondProcessor->stopNotePitchAudition();
+    expect(PitchAccess::pitchStopGeneration(audition) > beforeClose,
+           "failed_request_revoked_other_window_token");
+    prefs.setNoteTransposePreviewEnabled(previewEnabled);
+
+    const auto sequence = regionProperties.regionSequenceRef;
+    secondInstance->editorRendererInterface->addRegionSequence(secondInstance->editorRendererRef, sequence);
+    const auto startOther = [&] {
+        expect(request(other) != 0 && PitchAccess::stagePitch(otherAudition, 0.6f, switchedSampleRate, other) >= 0
+                   && mix(secondEditor, 1) > 0.0f && secondSlots.suppresses(other),
+               "sequence_owner_did_not_start_audition");
+    };
+    startOther();
+    secondInstance->editorRendererInterface->removeRegionSequence(secondInstance->editorRendererRef, sequence);
+    expect(secondSlots.empty(), "sequence_removal_kept_suppression");
+    secondInstance->editorRendererInterface->addRegionSequence(secondInstance->editorRendererRef, sequence);
+    startOther();
+    const auto beforeMove = PitchAccess::pitchStopGeneration(otherAudition);
+    hostDocumentController.beginEditing();
+    sequenceProperties.orderIndex = 1;
+    const auto destination = hostDocumentController.createRegionSequence(nullptr, &sequenceProperties);
+    regionProperties.regionSequenceRef = destination;
+    hostDocumentController.updatePlaybackRegionProperties(otherRef, &regionProperties);
+    hostDocumentController.endEditing();
+    expect(secondSlots.empty() && PitchAccess::pitchStopGeneration(otherAudition) == beforeMove
+               && request(other) == 0, "moving_region_out_of_sequence_kept_audition");
+    hostDocumentController.beginEditing();
+    regionProperties.regionSequenceRef = sequence;
+    hostDocumentController.updatePlaybackRegionProperties(otherRef, &regionProperties);
+    hostDocumentController.destroyRegionSequence(destination);
+    hostDocumentController.endEditing();
+    startOther();
+    const auto beforeDestroy = PitchAccess::pitchStopGeneration(otherAudition);
+    hostDocumentController.beginEditing();
+    hostDocumentController.destroyPlaybackRegion(otherRef);
+    hostDocumentController.endEditing();
+    expect(secondSlots.empty() && PitchAccess::pitchStopGeneration(otherAudition) == beforeDestroy
+               && mix(secondEditor, 512) > 0.0f && !otherAudition.isActive(),
+           "region_destruction_left_audition_live");
+    secondInstance->editorRendererInterface->removeRegionSequence(secondInstance->editorRendererRef, sequence);
 
     std::thread firstRelease([&] { firstRenderer->releaseResources(); });
     std::thread secondRelease([&] { secondRenderer->releaseResources(); });
@@ -638,9 +805,7 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
         controller->unsubscribeRenderTerminalCallback(dedupSubscription);
     }
 
-    // A legitimate view-only instance (editorView without editorRenderer) borrows
-    // the audition route: its note-pitch stop path and its keyboard source
-    // release both run through that route.
+    // A view-only instance borrows the keyboard audition route.
     {
         auto viewProcessor = std::make_unique<OpenTune::OpenTuneAudioProcessor>();
         const auto allRoles = static_cast<ARA::ARAPlugInInstanceRoleFlags>(
@@ -700,29 +865,18 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
                "view_only_teardown_kept_the_keyboard_source_published");
     }
 
-    // S16: the editor renderer that owns the region is the document mixer; losing
-    // the region drops the selection.
-    {
-        auto* editorRenderer = ARA::PlugIn::fromRef<juce::ARAEditorRenderer>(
-            firstInstance->editorRendererRef);
-        firstInstance->editorRendererInterface->addPlaybackRegion(
-            firstInstance->editorRendererRef, playbackRegionRef);
-        expect(controller->selectNotePitchAuditionRendererForRegion(playbackRegion)
-                   && route->notePitchMixer.load(std::memory_order_acquire) == editorRenderer,
-               "owning_editor_renderer_was_not_selected_as_mixer");
-        firstInstance->editorRendererInterface->removePlaybackRegion(
-            firstInstance->editorRendererRef, playbackRegionRef);
-        expect(!controller->selectNotePitchAuditionRendererForRegion(playbackRegion)
-                   && route->notePitchMixer.load(std::memory_order_acquire) == nullptr,
-               "region_removal_kept_the_editor_renderer_mixer");
-    }
-
+    const auto lastSession = startFirst();
     firstInstance->playbackRendererInterface->removePlaybackRegion(
         firstInstance->playbackRendererRef, playbackRegionRef);
     secondInstance->playbackRendererInterface->removePlaybackRegion(
         secondInstance->playbackRendererRef, playbackRegionRef);
     secondProcessor.reset();
+    expect(firstSlots.suppresses(playbackRegion), "inactive_renderer_destroyed_active_suppression");
     firstProcessor.reset();
+    expect(firstSlots.empty()
+               && OpenTune::OpenTuneDocumentControllerTestAccess::auditionDetached(*controller),
+           "active_renderer_destruction_left_a_dangling_session");
+    controller->stopNotePitchAudition(lastSession);
     expect(controller->getPlaybackRegionProjectionsFor({playbackRegion}).size() == 1,
            "document_lost_region_after_instance_destruction");
     return passed;
@@ -2505,7 +2659,8 @@ bool runDocumentScenario()
         return false;
 
     const bool rendererLifecyclePassed = runPlaybackRendererLifecycleRegression(
-        instance->documentControllerRef, documentController, source, region);
+        instance->documentControllerRef, documentController, source, region, modification,
+        regionProperties, regionSequenceProperties);
     documentController.enableAudioSourceSamplesAccess(source, false);
 
     auto* controller = juce::ARADocumentControllerSpecialisation::getSpecialisedDocumentController<

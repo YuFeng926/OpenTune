@@ -364,10 +364,6 @@ private:
     int currentBlockSize_ = 512;
 
     friend struct PluginProcessorARALifecycleTestAccess;
-    static bool releaseOwnedNotePitchMixer(
-        std::atomic<juce::ARAEditorRenderer*>& mixer,
-        std::atomic<NotePitchAudition*>& audition,
-        juce::ARAEditorRenderer* owner) noexcept;
 
     juce::AudioBuffer<float> doublePrecisionScratch_;
     juce::AudioBuffer<float> trackMixScratch_;
@@ -629,7 +625,9 @@ private:
     void analysisFinished(const ReferenceAnalysisService::AnalysisJobKey& jobKey,
                           const ReferenceFeatureSet& result);
 
-    /** 混音全部试听源：pianoKeyAudition 无条件混入；notePitchAudition 仅实时处理时混入。 */
+    /** 始终混入 pianoKeyAudition_。ARA 模式另混入文档键盘试听，移调试听由
+        OpenTuneEditorRenderer 负责。非 ARA 模式混入本地 noteAudition_，
+        仅在实时处理时混入 notePitchAudition_。 */
     void mixAuditions(juce::AudioBuffer<float>& buffer, int numSamples, double sampleRate);
 
 public:
@@ -751,7 +749,11 @@ public:
     void didBindToARA() noexcept override;
 
     void setNotePitchAuditionTargetRegion(juce::ARAPlaybackRegion* region) noexcept
-    { notePitchAuditionTargetRegion_ = region; }
+    {
+        if (region != notePitchAuditionTargetRegion_)
+            stopNotePitchAudition();
+        notePitchAuditionTargetRegion_ = region;
+    }
 #endif
 
 #if JucePlugin_Build_Standalone
@@ -1184,6 +1186,7 @@ private:
 #endif
 #if JucePlugin_Enable_ARA
     juce::ARAPlaybackRegion* notePitchAuditionTargetRegion_ = nullptr;
+    uint64_t notePitchAuditionSessionId_ = 0;
     std::atomic<AuditionRoute*> auditionRoute_{nullptr};
     std::atomic<PlayHeadState*> sharedPlayHeadStateForAudio_{nullptr};
     uint64_t renderTerminalSubscription_{0};
