@@ -13,6 +13,8 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <exception>
 #include <limits>
 #include <memory>
 #include <string>
@@ -2661,7 +2663,9 @@ bool runShutdownScenario()
     return passed;
 }
 
-bool runZeroRoleScenario()
+constexpr int offThreadDestroyExitCode = 42;
+
+bool runControllerScenario(const std::string& scenario)
 {
     juce::ScopedJuceInitialiser_GUI juceInitialiser;
     const auto* factory = createARAFactory();
@@ -2690,10 +2694,35 @@ bool runZeroRoleScenario()
     }
 
     ARA::Host::DocumentController documentController { instance };
-    std::unique_ptr<OpenTune::OpenTuneAudioProcessor> processor =
-        std::make_unique<OpenTune::OpenTuneAudioProcessor>();
     const auto allRoles = static_cast<ARA::ARAPlugInInstanceRoleFlags>(
         ARA::kARAPlaybackRendererRole | ARA::kARAEditorRendererRole | ARA::kARAEditorViewRole);
+    const auto expectTermination = [](auto destroy)
+    {
+        std::thread worker([&destroy] {
+            std::set_terminate([] { std::_Exit(offThreadDestroyExitCode); });
+            destroy();
+            std::_Exit(1);
+        });
+        worker.join();
+    };
+    if (scenario == "off-thread-destroy")
+    {
+        auto* controller = juce::ARADocumentControllerSpecialisation::getSpecialisedDocumentController<
+            OpenTune::OpenTuneDocumentController>(
+                ARA::PlugIn::fromRef<ARA::PlugIn::DocumentController>(instance->documentControllerRef));
+        expectTermination([controller] { controller->willDestroyDocument(nullptr); });
+    }
+    else if (scenario == "off-thread-destructor")
+    {
+        auto extension = std::make_unique<ARA::PlugIn::PlugInExtension>();
+        extension->bindToARA(instance->documentControllerRef, allRoles, ARA::kARAEditorRendererRole);
+        // Only the editor renderer retains the controller after message-thread document teardown.
+        documentController.destroyDocumentController();
+        expectTermination([&extension] { extension.reset(); });
+    }
+
+    std::unique_ptr<OpenTune::OpenTuneAudioProcessor> processor =
+        std::make_unique<OpenTune::OpenTuneAudioProcessor>();
     const auto* boundInstance = processor->bindToARA(
         instance->documentControllerRef, allRoles, static_cast<ARA::ARAPlugInInstanceRoleFlags>(0));
     const bool bindingValid = check(
@@ -2776,8 +2805,9 @@ int runChild(int argc, char** argv)
         passed = runDocumentScenario();
     else if (scenario == "shutdown")
         passed = runShutdownScenario();
-    else if (scenario == "zero-role")
-        passed = runZeroRoleScenario();
+    else if (scenario == "zero-role" || scenario == "off-thread-destroy"
+             || scenario == "off-thread-destructor")
+        passed = runControllerScenario(scenario);
     else
         passed = check(false, "unknown_lifecycle_scenario");
 
@@ -2790,14 +2820,25 @@ int main(int argc, char** argv)
     if (OpenTuneTest::isLifecycleChildInvocation(argc, argv))
         return runChild(argc, argv);
 
+    const auto runScenario = [argv](std::string scenario)
+    {
+        char* childArgv[2] = { argv[0], scenario.data() };
+        return OpenTuneTest::run(2, childArgv, "ARALifecycleContractTests", runChild);
+    };
     int result = 0;
     for (const char* scenario : {"document", "shutdown", "zero-role"})
     {
-        std::string scenarioName(scenario);
-        char* childArgv[2] = { argv[0], scenarioName.data() };
-        const int code = OpenTuneTest::run(2, childArgv, "ARALifecycleContractTests", runChild);
+        const int code = runScenario(scenario);
         if (code != 0)
             result = code;
     }
+#if defined(_WIN32) // Only the Windows watchdog isolates scenarios in child processes.
+    if (!check(runScenario("off-thread-destroy") == offThreadDestroyExitCode,
+               "off_thread_destroy_did_not_terminate"))
+        return 1;
+    if (!check(runScenario("off-thread-destructor") == offThreadDestroyExitCode,
+               "off_thread_destructor_did_not_terminate"))
+        return 1;
+#endif
     return result;
 }
