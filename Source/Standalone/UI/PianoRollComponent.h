@@ -818,8 +818,7 @@ private:
 
     PlayheadPresentationHold playheadPresentation_;
     bool playheadIsPlayingForPaint_ = false;
-    double pendingSeekTime_ = -1.0;  // -1.0 sentinel：无本地编辑光标落点
-    double pendingSeekHostTimeAtGesture_ = 0.0;  // 手势时宿主 canonical，宿主一动即交还
+    PendingSeekState pendingSeek_;
     bool transportControlsEnabled_ = true;
     bool trackCaptureTint_ = false;
 

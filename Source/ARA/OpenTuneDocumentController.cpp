@@ -200,7 +200,7 @@ OpenTuneDocumentController::OpenTuneDocumentController(const ARA::PlugIn::PlugIn
     , transportRelay_(std::make_shared<HostTransportRelayState>(*this))
     , renderTerminalRelay_(std::make_shared<RenderTerminalRelay>())
 {
-    sharedPlayHeadState_.allowResumePreStopBlockHold = isWindowsCubase12Host();
+    sharedPlayHeadState_.allowStartupPreRollHold = isWindowsCubase12Host();
     ProcessRenderRuntime::getInstance().retainOwner();
     installDocumentRenderExecution();
     f0Flights_.sink = std::make_shared<AraF0DocumentFlights::CompletionSink>(

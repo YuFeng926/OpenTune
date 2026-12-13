@@ -1938,7 +1938,7 @@ void ArrangementViewComponent::onScrollVBlankCallback(double timestampSec)
         requestTransition_ = true;
     }
 
-    const double playheadTime = playheadPresentation_.step(presented, playStateChanged && !playingNow);
+    const double playheadTime = playheadPresentation_.step(presented, playStateChanged);
     if (playingNow)
         followPlayback(playheadTime, timestampSec);
 
@@ -2339,6 +2339,8 @@ void ArrangementViewComponent::dispatchMouseDown(const juce::MouseEvent& e)
         // Clicked on ruler — emit seek request; the editor decides whether to
         // drive processor.setPosition (Standalone) or ARA requestSetPlaybackPosition.
         const double newPosSeconds = juce::jmax(0.0, viewportXToAbsoluteTime(e.x));
+        if (playHeadState_.allowStartupPreRollHold && playHeadState_.isPlaying.load(std::memory_order_acquire))
+            playheadPresentation_.cancelPreRollHold();
         listeners_.call([newPosSeconds](Listener& l) { l.playheadPositionChangeRequested(newPosSeconds); });
         requestTransition_ = true;
         repaint();
@@ -2350,6 +2352,8 @@ void ArrangementViewComponent::dispatchMouseDown(const juce::MouseEvent& e)
     {
         // Clicked on empty area — emit seek request and clear selection
         const double newPosSeconds = juce::jmax(0.0, viewportXToAbsoluteTime(e.x));
+        if (playHeadState_.allowStartupPreRollHold && playHeadState_.isPlaying.load(std::memory_order_acquire))
+            playheadPresentation_.cancelPreRollHold();
         listeners_.call([newPosSeconds](Listener& l) { l.playheadPositionChangeRequested(newPosSeconds); });
         requestTransition_ = true;
         repaint();
@@ -2522,6 +2526,8 @@ void ArrangementViewComponent::dispatchMouseDrag(const juce::MouseEvent& e)
     if (isDraggingPlayhead_)
     {
         const double newPosSeconds = juce::jmax(0.0, viewportXToAbsoluteTime(e.x));
+        if (playHeadState_.allowStartupPreRollHold && playHeadState_.isPlaying.load(std::memory_order_acquire))
+            playheadPresentation_.cancelPreRollHold();
         listeners_.call([newPosSeconds](Listener& l) { l.playheadPositionChangeRequested(newPosSeconds); });
         requestTransition_ = true;
         // 定位生效后由 VBlank 提交新位置，按播放头新旧矩形增量重绘。

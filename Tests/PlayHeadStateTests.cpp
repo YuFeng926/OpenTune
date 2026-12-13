@@ -515,115 +515,148 @@ void testPlayheadPresentationHold()
     expect(hold.step(paused(4.8, 4.8)) == 4.8, group, "explicit landing cancels the stop hold");
 }
 
-void testResumeSnapshot()
+void testStartupPreRollSnapshot()
 {
-    constexpr auto group = "resume-snapshot";
+    constexpr auto group = "startup-snapshot";
     OpenTune::PlayHeadState state;
-    expect(!state.allowResumePreStopBlockHold, group, "compatibility is disabled by default");
-    state.allowResumePreStopBlockHold = true;
-    auto info = positionInfo(10.0, true);
-    info.setIsLooping(true);
-    const auto playing = state.update(OptionalPosition{info});
-    state.presentationProjection.publish(10.0, 100.0, 10.02, playing.epoch);
-    const auto projected = state.getPresentedSnapshot(100.0);
-    expect(projected.transport.isLooping, group, "the transport tuple includes the host loop flag");
-    expect(projected.allowResumePreStopBlockHold, group, "projected snapshot carries compatibility");
-    expectNear(projected.horizonSeconds, 10.02, group, "same-generation projection supplies its horizon");
+    expect(!state.allowStartupPreRollHold && !state.getPresentedSnapshot(100.0).allowStartupPreRollHold,
+           group, "compatibility is disabled by default");
+    state.allowStartupPreRollHold = true;
+    OpenTune::PlayheadPresentationHold hold;
+    const auto playing = state.update(OptionalPosition{positionInfo(10.0, true)});
+    expect(state.presentationProjection.tryPublish(10.0, 100.0, 10.0665, playing.epoch),
+           group, "publish the playing anchor");
+    const auto projected = state.getPresentedSnapshot(100.1);
+    expect(projected.allowStartupPreRollHold && projected.fromProjection, group, "projected snapshot opts in");
+    expectNear(hold.step(projected, true), 10.0665, group, "projection still clamps to its horizon");
 
-    state.update(OptionalPosition{positionInfo(10.01, false)});
-    const auto paused = state.getPresentedSnapshot(100.0);
-    expect(paused.allowResumePreStopBlockHold && !paused.transport.isLooping, group,
-           "paused snapshot retains compatibility and reads the new loop flag");
-    expectNear(paused.horizonSeconds, -1.0, group, "paused snapshot has no horizon");
-    state.update(OptionalPosition{positionInfo(10.0, true)});
-    const auto stale = state.getPresentedSnapshot(100.0);
-    expect(stale.allowResumePreStopBlockHold && !stale.fromProjection, group,
-           "unanchored resume still carries compatibility");
-    expectNear(stale.horizonSeconds, -1.0, group, "an older anchor cannot supply a horizon");
+    state.update(OptionalPosition{positionInfo(10.0, false)});
+    const auto paused = state.getPresentedSnapshot(100.2);
+    expect(paused.allowStartupPreRollHold, group, "paused snapshot opts in");
+    expectNear(hold.step(paused, true), 10.0665, group, "painted frame leads stop by 66.5 ms");
+    state.update(OptionalPosition{positionInfo(9.856, true, true)});
+    const auto resume = state.getPresentedSnapshot(100.3);
+    expect(resume.allowStartupPreRollHold && !resume.fromProjection, group, "stale anchor cannot project");
+    expect(state.isLooping.load(), group, "host loop state is still published");
+    expectNear(hold.step(resume, true), 10.0665, group, "unanchored 144 ms pre-roll plus stop lead holds");
+    expectNear(state.getTransportSnapshot().canonicalSeconds, 9.856, group, "hold never changes canonical time");
+    const auto next = state.update(OptionalPosition{positionInfo(10.06, true)});
+    expect(state.presentationProjection.tryPublish(10.06, 100.4, 10.07, next.epoch), group, "publish next anchor");
+    expectNear(hold.step(state.getPresentedSnapshot(100.4)), 10.0665, group, "later epoch below display holds");
+    expectNear(hold.step(state.getPresentedSnapshot(100.5)), 10.07, group, "projection releases before canonical catches up");
 }
 
-void testResumePreStopBlockHold()
+void testCubaseStartupVBlanks()
+{
+    // Captured Cubase 12 VBlanks through the first frame that caught the display.
+    struct Frame { uint64_t epoch; double canonical; double position; };
+    const auto replay = [](double painted, double lastStop, const Frame (&frames)[9]) {
+        OpenTune::PlayheadPresentationHold hold;
+        hold.reset(painted);
+        for (int i = 0; i < 9; ++i) {
+            const auto& f = frames[i];
+            const OpenTune::PlayHeadState::PresentedSnapshot snapshot {
+                f.position, f.canonical, true, { f.canonical, lastStop, f.epoch, true }, true };
+            expectNear(hold.step(snapshot, i == 0), i == 8 ? f.position : painted,
+                       "cubase-vblank", "hold all pre-roll frames and release on the first catch-up");
+        }
+    };
+    replay(7.993490, -1.0, {
+        { 3, 7.863656, 7.868189 }, { 7, 7.884990, 7.885328 }, { 9, 7.895656, 7.901621 },
+        { 13, 7.916990, 7.921031 }, { 15, 7.927656, 7.934962 }, { 19, 7.948990, 7.951867 },
+        { 21, 7.959656, 7.968307 }, { 25, 7.980990, 7.986053 }, { 27, 7.991656, 8.001504 } });
+    replay(5.674177, 8.085156, {
+        { 61, 5.545333, 5.549816 }, { 65, 5.552167, 5.552459 }, { 67, 5.577333, 5.583168 },
+        { 71, 5.598667, 5.600587 }, { 73, 5.609333, 5.616524 }, { 77, 5.630667, 5.634259 },
+        { 81, 5.652000, 5.652109 }, { 83, 5.662667, 5.666931 }, { 87, 5.684000, 5.685275 } });
+    replay(3.576010, 6.325167, {
+        { 223, 3.444167, 3.449023 }, { 225, 3.454833, 3.465264 }, { 229, 3.476167, 3.482475 },
+        { 233, 3.497500, 3.501009 }, { 235, 3.508167, 3.515902 }, { 239, 3.529500, 3.531861 },
+        { 241, 3.540167, 3.549033 }, { 245, 3.561500, 3.565026 }, { 247, 3.572167, 3.582515 } });
+}
+
+void testStartupPreRollHold()
 {
     using Snapshot = OpenTune::PlayHeadState::PresentedSnapshot;
-    constexpr auto group = "resume-pre-stop";
-    constexpr Snapshot stop { 10.01, -1.0, false, { 10.01, 10.01, 7, false }, -1.0, true };
-    constexpr Snapshot first { 10.0, 10.0, true, { 10.0, 10.01, 8, true }, 10.01, true };
-    OpenTune::PlayheadPresentationHold frozen;
-    frozen.reset(10.02, 10.0);
-    expectNear(frozen.step(stop, true), 10.02, group, "stop keeps the painted frame");
-
-    auto hold = frozen;
-    expectNear(hold.step(first), 10.02, group, "first block ending exactly at the stop holds");
-    auto atStop = first;
-    atStop.positionSeconds = 10.01;
-    expectNear(hold.step(atStop), 10.02, group, "reaching the stop still holds");
-    Snapshot next { 10.015, 10.01, true, { 10.01, 10.01, 9, true }, 10.03, true };
-    expectNear(hold.step(next), 10.02, group, "later block below the frame still holds");
-    next.positionSeconds = 10.02;
-    expectNear(hold.step(next), 10.02, group, "catch-up reaches the frame");
-    next.positionSeconds = 10.03;
-    expectNear(hold.step(next), 10.03, group, "playback advances past the frame");
-
-    hold = frozen;
-    hold.step(first);
-    auto later = first;
-    later.transport.presentationEpoch = 9;
-    expectNear(hold.step(later), 10.0, group, "second generation before stop releases immediately");
-
-    const auto expectFollow = [&](Snapshot resume, const char* what) {
-        auto stopped = frozen;
-        expectNear(stopped.step(resume), resume.positionSeconds, group, what);
+    constexpr auto group = "startup-pre-roll";
+    const auto playing = [](double seconds, bool enabled = true) -> Snapshot {
+        return { seconds, seconds, true, { seconds, -1.0, 10, true }, enabled };
     };
-    auto rewind = first;
-    rewind.horizonSeconds = 10.005;
-    expectFollow(rewind, "a block ending before stop is a real rewind");
-    auto loop = first;
-    loop.transport.isLooping = true;
-    expectFollow(loop, "looping follows immediately");
-    auto unanchored = first;
-    unanchored.fromProjection = false;
-    expectFollow(unanchored, "a horizon without a valid projection cannot hold");
-    auto otherHost = first;
-    otherHost.allowResumePreStopBlockHold = false;
-    expectFollow(otherHost, "other hosts follow immediately");
+    const auto paused = [](double seconds, double stop, bool enabled = true) -> Snapshot {
+        return { seconds, -1.0, false, { seconds, stop, 9, false }, enabled };
+    };
+    OpenTune::PlayheadPresentationHold hold;
+    hold.reset(10.0);
+    expectNear(hold.step(playing(9.75), true), 10.0, group, "first start includes the lower bound");
+    expectNear(hold.step(playing(9.90)), 10.0, group, "pre-roll progresses");
+    expectNear(hold.step(playing(9.8855)), 10.0, group, "interleaved renderer regresses by 14.5 ms");
+    expectNear(hold.step(playing(9.75)), 10.0, group, "lower bound stays fixed while holding");
+    expectNear(hold.step(playing(10.0)), 10.0, group, "exact catch-up");
+    expectNear(hold.step(playing(9.99)), 9.99, group, "exact catch-up released the hold");
 
-    // UI 首次看见停播时，宿主已经从真实停点 10.01 定位到 10.005。
-    auto relocated = stop;
-    relocated.positionSeconds = relocated.transport.canonicalSeconds = 10.005;
-    hold.reset(10.02, 10.0);
-    expectNear(hold.step(relocated, true), 10.005, group, "paused relocation rebases the stop");
-    expectNear(hold.step(first), 10.0, group, "relocation cancels eligibility even for the next epoch");
+    hold.reset(10.0);
+    expectNear(hold.step(playing(9.749999), true), 9.749999, group, "first frame below window follows");
+    hold.reset(10.0);
+    expectNear(hold.step(playing(10.02), true), 10.02, group, "first frame ahead follows");
+    expectNear(hold.step(paused(10.0, 10.0), true), 10.02, group, "stop freezes display");
+    hold.cancelPreRollHold();
+    expectNear(hold.step(paused(10.0, 10.0)), 10.02, group, "cancel leaves the stop hold intact");
+    expectNear(hold.step(paused(6.0, 10.0)), 6.0, group, "paused seek follows");
+    expectNear(hold.step(playing(5.86), true), 6.0, group, "restart holds at relocated cursor");
+    expectNear(hold.step(playing(5.749999)), 5.749999, group, "rewind below window releases");
 
-    // 单源端到端串联：update -> tryPublish -> getPresentedSnapshot -> step。
-    OpenTune::PlayHeadState state;
-    state.allowResumePreStopBlockHold = true;
-    OpenTune::PlayheadPresentationHold liveHold;
+    // Paused seek followed by same-VBlank play edge through the shared production frame step.
+    {
+        OpenTune::PlayheadPresentationHold pendingHold;
+        OpenTune::PendingSeekState pendingSeek;
+        pendingHold.reset(3.0);
+        pendingSeek.onGesture({ 3.0, -1.0, 9, false }, 8.0, true, true, pendingHold);
+        expectNear(pendingSeek.targetSeconds, 8.0, group, "paused gesture records pending seek");
+        expectNear(OpenTune::stepPlayheadPresentation(pendingHold, pendingSeek, playing(7.88), true),
+                   8.0, group, "same-frame play edge holds at pending target rather than old display or candidate");
+        expect(pendingSeek.targetSeconds < 0.0, group, "same-frame play edge clears pending seek");
+        expectNear(OpenTune::stepPlayheadPresentation(pendingHold, pendingSeek, playing(7.95), false),
+                   8.0, group, "subsequent pre-roll frame stays on pending target");
+        expectNear(OpenTune::stepPlayheadPresentation(pendingHold, pendingSeek, playing(8.01), false),
+                   8.01, group, "catch-up frame releases pending pre-roll hold");
+    }
 
-    const auto uPlay = state.update(OptionalPosition{positionInfo(10.0, true)});
-    expect(state.presentationProjection.tryPublish(10.0, 100.0, 10.02, uPlay.epoch),
-           group, "e2e publishes playing anchor");
-    expectNear(liveHold.step(state.getPresentedSnapshot(100.02)), 10.02,
-               group, "e2e paints projected block end");
+    // Playing-state explicit seek committed before the first playing VBlank suppresses startup pre-roll.
+    {
+        OpenTune::PlayheadPresentationHold preEdgeHold;
+        OpenTune::PendingSeekState preEdgeSeek;
+        preEdgeHold.reset(8.0);
+        // Also seed a stale paused-press pending seek (8.5) to prove playing commit clears it.
+        preEdgeSeek.onGesture({ 8.0, -1.0, 9, false }, 8.5, false, true, preEdgeHold);
+        preEdgeSeek.onGesture({ 7.90, -1.0, 10, true }, 7.90, true, true, preEdgeHold);
+        expect(preEdgeSeek.targetSeconds < 0.0, group, "playing commit before first VBlank clears stale pending");
+        expectNear(OpenTune::stepPlayheadPresentation(preEdgeHold, preEdgeSeek, playing(7.90), true),
+                   7.90, group, "playing commit before first VBlank follows candidate instead of holding 8.0 or 8.5");
+        expectNear(OpenTune::stepPlayheadPresentation(preEdgeHold, preEdgeSeek, playing(7.92), false),
+                   7.92, group, "frame after suppressed startup follows without entering pre-roll");
+        expectNear(OpenTune::stepPlayheadPresentation(preEdgeHold, preEdgeSeek, paused(7.92, 7.92), true),
+                   7.92, group, "later stop resets normally");
+        expectNear(OpenTune::stepPlayheadPresentation(preEdgeHold, preEdgeSeek, playing(7.80), true),
+                   7.92, group, "suppression does not leak into the next normal play start");
+    }
 
-    const auto uStop = state.update(OptionalPosition{positionInfo(10.01, false)});
-    expectU64(uStop.epoch, uPlay.epoch + 1, group, "e2e stop advances epoch once");
-    expectNear(liveHold.step(state.getPresentedSnapshot(100.03), true), 10.02,
-               group, "e2e stop edge holds painted frame");
+    hold.reset(8.0);
+    expectNear(hold.step(playing(7.88), true), 8.0, group, "pre-roll hold activates on play edge");
+    hold.cancelPreRollHold();
+    expectNear(hold.displayedSeconds(), 8.0, group, "explicit seek does not paint synchronously");
+    expectNear(hold.step(playing(7.9)), 7.9, group, "next frame follows an explicit in-window seek");
+    hold.reset(8.0);
+    hold.step(playing(7.88), true);
+    expectNear(hold.step(playing(2.0)), 2.0, group, "large loop wrap releases");
+    hold.reset(8.0);
+    hold.step(playing(7.88), true);
+    expectNear(hold.step(paused(7.91, 7.91), true), 7.91, group, "stop during pre-roll adopts canonical");
 
-    const auto uResume = state.update(OptionalPosition{positionInfo(10.0, true)});
-    expectU64(uResume.epoch, uStop.epoch + 1, group, "e2e resume advances epoch once");
-    expect(state.presentationProjection.tryPublish(10.0, 100.04, 10.015, uResume.epoch),
-           group, "e2e publishes pre-stop resume anchor covering stop");
-    expectNear(liveHold.step(state.getPresentedSnapshot(100.04)), 10.02,
-               group, "e2e pre-stop block covering stop holds frozen frame");
-    expectNear(liveHold.step(state.getPresentedSnapshot(100.052)), 10.02,
-               group, "e2e in-block advance past stop still holds below frozen frame");
-
-    const auto uNext = state.update(OptionalPosition{positionInfo(10.015, true)});
-    expect(state.presentationProjection.tryPublish(10.015, 100.055, 10.035, uNext.epoch),
-           group, "e2e publishes catch-up block");
-    expectNear(liveHold.step(state.getPresentedSnapshot(100.065)), 10.025,
-               group, "e2e releases hold once projection passes frozen frame");
+    hold.reset(8.0);
+    expectNear(hold.step(playing(7.88, false), true), 7.88, group, "ordinary host follows initial start");
+    hold.step(paused(7.85, 7.85, false), true);
+    expectNear(hold.step(playing(7.85, false), true), 7.88, group, "ordinary restart at stop holds");
+    expectNear(hold.step(playing(7.84, false)), 7.84, group, "ordinary restart below stop follows");
 }
 
 void testCubase12MajorVersion()
@@ -752,9 +785,9 @@ void testConcurrentTransportSnapshotCoherence()
 
         // 已提交组合只有两种：播放中的 1.0 s，或暂停于 2.0 s。停点基线在真实
         // 停播之后恒为 2.0；代际随每次变化递增，读者永远看不到回退。
-        const bool playingAtOne = snap.isPlaying && snap.isLooping && snap.canonicalSeconds == 1.0
+        const bool playingAtOne = snap.isPlaying && snap.canonicalSeconds == 1.0
             && snap.lastStoppedPositionSeconds == 2.0;
-        const bool stoppedAtTwo = !snap.isPlaying && !snap.isLooping && snap.canonicalSeconds == 2.0
+        const bool stoppedAtTwo = !snap.isPlaying && snap.canonicalSeconds == 2.0
             && snap.lastStoppedPositionSeconds == 2.0;
         if (!playingAtOne && !stoppedAtTwo)
             impossible.store(true, std::memory_order_relaxed);
@@ -937,8 +970,9 @@ int main()
     testResolvePlayingPlayheadSeconds();
     testResolvePausedPlayheadSeconds();
     testPlayheadPresentationHold();
-    testResumeSnapshot();
-    testResumePreStopBlockHold();
+    testStartupPreRollSnapshot();
+    testCubaseStartupVBlanks();
+    testStartupPreRollHold();
     testCubase12MajorVersion();
     testCoherentTransportCommit();
     testWriterGateContention();

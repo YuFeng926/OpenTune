@@ -25,6 +25,7 @@
 #include <optional>
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include "PendingSeekPolicy.h"
 #include "TimeCoordinate.h"
 
 namespace OpenTune {
@@ -259,7 +260,7 @@ inline bool isCubase12MajorVersion(const juce::String& version) noexcept
 struct PlayHeadState
 {
     // Set only during ARA document construction, before the state is shared.
-    bool allowResumePreStopBlockHold { false };
+    bool allowStartupPreRollHold { false };
 
     // Public atomics stay readable by realtime paths (projection publish, mirror
     // and standalone UI gates). They are written only inside a transport commit;
@@ -287,7 +288,6 @@ struct PlayHeadState
         double   lastStoppedPositionSeconds = -1.0;
         uint64_t presentationEpoch = 0;
         bool     isPlaying = false;
-        bool     isLooping = false;
     };
 
     TransportSnapshot getTransportSnapshot() const
@@ -303,7 +303,6 @@ struct PlayHeadState
             snap.lastStoppedPositionSeconds = lastStoppedPositionSeconds.load(std::memory_order_relaxed);
             snap.presentationEpoch = presentationEpoch.load(std::memory_order_relaxed);
             snap.isPlaying = isPlaying.load(std::memory_order_relaxed);
-            snap.isLooping = isLooping.load(std::memory_order_relaxed);
 
             // 字段读与 seq1 之间存在 acquire fence：payload 读不得重排到验证之后，
             // 否则跨核可能混读两个提交的字段。
@@ -356,14 +355,13 @@ struct PlayHeadState
         double blockStartSeconds = -1.0;
         bool fromProjection = false;
         TransportSnapshot transport;
-        double horizonSeconds = -1.0;
-        bool allowResumePreStopBlockHold = false;
+        bool allowStartupPreRollHold = false;
     };
 
     PresentedSnapshot getPresentedSnapshot(double nowClockSeconds) const
     {
         PresentedSnapshot presented;
-        presented.allowResumePreStopBlockHold = allowResumePreStopBlockHold;
+        presented.allowStartupPreRollHold = allowStartupPreRollHold;
         presented.transport = getTransportSnapshot();
         const TransportSnapshot& transport = presented.transport;
 
@@ -382,7 +380,6 @@ struct PlayHeadState
 
         presented.positionSeconds = snap.projectAt(nowClockSeconds);
         presented.blockStartSeconds = snap.anchorPosition;
-        presented.horizonSeconds = snap.horizon;
         presented.fromProjection = true;
         return presented;
     }
@@ -580,74 +577,156 @@ private:
     }
 };
 
-// 每个视图各持有一份。块起点与显示值配对；停点只在观察到的下降沿起算。
+// 每个视图各持有一份，保持只影响画面，不改变宿主走带位置。
 class PlayheadPresentationHold
 {
 public:
     double displayedSeconds() const noexcept { return displayedSeconds_; }
 
-    // 构造呈现或显式落点：取消停播保持，并建立新画面的块配对。
     double reset(double seconds, double blockStartSeconds = -1.0) noexcept
     {
-        stoppedPosition_.reset();
-        stoppedEpoch_.reset();
+        kind_ = HoldKind::None;
+        holdReferenceSeconds_ = 0.0;
+        suppressNextStartupPreRoll_ = false;
         paintedBlockStart_ = blockStartSeconds;
         return displayedSeconds_ = seconds;
     }
 
-    double step(const PlayHeadState::PresentedSnapshot& presented, bool stoppedEdge = false) noexcept
+    void cancelPreRollHold() noexcept
     {
-        const auto& transport = presented.transport;
-        if (stoppedEdge)
+        if (kind_ == HoldKind::PreRoll)
         {
-            stoppedPosition_ = transport.lastStoppedPositionSeconds;
-            stoppedEpoch_ = transport.presentationEpoch;
+            kind_ = HoldKind::None;
+            holdReferenceSeconds_ = 0.0;
         }
+        suppressNextStartupPreRoll_ = true;
+    }
 
-        if (stoppedPosition_)
+    double step(const PlayHeadState::PresentedSnapshot& presented, bool playStateChanged = false) noexcept
+    {
+        const bool suppressStartup = suppressNextStartupPreRoll_;
+        suppressNextStartupPreRoll_ = false;
+        const auto& transport = presented.transport;
+        if (!transport.isPlaying)
         {
-            if (!transport.isPlaying)
+            if (kind_ == HoldKind::PreRoll)
+                return reset(transport.canonicalSeconds);
+
+            if (playStateChanged)
+            {
+                kind_ = HoldKind::Stopped;
+                holdReferenceSeconds_ = transport.lastStoppedPositionSeconds;
+            }
+            if (kind_ == HoldKind::Stopped)
             {
                 const auto held = resolvePausedPlayheadSeconds(
-                    transport.canonicalSeconds, displayedSeconds_, *stoppedPosition_);
+                    transport.canonicalSeconds, displayedSeconds_, holdReferenceSeconds_);
                 if (held.relocated)
                 {
-                    stoppedPosition_ = transport.canonicalSeconds;
-                    stoppedEpoch_.reset();
+                    holdReferenceSeconds_ = transport.canonicalSeconds;
                     paintedBlockStart_ = -1.0;
                 }
                 return displayedSeconds_ = held.seconds;
             }
+            return reset(transport.canonicalSeconds);
+        }
 
-            // 同一停点起播，候选追上冻结帧才交还。
-            if (presented.positionSeconds >= *stoppedPosition_ && presented.positionSeconds < displayedSeconds_)
-                return displayedSeconds_;
+        const double candidate = presented.positionSeconds;
+        if (playStateChanged && presented.allowStartupPreRollHold)
+        {
+            if (suppressStartup)
+                return reset(candidate, presented.blockStartSeconds);
 
-            // Cubase 12 起播首块可能早于停点，仅当该块覆盖原停点时延续冻结帧。
-            if (presented.allowResumePreStopBlockHold && !transport.isLooping
-                && stoppedEpoch_.has_value() && transport.presentationEpoch == *stoppedEpoch_ + 1
-                && presented.fromProjection && presented.positionSeconds < *stoppedPosition_
-                && presented.horizonSeconds >= *stoppedPosition_)
-                return displayedSeconds_;
+            // 固定起播窗口下界，允许 Cubase 12 两个 editor renderer 交错带来的小幅回退。
+            const double lowerBound = displayedSeconds_ - kMaxStartupPreRollSeconds;
+            if (candidate >= displayedSeconds_ || candidate < lowerBound)
+                return reset(candidate, presented.blockStartSeconds);
 
-            return reset(presented.positionSeconds, presented.blockStartSeconds);
+            kind_ = HoldKind::PreRoll;
+            holdReferenceSeconds_ = lowerBound;
+            paintedBlockStart_ = -1.0;
+            return displayedSeconds_;
+        }
+
+        if (kind_ != HoldKind::None)
+        {
+            if (candidate >= displayedSeconds_ || candidate < holdReferenceSeconds_)
+                return reset(candidate, presented.blockStartSeconds);
+            return displayedSeconds_;
         }
 
         if (!presented.fromProjection)
-            return reset(presented.positionSeconds);
+            return reset(candidate);
 
         const auto playing = resolvePlayingPlayheadSeconds(
-            presented.positionSeconds, displayedSeconds_, paintedBlockStart_);
+            candidate, displayedSeconds_, paintedBlockStart_);
         if (!playing.heldBackward)
             paintedBlockStart_ = presented.blockStartSeconds;
         return displayedSeconds_ = playing.seconds;
     }
 
 private:
+    static constexpr double kMaxStartupPreRollSeconds = 0.250;
+    enum class HoldKind { None, Stopped, PreRoll };
+
     double displayedSeconds_ = 0.0;
     double paintedBlockStart_ = -1.0;
-    std::optional<double> stoppedPosition_;
-    std::optional<uint64_t> stoppedEpoch_;
+    HoldKind kind_ = HoldKind::None;
+    double holdReferenceSeconds_ = 0.0;
+    bool suppressNextStartupPreRoll_ = false;
 };
+
+// 停播态时间轴手势落点及其与起播预卷保持的帧级衔接。
+struct PendingSeekState
+{
+    double targetSeconds = -1.0;
+    double hostTimeAtGestureSeconds = 0.0;
+
+    void onGesture(const PlayHeadState::TransportSnapshot& transport,
+                   double targetTimeSeconds,
+                   bool commit,
+                   bool allowStartupPreRollHold,
+                   PlayheadPresentationHold& hold) noexcept
+    {
+        if (!transport.isPlaying)
+        {
+            targetSeconds = targetTimeSeconds;
+            hostTimeAtGestureSeconds = transport.canonicalSeconds;
+        }
+        else if (commit && allowStartupPreRollHold)
+        {
+            targetSeconds = -1.0;
+            hold.cancelPreRollHold();
+        }
+    }
+};
+
+inline double stepPlayheadPresentation(PlayheadPresentationHold& hold,
+                                       PendingSeekState& pendingSeek,
+                                       const PlayHeadState::PresentedSnapshot& presented,
+                                       bool playStateChanged) noexcept
+{
+    const auto& transport = presented.transport;
+    if (pendingSeek.targetSeconds >= 0.0)
+    {
+        const double pendingTime = pendingSeek.targetSeconds;
+        PendingSeekPolicy::Input input{
+            { transport.canonicalSeconds, transport.isPlaying },
+            pendingTime,
+            pendingSeek.hostTimeAtGestureSeconds
+        };
+        const PendingSeekPolicy::Decision decision = PendingSeekPolicy::evaluate(input);
+        if (decision.clearPending)
+            pendingSeek.targetSeconds = -1.0;
+        if (decision.clearPending && transport.isPlaying && playStateChanged && presented.allowStartupPreRollHold)
+        {
+            hold.reset(pendingTime);
+            return hold.step(presented, true);
+        }
+        return hold.reset(
+            decision.paintSeconds, decision.clearPending ? presented.blockStartSeconds : -1.0);
+    }
+    return hold.step(presented, playStateChanged);
+}
 
 } // namespace OpenTune

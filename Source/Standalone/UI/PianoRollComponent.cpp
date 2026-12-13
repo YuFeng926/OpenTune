@@ -684,10 +684,8 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
         const auto transport = playHeadState_.getTransportSnapshot();
         // 停播态落点是插件自己的编辑光标：记下来，由呈现侧画到落点。播放态的画面
         // 只归宿主走带，这里只发请求。呈现提交的唯一入口是 VBlank。
-        if (!transport.isPlaying) {
-            pendingSeekTime_ = time;
-            pendingSeekHostTimeAtGesture_ = transport.canonicalSeconds;
-        }
+        pendingSeek_.onGesture(
+            transport, time, commit, playHeadState_.allowStartupPreRollHold, playheadPresentation_);
         if (commit)
             listeners_.call([time](Listener& l) { l.playheadPositionChangeRequested(time); });
     };
@@ -3724,7 +3722,7 @@ void PianoRollComponent::applyEditedContent(ContentKey contentKey,
 
     if (activePlacementChanged) {
         // Pending seek 属于活动 placement，切换编辑目标即失效。
-        pendingSeekTime_ = -1.0;
+        pendingSeek_.targetSeconds = -1.0;
     }
 
     if (contentChanged) {
@@ -4218,11 +4216,7 @@ void PianoRollComponent::onScrollVBlankCallback(double timestampSec)
 
     // 一次读齐的宿主观测：pending seek 判据与当帧投影共用同一份读数。
     const auto presented = playHeadState_.getPresentedSnapshot(TimeCoordinate::monotonicSeconds());
-    const auto& transport = presented.transport;
-    const PendingSeekPolicy::HostObservation hostObservation{
-        transport.canonicalSeconds,
-        transport.isPlaying};
-    const bool playingNow = hostObservation.isPlaying;
+    const bool playingNow = presented.transport.isPlaying;
     const bool playStateChanged = (playingNow != lastObservedPlayHeadPlaying_);
 
     // ── Playhead hit bookkeeping ──
@@ -4342,20 +4336,8 @@ void PianoRollComponent::onScrollVBlankCallback(double timestampSec)
 
     // 落点归属：停播态的画面是插件自己的编辑光标；宿主已在播或已在停播中自己移动，
     // 当帧交回宿主绝对秒。判据与绘制同源，两者都不从呈现投影回填。
-    double playheadTime;
-    if (pendingSeekTime_ >= 0.0) {
-        PendingSeekPolicy::Input pendingSeekInput;
-        pendingSeekInput.host = hostObservation;
-        pendingSeekInput.pendingTimeSeconds = pendingSeekTime_;
-        pendingSeekInput.hostTimeAtGestureSeconds = pendingSeekHostTimeAtGesture_;
-        const PendingSeekPolicy::Decision decision = PendingSeekPolicy::evaluate(pendingSeekInput);
-        if (decision.clearPending)
-            pendingSeekTime_ = -1.0;
-        playheadTime = playheadPresentation_.reset(
-            decision.paintSeconds, decision.clearPending ? presented.blockStartSeconds : -1.0);
-    } else {
-        playheadTime = playheadPresentation_.step(presented, playStateChanged && !playingNow);
-    }
+    const double playheadTime = stepPlayheadPresentation(
+        playheadPresentation_, pendingSeek_, presented, playStateChanged);
 
     // 自动跟随：仅 playing && !userScrollHold_
     if (playingNow && !userScrollHold_) {
