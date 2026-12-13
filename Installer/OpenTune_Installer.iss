@@ -15,6 +15,10 @@
 #define MyAppPublisher "DAYA"
 #define MyAppURL "https://github.com/YuFeng926/OpenTune"
 #define MyAppExeName "OpenTune.exe"
+; VST3 bundle 名与带版本号的 ONNX Runtime DLL 名只在这里定义：文件投放、升级清理、
+; 卸载判断与装机校验共用同一处，避免换 ORT 版本时各处字面量不同步。
+#define MyVst3BundleName "OpenTune.vst3"
+#define MyOrtDllName "OpenTuneOnnxRuntime_1_24_4.dll"
 #ifndef MyBuildConfig
   #define MyBuildConfig "build-ara-ninja"
 #endif
@@ -101,7 +105,7 @@ Source: "{#StandaloneBuildDir}\Standalone\{#MyAppExeName}"; DestDir: "{app}"; Co
 
 ; Standalone - inference runtime DLLs
 Source: "{#StandaloneBuildDir}\Standalone\DirectML.dll"; DestDir: "{app}"; Components: standalone; Flags: ignoreversion
-Source: "{#StandaloneBuildDir}\Standalone\OpenTuneOnnxRuntime_1_24_4.dll"; DestDir: "{app}"; Components: standalone; Flags: ignoreversion
+Source: "{#StandaloneBuildDir}\Standalone\{#MyOrtDllName}"; DestDir: "{app}"; Components: standalone; Flags: ignoreversion
 
 ; Standalone - D3D12 Agility SDK
 Source: "{#StandaloneBuildDir}\Standalone\D3D12\D3D12Core.dll"; DestDir: "{app}\D3D12"; Components: standalone; Flags: ignoreversion
@@ -130,12 +134,13 @@ Source: "..\LICENSES\cursors.LGPL-3.0.txt"; DestDir: "{app}\licenses"; Component
 ; models 从 bundle 排除（Excludes）：模型在安装包内仅存一份，安装在
 ; {commonappdata}\OpenTune\Models，由 Standalone 与 VST3 共用（ModelPathResolver 依次
 ; 尝试模块目录 > Resources > Program Files > ProgramData 命中），bundle 不携带模型副本
-Source: "{#VST3BuildDir}\VST3\OpenTune.vst3\*"; DestDir: "{code:GetVST3Dir}\OpenTune.vst3"; Components: vst3plugin; Excludes: "Contents\x86_64-win\models"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#VST3BuildDir}\VST3\{#MyVst3BundleName}\*"; DestDir: "{code:GetVST3Dir}\{#MyVst3BundleName}"; Components: vst3plugin; Excludes: "Contents\x86_64-win\models"; Flags: ignoreversion recursesubdirs createallsubdirs
 
-; VST3 ARA bundle - same complete bundle installed to the system-wide ARA directory.
-; VST3 scanners do not search ARA paths; this enables ARA host discovery on the
-; standard common CLAP/ARA location while keeping the user-chosen VST3 dir above.
-Source: "{#VST3BuildDir}\VST3\OpenTune.vst3\*"; DestDir: "{commoncf}\ARA\OpenTune.vst3"; Components: vst3plugin; Excludes: "Contents\x86_64-win\models"; Flags: ignoreversion recursesubdirs createallsubdirs
+; VST3 ARA bundle - 同一 bundle 的第二份，装在系统级 ARA 目录
+; (C:\Program Files\Common Files\ARA)。Cubase/Nuendo 的 ARA 服务
+; (Components\araservice.dll) 从该目录加载不在其内置白名单里的 ARA 插件；未列入
+; 白名单的插件只放 VST3 目录时不会启用 ARA。VST3 扫描器不扫 ARA 目录，两份互不重复。
+Source: "{#VST3BuildDir}\VST3\{#MyVst3BundleName}\*"; DestDir: "{commoncf}\ARA\{#MyVst3BundleName}"; Components: vst3plugin; Excludes: "Contents\x86_64-win\models"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 ; Microsoft Visual C++ v14 x64 Redistributable prerequisite.
 ; Source: Microsoft CDN, vc_redist.x64.exe 14.52.37029.0, downloaded by the release workflow
@@ -149,18 +154,18 @@ Type: files; Name: "{app}\onnxruntime_providers_shared.dll"
 ; Standalone: the runtime DLL name carries the ONNX Runtime version, so upgrades must not
 ; leave a stale copy behind (wildcard cleans every previous version in one entry).
 Type: files; Name: "{app}\OpenTuneOnnxRuntime_*.dll"; Components: standalone
-Type: files; Name: "{code:GetVST3Dir}\OpenTune.vst3\Contents\x86_64-win\onnxruntime.dll"
-Type: files; Name: "{code:GetVST3Dir}\OpenTune.vst3\Contents\x86_64-win\onnxruntime_providers_shared.dll"
+Type: files; Name: "{code:GetVST3Dir}\{#MyVst3BundleName}\Contents\x86_64-win\onnxruntime.dll"
+Type: files; Name: "{code:GetVST3Dir}\{#MyVst3BundleName}\Contents\x86_64-win\onnxruntime_providers_shared.dll"
 ; VST3 bundle: remove old versioned runtime DLL and stale bundled models from upgrades
-Type: files; Name: "{code:GetVST3Dir}\OpenTune.vst3\Contents\x86_64-win\OpenTuneOnnxRuntime_*.dll"; Components: vst3plugin
-Type: filesandordirs; Name: "{code:GetVST3Dir}\OpenTune.vst3\Contents\x86_64-win\models"
+Type: files; Name: "{code:GetVST3Dir}\{#MyVst3BundleName}\Contents\x86_64-win\OpenTuneOnnxRuntime_*.dll"; Components: vst3plugin
+Type: filesandordirs; Name: "{code:GetVST3Dir}\{#MyVst3BundleName}\Contents\x86_64-win\models"
 
 ; ARA bundle: clean up old bare ORT, old versioned runtime, and stale models
 ; (parallel to VST3 above; only cleans inside the OpenTune ARA bundle dir)
-Type: files; Name: "{commoncf}\ARA\OpenTune.vst3\Contents\x86_64-win\onnxruntime.dll"
-Type: files; Name: "{commoncf}\ARA\OpenTune.vst3\Contents\x86_64-win\onnxruntime_providers_shared.dll"
-Type: files; Name: "{commoncf}\ARA\OpenTune.vst3\Contents\x86_64-win\OpenTuneOnnxRuntime_*.dll"; Components: vst3plugin
-Type: filesandordirs; Name: "{commoncf}\ARA\OpenTune.vst3\Contents\x86_64-win\models"
+Type: files; Name: "{commoncf}\ARA\{#MyVst3BundleName}\Contents\x86_64-win\onnxruntime.dll"
+Type: files; Name: "{commoncf}\ARA\{#MyVst3BundleName}\Contents\x86_64-win\onnxruntime_providers_shared.dll"
+Type: files; Name: "{commoncf}\ARA\{#MyVst3BundleName}\Contents\x86_64-win\OpenTuneOnnxRuntime_*.dll"; Components: vst3plugin
+Type: filesandordirs; Name: "{commoncf}\ARA\{#MyVst3BundleName}\Contents\x86_64-win\models"
 
 ; AI models: single shared location, always replaced with the current set
 Type: filesandordirs; Name: "{commonappdata}\OpenTune\Models"
@@ -226,17 +231,41 @@ begin
   end;
 end;
 
+function ValidateModuleVersion(const ModulePath: String; var FailureDetails: String): Boolean;
+var
+  ModuleVersion: String;
+begin
+  Result := True;
+  if not FileExists(ModulePath) then
+    Exit;
+
+  if not GetVersionNumbersString(ModulePath, ModuleVersion) then
+  begin
+    Result := False;
+    FailureDetails := FailureDetails + #13#10 + 'Cannot read version: ' + ModulePath;
+    Log('Install validation: cannot read version from ' + ModulePath);
+  end
+  else if not VersionMatchesExpected(ModuleVersion, '{#MyAppNumericVersion}') then
+  begin
+    Result := False;
+    FailureDetails := FailureDetails + #13#10 +
+      'Version mismatch: expected {#MyAppNumericVersion}, found ' + ModuleVersion + ' in ' + ModulePath;
+    Log('Install validation: expected version {#MyAppNumericVersion}, found ' + ModuleVersion + ' in ' + ModulePath);
+  end
+  else
+    Log('Install validation: ' + ModulePath + ' version ' + ModuleVersion);
+end;
+
 function ValidateInstalledStandalone(var FailureDetails: String): Boolean;
 var
   RequiredFiles: array[0..4] of String;
   I: Integer;
   FilePath: String;
-  InstalledVersion: String;
 begin
   Result := True;
 
-  RequiredFiles[0] := '{app}\OpenTune.exe';
-  RequiredFiles[1] := '{app}\OpenTuneOnnxRuntime_1_24_4.dll';
+  RequiredFiles[0] := '{app}\{#MyAppExeName}';
+  RequiredFiles[1] := '{app}\{#MyOrtDllName}';
   RequiredFiles[2] := '{app}\DirectML.dll';
   RequiredFiles[3] := '{app}\D3D12\D3D12Core.dll';
   RequiredFiles[4] := '{app}\D3D12\D3D12SDKLayers.dll';
@@ -252,30 +281,39 @@ begin
     end;
   end;
 
-  FilePath := ExpandConstant('{app}\OpenTune.exe');
-  if FileExists(FilePath) then
-  begin
-    if not GetVersionNumbersString(FilePath, InstalledVersion) then
+  FilePath := ExpandConstant('{app}\{#MyAppExeName}');
+  Result := ValidateModuleVersion(FilePath, FailureDetails) and Result;
+end;
+
+function ValidateVst3Bundle(const BundleRoot: String; var FailureDetails: String): Boolean;
+var
+  RequiredFiles: array[0..3] of String;
+  I: Integer;
+  ModulePath: String;
+begin
+  Result := True;
+  ModulePath := BundleRoot + '\Contents\x86_64-win\{#MyVst3BundleName}';
+  RequiredFiles[0] := ModulePath;
+  RequiredFiles[1] := BundleRoot + '\Contents\x86_64-win\{#MyOrtDllName}';
+  RequiredFiles[2] := BundleRoot + '\Contents\x86_64-win\DirectML.dll';
+  RequiredFiles[3] := BundleRoot + '\Contents\x86_64-win\D3D12\D3D12Core.dll';
+
+  for I := 0 to 3 do
+    if not FileExists(RequiredFiles[I]) then
     begin
       Result := False;
-      FailureDetails := FailureDetails + #13#10 + 'Cannot read version: ' + FilePath;
-      Log('Standalone install validation: cannot read version from ' + FilePath);
-    end
-    else if not VersionMatchesExpected(InstalledVersion, '{#MyAppNumericVersion}') then
-    begin
-      Result := False;
-      FailureDetails := FailureDetails + #13#10 +
-        'Version mismatch: expected {#MyAppNumericVersion}, found ' + InstalledVersion;
-      Log('Standalone install validation: expected version {#MyAppNumericVersion}, found ' + InstalledVersion);
-    end
-    else
-      Log('Standalone install validation: OpenTune.exe version ' + InstalledVersion);
-  end;
+      FailureDetails := FailureDetails + #13#10 + 'Missing: ' + RequiredFiles[I];
+      Log('VST3 bundle validation: missing ' + RequiredFiles[I]);
+    end;
+
+  Result := ValidateModuleVersion(ModulePath, FailureDetails) and Result;
 end;
 
 procedure ValidatePostInstall;
 var
   FailureDetails: String;
+  Vst3Root: String;
+  BundlesValid: Boolean;
 begin
   if not (WizardIsComponentSelected('standalone') or WizardIsComponentSelected('vst3plugin')) then
     Exit;
@@ -301,6 +339,28 @@ begin
     end;
 
     Log('Standalone installation validation passed.');
+  end;
+
+  if WizardIsComponentSelected('vst3plugin') then
+  begin
+    FailureDetails := '';
+    Vst3Root := VST3DirPage.Values[0];
+    if (Length(Vst3Root) > 0) and (Vst3Root[Length(Vst3Root)] = '\') then
+      Vst3Root := Copy(Vst3Root, 1, Length(Vst3Root) - 1);
+
+    BundlesValid := ValidateVst3Bundle(Vst3Root + '\{#MyVst3BundleName}', FailureDetails);
+    if not ValidateVst3Bundle(ExpandConstant('{commoncf}\ARA\{#MyVst3BundleName}'), FailureDetails) then
+      BundlesValid := False;
+
+    if not BundlesValid then
+    begin
+      Log('VST3/ARA bundle validation failed:' + FailureDetails);
+      MsgBox(ExpandConstant('{cm:InstallValidationFailed}') + FailureDetails,
+        mbError, MB_OK);
+      RaiseException('OpenTune VST3/ARA bundle validation failed.');
+    end;
+
+    Log('VST3 and ARA bundle validation passed.');
   end;
 end;
 
@@ -546,7 +606,7 @@ begin
     // Shared models are used by both components, so remove them only when no
     // OpenTune binary remains on disk (an out-of-band copy may still need them).
     if FileExists(ExpandConstant('{app}\OpenTune.exe'))
-       or FileExists(ExpandConstant('{commoncf}\ARA\OpenTune.vst3\Contents\x86_64-win\OpenTune.vst3')) then
+       or FileExists(ExpandConstant('{commoncf}\ARA\{#MyVst3BundleName}\Contents\x86_64-win\{#MyVst3BundleName}')) then
       Exit;
 
     modelsDir := ExpandConstant('{commonappdata}\OpenTune\Models');

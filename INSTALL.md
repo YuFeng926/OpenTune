@@ -5,8 +5,14 @@
 请前往 [Releases](https://github.com/YuFeng926/OpenTune/releases) 页面下载最新安装包。
 
 ## Windows
-解压 ZIP 包后直接运行 `OpenTune.exe`，需保持 `models/`、`D3D12/`、DLL 文件与 exe 同目录。
-将 `OpenTune.vst3` 文件夹复制到 `C:\Program Files\Common Files\VST3\` 即可在 DAW 中加载插件。
+运行 `OpenTune-<version>-Windows-x64-Setup.exe` 安装：独立版、VST3 插件、共享模型与 VC++ 运行库一次装好。
+
+安装器把同一份插件 bundle 投放两处，两处缺一不可：
+
+- `C:\Program Files\Common Files\VST3\OpenTune.vst3` —— 所有宿主按 VST3 加载的入口。
+- `C:\Program Files\Common Files\ARA\OpenTune.vst3` —— Cubase/Nuendo 的 ARA 服务只从这个目录加载不在其内置白名单里的第三方 ARA 插件。只放 VST3 目录时，Cubase 会把 OpenTune 当作普通 VST3，不会出现在「音频 > 扩展」里。
+
+便携版解压后直接运行 `OpenTune.exe`，需保持 `models/`、`D3D12/`、DLL 文件与 exe 同目录。手工部署插件时，把整个 `OpenTune.vst3` 文件夹复制到上面两个目录。
 
 ## macOS
 发布包只有一个 `Universal2` 架构，适用于 Intel Mac、Apple Silicon 原生运行，以及 Apple Silicon 上通过 Rosetta 运行的 DAW。优先下载 `OpenTune-<version>-macOS-Universal2.pkg`，双击并按提示安装：Standalone 安装到 `/Applications`，VST3 和 AU 分别安装到系统级 `/Library/Audio/Plug-Ins/VST3/` 和 `/Library/Audio/Plug-Ins/Components/`。

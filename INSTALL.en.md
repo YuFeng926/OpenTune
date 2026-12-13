@@ -5,8 +5,14 @@
 Please visit the [Releases](https://github.com/YuFeng926/OpenTune/releases) page to download the latest installation package.
 
 ## Windows
-Extract the ZIP package and run `OpenTune.exe` directly. Keep the `models/`, `D3D12/`, and DLL files in the same directory as the executable.
-Copy the `OpenTune.vst3` folder to `C:\Program Files\Common Files\VST3\` to load the plugin in your DAW.
+Run `OpenTune-<version>-Windows-x64-Setup.exe`: the Standalone, the VST3 plugin, the shared models and the VC++ runtime are installed in one pass.
+
+The installer places the same plugin bundle in two locations, and both are required:
+
+- `C:\Program Files\Common Files\VST3\OpenTune.vst3` — the VST3 entry point that every host loads.
+- `C:\Program Files\Common Files\ARA\OpenTune.vst3` — the Cubase/Nuendo ARA service loads third-party ARA plug-ins that are missing from its built-in allow list only from this directory. A bundle in the VST3 directory alone is treated as a plain VST3 and never appears under Audio > Extensions.
+
+For the portable ZIP, run `OpenTune.exe` and keep `models/`, `D3D12/` and the DLLs next to it. For a manual plugin install, copy the whole `OpenTune.vst3` folder into both directories above.
 
 ## macOS
 There is one **Universal2** release for Intel Macs, native Apple Silicon, and DAWs running under Rosetta on Apple Silicon. The recommended download is `OpenTune-<version>-macOS-Universal2.pkg`; double-click it and follow the installer. The Standalone is installed in `/Applications`, and the VST3 and AU in the system-wide `/Library/Audio/Plug-Ins/VST3/` and `/Library/Audio/Plug-Ins/Components/` directories.
