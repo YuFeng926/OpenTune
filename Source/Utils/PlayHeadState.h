@@ -203,6 +203,11 @@ inline PlayheadHoldStep resolvePausedPlayheadSeconds(double canonicalSeconds,
     return { canonicalSeconds, canonicalSeconds != stoppedPositionSeconds };
 }
 
+inline bool isCubase12MajorVersion(const juce::String& version) noexcept
+{
+    return version == "12" || version.startsWith("12.");
+}
+
 // ============================================================================
 // PlayHeadState — processor-owned or DC-shared canonical transport truth
 // ============================================================================
@@ -253,6 +258,9 @@ inline PlayheadHoldStep resolvePausedPlayheadSeconds(double canonicalSeconds,
 // bypassed by a direct field store.
 struct PlayHeadState
 {
+    // Set only during ARA document construction, before the state is shared.
+    bool allowResumePreStopBlockHold { false };
+
     // Public atomics stay readable by realtime paths (projection publish, mirror
     // and standalone UI gates). They are written only inside a transport commit;
     // the coherent tuple below is the single read entry for presentation, host
@@ -279,6 +287,7 @@ struct PlayHeadState
         double   lastStoppedPositionSeconds = -1.0;
         uint64_t presentationEpoch = 0;
         bool     isPlaying = false;
+        bool     isLooping = false;
     };
 
     TransportSnapshot getTransportSnapshot() const
@@ -294,6 +303,7 @@ struct PlayHeadState
             snap.lastStoppedPositionSeconds = lastStoppedPositionSeconds.load(std::memory_order_relaxed);
             snap.presentationEpoch = presentationEpoch.load(std::memory_order_relaxed);
             snap.isPlaying = isPlaying.load(std::memory_order_relaxed);
+            snap.isLooping = isLooping.load(std::memory_order_relaxed);
 
             // 字段读与 seq1 之间存在 acquire fence：payload 读不得重排到验证之后，
             // 否则跨核可能混读两个提交的字段。
@@ -346,11 +356,14 @@ struct PlayHeadState
         double blockStartSeconds = -1.0;
         bool fromProjection = false;
         TransportSnapshot transport;
+        double horizonSeconds = -1.0;
+        bool allowResumePreStopBlockHold = false;
     };
 
     PresentedSnapshot getPresentedSnapshot(double nowClockSeconds) const
     {
         PresentedSnapshot presented;
+        presented.allowResumePreStopBlockHold = allowResumePreStopBlockHold;
         presented.transport = getTransportSnapshot();
         const TransportSnapshot& transport = presented.transport;
 
@@ -369,6 +382,7 @@ struct PlayHeadState
 
         presented.positionSeconds = snap.projectAt(nowClockSeconds);
         presented.blockStartSeconds = snap.anchorPosition;
+        presented.horizonSeconds = snap.horizon;
         presented.fromProjection = true;
         return presented;
     }
@@ -440,8 +454,7 @@ struct PlayHeadState
         if (result.timeChanged || result.playChanged)
             ++epoch;
 
-        isLooping.store(positionInfo.getIsLooping(), std::memory_order_relaxed);
-        writeTransportFields(canonical, playing, epoch, lastStopped);
+        writeTransportFields(canonical, playing, epoch, lastStopped, positionInfo.getIsLooping());
         result.committed = true;
         result.epoch = epoch;
         return result;
@@ -499,8 +512,7 @@ struct PlayHeadState
 
         const double canonical = timeInSeconds.load(std::memory_order_relaxed);
         const uint64_t epoch = presentationEpoch.load(std::memory_order_relaxed) + 1;
-        isLooping.store(false, std::memory_order_relaxed);
-        writeTransportFields(canonical, false, epoch, -1.0);
+        writeTransportFields(canonical, false, epoch, -1.0, false);
     }
 
 private:
@@ -553,12 +565,15 @@ private:
     }
 
     void writeTransportFields(double canonicalSeconds, bool playing, uint64_t epoch,
-                              double lastStoppedSeconds) noexcept
+                              double lastStoppedSeconds,
+                              std::optional<bool> looping = std::nullopt) noexcept
     {
         // odd 写者窗口对读者可见之后才写 payload：读者不会把本次字段与上一提交混读。
         std::atomic_thread_fence(std::memory_order_release);
         timeInSeconds.store(canonicalSeconds, std::memory_order_relaxed);
         lastStoppedPositionSeconds.store(lastStoppedSeconds, std::memory_order_relaxed);
+        if (looping.has_value())
+            isLooping.store(*looping, std::memory_order_release);
         isPlaying.store(playing, std::memory_order_release);
         presentationEpoch.store(epoch, std::memory_order_release);
         transportSequence.fetch_add(1, std::memory_order_release);  // commit (even)
@@ -575,6 +590,7 @@ public:
     double reset(double seconds, double blockStartSeconds = -1.0) noexcept
     {
         stoppedPosition_.reset();
+        stoppedEpoch_.reset();
         paintedBlockStart_ = blockStartSeconds;
         return displayedSeconds_ = seconds;
     }
@@ -583,7 +599,10 @@ public:
     {
         const auto& transport = presented.transport;
         if (stoppedEdge)
+        {
             stoppedPosition_ = transport.lastStoppedPositionSeconds;
+            stoppedEpoch_ = transport.presentationEpoch;
+        }
 
         if (stoppedPosition_)
         {
@@ -594,14 +613,23 @@ public:
                 if (held.relocated)
                 {
                     stoppedPosition_ = transport.canonicalSeconds;
+                    stoppedEpoch_.reset();
                     paintedBlockStart_ = -1.0;
                 }
                 return displayedSeconds_ = held.seconds;
             }
 
-            // 同一停点起播，候选追上冻结帧才交还；从停点之前起播则立即交还。
+            // 同一停点起播，候选追上冻结帧才交还。
             if (presented.positionSeconds >= *stoppedPosition_ && presented.positionSeconds < displayedSeconds_)
                 return displayedSeconds_;
+
+            // Cubase 12 起播首块可能早于停点，仅当该块覆盖原停点时延续冻结帧。
+            if (presented.allowResumePreStopBlockHold && !transport.isLooping
+                && stoppedEpoch_.has_value() && transport.presentationEpoch == *stoppedEpoch_ + 1
+                && presented.fromProjection && presented.positionSeconds < *stoppedPosition_
+                && presented.horizonSeconds >= *stoppedPosition_)
+                return displayedSeconds_;
+
             return reset(presented.positionSeconds, presented.blockStartSeconds);
         }
 
@@ -619,6 +647,7 @@ private:
     double displayedSeconds_ = 0.0;
     double paintedBlockStart_ = -1.0;
     std::optional<double> stoppedPosition_;
+    std::optional<uint64_t> stoppedEpoch_;
 };
 
 } // namespace OpenTune

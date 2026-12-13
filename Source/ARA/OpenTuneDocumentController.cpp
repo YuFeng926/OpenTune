@@ -109,6 +109,19 @@ struct OpenTuneDocumentController::HostTransportRelayState
 
 namespace {
 
+bool isWindowsCubase12Host()
+{
+#if JUCE_WINDOWS
+    if (!juce::PluginHostType{}.isCubase())
+        return false;
+
+    const auto hostPath = juce::PluginHostType::getHostPath();
+    return hostPath.isNotEmpty() && isCubase12MajorVersion(juce::File(hostPath).getVersion());
+#else
+    return false;
+#endif
+}
+
 #if JUCE_MAC
 void transportFlushTimerFired(CFRunLoopTimerRef, void* info)
 {
@@ -187,6 +200,7 @@ OpenTuneDocumentController::OpenTuneDocumentController(const ARA::PlugIn::PlugIn
     , transportRelay_(std::make_shared<HostTransportRelayState>(*this))
     , renderTerminalRelay_(std::make_shared<RenderTerminalRelay>())
 {
+    sharedPlayHeadState_.allowResumePreStopBlockHold = isWindowsCubase12Host();
     ProcessRenderRuntime::getInstance().retainOwner();
     installDocumentRenderExecution();
     f0Flights_.sink = std::make_shared<AraF0DocumentFlights::CompletionSink>(

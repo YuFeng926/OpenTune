@@ -61,11 +61,12 @@ void expectU64(uint64_t actual, uint64_t expected, const char* group, const char
 using Projection = OpenTune::PlayHeadPresentationProjection;
 using OptionalPosition = juce::Optional<juce::AudioPlayHead::PositionInfo>;
 
-juce::AudioPlayHead::PositionInfo positionInfo(double timeSeconds, bool playing)
+juce::AudioPlayHead::PositionInfo positionInfo(double timeSeconds, bool playing, bool looping = false)
 {
     juce::AudioPlayHead::PositionInfo info;
     info.setTimeInSeconds(timeSeconds);
     info.setIsPlaying(playing);
+    info.setIsLooping(looping);
     return info;
 }
 
@@ -514,6 +515,126 @@ void testPlayheadPresentationHold()
     expect(hold.step(paused(4.8, 4.8)) == 4.8, group, "explicit landing cancels the stop hold");
 }
 
+void testResumeSnapshot()
+{
+    constexpr auto group = "resume-snapshot";
+    OpenTune::PlayHeadState state;
+    expect(!state.allowResumePreStopBlockHold, group, "compatibility is disabled by default");
+    state.allowResumePreStopBlockHold = true;
+    auto info = positionInfo(10.0, true);
+    info.setIsLooping(true);
+    const auto playing = state.update(OptionalPosition{info});
+    state.presentationProjection.publish(10.0, 100.0, 10.02, playing.epoch);
+    const auto projected = state.getPresentedSnapshot(100.0);
+    expect(projected.transport.isLooping, group, "the transport tuple includes the host loop flag");
+    expect(projected.allowResumePreStopBlockHold, group, "projected snapshot carries compatibility");
+    expectNear(projected.horizonSeconds, 10.02, group, "same-generation projection supplies its horizon");
+
+    state.update(OptionalPosition{positionInfo(10.01, false)});
+    const auto paused = state.getPresentedSnapshot(100.0);
+    expect(paused.allowResumePreStopBlockHold && !paused.transport.isLooping, group,
+           "paused snapshot retains compatibility and reads the new loop flag");
+    expectNear(paused.horizonSeconds, -1.0, group, "paused snapshot has no horizon");
+    state.update(OptionalPosition{positionInfo(10.0, true)});
+    const auto stale = state.getPresentedSnapshot(100.0);
+    expect(stale.allowResumePreStopBlockHold && !stale.fromProjection, group,
+           "unanchored resume still carries compatibility");
+    expectNear(stale.horizonSeconds, -1.0, group, "an older anchor cannot supply a horizon");
+}
+
+void testResumePreStopBlockHold()
+{
+    using Snapshot = OpenTune::PlayHeadState::PresentedSnapshot;
+    constexpr auto group = "resume-pre-stop";
+    constexpr Snapshot stop { 10.01, -1.0, false, { 10.01, 10.01, 7, false }, -1.0, true };
+    constexpr Snapshot first { 10.0, 10.0, true, { 10.0, 10.01, 8, true }, 10.01, true };
+    OpenTune::PlayheadPresentationHold frozen;
+    frozen.reset(10.02, 10.0);
+    expectNear(frozen.step(stop, true), 10.02, group, "stop keeps the painted frame");
+
+    auto hold = frozen;
+    expectNear(hold.step(first), 10.02, group, "first block ending exactly at the stop holds");
+    auto atStop = first;
+    atStop.positionSeconds = 10.01;
+    expectNear(hold.step(atStop), 10.02, group, "reaching the stop still holds");
+    Snapshot next { 10.015, 10.01, true, { 10.01, 10.01, 9, true }, 10.03, true };
+    expectNear(hold.step(next), 10.02, group, "later block below the frame still holds");
+    next.positionSeconds = 10.02;
+    expectNear(hold.step(next), 10.02, group, "catch-up reaches the frame");
+    next.positionSeconds = 10.03;
+    expectNear(hold.step(next), 10.03, group, "playback advances past the frame");
+
+    hold = frozen;
+    hold.step(first);
+    auto later = first;
+    later.transport.presentationEpoch = 9;
+    expectNear(hold.step(later), 10.0, group, "second generation before stop releases immediately");
+
+    const auto expectFollow = [&](Snapshot resume, const char* what) {
+        auto stopped = frozen;
+        expectNear(stopped.step(resume), resume.positionSeconds, group, what);
+    };
+    auto rewind = first;
+    rewind.horizonSeconds = 10.005;
+    expectFollow(rewind, "a block ending before stop is a real rewind");
+    auto loop = first;
+    loop.transport.isLooping = true;
+    expectFollow(loop, "looping follows immediately");
+    auto unanchored = first;
+    unanchored.fromProjection = false;
+    expectFollow(unanchored, "a horizon without a valid projection cannot hold");
+    auto otherHost = first;
+    otherHost.allowResumePreStopBlockHold = false;
+    expectFollow(otherHost, "other hosts follow immediately");
+
+    // UI 首次看见停播时，宿主已经从真实停点 10.01 定位到 10.005。
+    auto relocated = stop;
+    relocated.positionSeconds = relocated.transport.canonicalSeconds = 10.005;
+    hold.reset(10.02, 10.0);
+    expectNear(hold.step(relocated, true), 10.005, group, "paused relocation rebases the stop");
+    expectNear(hold.step(first), 10.0, group, "relocation cancels eligibility even for the next epoch");
+
+    // 单源端到端串联：update -> tryPublish -> getPresentedSnapshot -> step。
+    OpenTune::PlayHeadState state;
+    state.allowResumePreStopBlockHold = true;
+    OpenTune::PlayheadPresentationHold liveHold;
+
+    const auto uPlay = state.update(OptionalPosition{positionInfo(10.0, true)});
+    expect(state.presentationProjection.tryPublish(10.0, 100.0, 10.02, uPlay.epoch),
+           group, "e2e publishes playing anchor");
+    expectNear(liveHold.step(state.getPresentedSnapshot(100.02)), 10.02,
+               group, "e2e paints projected block end");
+
+    const auto uStop = state.update(OptionalPosition{positionInfo(10.01, false)});
+    expectU64(uStop.epoch, uPlay.epoch + 1, group, "e2e stop advances epoch once");
+    expectNear(liveHold.step(state.getPresentedSnapshot(100.03), true), 10.02,
+               group, "e2e stop edge holds painted frame");
+
+    const auto uResume = state.update(OptionalPosition{positionInfo(10.0, true)});
+    expectU64(uResume.epoch, uStop.epoch + 1, group, "e2e resume advances epoch once");
+    expect(state.presentationProjection.tryPublish(10.0, 100.04, 10.015, uResume.epoch),
+           group, "e2e publishes pre-stop resume anchor covering stop");
+    expectNear(liveHold.step(state.getPresentedSnapshot(100.04)), 10.02,
+               group, "e2e pre-stop block covering stop holds frozen frame");
+    expectNear(liveHold.step(state.getPresentedSnapshot(100.052)), 10.02,
+               group, "e2e in-block advance past stop still holds below frozen frame");
+
+    const auto uNext = state.update(OptionalPosition{positionInfo(10.015, true)});
+    expect(state.presentationProjection.tryPublish(10.015, 100.055, 10.035, uNext.epoch),
+           group, "e2e publishes catch-up block");
+    expectNear(liveHold.step(state.getPresentedSnapshot(100.065)), 10.025,
+               group, "e2e releases hold once projection passes frozen frame");
+}
+
+void testCubase12MajorVersion()
+{
+    constexpr auto group = "cubase-major-version";
+    for (const auto* version : { "12.0.30.286", "12.0.70", "12" })
+        expect(OpenTune::isCubase12MajorVersion(version), group, version);
+    for (const auto* version : { "15.0.30.287", "120.0.0", "1.12.0", "", "v12.0", "12x.0", " 12.0" })
+        expect(!OpenTune::isCubase12MajorVersion(version), group, version);
+}
+
 // 16) 一致提交：一份观测的 tuple 整体生效，播放态与位置来自同一次提交。
 void testCoherentTransportCommit()
 {
@@ -602,17 +723,17 @@ void testConcurrentTransportSnapshotCoherence()
     std::atomic<uint64_t> commitsA { 0 };
     std::atomic<uint64_t> commitsB { 0 };
 
-    const auto writerLoop = [&](double seconds, bool playing, std::atomic<uint64_t>& commits) {
+    const auto writerLoop = [&](double seconds, bool playing, bool looping, std::atomic<uint64_t>& commits) {
         writersReady.fetch_add(1, std::memory_order_release);
         while (!start.load(std::memory_order_acquire)) {}
         while (!stop.load(std::memory_order_relaxed)) {
-            const auto result = state.update(OptionalPosition{positionInfo(seconds, playing)});
+            const auto result = state.update(OptionalPosition{positionInfo(seconds, playing, looping)});
             if (result.committed)
                 commits.fetch_add(1, std::memory_order_relaxed);
         }
     };
-    std::thread writerA(writerLoop, 1.0, true, std::ref(commitsA));
-    std::thread writerB(writerLoop, 2.0, false, std::ref(commitsB));
+    std::thread writerA(writerLoop, 1.0, true, true, std::ref(commitsA));
+    std::thread writerB(writerLoop, 2.0, false, false, std::ref(commitsB));
     while (writersReady.load(std::memory_order_acquire) != 2) {}
     start.store(true, std::memory_order_release);
 
@@ -631,9 +752,9 @@ void testConcurrentTransportSnapshotCoherence()
 
         // 已提交组合只有两种：播放中的 1.0 s，或暂停于 2.0 s。停点基线在真实
         // 停播之后恒为 2.0；代际随每次变化递增，读者永远看不到回退。
-        const bool playingAtOne = snap.isPlaying && snap.canonicalSeconds == 1.0
+        const bool playingAtOne = snap.isPlaying && snap.isLooping && snap.canonicalSeconds == 1.0
             && snap.lastStoppedPositionSeconds == 2.0;
-        const bool stoppedAtTwo = !snap.isPlaying && snap.canonicalSeconds == 2.0
+        const bool stoppedAtTwo = !snap.isPlaying && !snap.isLooping && snap.canonicalSeconds == 2.0
             && snap.lastStoppedPositionSeconds == 2.0;
         if (!playingAtOne && !stoppedAtTwo)
             impossible.store(true, std::memory_order_relaxed);
@@ -816,6 +937,9 @@ int main()
     testResolvePlayingPlayheadSeconds();
     testResolvePausedPlayheadSeconds();
     testPlayheadPresentationHold();
+    testResumeSnapshot();
+    testResumePreStopBlockHold();
+    testCubase12MajorVersion();
     testCoherentTransportCommit();
     testWriterGateContention();
     testConcurrentTransportSnapshotCoherence();
