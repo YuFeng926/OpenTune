@@ -43,6 +43,12 @@ bool StandaloneProcessorStateCodec::decode(const void* data, int sizeInBytes,
         return false;
     }
 
+    const int expectedSize = version == kCurrentVersion ? 32 : 36;
+    if (sizeInBytes != expectedSize) {
+        error = "invalid standalone settings payload size: " + juce::String(sizeInBytes);
+        return false;
+    }
+
     StandaloneProcessorSettings decoded;
     decoded.bpm = input.readDouble();
     decoded.timeSigNumerator = input.readInt();
@@ -53,9 +59,12 @@ bool StandaloneProcessorStateCodec::decode(const void* data, int sizeInBytes,
         (void) input.readDouble(); // legacy timeline zoom, discarded
     decoded.trackHeight = input.readInt();
 
-    if (input.getNumBytesRemaining() != 0) {
-        error = "standalone settings payload not fully consumed, trailing bytes="
-            + juce::String(static_cast<int>(input.getNumBytesRemaining()));
+    const int numerator = decoded.timeSigNumerator;
+    const int denominator = decoded.timeSigDenominator;
+    if (numerator < 1 || numerator > 64 || denominator < 1 || denominator > 64
+        || (denominator & (denominator - 1)) != 0) {
+        error = "invalid standalone time signature: " + juce::String(numerator)
+            + "/" + juce::String(denominator);
         return false;
     }
 

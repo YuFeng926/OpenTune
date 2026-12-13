@@ -28,7 +28,7 @@ struct PitchCorrectionSegment {
         float vibratoDepth = PitchControlConfig::kDefaultVibratoDepth;
         float vibratoRate = PitchControlConfig::kDefaultVibratoRateHz;
         float pitchDriftScale = 1.0f;
-        // F0 选区编辑授权整段参数快照；未授权时参数由音符派生。
+        // F0 选区编辑和 SNAP 授权整段参数快照；未授权时参数由音符派生。
         // 显式选择同一数值也改变授权源，所以不能靠数值比较推断。
         bool parametersAuthored = false;
     };
@@ -54,6 +54,7 @@ struct NoteCorrectionParams {
     // 遗留哨兵解析值：音符 retuneSpeed < 0 表示"跟随全局旋钮"，此处给出本次生效值。
     float followGlobalRetuneSpeed = PitchControlConfig::kDefaultRetuneSpeedNormalized;
     std::optional<PitchCorrectionSegment::ParameterSnapshot> explicitParameters;
+    std::vector<bool> snapTargets;
 };
 
 // 手工段来源谓词：只用于 computeVocoderMask 的渲染路由，不参与任何写权限判断。

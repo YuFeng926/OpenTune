@@ -440,18 +440,6 @@ constexpr int kExportNumChannels = 1;
 constexpr int kExportMasterNumChannels = 2;
 constexpr int kExportBitsPerSample = static_cast<int>(sizeof(float) * 8);
 
-bool hasPlaybackAudio(OpenTuneAudioProcessor& processor, const ContentKey& key,
-                      PlaybackReadSource* source = nullptr)
-{
-    const auto* service = processor.getContentRenderService();
-    PlaybackReadSource read;
-    if (service == nullptr || !service->getPlaybackReadSource(key, read) || !read.hasAudio())
-        return false;
-    if (source != nullptr)
-        *source = std::move(read);
-    return true;
-}
-
 ExportClip exportClipOf(const StandaloneArrangement::Placement& placement, int trackId, float trackVolume)
 {
     ExportClip clip;
@@ -484,22 +472,14 @@ std::vector<ExportClip> trackExportClips(const StandaloneArrangement& arrangemen
 
 void buildExportClips(OpenTuneAudioProcessor& processor, std::vector<ExportClip>& clips)
 {
-    clips.erase(
-        std::remove_if(clips.begin(), clips.end(), [&processor](ExportClip& clip) {
-            if (clip.playback.hasPlayableSource())
-                return false;
-            PlaybackReadSource source;
-            if (!hasPlaybackAudio(processor, clip.playback.contentKey, &source))
-                return true;
-            clip.playback.source = std::move(source);
-            return false;
-        }),
-        clips.end());
-
+    const auto* service = processor.getContentRenderService();
     std::vector<StandaloneArrangement::PlaybackPlacement> playback;
     playback.reserve(clips.size());
-    for (const auto& clip : clips)
-        playback.push_back(clip.playback);
+    for (auto& clip : clips) {
+        auto& placement = playback.emplace_back(std::move(clip.playback));
+        if (!placement.hasPlayableSource() && service != nullptr)
+            service->getPlaybackReadSource(placement.contentKey, placement.source);
+    }
     StandaloneArrangement::buildPlaybackGeometry(playback, TimeCoordinate::kRenderSampleRate);
     for (std::size_t i = 0; i < clips.size(); ++i)
         clips[i].playback = std::move(playback[i]);
@@ -518,21 +498,21 @@ void updateOutputEnd(ExportPlan& plan, const ExportClip& clip)
                                  clip.playback.timelineStartSeconds + clip.playback.durationSeconds);
 }
 
-ExportPlan::ContentInput contentInputOf(ContentKey key, const PlaybackReadSource& source)
+ExportPlan::ContentInput contentInputOf(const StandaloneArrangement::PlaybackPlacement& placement)
 {
     ExportPlan::ContentInput input;
-    input.key = key;
-    const auto& snapshot = source.contentSnapshot;
-    if (snapshot == nullptr)
+    input.key = placement.contentKey;
+    if (!placement.hasPlayableSource())
         return input;
 
+    const auto& snapshot = placement.source.contentSnapshot;
     input.contentRevision = snapshot->contentRevision;
     input.notesRevision = snapshot->notesRevision;
     input.pitchRevision = snapshot->pitchRevision;
     input.timeGridRevision = snapshot->timeGridRevision;
     input.originalF0State = snapshot->originalF0State;
     input.hasUsableOriginalF0 = snapshot->hasUsableOriginalF0();
-    input.available = source.hasAudio();
+    input.available = true;
     return input;
 }
 
@@ -550,7 +530,7 @@ void captureExportInputs(ExportPlan& plan)
             plan.contentInputs.push_back(std::move(missing));
             continue;
         }
-        plan.contentInputs.push_back(contentInputOf(key, clip->playback.source));
+        plan.contentInputs.push_back(contentInputOf(clip->playback));
     }
 }
 
@@ -609,28 +589,25 @@ bool sameExportPlanMix(const ExportPlan& lhs, const ExportPlan& rhs)
     return true;
 }
 
-void renderExportPlacement(const StandaloneArrangement::PlaybackPlacement& placement,
+bool renderExportPlacement(const StandaloneArrangement::PlaybackPlacement& placement,
                            float trackGain,
                            double outputOriginSeconds,
                            juce::AudioBuffer<float>& output,
                            std::int64_t outputLength)
 {
     constexpr double sampleRate = TimeCoordinate::kRenderSampleRate;
-    if (!placement.contentKey.isValid() || placement.durationSeconds <= 0.0 || !placement.hasPlayableView())
-        return;
-
     const auto& geometry = placement.sampleGeometry;
     const std::int64_t outputOriginSample =
         TimeCoordinate::secondsToSamplesNearest(outputOriginSeconds, sampleRate);
     const std::int64_t destinationStart = geometry.playbackBeginSample - outputOriginSample;
-    if (destinationStart >= outputLength)
-        return;
+    if (destinationStart >= outputLength || geometry.playbackEndSample <= outputOriginSample)
+        return true;
 
     const std::int64_t placementLength = geometry.playbackEndSample - geometry.playbackBeginSample;
     const std::int64_t remaining = outputLength - destinationStart;
     const int samplesToRender = static_cast<int>(std::min(placementLength, remaining));
     if (samplesToRender <= 0)
-        return;
+        return true;
 
     juce::AudioBuffer<float> placementAudio(output.getNumChannels(), samplesToRender);
     placementAudio.clear();
@@ -639,7 +616,7 @@ void renderExportPlacement(const StandaloneArrangement::PlaybackPlacement& place
                                       placement.outputAnchorSeconds);
     const int rendered = readExportPlaybackAudio(request, placementAudio, 0);
     if (rendered <= 0)
-        return;
+        return false;
 
     const float baseGain = trackGain * placement.gain;
     for (int sample = 0; sample < rendered; ++sample) {
@@ -652,6 +629,7 @@ void renderExportPlacement(const StandaloneArrangement::PlaybackPlacement& place
         for (int channel = 0; channel < output.getNumChannels(); ++channel)
             output.addSample(channel, static_cast<int>(destination), placementAudio.getSample(channel, sample) * gain);
     }
+    return true;
 }
 
 bool writeBufferToWav(const juce::AudioBuffer<float>& buffer,
@@ -945,8 +923,12 @@ bool writeExportWav(const ExportPlan& plan,
                                     static_cast<int>(outputLength));
     output.clear();
     const double outputOrigin = clip ? plan.clipStartSec : 0.0;
-    for (const auto& clipPlan : plan.clips)
-        renderExportPlacement(clipPlan.playback, clipPlan.trackVolume, outputOrigin, output, outputLength);
+    for (const auto& clipPlan : plan.clips) {
+        if (!renderExportPlacement(clipPlan.playback, clipPlan.trackVolume, outputOrigin, output, outputLength)) {
+            error = Loc::get(language, "Placement audio is unavailable");
+            return false;
+        }
+    }
     return writeBufferToWav(output, file, language, error);
 }
 
@@ -1229,8 +1211,10 @@ ExportOperationProgress ExportOperation::advance(bool cancelRequested, std::func
         state.fail(ExportFailure::WriteFailed);
         return state.progress;
     }
-    if (validateExportPlan(state.processor, state.plan) != ExportPlanStatus::Current) {
-        state.fail(ExportFailure::Changed);
+    const auto status = validateExportPlan(state.processor, state.plan);
+    if (status != ExportPlanStatus::Current) {
+        state.fail(status == ExportPlanStatus::ContentUnavailable ? ExportFailure::ContentUnavailable
+                                                                  : ExportFailure::Changed);
         return state.progress;
     }
 

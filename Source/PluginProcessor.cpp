@@ -874,7 +874,7 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
                 noteRanges = noteDraft.changedNoteRanges;
 
             const auto correction = planNoteCorrectionInRanges(
-                snapshot, calculationNotes, targetRanges, std::move(noteRanges), params.retuneSpeed);
+                snapshot, calculationNotes, targetRanges, std::move(noteRanges), params.retuneSpeed, indices);
             if (!correction) {
                 plan.status = ContentAutoSnapPlan::Status::EmptyRange;
                 return plan;

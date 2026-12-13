@@ -1,6 +1,7 @@
 #include "ProjectPersistence.h"
 
 #include "../DSP/ReferenceFeatures.h"
+#include "../PluginProcessor.h"
 
 #include <juce_core/juce_core.h>
 #include <juce_data_structures/juce_data_structures.h>
@@ -243,6 +244,11 @@ Result<ProjectSnapshot> ProjectPersistence::fromValueTree(const juce::ValueTree&
                 Loc::get(language_, Loc::Keys::kProjectSettingsMissingTimeSignature).toStdString()));
     }
     snapshot.settings = settingsFromValueTree(settingsTree);
+    if (!OpenTuneAudioProcessor::isValidTimeSignature(snapshot.settings.timeSignatureNumerator,
+                                                     snapshot.settings.timeSignatureDenominator)) {
+        return Result<ProjectSnapshot>::failure(
+            Error::fromCode(ErrorCode::InvalidParameter, "Invalid project time signature"));
+    }
 
     // MediaPool → Sources
     auto mediaPool = tree.getChildWithName("MediaPool");

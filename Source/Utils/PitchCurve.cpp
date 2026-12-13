@@ -745,7 +745,8 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToRange(
         PitchCorrectionSegment::ParameterSnapshot snapshot;
         const auto& note = notes[noteIndex];
         snapshot.retuneSpeed = effectiveRetuneSpeed(note);
-        snapshot.parametersAuthored = params.explicitParameters.has_value();
+        snapshot.parametersAuthored = params.explicitParameters.has_value()
+            || (!params.snapTargets.empty() && params.snapTargets[noteIndex]);
         snapshot.vibratoDepth = effectiveVibratoDepth(note);
         snapshot.vibratoRate = effectiveVibratoRate(note);
         snapshot.pitchDriftScale = effectivePitchDriftScale(note);

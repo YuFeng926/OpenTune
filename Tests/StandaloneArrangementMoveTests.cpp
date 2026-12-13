@@ -15,6 +15,7 @@
 #include <memory>
 #include <vector>
 
+#include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "TestAssert.h"
@@ -1560,6 +1561,139 @@ bool testProjectSwitchDropsQueuedF0Completion()
                   "old F0 completion must leave the restored Ready F0 and origin unchanged");
 }
 
+bool testProjectPersistenceRejectsInvalidTimeSignatures()
+{
+    using namespace OpenTune;
+    ProjectPersistence persistence;
+    auto tree = persistence.toValueTree(ProjectSnapshot{});
+    tree.setProperty(ProjectPersistence::kProjectFormatVersionAttr, 8, nullptr);
+    auto settings = tree.getChildWithName("ProjectSettings");
+    for (const auto [numerator, denominator] : {std::pair{65, 4}, {4, 3}, {0, 4}, {4, 0}, {4, 128}}) {
+        settings.setProperty("timeSignatureNumerator", numerator, nullptr);
+        settings.setProperty("timeSignatureDenominator", denominator, nullptr);
+        const auto result = persistence.fromValueTree(tree);
+        if (!expect(!result.ok() && result.error().code == ErrorCode::InvalidParameter,
+                    "invalid time signature must reject the entire legacy project")) return false;
+    }
+    settings.setProperty("timeSignatureNumerator", 64, nullptr);
+    settings.setProperty("timeSignatureDenominator", 64, nullptr);
+    return expect(persistence.fromValueTree(tree).ok(), "64/64 must remain valid");
+}
+
+bool testImportFileErrors()
+{
+    using namespace OpenTune;
+    using namespace StandaloneMediaOperations;
+    ProcessorFixture fixture;
+    juce::TemporaryFile missing(".wav"), multichannel(".wav");
+    {
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::OutputStream> stream = multichannel.getFile().createOutputStream();
+        auto writer = wav.createWriterFor(stream, juce::AudioFormatWriterOptions{}
+            .withSampleRate(44100.0).withNumChannels(3).withBitsPerSample(16));
+        juce::AudioBuffer<float> audio(3, 4410);
+        audio.clear();
+        if (!expect(writer && writer->writeFromAudioSampleBuffer(audio, 0, audio.getNumSamples()),
+                    "write three-channel WAV")) return false;
+    }
+
+    ImportRequest request;
+    request.layout = ImportLayout::Sequential;
+    request.files = {missing.getFile(), multichannel.getFile()};
+    ImportOperation operation(fixture.processor, std::move(request));
+    auto* messages = juce::MessageManager::getInstance();
+    operation.setWakeCallback([&] {
+        operation.step();
+        if (operation.finished()) messages->stopDispatchLoop();
+    });
+    operation.start();
+    if (!operation.finished()) messages->runDispatchLoop();
+
+    const auto& items = operation.items();
+    auto state = std::make_shared<LocalizationManager::LanguageState>();
+    state->language = Language::Chinese;
+    LocalizationManager::ScopedLanguageBinding binding(state);
+    return expect(operation.finished() && operation.failedCount() == 2 && operation.importedCount() == 0
+                      && operation.trimmedCount() == 0 && items.size() == 2, "both files must fail individually")
+        && expect(items[0].error && items[0].error->reason == "file_not_found"
+                      && importErrorMessage(items[0].error->reason, OpenTuneAudioProcessor::MAX_TRACKS)
+                          == Loc::get(Language::Chinese, Loc::Keys::kImportFileNotFound),
+                  "missing import must produce localized file_not_found")
+        && expect(items[1].channelCount == 3 && items[1].error && items[1].error->reason == "too_many_channels",
+                  "decoder must reach the three-channel import rejection after a missing file");
+}
+
+bool insertExportAudio(OpenTune::OpenTuneAudioProcessor& processor, OpenTune::ContentKey& key)
+{
+    using namespace OpenTune;
+    juce::AudioBuffer<float> audio(1, 4410);
+    audio.clear();
+    audio.setSample(0, 100, 0.5f);
+    OpenTuneAudioProcessor::PreparedImport prepared;
+    if (!OpenTuneAudioProcessor::prepareImport(std::move(audio), 44100.0, "export.wav", {}, prepared))
+        return false;
+    const auto imported = processor.commitPreparedImportAsPlacement(std::move(prepared), {0, 0.0}, false);
+    if (!imported.isValid()) return false;
+    key = imported.contentKey;
+    auto* clip = processor.getStandaloneContentRepository()->findClip(key);
+    clip->applyOriginalF0State(OriginalF0State::Failed);
+    return processor.getContentRenderService()->republishPlaybackSource(key, processor.getContentSnapshot(key));
+}
+
+bool testExportRejectsUnavailableClip()
+{
+    using namespace OpenTune;
+    using namespace StandaloneMediaOperations;
+    ProcessorFixture fixture;
+    ContentKey key;
+    StandaloneArrangement::Placement missing;
+    if (!expect(insertExportAudio(fixture.processor, key) && insertTestPlacement(fixture.processor, 0, 1.0, missing),
+                "insert playable and unavailable clips on one track")) return false;
+    for (const auto kind : {ExportKind::Track, ExportKind::Master}) {
+        juce::TemporaryFile destination(".wav");
+        ExportOperation operation(fixture.processor, {kind, 0}, destination.getFile(),
+                                  ExportDestinationPolicy::FailIfExists, true, Language::English);
+        if (!expect(operation.start() == ExportFailure::None && operation.plan().clips.size() == 2
+                        && operation.plan().clips.front().playback.hasPlayableSource()
+                        && !operation.plan().clips.back().playback.hasPlayableSource(),
+                    "export plan must retain both clips")) return false;
+        const auto progress = operation.advance(false);
+        if (!expect(progress.state == ExportOperationState::Failed
+                        && progress.failure == ExportFailure::ContentUnavailable && !destination.getFile().exists(),
+                    "missing playback source must fail export before writing")) return false;
+    }
+    return true;
+}
+
+bool testExportAbortsOnReadFailure()
+{
+    using namespace OpenTune;
+    using namespace StandaloneMediaOperations;
+    ProcessorFixture fixture;
+    ContentKey key;
+    if (!expect(insertExportAudio(fixture.processor, key), "insert readable export audio")) return false;
+    auto beyondPcm = makePlacement(key.objectId, 1.0);
+    beyondPcm.clipInSeconds = 1.0;
+    if (!expect(fixture.processor.getStandaloneArrangement()->insertPlacement(0, beyondPcm),
+                "insert second placement starting past native PCM")) return false;
+
+    juce::TemporaryFile destination(".wav");
+    juce::WaitableEvent written;
+    ExportOperation operation(fixture.processor, {ExportKind::Track, 0}, destination.getFile(),
+                              ExportDestinationPolicy::FailIfExists, true, Language::English);
+    operation.setWakeCallback([&] { written.signal(); });
+    if (!expect(operation.start() == ExportFailure::None
+                    && operation.advance(false).state == ExportOperationState::Writing,
+                "valid playback source must reach the WAV worker")) return false;
+    written.wait();
+    bool commitAttempted = false;
+    const auto progress = operation.advance(false, [&] { commitAttempted = true; return true; });
+    return expect(progress.state == ExportOperationState::Failed && progress.failure == ExportFailure::WriteFailed
+                      && operation.error() == Loc::get(Language::English, "Placement audio is unavailable")
+                      && !commitAttempted && !destination.getFile().exists(),
+                  "zero-length read must abort the mix before WAV commit");
+}
+
 bool testImportErrorMessages()
 {
     using namespace OpenTune;
@@ -1608,6 +1742,10 @@ bool testImportErrorMessages()
 int main()
 {
     bool passed = testImportErrorMessages()
+        && testImportFileErrors()
+        && testExportRejectsUnavailableClip()
+        && testExportAbortsOnReadFailure()
+        && testProjectPersistenceRejectsInvalidTimeSignatures()
         && testAppliedMovePublishesOnce()
         && testRejectedMoveIsAtomic()
         && testUnchangedMoveDoesNotPublish()

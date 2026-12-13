@@ -199,7 +199,8 @@ std::optional<ContentCorrectionRangesPlan> ContentEditCommands::planNoteCorrecti
     const std::vector<Note>& notes,
     const std::vector<F0FrameRange>& ranges,
     std::vector<NoteRangeSeconds> noteRanges,
-    float followGlobalRetuneSpeed)
+    float followGlobalRetuneSpeed,
+    const std::vector<std::size_t>& snapTargets)
 {
     if (before.pitchCurve == nullptr)
         return std::nullopt;
@@ -216,6 +217,11 @@ std::optional<ContentCorrectionRangesPlan> ContentEditCommands::planNoteCorrecti
     NoteCorrectionParams params;
     params.sourcePitchRatio = pitchRatio;
     params.followGlobalRetuneSpeed = followGlobalRetuneSpeed;
+    if (!snapTargets.empty()) {
+        params.snapTargets.resize(notes.size());
+        for (const auto index : snapTargets)
+            params.snapTargets[index] = true;
+    }
     ContentCorrectionRangesPlan plan;
     plan.noteRanges = std::move(noteRanges);
     for (const auto& range : mergeable) {

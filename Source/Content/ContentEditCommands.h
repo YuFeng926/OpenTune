@@ -161,12 +161,14 @@ public:
     // planner 不再按写区扫描音符反推 N。纯曲线调用点传空。
     // 音符自身存储参数是权威，planner 不施加任何参数覆盖；
     // followGlobalRetuneSpeed 只解析 retuneSpeed<0 的遗留哨兵。
+    // SNAP 只授权本次明确指定的音符所生成的段。
     static std::optional<ContentCorrectionRangesPlan> planNoteCorrectionInRanges(
         const EditableContentSnapshot& before,
         const std::vector<Note>& notes,
         const std::vector<F0FrameRange>& ranges,
         std::vector<NoteRangeSeconds> noteRanges,
-        float followGlobalRetuneSpeed);
+        float followGlobalRetuneSpeed,
+        const std::vector<std::size_t>& snapTargets = {});
 
     // F0 选区参数编辑：只命中已有修正段，更新段参数快照后从段自身重算。
     // 无段命中返回 NoCorrection，不创建任何修正段。

@@ -222,14 +222,9 @@ std::shared_ptr<const TimeGridSnapshot> TimeGridSnapshot::sliceToLocalRange(doub
         const double outputLocal = handle.output_seconds - outputStart;
         if (sourceLocal >= duration || outputLocal >= duration)
             break;  // 源/输出单调：后续 handle 只会更靠外
-        if (sourceLocal <= 0.0 || outputLocal <= 0.0)
-            continue;
-        if (sourceLocal < kMinSourceSpacingSeconds
-            || sourceLocal > duration - kMinSourceSpacingSeconds)
-            continue;
-        if (sourceLocal - handles.back().source_seconds < kMinSourceSpacingSeconds)
-            continue;
-        if (outputLocal <= handles.back().output_seconds)
+        if (!hasMinimumSourceSpacing(handles.back().source_seconds, sourceLocal)
+            || !hasMinimumSourceSpacing(sourceLocal, duration)
+            || outputLocal <= handles.back().output_seconds)
             continue;
 
         TimeHandle sliced = handle;
@@ -237,9 +232,6 @@ std::shared_ptr<const TimeGridSnapshot> TimeGridSnapshot::sliceToLocalRange(doub
         sliced.output_seconds = outputLocal;
         handles.push_back(sliced);
     }
-
-    if (handles.size() > 1 && duration - handles.back().source_seconds < kMinSourceSpacingSeconds)
-        return makeIdentity(duration);
 
     TimeHandle clipEnd;
     clipEnd.id = makeStableId();
@@ -250,6 +242,9 @@ std::shared_ptr<const TimeGridSnapshot> TimeGridSnapshot::sliceToLocalRange(doub
 
     if (auto sliced = makeFromHandles(std::move(handles)))
         return sliced;
+
+    AppLogger::error("[TimeGrid] sliceToLocalRange produced invalid handles");
+    jassertfalse;
     return makeIdentity(duration);
 }
 

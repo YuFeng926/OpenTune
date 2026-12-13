@@ -366,6 +366,10 @@ bool CapturePersistence::deserialize(CaptureSession& session, const juce::Memory
                             sizeof(float) * static_cast<size_t>(numAudioSamples));
             }
         }
+        const int64_t pcmSamples = p.audio ? p.audio->getNumSamples() : 0;
+        if (p.hostSampleCount < 0 || p.hostSampleCount != pcmSamples)
+            return false;
+
         p.originalF0State = static_cast<OriginalF0State>(stream.readInt());
         p.detectedKey.root = static_cast<Key>(stream.readInt());
         p.detectedKey.scale = static_cast<Scale>(stream.readInt());
@@ -459,29 +463,14 @@ bool CapturePersistence::deserialize(CaptureSession& session, const juce::Memory
         return false;
     }
 
-    // Replace semantics: old segments are removed from mutableSegments_ and remain
-    // owned by the previous published view until all audio readers leave. A key
-    // reused by the archive appears in the new view's key set, so it is never
-    // queued for retire — the restored segment republishes the same CRS cache.
-    {
-        std::lock_guard<std::mutex> lock(session.mutableMutex_);
-        session.mutableSegments_.clear();
-        session.activeDisplaySegmentId_ = 0;
-    }
-
     // ── 3. Rebuild segments ──────────────────────────────────────────────
+    std::vector<std::shared_ptr<CaptureSegment>> restoredSegments;
+    restoredSegments.reserve(persisted.size());
+    uint64_t activeDisplaySegmentId = 0;
     uint64_t maxIdSeen = 0;
     std::vector<ContentKey> keysToPublish;
+    keysToPublish.reserve(persisted.size());
     for (auto& p : persisted) {
-        // 载入边界不变量：权威整数跨度必须与 PCM 样本数一致，不一致的记录不参与恢复。
-        if (p.hostSampleCount > 0 && p.audio != nullptr
-            && static_cast<int64_t>(p.audio->getNumSamples()) != p.hostSampleCount) {
-            AppLogger::warn("CapturePersistence: dropping segment id="
-                            + juce::String(static_cast<juce::int64>(p.id))
-                            + " hostSampleCount=" + juce::String(static_cast<juce::int64>(p.hostSampleCount))
-                            + " pcmSamples=" + juce::String(p.audio->getNumSamples()));
-            continue;
-        }
         auto seg = std::make_shared<CaptureSegment>();
         seg->contentKey = ContentKey{DomainKind::RegularVST3Capture, p.id, 0};
         seg->creationOrder = p.creationOrder;
@@ -498,7 +487,7 @@ bool CapturePersistence::deserialize(CaptureSession& session, const juce::Memory
 
         seg->content = std::make_unique<CaptureSegmentContent>(p.id);
 
-        if (p.audio && p.audio->getNumSamples() > 0) {
+        if (p.hostSampleCount > 0) {
             seg->content->applyAudioBuffer(*p.audio, p.captureSampleRate);
             // 来源窗口按 take 本地整数位置还原：两端各投影一次，不经秒值累加。
             const int64_t localStartSample =
@@ -545,22 +534,22 @@ bool CapturePersistence::deserialize(CaptureSession& session, const juce::Memory
         const auto restoredState = (ready && p.segmentState != SegmentState::Failed)
             ? SegmentState::Edited : p.segmentState;
         seg->setState(restoredState);
-        const auto restoredKey = seg->contentKey;
 
         if (p.creationOrder > maxIdSeen)
             maxIdSeen = p.creationOrder;
+        if (restoredState == SegmentState::Edited)
+            activeDisplaySegmentId = p.id;
 
-        {
-            std::lock_guard<std::mutex> lock(session.mutableMutex_);
-            if (restoredState == SegmentState::Edited)
-                session.activeDisplaySegmentId_ = p.id;
-            session.mutableSegments_.push_back(std::move(seg));
-        }
-        keysToPublish.push_back(restoredKey);
+        keysToPublish.push_back(seg->contentKey);
+        restoredSegments.push_back(std::move(seg));
     }
 
+    // Previous views keep their owners until all readers leave. Reused keys
+    // remain in the new view and must not retire the restored CRS cache.
     {
         std::lock_guard<std::mutex> lock(session.mutableMutex_);
+        session.mutableSegments_.swap(restoredSegments);
+        session.activeDisplaySegmentId_ = activeDisplaySegmentId;
         if (maxIdSeen > session.idCounter_)
             session.idCounter_ = maxIdSeen;
     }

@@ -216,8 +216,6 @@ private:
         int conditioningBins{0};
         VocoderConditioningType conditioningType{VocoderConditioningType::LogMel};
         float fMax{16000.0f};
-        MelFilterbankSpec melFilterbank;
-        float melLogEps{1.0e-5f};
     };
 
     // 不持 vocoderRunMutex_ 调用。谓词：域可用、关停、域不可用、或该 CRS 的
