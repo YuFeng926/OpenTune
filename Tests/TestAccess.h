@@ -10,6 +10,11 @@ namespace OpenTune
 {
 struct RenderCacheLifecycleTestAccess
 {
+    static auto readCanonical(RenderCache& cache)
+    {
+        return cache.publishedSnapshot_.read();
+    }
+
     static auto readPrepared(RenderCache& cache)
     {
         return cache.preparedSnapshot_.read();

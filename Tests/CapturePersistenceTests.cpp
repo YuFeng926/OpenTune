@@ -1,4 +1,5 @@
 #include "../Source/Plugin/Capture/CaptureSession.h"
+#include "../Source/Plugin/Vst3ProcessorStateCodec.h"
 #include "../Source/Utils/PitchCurve.h"
 #include "../Source/Utils/TimeCoordinate.h"
 
@@ -37,6 +38,34 @@ bool testEmptyArchive()
 
     CaptureSession restored({});
     return restored.deserialize(archive) && restored.listSegments().empty();
+}
+
+bool testInvalidSampleCountsPreserveSession()
+{
+    int notifications = 0;
+    ProcessorBindings bindings;
+    bindings.publishPlaybackSource = [&](ContentKey, const auto&) { ++notifications; };
+    bindings.requestFullRender = [&](ContentKey) { ++notifications; };
+    CaptureSession session(std::move(bindings));
+    session.testInjectEditedSegment(0.0, 0.1, 5, makeAudio(4410), 44100.0);
+    const auto owners = session.testSegments();
+    const auto before = session.serialize();
+    const auto views = session.testPublishedViewCount();
+
+    const auto rejects = [&](int64_t hostSamples, int pcmSamples) {
+        CaptureSession source({});
+        source.testInjectEditedSegment(0.0, 0.1, 10, makeAudio(4410), 44100.0);
+        source.testInjectEditedSegment(1.0, 0.1, 11,
+                                       pcmSamples ? makeAudio(pcmSamples) : nullptr, 44100.0);
+        source.testSegments().back()->hostSampleCount.store(hostSamples);
+        return !session.deserialize(source.serialize())
+            && session.testSegments() == owners && session.serialize() == before
+            && session.getActiveDisplaySegmentId() == 5
+            && session.testPublishedViewCount() == views && notifications == 0;
+    };
+
+    return rejects(4411, 4410) && rejects(0, 4410)
+        && rejects(4410, 0) && rejects(-1, 0);
 }
 
 bool testReplaceRetireSemantics()
@@ -340,12 +369,8 @@ juce::MemoryBlock buildSyntheticArchive(int fileVersion)
     return out;
 }
 
-bool checkCompatRestore(int fileVersion)
+bool checkCompatRestore(CaptureSession& restored, int fileVersion, int pcmSamples)
 {
-    CaptureSession restored({});
-    if (!restored.deserialize(buildSyntheticArchive(fileVersion)))
-        return false;
-
     auto* seg = restored.findSegmentByContentKey(
         ContentKey{DomainKind::RegularVST3Capture, kCompatId, 0});
     if (seg == nullptr || !seg->content)
@@ -358,7 +383,7 @@ bool checkCompatRestore(int fileVersion)
 
     const auto snap = seg->content->snapshotContent();
     if (!snap || snap->audioBuffer == nullptr
-        || snap->audioBuffer->getNumSamples() != kCompatPcmSamples)
+        || snap->audioBuffer->getNumSamples() != pcmSamples)
         return false;
 
     if (snap->notes.size() != 1)
@@ -480,10 +505,116 @@ bool testSegmentParametersAuthoredRoundTrips()
 bool testCrossVersionArchiveCompatibility()
 {
     for (int version = 12; version <= 18; ++version) {
-        if (!checkCompatRestore(version))
+        CaptureSession restored({});
+        if (!restored.deserialize(buildSyntheticArchive(version))
+            || !checkCompatRestore(restored, version, kCompatPcmSamples))
             return false;
     }
     return true;
+}
+
+// 1.8.3 (979efb54): OTST v11 directly appends CAPz v14, without a size prefix.
+// Keep the wire values independent of the current writer and enum definitions.
+bool testOpenTune183Otst11Capz14()
+{
+    juce::MemoryOutputStream out;
+    out.writeInt(0x4F545354);
+    out.writeInt(11);
+    out.writeInt(125);
+    out.writeInt(144);
+    out.writeInt(0x4341507A);
+    out.writeInt(14);
+    constexpr char xml[] =
+        R"(<CaptureSession><Segment id="900" creationOrder="900" T_start="1.0" )"
+        R"(durationSeconds="0.1" captureSampleRate="44100.0" captureChannels="1" )"
+        R"(noteTopologyInitialized="1"/></CaptureSession>)";
+    out.writeInt(sizeof(xml) - 1);
+    out.write(xml, sizeof(xml) - 1);
+    out.writeInt64(900);
+    out.writeInt64(900);
+    out.writeDouble(1.0);
+    out.writeDouble(0.1);
+    out.writeDouble(44100.0);
+    out.writeInt(1);
+    out.writeInt(3); // Edited
+    out.writeInt64(44100);
+    out.writeInt64(4410); // No take origin in v14.
+    out.writeInt(4410);
+    out.writeInt(1);
+    for (int i = 0; i < 4410; ++i)
+        out.writeFloat(0.25f);
+
+    out.writeInt(2); // Ready
+    out.writeInt(9); // A minor, manual
+    out.writeInt(1);
+    out.writeFloat(0.75f);
+    out.writeInt(2);
+    out.writeInt(1); // Pitch curve, no originSeconds in v14.
+    out.writeInt(512);
+    out.writeDouble(44100.0);
+    writeFloatVectorTo(out, {110.0f, 220.0f});
+    writeFloatVectorTo(out, {0.5f, 0.6f});
+    out.writeInt(1); // One correction [0, 2).
+    out.writeInt(0);
+    out.writeInt(2);
+    writeFloatVectorTo(out, {120.0f, 240.0f});
+    writeFloatVectorTo(out, {130.0f, 260.0f}); // baseF0Data precedes source.
+    out.writeInt(2); // HandDraw
+    for (float value : {0.11f, 0.44f, 0.22f, 0.33f}) // retune, drift, depth, rate
+        out.writeFloat(value);
+    out.writeInt(1); // One erased range [0, 1).
+    out.writeInt(0);
+    out.writeInt(1);
+
+    out.writeInt(1); // One voiced note with a bypassed peak filter.
+    out.writeDouble(0.0);
+    out.writeDouble(0.1);
+    for (float value : {220.f, 210.f, 0.5f, 0.6f, 1.f, 0.2f, 5.f, -2.f})
+        out.writeFloat(value);
+    out.writeInt(1); // voiced
+    out.writeInt(1); // has EQ
+    out.writeInt(1); // active
+    out.writeInt(1); // filter count
+    out.writeInt(2); // Peak
+    out.writeFloat(3000.f);
+    out.writeFloat(-3.5f);
+    out.writeFloat(1.5f);
+    out.writeInt(1); // palette slot
+    out.writeInt(1); // bypassed
+    out.writeInt(1); // Volume envelope
+    out.writeDouble(0.05);
+    out.writeFloat(-4.f);
+    out.writeInt(2); // semitones
+    out.writeInt(-15); // cents
+    out.writeInt(0x78434150);
+
+    OpenTune::Vst3ProcessorOuterState outer;
+    CaptureSession restored({});
+    if (!OpenTune::Vst3ProcessorStateCodec::decode(out.getData(), static_cast<int>(out.getDataSize()), outer)
+        || outer.sourceVersion != 11 || outer.uiZoomPercent != 125 || outer.trackHeight != 144
+        || !restored.deserialize(outer.captureTail) || restored.testSegments().size() != 1
+        || !checkCompatRestore(restored, 14, 4410))
+        return false;
+
+    const auto& seg = restored.testSegments().front();
+    const auto snap = seg->content->snapshotContent();
+    const auto& note = snap->notes.front();
+    const auto& points = snap->volumeEnvelope.points();
+    return restored.getActiveDisplaySegmentId() == 900 && seg->creationOrder == 900
+        && seg->hostStartSample.load() == 44100 && seg->hostSampleCount.load() == 4410
+        && seg->T_start.load() == 1.0 && seg->durationSeconds == 0.1
+        && snap->audioBuffer->getSample(0, 4409) == 0.25f
+        && snap->originalF0State == OpenTune::OriginalF0State::Ready
+        && snap->detectedKey.root == OpenTune::Key::A && snap->detectedKey.scale == OpenTune::Scale::Minor
+        && snap->detectedKey.origin == OpenTune::Origin::Manual && snap->detectedKey.confidence == 0.75f
+        && snap->pitchCurve->getOriginalEnergy() == compatOriginalEnergy()
+        && snap->noteTopologyInitialized && note.isVoiced && note.originalPitch == 210.f
+        && note.pitchOffset == 0.5f && note.retuneSpeed == 0.6f && note.pitchDriftScale == 1.f
+        && note.vibratoDepth == 0.2f && note.vibratoRate == 5.f && note.outputGainDb == -4.f
+        && note.eq && note.eq->active && note.eq->filters.size() == 1
+        && note.eq->filters.front() == makeNoteEq().filters[1]
+        && points.size() == 1 && points[0].timeSeconds == 0.05 && points[0].gainDb == -4.f
+        && snap->pitchShiftSettings.semitone == 2 && snap->pitchShiftSettings.cents == -15;
 }
 
 } // namespace
@@ -493,6 +624,18 @@ int main()
     if (!testEmptyArchive())
     {
         std::fputs("FAIL: empty capture archive\n", stderr);
+        return 1;
+    }
+
+    if (!testInvalidSampleCountsPreserveSession())
+    {
+        std::fputs("FAIL: invalid sample count must reject the archive without changing the session\n", stderr);
+        return 1;
+    }
+
+    if (!testOpenTune183Otst11Capz14())
+    {
+        std::fputs("FAIL: OpenTune 1.8.3 OTST v11 / CAPz v14 restore\n", stderr);
         return 1;
     }
 

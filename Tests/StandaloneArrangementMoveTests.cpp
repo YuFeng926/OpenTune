@@ -1112,6 +1112,52 @@ bool testSnapKeepsSentinelFields()
                   "the segment covering the note must be regenerated from the snapped note");
 }
 
+// 通过生产入口 planAutoSnap 验证：仅 SNAP 目标音符的段带 parametersAuthored=true，重叠非目标音符不被误标，且哨兵保持 -1。
+bool testSnapSentinelGatesAuthoredFramesViaProductionEntry()
+{
+    ProcessorFixture fixture(4);
+    auto& processor = fixture.processor;
+    const OpenTune::F0Timeline timeline(10, 1000.0, 200);
+    auto earlier = makeCurveNote(timeline, 10, 60, 220.0f);
+    earlier.retuneSpeed = 0.5f;
+    auto target = makeCurveNote(timeline, 40, 100, 220.0f);
+    target.retuneSpeed = -1.0f;
+    const auto key = createCurveClip(processor, 10, 1000.0, 200, std::vector<float>(200, 220.0f),
+                                     {earlier, target}, {}, true);
+    if (!expect(key.isValid(), "snap production gate fixture could not be created"))
+        return false;
+
+    const auto before = processor.getContentSnapshot(key);
+    if (!expect(before != nullptr && before->pitchCurve != nullptr,
+                "snap production gate fixture has no curve snapshot"))
+        return false;
+
+    const auto plan = processor.getContentCommands()->planAutoSnap(
+        *before, std::vector<std::size_t>{1}, OpenTune::ScaleSnapConfig{}, snapParams(1.0f, 0.0f, 5.0f));
+    if (!expect(plan.status == OpenTune::ContentAutoSnapPlan::Status::Commit
+                    && commitSnapPlan(processor, key, plan),
+                "targeted snap via production entry must commit"))
+        return false;
+
+    const auto after = processor.getContentSnapshot(key);
+    if (!expect(after != nullptr && after->notes.size() == 2
+                    && after->notes[0].retuneSpeed == 0.5f
+                    && after->notes[1].retuneSpeed == -1.0f,
+                "production snap must keep sentinel -1 on target and preserve non-target"))
+        return false;
+
+    const auto& segs = after->pitchCurve->getCorrectionSegments();
+    if (!expect(segs.size() == 2, "production snap must split overlapping non-target and target segments"))
+        return false;
+    const auto& overlapSeg = segs.front();
+    const auto& targetSeg = segs.back();
+    return expect(!overlapSeg.parameterSnapshot.parametersAuthored
+                      && overlapSeg.parameterSnapshot.retuneSpeed == 0.5f
+                      && targetSeg.parameterSnapshot.parametersAuthored
+                      && targetSeg.parameterSnapshot.retuneSpeed == 1.0f,
+                  "production snap must set parametersAuthored only on target note segment");
+}
+
 // 存储与请求一致也重算目标区：覆盖段的存在不证明 F0 等于目标，不能提前 NoChange。
 bool testSnapRecomputesEvenWhenStoredFieldsMatch()
 {
@@ -1575,6 +1621,13 @@ bool testProjectPersistenceRejectsInvalidTimeSignatures()
         if (!expect(!result.ok() && result.error().code == ErrorCode::InvalidParameter,
                     "invalid time signature must reject the entire legacy project")) return false;
     }
+    for (const juce::var bad : {juce::var(4.5), juce::var("4.5"), juce::var("abc"), juce::var("")}) {
+        settings.setProperty("timeSignatureNumerator", 4, nullptr);
+        settings.setProperty("timeSignatureDenominator", bad, nullptr);
+        const auto result = persistence.fromValueTree(tree);
+        if (!expect(!result.ok() && result.error().code == ErrorCode::InvalidParameter,
+                    "non-integer time signature must reject the entire project")) return false;
+    }
     settings.setProperty("timeSignatureNumerator", 64, nullptr);
     settings.setProperty("timeSignatureDenominator", 64, nullptr);
     return expect(persistence.fromValueTree(tree).ok(), "64/64 must remain valid");
@@ -1585,7 +1638,9 @@ bool testImportFileErrors()
     using namespace OpenTune;
     using namespace StandaloneMediaOperations;
     ProcessorFixture fixture;
-    juce::TemporaryFile missing(".wav"), multichannel(".wav");
+    const auto directory = juce::File::getCurrentWorkingDirectory();
+    juce::TemporaryFile missing(directory.getChildFile("missing.wav"));
+    juce::TemporaryFile multichannel(directory.getChildFile("multichannel.wav"));
     {
         juce::WavAudioFormat wav;
         std::unique_ptr<juce::OutputStream> stream = multichannel.getFile().createOutputStream();
@@ -1650,7 +1705,7 @@ bool testExportRejectsUnavailableClip()
     if (!expect(insertExportAudio(fixture.processor, key) && insertTestPlacement(fixture.processor, 0, 1.0, missing),
                 "insert playable and unavailable clips on one track")) return false;
     for (const auto kind : {ExportKind::Track, ExportKind::Master}) {
-        juce::TemporaryFile destination(".wav");
+        juce::TemporaryFile destination(juce::File::getCurrentWorkingDirectory().getChildFile("missing-clip.wav"));
         ExportOperation operation(fixture.processor, {kind, 0}, destination.getFile(),
                                   ExportDestinationPolicy::FailIfExists, true, Language::English);
         if (!expect(operation.start() == ExportFailure::None && operation.plan().clips.size() == 2
@@ -1677,7 +1732,7 @@ bool testExportAbortsOnReadFailure()
     if (!expect(fixture.processor.getStandaloneArrangement()->insertPlacement(0, beyondPcm),
                 "insert second placement starting past native PCM")) return false;
 
-    juce::TemporaryFile destination(".wav");
+    juce::TemporaryFile destination(juce::File::getCurrentWorkingDirectory().getChildFile("read-failure.wav"));
     juce::WaitableEvent written;
     ExportOperation operation(fixture.processor, {ExportKind::Track, 0}, destination.getFile(),
                               ExportDestinationPolicy::FailIfExists, true, Language::English);
@@ -1688,7 +1743,7 @@ bool testExportAbortsOnReadFailure()
     written.wait();
     bool commitAttempted = false;
     const auto progress = operation.advance(false, [&] { commitAttempted = true; return true; });
-    return expect(progress.state == ExportOperationState::Failed && progress.failure == ExportFailure::WriteFailed
+    return expect(progress.state == ExportOperationState::Failed && progress.failure == ExportFailure::ContentUnavailable
                       && operation.error() == Loc::get(Language::English, "Placement audio is unavailable")
                       && !commitAttempted && !destination.getFile().exists(),
                   "zero-length read must abort the mix before WAV commit");
@@ -1766,6 +1821,7 @@ int main()
         && testShortNoteDeleteKeepsNeighborFrames()
         && testSnapAppliesExplicitParametersToStoredFields()
         && testSnapKeepsSentinelFields()
+        && testSnapSentinelGatesAuthoredFramesViaProductionEntry()
         && testSnapRecomputesEvenWhenStoredFieldsMatch()
         && testNoteBasedCorrectionDraftTransaction()
         && testProjectPersistenceReferenceFeaturesProducerVocabulary()

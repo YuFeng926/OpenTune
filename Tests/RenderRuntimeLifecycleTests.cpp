@@ -10,10 +10,77 @@
 #include <juce_events/juce_events.h>
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
+#include <new>
 #include <optional>
 #include <stdexcept>
 #include <vector>
+
+void* operator new(std::size_t size)
+{
+    void* ptr = std::malloc(size == 0 ? 1 : size);
+    if (!ptr)
+        throw std::bad_alloc{};
+    if (auto* probe = OpenTune::RenderCommitProbe::active)
+        probe->allocations += probe->inDomainLock;
+    return ptr;
+}
+
+void operator delete(void* ptr) noexcept
+{
+    if (auto* probe = OpenTune::RenderCommitProbe::active; probe && ptr != nullptr) {
+        probe->lockedDeletes += probe->inDomainLock;
+        if (ptr == probe->oldPreparedPcm) {
+            ++probe->releasedOldPrepared;
+            probe->oldPreparedPcm = nullptr;
+        }
+        if (ptr == probe->oldCanonicalPcm) {
+            ++probe->releasedOldCanonical;
+            probe->oldCanonicalPcm = nullptr;
+        }
+        if (ptr == probe->candidatePcm) {
+            ++probe->releasedCandidate;
+            probe->candidatePcm = nullptr;
+        }
+    }
+    std::free(ptr);
+}
+
+void* operator new[](std::size_t size) { return ::operator new(size); }
+void operator delete[](void* ptr) noexcept { ::operator delete(ptr); }
+void operator delete(void* ptr, std::size_t) noexcept { ::operator delete(ptr); }
+void operator delete[](void* ptr, std::size_t) noexcept { ::operator delete(ptr); }
+
+void OpenTune::recordRenderCommitSrcHook() noexcept
+{
+    if (auto* probe = OpenTune::RenderCommitProbe::active) {
+        ++probe->srcCalls;
+        probe->lockedSrcCalls += probe->inDomainLock;
+    }
+}
+
+void OpenTune::recordRenderCommitCandidatePcmHook(const float* pcm) noexcept
+{
+    if (auto* probe = OpenTune::RenderCommitProbe::active)
+        probe->candidatePcm = pcm;
+}
+
+void OpenTune::RenderCommitProbe::installDomain(ProcessRenderRuntime& runtime)
+{
+    auto domain = std::make_unique<VocoderDomain>(nullptr);
+    std::lock_guard lock(runtime.vocoderMutex_);
+    runtime.vocoderDomain_ = std::move(domain);
+    runtime.vocoderState_ = ProcessRenderRuntime::VocoderState::Ready;
+    ++runtime.vocoderEpoch_;
+}
+
+uint64_t OpenTune::RenderCommitProbe::retire(ProcessRenderRuntime& runtime)
+{
+    runtime.retireVocoderDomain();
+    std::lock_guard lock(runtime.vocoderMutex_);
+    return runtime.vocoderEpoch_;
+}
 
 namespace
 {
@@ -916,6 +983,108 @@ bool runChunkCompletionTransactionContract()
     return passed;
 }
 
+struct CompletionCounts {
+    int settled{}, failed{}, applicationFailures{};
+};
+
+bool runVocoderCommitInterleavings(CompletionCounts& accepted, CompletionCounts& silent)
+{
+    using namespace OpenTune;
+    auto& runtime = ProcessRenderRuntime::getInstance();
+    enum Order { commitFirst, retireFirst, laneFirst };
+    int legalCommits = 0, retiredRejections = 0, acceptedAfterRetirement = 0;
+    for (Order order : {commitFirst, retireFirst, laneFirst}) {
+        auto service = std::make_shared<ContentRenderService>();
+        const ContentKey key{DomainKind::StandaloneClip, 907, 0};
+        auto cache = service->getOrCreateRenderCache(key);
+        auto audio = std::make_shared<juce::AudioBuffer<float>>(1, 512);
+        audio->clear();
+        NativePcmSource native;
+        native.buffer = audio;
+        native.sampleRate = RenderCache::kSampleRate;
+        cache->setCanonicalSource(audio, 0, native);
+        cache->reconcileFullPlanAndRequest({{0, 512}}, {{0, 512}}, 1);
+        auto jobs = cache->getPendingJobs();
+        if (!checkRenderContract(jobs.size() == 1 && cache->claimPendingJob(jobs.front())
+                && runChunkCompletion(*cache, 0, 512, std::vector<float>(512, 0.25f),
+                                      jobs.front().targetRevision) == RenderCache::ChunkRenderResult::Published
+                && cache->prepareForPlaybackSampleRate(48000.0), "commit_previous_pcm_setup"))
+            return false;
+
+        RenderCommitProbe probe;
+        {
+            const auto canonical = RenderCacheLifecycleTestAccess::readCanonical(*cache);
+            const auto prepared = RenderCacheLifecycleTestAccess::readPrepared(*cache);
+            probe.oldCanonicalPcm = canonical->chunks.front().audio->data();
+            probe.oldPreparedPcm = prepared->chunks.front().audio->data();
+        }
+        cache->reconcileFullPlanAndRequest({{0, 512}}, {{0, 512}}, 2);
+        jobs = cache->getPendingJobs();
+        if (!checkRenderContract(jobs.size() == 1 && cache->claimPendingJob(jobs.front()),
+                                 "commit_candidate_claim"))
+            return false;
+        auto& counts = order == commitFirst ? accepted : silent;
+        ProcessRenderRuntime::CompletionContext completion;
+        completion.chunkSettled = [&counts](auto&&...) { ++counts.settled; };
+        completion.chunkFailed = [&counts](auto&&...) { ++counts.failed; };
+        completion.applicationFailure = [&counts](auto&&...) { ++counts.applicationFailures; };
+        RenderJob job;
+        job.contentKey = key;
+        job.renderCache = cache;
+        job.contentSnapshot = makeBoundaryIdentitySnapshot();
+        job.contentRevision = 2;
+        job.audioBuffer = audio;
+        job.audioSampleRate = RenderCache::kSampleRate;
+        job.endSampleExclusive = 512;
+        job.targetRevision = jobs.front().targetRevision;
+        int owner = 0;
+        service->attachExecutionLease({&owner, service.get(), [](RenderJob&) {}});
+        job.leaseEpochAtClaim = service->leaseEpoch();
+        RenderCommitProbe::installDomain(runtime);
+        std::thread worker([&] {
+            RenderCommitProbe::active = &probe;
+            runtime.processChunkRenderJob(service, job, std::move(completion));
+            RenderCommitProbe::active = nullptr;
+        });
+        probe.candidateReady.wait();
+        uint64_t retirement = 0;
+        if (order == retireFirst) {
+            retirement = RenderCommitProbe::retire(runtime);
+            RenderCommitProbe::installDomain(runtime); // Ready again, only the epoch differs.
+        } else if (order == laneFirst) {
+            service->revokeExecutionLease(&owner);
+        }
+        probe.resume.signal();
+        worker.join();
+        RenderCommitProbe::retire(runtime);
+        if (order != laneFirst)
+            service->detachExecutionLease(&owner);
+
+        const bool sameDomain = probe.candidateDomain == probe.currentDomain;
+        const bool sameLane = probe.candidateLane == probe.currentLane;
+        const auto stats = cache->getChunkStats();
+        const auto prepared = RenderCacheLifecycleTestAccess::readPrepared(*cache);
+        legalCommits += probe.committed && sameDomain && sameLane;
+        retiredRejections += !probe.committed && probe.candidateDomain < retirement;
+        acceptedAfterRetirement += probe.committed && probe.candidateDomain < retirement;
+        if (!checkRenderContract(sameDomain == (order != retireFirst) && sameLane == (order != laneFirst)
+                && probe.committed == (order == commitFirst) && stats.running == 0
+                && (probe.committed ? stats.idle == 1 : stats.failed == 1), "wrong_commit_interleaving")
+            || !checkRenderContract(probe.committed
+                                    ? (probe.srcCalls >= 1 && probe.releasedOldPrepared == 1
+                                       && probe.releasedOldCanonical == 1 && probe.releasedCandidate == 0
+                                       && prepared->chunks.size() == 1)
+                                    : (probe.srcCalls == 0 && probe.releasedCandidate == 1
+                                       && probe.releasedOldPrepared == 0 && probe.releasedOldCanonical == 0),
+                                    "commit_probes_not_exercised")
+            || !checkRenderContract(probe.allocations == 0 && probe.lockedSrcCalls == 0
+                                    && probe.lockedDeletes == 0, "heavy_work_inside_domain_lock"))
+            return false;
+    }
+    return checkRenderContract(legalCommits == 1 && retiredRejections == 1 && acceptedAfterRetirement == 0,
+                               "retired_candidate_admission");
+}
+
 // RenderCache::clear() 自身的状态契约：清空后既不 settled，也不残留任何 Pending /
 // Running chunk 或待渲染请求。「失效后是否排队重算」由 owner 决定（见
 // OpenTuneAudioProcessor::invalidateAllContentCaches），不在 cache 层，本用例不涉及。
@@ -972,6 +1141,9 @@ int runChild(int argc, char** argv)
     if (!runTimeStretchCacheInvalidationContract())
         return 1;
     if (!runChunkCompletionTransactionContract())
+        return 1;
+    CompletionCounts acceptedCallbacks, silentCallbacks;
+    if (!runVocoderCommitInterleavings(acceptedCallbacks, silentCallbacks))
         return 1;
     if (! runRenderCacheCompletionContract())
         return 1;
@@ -1092,6 +1264,11 @@ int runChild(int argc, char** argv)
     });
 
     runtime.shutdownAndJoin();
+    if (!checkRenderContract(acceptedCallbacks.settled == 1 && acceptedCallbacks.failed == 0
+                             && acceptedCallbacks.applicationFailures == 0, "commit_callbacks_missing")
+        || !checkRenderContract(silentCallbacks.settled == 0 && silentCallbacks.failed == 0
+                                && silentCallbacks.applicationFailures == 0, "silent_commit_notified"))
+        return 1;
     OpenTuneTest::trace("RenderRuntimeLifecycleTests", "runtime_shutdown_and_join_complete", {
         {"resetCallbackCalls", OpenTuneTest::jsonNumber(resetCallbackCalls)},
         {"ownerCount", OpenTuneTest::jsonNumber(OpenTune::ProcessRenderRuntimeTestAccess::ownerCount(runtime))},

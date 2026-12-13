@@ -600,20 +600,23 @@ bool NotePitchAudition::prepareVoices(uint64_t grant, double outputSampleRate,
     invokeTestHook(TestHookPoint::AfterReceiveReadyBeforePhaseCommit);
 #endif
 
-    if ((phaseNow & 1u) == 0) {
+    const bool firstBlock = (phaseNow & 1u) == 0;
+    if (firstBlock) {
         if (!isActive())
             return false;
         auto expected = 2 * grant;
-        if (!phase_.compare_exchange_strong(expected, expected + 1, std::memory_order_acq_rel,
-                                             std::memory_order_acquire)) {
-            for (auto& voice : voices_)
-                releaseVoice(voice);
-            return false;
-        }
-        // A playing host already rendered dry audio for this block.
-        return !hostIsPlaying;
+        phase_.compare_exchange_strong(expected, expected + 1, std::memory_order_acq_rel,
+                                       std::memory_order_acquire);
     }
-    return true;
+
+    // A revoke can race a replacement claim even when suppression was already active.
+    if (phase_.load(std::memory_order_acquire) != 2 * grant + 1) {
+        for (auto& voice : voices_)
+            releaseVoice(voice);
+        return false;
+    }
+    // A playing host already rendered dry audio for the first block.
+    return !firstBlock || !hostIsPlaying;
 }
 
 void NotePitchAudition::mixForGrant(uint64_t grant, juce::AudioBuffer<float>& output,

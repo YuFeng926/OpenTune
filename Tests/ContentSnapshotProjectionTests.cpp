@@ -17,6 +17,7 @@
 #include "../Source/Utils/PlacementFade.h"
 #include "../Source/Utils/PitchUtils.h"
 #include "../Source/Content/ContentPatchGeometry.h"
+#include "../Source/DSP/AutoTunePitchShifter.h"
 #include "../Source/ARA/OpenTunePlaybackRenderer.h"
 #include "ContentEditCommandsStub.h"
 
@@ -43,6 +44,79 @@ std::shared_ptr<OpenTune::PitchCurve> makeUsableOriginalF0Curve()
     curve->setSampleRate(16000.0);
     curve->setOriginalF0({440.0f, 441.0f, 442.0f});
     return curve;
+}
+
+bool testSnapSentinelLocksOnlyAuthoredNoteFrames()
+{
+    using namespace OpenTune;
+    PitchCurve curve;
+    curve.setHopSize(256);
+    curve.setSampleRate(16000.0);
+    curve.setOriginalF0(std::vector<float>(10, 440.0f));
+    EditableContentSnapshot before;
+    before.pitchCurve = curve.getSnapshot();
+    const auto timeline = F0Timeline::forCurve(*before.pitchCurve);
+    Note earlier;
+    earlier.startTime = 0.0;
+    earlier.endTime = timeline.timeAtFrame(4);
+    earlier.pitch = earlier.originalPitch = 440.0f;
+    earlier.retuneSpeed = 0.5f;
+    Note target = earlier;
+    target.startTime = timeline.timeAtFrame(2);
+    target.endTime = timeline.timeAtFrame(8);
+    target.retuneSpeed = -1.0f;
+    before.notes = {earlier, target};
+
+    const std::vector<std::size_t> targets{1};
+    const auto ranges = ContentEditCommands::noteFrameRanges(*before.pitchCurve, before.notes, targets);
+    auto calculationNotes = before.notes;
+    calculationNotes[1].retuneSpeed = 1.0f;
+    const auto plan = ContentEditCommands::planNoteCorrectionInRanges(
+        before, calculationNotes, ranges, {}, 1.0f, targets);
+    if (!plan || plan->segments.size() != 2)
+        return false;
+    const auto& overlap = plan->segments.front();
+    const auto& snapped = plan->segments.back();
+    if (overlap.parameterSnapshot.parametersAuthored || overlap.parameterSnapshot.retuneSpeed != 0.5f
+        || snapped.source != PitchCorrectionSegment::Source::NoteBased
+        || !snapped.parameterSnapshot.parametersAuthored || snapped.parameterSnapshot.retuneSpeed != 1.0f)
+        return false;
+
+    const auto track = buildSnapModeTrack(before.notes,
+        {{snapped.startFrame, snapped.endFrame, snapped.parameterSnapshot.retuneSpeed}},
+        timeline.secondsPerFrame(), 0, 10, before.pitchCurve->getOriginSeconds());
+    for (int frame = 0; frame < 10; ++frame)
+        if (track[frame] != (frame >= 4))
+            return false;
+    return true;
+}
+
+bool testMixedSelectionReadsOnlyTheEditTarget()
+{
+    using namespace OpenTune;
+    using namespace AudioEditingScheme;
+    auto curve = makeUsableOriginalF0Curve();
+    PitchCorrectionSegment first(0, 1, {440.0f}, PitchCorrectionSegment::Source::NoteBased);
+    PitchCorrectionSegment second(1, 2, {441.0f}, PitchCorrectionSegment::Source::NoteBased);
+    first.parameterSnapshot.retuneSpeed = 0.25f;
+    second.parameterSnapshot.retuneSpeed = 0.5f;
+    curve->replaceCorrectionSegments({first, second});
+    const auto snapshot = curve->getSnapshot();
+    std::vector<Note> notes(2);
+    notes[0].retuneSpeed = 0.75f;
+    notes[1].retuneSpeed = 1.0f;
+
+    for (const auto scheme : {Scheme::CorrectedF0Primary, Scheme::NotesPrimary}) {
+        const auto target = resolveParameterTarget({true, true}, scheme);
+        const auto value = selectedPitchParameters(scheme, {0}, {{0, 1}}, notes, snapshot.get());
+        const auto expected = target == ParameterTarget::FrameSelection
+            ? first.parameterSnapshot.retuneSpeed : notes[0].retuneSpeed;
+        if (!value || value->retuneSpeed != expected)
+            return false;
+    }
+    return !selectedPitchParameters(Scheme::CorrectedF0Primary, {0}, {{0, 2}}, notes, snapshot.get())
+        && !selectedPitchParameters(Scheme::CorrectedF0Primary, {0}, {{2, 3}}, notes, snapshot.get())
+        && !selectedPitchParameters(Scheme::NotesPrimary, {0, 1}, {{0, 1}}, notes, snapshot.get());
 }
 
 bool testErasedRangesSurviveContentSnapshotProjection()
@@ -1732,6 +1806,18 @@ int main()
     if (!testStandaloneSnapshotMatchesDirectProjection())
     {
         std::fputs("FAIL: StandaloneClipContent cached snapshot matches direct makeContentSnapshot\n", stderr);
+        return 1;
+    }
+
+    if (!testSnapSentinelLocksOnlyAuthoredNoteFrames())
+    {
+        std::fputs("FAIL: SNAP sentinel must lock only authored note frames\n", stderr);
+        return 1;
+    }
+
+    if (!testMixedSelectionReadsOnlyTheEditTarget())
+    {
+        std::fputs("FAIL: mixed selection read must match the edit target\n", stderr);
         return 1;
     }
 

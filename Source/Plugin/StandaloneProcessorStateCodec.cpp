@@ -59,12 +59,9 @@ bool StandaloneProcessorStateCodec::decode(const void* data, int sizeInBytes,
         (void) input.readDouble(); // legacy timeline zoom, discarded
     decoded.trackHeight = input.readInt();
 
-    const int numerator = decoded.timeSigNumerator;
-    const int denominator = decoded.timeSigDenominator;
-    if (numerator < 1 || numerator > 64 || denominator < 1 || denominator > 64
-        || (denominator & (denominator - 1)) != 0) {
-        error = "invalid standalone time signature: " + juce::String(numerator)
-            + "/" + juce::String(denominator);
+    if (!isValidTimeSignature(decoded.timeSigNumerator, decoded.timeSigDenominator)) {
+        error = "invalid standalone time signature: " + juce::String(decoded.timeSigNumerator)
+            + "/" + juce::String(decoded.timeSigDenominator);
         return false;
     }
 

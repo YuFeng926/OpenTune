@@ -28,6 +28,7 @@
 #include <optional>
 #include <unordered_map>
 #include <utility>
+#include "Plugin/StandaloneProcessorStateCodec.h"
 #if JucePlugin_Build_Standalone
 #include "SourceStore.h"
 #include "StandaloneArrangement.h"
@@ -1058,9 +1059,7 @@ public:
 
     static constexpr bool isValidTimeSignature(int numerator, int denominator) noexcept
     {
-        return numerator >= 1 && numerator <= 64
-            && denominator >= 1 && denominator <= 64
-            && (denominator & (denominator - 1)) == 0;
+        return OpenTune::isValidTimeSignature(numerator, denominator);
     }
 
 #if JucePlugin_Build_Standalone

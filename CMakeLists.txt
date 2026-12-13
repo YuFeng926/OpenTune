@@ -2470,7 +2470,10 @@ if(OPENTUNE_BUILD_TESTS)
     # Linking the production SharedCode into the runtime lifecycle tests pulls
     # the JUCE ARA model object implementations.  Keep the SDK plug-in side
     # dispatch test-only, just as for the dedicated ARA host harness.
+    target_compile_definitions(RenderRuntimeLifecycleTests PRIVATE OPENTUNE_RENDER_COMMIT_TEST_HOOKS=1)
     target_sources(RenderRuntimeLifecycleTests PRIVATE
+        Source/Runtime/ProcessRenderRuntime.cpp
+        Source/Inference/RenderCache.cpp
         "${ARA_SDK_PATH}/ARA_Library/Dispatch/ARAPlugInDispatch.cpp"
         "${ara_plugin_source}"
         "${ARA_SDK_PATH}/ARA_Library/Utilities/ARAPitchInterpretation.cpp"

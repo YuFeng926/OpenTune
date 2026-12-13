@@ -892,19 +892,19 @@ ExportPlanStatus refreshExportPlanForReadiness(OpenTuneAudioProcessor& processor
     return validateExportPlanInputs(processor, plan, true, &plan);
 }
 
-bool writeExportWav(const ExportPlan& plan,
-                    const juce::File& file,
-                    Language language,
-                    juce::String& error)
+ExportFailure writeExportWav(const ExportPlan& plan,
+                             const juce::File& file,
+                             Language language,
+                             juce::String& error)
 {
     error.clear();
     if (plan.targetGone) {
         error = Loc::get(language, "Placement audio is unavailable");
-        return false;
+        return ExportFailure::ContentUnavailable;
     }
     if (plan.clips.empty()) {
         error = Loc::get(language, "No audio clips to export");
-        return false;
+        return ExportFailure::WriteFailed;
     }
 
     constexpr double sampleRate = TimeCoordinate::kRenderSampleRate;
@@ -916,7 +916,7 @@ bool writeExportWav(const ExportPlan& plan,
                                           : TimeCoordinate::secondsToSamplesCeil(plan.outputEndSec, sampleRate);
     if (outputLength <= 0) {
         error = Loc::get(language, "Total audio length is zero or invalid");
-        return false;
+        return ExportFailure::WriteFailed;
     }
 
     juce::AudioBuffer<float> output(master ? kExportMasterNumChannels : kExportNumChannels,
@@ -926,10 +926,10 @@ bool writeExportWav(const ExportPlan& plan,
     for (const auto& clipPlan : plan.clips) {
         if (!renderExportPlacement(clipPlan.playback, clipPlan.trackVolume, outputOrigin, output, outputLength)) {
             error = Loc::get(language, "Placement audio is unavailable");
-            return false;
+            return ExportFailure::ContentUnavailable;
         }
     }
-    return writeBufferToWav(output, file, language, error);
+    return writeBufferToWav(output, file, language, error) ? ExportFailure::None : ExportFailure::WriteFailed;
 }
 
 struct ExportReadiness {
@@ -991,7 +991,7 @@ struct ExportOperation::State {
     juce::File temporary;
     std::thread worker;
     std::atomic<bool> workerDone{false};
-    bool workerSucceeded = false;
+    ExportFailure workerFailure = ExportFailure::None;
     bool admitted = false;
 
     void releaseAdmission()
@@ -1182,10 +1182,11 @@ ExportOperationProgress ExportOperation::advance(bool cancelRequested, std::func
             state.workerDone.store(false, std::memory_order_relaxed);
             state.worker = std::thread([&state, plan = std::move(planForWrite), temporary, language, wake] {
                 try {
-                    state.workerSucceeded = writeExportWav(plan, temporary, language, state.error)
-                                            && readWavInfo(temporary, state.wavInfo);
+                    state.workerFailure = writeExportWav(plan, temporary, language, state.error);
+                    if (state.workerFailure == ExportFailure::None && !readWavInfo(temporary, state.wavInfo))
+                        state.workerFailure = ExportFailure::WriteFailed;
                 } catch (...) {
-                    state.workerSucceeded = false;
+                    state.workerFailure = ExportFailure::WriteFailed;
                     state.error = Loc::get(language, "Audio export failed");
                 }
                 state.workerDone.store(true, std::memory_order_release);
@@ -1207,8 +1208,8 @@ ExportOperationProgress ExportOperation::advance(bool cancelRequested, std::func
         state.cancel();
         return state.progress;
     }
-    if (!state.workerSucceeded) {
-        state.fail(ExportFailure::WriteFailed);
+    if (state.workerFailure != ExportFailure::None) {
+        state.fail(state.workerFailure);
         return state.progress;
     }
     const auto status = validateExportPlan(state.processor, state.plan);

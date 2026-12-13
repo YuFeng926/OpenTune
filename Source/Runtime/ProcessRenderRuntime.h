@@ -200,6 +200,9 @@ public:
 
 private:
     friend struct ProcessRenderRuntimeTestAccess;
+#if defined(OPENTUNE_RENDER_COMMIT_TEST_HOOKS)
+    friend struct RenderCommitProbe;
+#endif
 
     int ownerCount() const noexcept;
     bool isControlWorkerJoinable() const noexcept;
@@ -336,5 +339,25 @@ private:
     ProcessRenderRuntime(const ProcessRenderRuntime&) = delete;
     ProcessRenderRuntime& operator=(const ProcessRenderRuntime&) = delete;
 };
+
+#if defined(OPENTUNE_RENDER_COMMIT_TEST_HOOKS)
+struct RenderCommitProbe
+{
+    static inline thread_local RenderCommitProbe* active = nullptr;
+    juce::WaitableEvent candidateReady, resume;
+    uint64_t candidateDomain{}, candidateLane{}, currentDomain{}, currentLane{};
+    bool committed{}, inDomainLock{};
+    int allocations{}, srcCalls{}, lockedSrcCalls{}, lockedDeletes{};
+    int releasedOldPrepared{}, releasedOldCanonical{}, releasedCandidate{};
+    const float* oldPreparedPcm{};
+    const float* oldCanonicalPcm{};
+    const float* candidatePcm{};
+
+    static void installDomain(ProcessRenderRuntime&);
+    static uint64_t retire(ProcessRenderRuntime&);
+};
+void recordRenderCommitSrcHook() noexcept;
+void recordRenderCommitCandidatePcmHook(const float* pcm) noexcept;
+#endif
 
 } // namespace OpenTune

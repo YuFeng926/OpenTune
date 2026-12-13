@@ -121,105 +121,18 @@ Result<void> MelSpectrogramProcessor::initMelFilterbank()
     if (config_.fMin < 0.0f || config_.fMin >= effectiveFmax)
         return Result<void>::failure(ErrorCode::InvalidParameter, "Invalid mel frequency range");
 
-    std::vector<float> centers;
-    if (!config_.melFilterbank.isCustom())
-    {
-        const float melMin = hzToMel(config_.fMin);
-        const float melMax = hzToMel(effectiveFmax);
-        centers.reserve((size_t) config_.nMels);
-        for (int i = 1; i <= config_.nMels; ++i)
-        {
-            const float mel = melMin + (melMax - melMin)
-                * ((float) i / (float) (config_.nMels + 1));
-            centers.push_back(melToHz(mel));
-        }
-    }
-    else
-    {
-        const auto& spec = config_.melFilterbank;
-        if (spec.baseNumBins <= 0)
-            return Result<void>::failure(ErrorCode::InvalidParameter,
-                "Custom mel filterbank requires a positive base_num_bins");
-        if (spec.regions.empty())
-            return Result<void>::failure(ErrorCode::InvalidParameter,
-                "Custom mel filterbank requires at least one frequency region");
-
-        const float baseMelMin = hzToMel(config_.fMin);
-        const float baseMelMax = hzToMel(effectiveFmax);
-        std::vector<float> baseCenters;
-        baseCenters.reserve((size_t) spec.baseNumBins);
-        for (int i = 1; i <= spec.baseNumBins; ++i)
-        {
-            const float mel = baseMelMin + (baseMelMax - baseMelMin)
-                * ((float) i / (float) (spec.baseNumBins + 1));
-            baseCenters.push_back(melToHz(mel));
-        }
-
-        std::vector<bool> selected(baseCenters.size(), false);
-        centers.reserve((size_t) spec.baseNumBins);
-        float previousHigh = config_.fMin;
-        int replacementCount = 0;
-        for (const auto& region : spec.regions)
-        {
-            if (region.lowHz < config_.fMin
-                || region.highHz <= region.lowHz
-                || region.highHz > effectiveFmax
-                || region.count <= 0
-                || region.lowHz < previousHigh)
-            {
-                return Result<void>::failure(ErrorCode::InvalidParameter,
-                    "Invalid custom mel filterbank frequency region");
-            }
-            previousHigh = region.highHz;
-            replacementCount += region.count;
-
-            for (size_t i = 0; i < baseCenters.size(); ++i)
-            {
-                if (baseCenters[i] >= region.lowHz && baseCenters[i] < region.highHz)
-                    selected[i] = true;
-            }
-
-            const float lowMel = hzToMel(region.lowHz);
-            const float highMel = hzToMel(region.highHz);
-            for (int i = 0; i < region.count; ++i)
-            {
-                const float mel = lowMel + (highMel - lowMel)
-                    * ((float) i / (float) region.count);
-                centers.push_back(melToHz(mel));
-            }
-        }
-
-        for (size_t i = 0; i < baseCenters.size(); ++i)
-        {
-            if (!selected[i])
-                centers.push_back(baseCenters[i]);
-        }
-        std::sort(centers.begin(), centers.end());
-
-        const int selectedCount = static_cast<int>(
-            std::count(selected.begin(), selected.end(), true));
-        const int expectedBins = spec.baseNumBins - selectedCount + replacementCount;
-        if (expectedBins != config_.nMels
-            || static_cast<int>(centers.size()) != config_.nMels)
-        {
-            return Result<void>::failure(ErrorCode::InvalidParameter,
-                "Custom mel filterbank bin count does not match the model");
-        }
-    }
-
+    const float melMin = hzToMel(config_.fMin);
+    const float melMax = hzToMel(effectiveFmax);
     std::vector<float> melF;
-    melF.reserve(centers.size() + 2);
+    melF.reserve(static_cast<size_t>(config_.nMels) + 2);
     melF.push_back(config_.fMin);
-    melF.insert(melF.end(), centers.begin(), centers.end());
-    melF.push_back(effectiveFmax);
-    for (size_t i = 1; i < melF.size(); ++i)
+    for (int i = 1; i <= config_.nMels; ++i)
     {
-        if (!(melF[i] > melF[i - 1]))
-        {
-            return Result<void>::failure(ErrorCode::InvalidParameter,
-                "Custom mel filterbank knots must be strictly increasing");
-        }
+        const float mel = melMin + (melMax - melMin)
+            * ((float) i / (float) (config_.nMels + 1));
+        melF.push_back(melToHz(mel));
     }
+    melF.push_back(effectiveFmax);
 
     melFilterbank_.clear();
     melFilterbank_.resize((size_t) config_.nMels, std::vector<float>((size_t) nFftBins, 0.0f));
@@ -320,13 +233,14 @@ Result<void> MelSpectrogramProcessor::compute(const float* audio, int numSamples
         // Mel 模式应用 Mel 滤波器组后再 clamping → log。
         const auto& simd = SimdAccelerator::getInstance();
         const int nBins = config_.nMels;
+        constexpr float logEps = 1.0e-5f;
         if (config_.linearMagnitude) {
             for (int m = 0; m < nBins; ++m)
-                binValues[(size_t) m] = std::max(config_.logEps, fftBuffer_[(size_t) m]);
+                binValues[(size_t) m] = std::max(logEps, fftBuffer_[(size_t) m]);
         } else {
             for (int m = 0; m < nBins; ++m) {
                 binValues[(size_t) m] = simd.dotProduct(fftBuffer_.data(), melFilterbank_[(size_t) m].data(), nFftBins);
-                binValues[(size_t) m] = std::max(config_.logEps, binValues[(size_t) m]);
+                binValues[(size_t) m] = std::max(logEps, binValues[(size_t) m]);
             }
         }
 

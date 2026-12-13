@@ -1111,8 +1111,6 @@ bool ProcessRenderRuntime::acquireVocoderConfigForEpoch(uint64_t epoch, VocoderC
     out.conditioningBins = vocoderDomain_->getConditioningBins();
     out.conditioningType = vocoderDomain_->getConditioningType();
     out.fMax = vocoderDomain_->getFMax();
-    out.melFilterbank = vocoderDomain_->getMelFilterbankSpec();
-    out.melLogEps = vocoderDomain_->getMelLogEps();
     return true;
 }
 
@@ -1829,8 +1827,6 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
         conditioningConfig.sampleRate = static_cast<int>(RenderCache::kSampleRate);
         conditioningConfig.nMels = conditioningBins;
         conditioningConfig.fMax = fMax;
-        conditioningConfig.melFilterbank = vocoderCfg.melFilterbank;
-        conditioningConfig.logEps = vocoderCfg.melLogEps;
 
         const bool linearSpec = vocoderCfg.conditioningType == VocoderConditioningType::LogLinearSpec;
         std::vector<float> conditioning;
@@ -1992,6 +1988,14 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
     // 双代际、写 chunk 状态并发布候选。prepared 收尾在域锁外由 finish() 完成。
     // 事务在走完 finish/丢弃后先析构，再进入失败结算（结算需要 cache 写事务）。
     bool retired = false;
+#if defined(OPENTUNE_RENDER_COMMIT_TEST_HOOKS)
+    // Supply PCM without running a model; stage C and settlement are unchanged.
+    auto* probe = RenderCommitProbe::active;
+    if (probe != nullptr) {
+        route = RenderRoute::Vocoder;
+        vocoderEpoch = waitVocoderReadyEpoch(crs.get(), laneEpoch);
+    }
+#endif
     RenderCache::ChunkRenderResult publishResult = RenderCache::ChunkRenderResult::Stale;
     const std::size_t publishedAudioSamples = publishedAudio.size();
     {
@@ -2002,17 +2006,39 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
             route == RenderRoute::Blank
                 ? std::optional<std::vector<float>>{}
                 : std::optional<std::vector<float>>(std::move(publishedAudio)));
+#if defined(OPENTUNE_RENDER_COMMIT_TEST_HOOKS)
+        if (probe != nullptr) {
+            probe->candidateReady.signal();
+            probe->resume.wait();
+        }
+#endif
         {
             std::unique_lock<std::mutex> domainLock(vocoderMutex_, std::defer_lock);
             if (route == RenderRoute::Vocoder)
             {
                 domainLock.lock();
+#if defined(OPENTUNE_RENDER_COMMIT_TEST_HOOKS)
+                if (probe != nullptr)
+                    probe->inDomainLock = true;
+#endif
                 retired = !isVocoderEpochCurrentLocked(vocoderEpoch)
                     || crs->leaseEpoch() != laneEpoch;
             }
-            if (!retired)
-                completionTx.commit();
+            [[maybe_unused]] const bool committed = !retired && completionTx.commit();
+#if defined(OPENTUNE_RENDER_COMMIT_TEST_HOOKS)
+            if (probe != nullptr) {
+                probe->candidateDomain = vocoderEpoch;
+                probe->candidateLane = laneEpoch;
+                probe->currentDomain = vocoderEpoch_;
+                probe->currentLane = crs->leaseEpoch();
+                probe->committed = committed;
+            }
+#endif
         }
+#if defined(OPENTUNE_RENDER_COMMIT_TEST_HOOKS)
+        if (probe != nullptr)
+            probe->inDomainLock = false;
+#endif
         if (!retired)
             publishResult = completionTx.finish();
     }

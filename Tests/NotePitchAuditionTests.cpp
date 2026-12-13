@@ -323,15 +323,49 @@ struct AuditionRealtimeTestAccess {
                    && view.suppressedRegion() == region + 1, "next block takes over without old tail");
     }
 
-    void revokeDuringClaim(bool switchRoute)
+    void foreignRateReady()
     {
+        rate = 48000.0;
+        request();
+        const auto generation = grant.load();
+        engine.publish(takeRequest(), {std::vector<float>(64, 0.25f), 44100.0});
+        expect(generation != 0 && engine.ready_ != 0 && occupied() == 1,
+               "foreign-rate PCM published on a valid 48 kHz grant");
+        expect(mix(generation, 16, false) == 0 && engine.ready_ == 0 && occupied() == 0
+                   && !engine.isActive() && view.phase == 2 * generation && !view.suppressedRegion(),
+               "foreign-rate claim returns its slot without sounding or suppressing");
+    }
+
+    void voiceReleasedOnRateChange()
+    {
+        rate = 48000.0;
         request();
         publish(0.25f);
+        expect(mix(grant, 16, false) == 0.25f && view.suppressedRegion() == region,
+               "voice sounds at the prepared rate");
+        rate = 44100.0;
+        expect(mix(grant, 16, false) == 0 && !engine.isActive() && occupied() == 0
+                   && view.phase == 2 * grant.load() && !view.suppressedRegion(),
+               "output-rate change releases the voice and drops suppression");
+    }
+
+    void revokeDuringClaim(bool switchRoute, bool sounding)
+    {
+        if (sounding) {
+            request();
+            publish(0.125f);
+            expect(mix(grant, 16, false) == 0.125f && view.suppressedRegion() == region,
+                   "first voice sounds before the replacement claim");
+        }
+        request();
+        publish(0.25f);
+        const auto generation = grant.load();
         CallbackBarrier gate(engine, Point::AfterReceiveReadyBeforePhaseCommit);
-        std::thread previous([&] { mix(grant, 16, false); });
+        std::thread previous([&] { mix(generation, 16, false); });
         gate.reached.wait();
-        expect(engine.ready_ == 0 && occupied() == 1 && view.phase == 2 * grant.load(),
-               "old callback has claimed its PCM but not activated suppression");
+        expect(engine.ready_ == 0 && occupied() == (sounding ? 2 : 1)
+                   && view.phase == 2 * generation + sounding,
+               "old callback holds the claim before phase commit");
         if (switchRoute) {
             engine.requestForRoute(nextGrant, region + 1, {}, 0, 1, 440.0f, rate);
             publish(0.5f);
@@ -344,7 +378,10 @@ struct AuditionRealtimeTestAccess {
         expect(output.getMagnitude(0, 0, 16) == 0 && !engine.isActive() && !view.suppressedRegion()
                    && view.phase == 2 * nextGrant.load() && engine.ready_ == ready
                    && occupied() == (switchRoute ? 1 : 0),
-               "revoked claim fails phase commit, releases only its own slot and stays silent");
+               "revoked claim releases only its own voices and stays silent");
+        expect(mix(generation, 16, false) == 0 && engine.ready_ == ready
+                   && view.phase == 2 * nextGrant.load() && !view.suppressedRegion(),
+               "later old block stays silent without consuming the next grant");
         if (switchRoute)
             expect(mix(nextGrant, 16, false) == 0.5f && occupied() == 1
                        && view.suppressedRegion() == region + 1, "new publication survives old claim");
@@ -440,8 +477,12 @@ int main()
     Probe{}.stopRestart();
     Probe{}.abandonedGrants();
     Probe{}.leaseHandoff();
-    Probe{}.revokeDuringClaim(false);
-    Probe{}.revokeDuringClaim(true);
+    Probe{}.foreignRateReady();
+    Probe{}.voiceReleasedOnRateChange();
+    for (const bool switchRoute : {false, true}) {
+        Probe{}.revokeDuringClaim(switchRoute, false);
+        Probe{}.revokeDuringClaim(switchRoute, true);
+    }
     Probe{}.lateRelease();
     Probe{}.latePublication();
 

@@ -41,8 +41,6 @@ public:
     int getConditioningBins() const;
     VocoderConditioningType getConditioningType() const;
     float getFMax() const;
-    MelFilterbankSpec getMelFilterbankSpec() const;
-    float getMelLogEps() const;
 
 private:
     std::unique_ptr<VocoderInferenceService> inferenceService_;

@@ -5,6 +5,7 @@
 
 #include <juce_core/juce_core.h>
 #include <juce_data_structures/juce_data_structures.h>
+#include <cmath>
 #include <functional>
 #include <limits>
 #include "LocalizationManager.h"
@@ -242,6 +243,35 @@ Result<ProjectSnapshot> ProjectPersistence::fromValueTree(const juce::ValueTree&
         return Result<ProjectSnapshot>::failure(
             Error::fromCode(ErrorCode::InvalidParameter,
                 Loc::get(language_, Loc::Keys::kProjectSettingsMissingTimeSignature).toStdString()));
+    }
+    auto isExactIntVar = [](const juce::var& value) {
+        if (value.isInt() || value.isInt64())
+            return true;
+        if (value.isDouble()) {
+            const double d = static_cast<double>(value);
+            return std::isfinite(d) && std::trunc(d) == d
+                && d >= static_cast<double>(std::numeric_limits<int>::min())
+                && d <= static_cast<double>(std::numeric_limits<int>::max());
+        }
+        if (value.isString()) {
+            const auto text = value.toString().trim();
+            if (text.isEmpty())
+                return false;
+            int start = (text[0] == '+' || text[0] == '-') ? 1 : 0;
+            if (start >= text.length())
+                return false;
+            for (int i = start; i < text.length(); ++i)
+                if (!juce::CharacterFunctions::isDigit(text[i]))
+                    return false;
+            return true;
+        }
+        return false;
+    };
+    const auto numVar = settingsTree.getProperty("timeSignatureNumerator");
+    const auto denVar = settingsTree.getProperty("timeSignatureDenominator");
+    if (!isExactIntVar(numVar) || !isExactIntVar(denVar)) {
+        return Result<ProjectSnapshot>::failure(
+            Error::fromCode(ErrorCode::InvalidParameter, "Invalid project time signature"));
     }
     snapshot.settings = settingsFromValueTree(settingsTree);
     if (!OpenTuneAudioProcessor::isValidTimeSignature(snapshot.settings.timeSignatureNumerator,

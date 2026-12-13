@@ -4,6 +4,13 @@
 
 namespace OpenTune {
 
+inline constexpr bool isValidTimeSignature(int numerator, int denominator) noexcept
+{
+    return numerator >= 1 && numerator <= 64
+        && denominator >= 1 && denominator <= 64
+        && (denominator & (denominator - 1)) == 0;
+}
+
 /**
  * Decoded OTSS standalone settings payload.
  *

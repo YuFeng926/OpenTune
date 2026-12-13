@@ -10,6 +10,7 @@
 #include <cmath>
 #include <limits>
 #include "F0Timeline.h"
+#include "AudioEditingScheme.h"
 #include "Note.h"
 #include "PitchUtils.h"
 #include "../DSP/PitchShiftRateContract.h"
@@ -508,5 +509,41 @@ private:
         return nextRenderGeneration_.fetch_add(1, std::memory_order_relaxed);
     }
 };
+
+inline std::optional<PitchCorrectionSegment::ParameterSnapshot> selectedPitchParameters(
+    AudioEditingScheme::Scheme scheme,
+    const std::vector<int>& selectedNotes,
+    const std::vector<std::pair<int, int>>& ranges,
+    const std::vector<Note>& notes,
+    const PitchCurveSnapshot* curve)
+{
+    const auto target = AudioEditingScheme::resolveParameterTarget(
+        {!selectedNotes.empty(), !ranges.empty()}, scheme);
+    if (target == AudioEditingScheme::ParameterTarget::SelectedNotes) {
+        if (selectedNotes.size() != 1 || static_cast<size_t>(selectedNotes.front()) >= notes.size())
+            return std::nullopt;
+        const auto& note = notes[static_cast<size_t>(selectedNotes.front())];
+        return PitchCorrectionSegment::ParameterSnapshot{
+            note.retuneSpeed, note.vibratoDepth, note.vibratoRate, note.pitchDriftScale};
+    }
+    if (target != AudioEditingScheme::ParameterTarget::FrameSelection || !curve)
+        return std::nullopt;
+
+    std::optional<PitchCorrectionSegment::ParameterSnapshot> snapshot;
+    for (const auto& segment : curve->getCorrectionSegments()) {
+        if (!std::any_of(ranges.begin(), ranges.end(), [&segment](const auto& range) {
+                return segment.endFrame > range.first && segment.startFrame < range.second;
+            }))
+            continue;
+        const auto& value = segment.parameterSnapshot;
+        if (snapshot && (snapshot->retuneSpeed != value.retuneSpeed
+                         || snapshot->vibratoDepth != value.vibratoDepth
+                         || snapshot->vibratoRate != value.vibratoRate
+                         || snapshot->pitchDriftScale != value.pitchDriftScale))
+            return std::nullopt;
+        snapshot = value;
+    }
+    return snapshot;
+}
 
 } // namespace OpenTune

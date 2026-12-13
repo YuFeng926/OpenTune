@@ -3222,57 +3222,25 @@ int PianoRollComponent::getTimelineContentStartX() const noexcept
     return shouldShowPianoKeys() ? pianoKeyWidth_ : 0;
 }
 
+static AudioEditingScheme::ParameterTarget parameterTargetForSelection(
+    AudioEditingScheme::Scheme scheme,
+    const std::vector<int>& selectedNotes,
+    const std::vector<std::pair<int, int>>& ranges)
+{
+    return AudioEditingScheme::resolveParameterTarget({!selectedNotes.empty(), !ranges.empty()}, scheme);
+}
+
 bool PianoRollComponent::getSingleSelectedNoteParameters(float& retuneSpeedPercent, float& vibratoDepth, float& vibratoRate) const
 {
-    const auto readFrameSelectionParameters = [&]() -> bool {
-        if (interactionState_.frameSelection.empty() || currentCurve_ == nullptr)
-            return false;
-        std::optional<PitchCorrectionSegment::ParameterSnapshot> snapshot;
-        for (const auto& segment : currentCurve_->getCorrectionSegments()) {
-            const bool hit = std::any_of(
-                interactionState_.frameSelection.ranges.begin(),
-                interactionState_.frameSelection.ranges.end(),
-                [&segment](const std::pair<int, int>& range) {
-                    return segment.endFrame > range.first && segment.startFrame < range.second;
-                });
-            if (!hit)
-                continue;
-            if (!snapshot.has_value()) {
-                snapshot = segment.parameterSnapshot;
-            } else if (snapshot->retuneSpeed != segment.parameterSnapshot.retuneSpeed
-                       || snapshot->vibratoDepth != segment.parameterSnapshot.vibratoDepth
-                       || snapshot->vibratoRate != segment.parameterSnapshot.vibratoRate
-                       || snapshot->pitchDriftScale != segment.parameterSnapshot.pitchDriftScale) {
-                return false;
-            }
-        }
-        if (!snapshot.has_value())
-            return false;
-        retuneSpeedPercent = juce::jlimit(0.0f, 100.0f, snapshot->retuneSpeed * 100.0f);
-        vibratoDepth = juce::jlimit(0.0f, 100.0f, snapshot->vibratoDepth);
-        vibratoRate = juce::jlimit(3.0f, 12.0f, snapshot->vibratoRate);
-        return true;
-    };
-
-    // OpenTune 以 F0 为主编辑对象：F0 选区命中段时，参数面板读取段快照。
-    if (audioEditingScheme_ != AudioEditingScheme::Scheme::NotesPrimary
-        && readFrameSelectionParameters()) {
-        return true;
-    }
-
-    const auto notes = getEditedContentNotesCopy();
-    if (interactionState_.noteSelection.selectedIndices.size() == 1) {
-        const int noteIndex = interactionState_.noteSelection.selectedIndices.front();
-        if (noteIndex >= 0 && noteIndex < static_cast<int>(notes.size())) {
-            const auto& selectedNote = notes[static_cast<size_t>(noteIndex)];
-            retuneSpeedPercent = juce::jlimit(0.0f, 100.0f, selectedNote.retuneSpeed * 100.0f);
-            vibratoDepth = juce::jlimit(0.0f, 100.0f, selectedNote.vibratoDepth);
-            vibratoRate = juce::jlimit(3.0f, 12.0f, selectedNote.vibratoRate);
-            return true;
-        }
-    }
-
-    return readFrameSelectionParameters();
+    const auto snapshot = selectedPitchParameters(
+        audioEditingScheme_, interactionState_.noteSelection.selectedIndices,
+        interactionState_.frameSelection.ranges, cachedNotes_, currentCurve_.get());
+    if (!snapshot)
+        return false;
+    retuneSpeedPercent = juce::jlimit(0.0f, 100.0f, snapshot->retuneSpeed * 100.0f);
+    vibratoDepth = juce::jlimit(0.0f, 100.0f, snapshot->vibratoDepth);
+    vibratoRate = juce::jlimit(3.0f, 12.0f, snapshot->vibratoRate);
+    return true;
 }
 
 juce::String PianoRollComponent::describeParameterEdit(AudioEditingScheme::ParameterId id,
@@ -3289,9 +3257,11 @@ juce::String PianoRollComponent::describeParameterEdit(AudioEditingScheme::Param
     // Note Split cuts the notes again, so the new count is what changed.
     if (id == AudioEditingScheme::ParameterId::NoteSplit)
         return Loc::format(LOC_RAW("Notes now: {0}"), juce::String(static_cast<int>(getCommittedNotes().size())));
-    const auto count = static_cast<int>(interactionState_.noteSelection.selectedIndices.size());
-    if (count > 0)
-        return Loc::format(LOC_RAW("Applied to notes: {0}"), juce::String(count));
+    const auto& selectedNotes = interactionState_.noteSelection.selectedIndices;
+    const auto target = parameterTargetForSelection(
+        audioEditingScheme_, selectedNotes, interactionState_.frameSelection.ranges);
+    if (target == AudioEditingScheme::ParameterTarget::SelectedNotes)
+        return Loc::format(LOC_RAW("Applied to notes: {0}"), juce::String(static_cast<int>(selectedNotes.size())));
     return LOC_RAW("Applied to the selection");
 }
 
@@ -3314,13 +3284,9 @@ AudioEditingScheme::ParameterEditResult PianoRollComponent::editParameter(AudioE
             break;
     }
 
-    const bool hasSelectedNotes = !interactionState_.noteSelection.empty();
-    // OpenTune 显式 F0 帧选区优先于视觉音符选区；OpenDyne 保持 notes-first。
-    AudioEditingScheme::ParameterTargetContext context;
-    context.hasSelectedNotes = hasSelectedNotes;
-    context.hasFrameSelection = !interactionState_.frameSelection.ranges.empty();
-
-    const auto target = AudioEditingScheme::resolveParameterTarget(context, audioEditingScheme_);
+    const auto target = parameterTargetForSelection(
+        audioEditingScheme_, interactionState_.noteSelection.selectedIndices,
+        interactionState_.frameSelection.ranges);
 
     if (target == AudioEditingScheme::ParameterTarget::None) {
         // 无目标：契约内回落为创建默认值更新（编辑器无需再补偿）
@@ -3435,8 +3401,7 @@ AudioEditingScheme::ParameterEditResult PianoRollComponent::editParameter(AudioE
         return result;
     }
 
-    // FrameSelection 目标（SelectedNotes 已短路，此处必为无音符选区）：
-    // 显式帧选区直接读现有归并状态，committed 在实际消费时读取一次
+    // 帧优先模式下，混选只编辑显式帧选区。
     const auto& frameSel = interactionState_.frameSelection;
     const auto& contentSnapshot = readEditedSnapshot();
     if (contentSnapshot == nullptr) {

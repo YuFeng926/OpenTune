@@ -220,6 +220,11 @@ bool RenderCache::appendCanonicalContextFromNative(std::vector<float>& context,
     return true;
 }
 
+#if defined(OPENTUNE_RENDER_COMMIT_TEST_HOOKS)
+void recordRenderCommitSrcHook() noexcept;
+void recordRenderCommitCandidatePcmHook(const float* pcm) noexcept;
+#endif
+
 // Builds one continuous canonical input context for the exact filter support of
 // a target chunk: canonical PCM base, native halo across canonical crop
 // boundaries, then every intersecting published edited chunk overlaid.
@@ -279,6 +284,9 @@ std::vector<float> RenderCache::resampleCanonicalRange(
                     context.data() + static_cast<size_t>(overlapBegin - support.begin));
     }
 
+#if defined(OPENTUNE_RENDER_COMMIT_TEST_HOOKS)
+    recordRenderCommitSrcHook();
+#endif
     return preparedResampler_.resampleRange(
         context.data(), context.size(), kSampleRate, targetSampleRate,
         support.begin, targetBegin, outputLength);
@@ -927,6 +935,9 @@ ChunkCompletionTransaction RenderCache::prepareChunkCompletion(int64_t startSamp
             tx.outcome_ = ChunkRenderResult::MemoryLimitExceeded;
             return tx;
         }
+#if defined(OPENTUNE_RENDER_COMMIT_TEST_HOOKS)
+        recordRenderCommitCandidatePcmHook(tx.newAudio_->data());
+#endif
     }
 
     // 投影视图判定 settled 并构建 canonical 候选；不写 chunk。
