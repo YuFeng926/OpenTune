@@ -339,100 +339,65 @@ ContentFrameParameterBakeResult ContentEditCommands::commitSegmentParameterEdit(
     if (selectedRanges.empty())
         return result;
 
-    std::vector<F0FrameRange> targetRanges;
-    std::vector<PitchCorrectionSegment> targetSegments;
-    for (const auto& segment : displayedCurve->getCorrectionSegments()) {
-        if (std::any_of(selectedRanges.begin(), selectedRanges.end(),
-                        [&segment](const F0FrameRange& range) {
-                            return segment.endFrame > range.startFrame
-                                && segment.startFrame < range.endFrameExclusive;
-                        })) {
-            targetRanges.push_back({segment.startFrame, segment.endFrame});
-            targetSegments.push_back(segment);
-        }
-    }
-    if (targetSegments.empty())
-        return result;
-
-    auto afterSegments = displayedCurve->getCorrectionSegments();
-    auto afterSnapshot = displayedCurve;
-    bool anyChanged = false;
+    std::vector<F0FrameRange> changedRanges;
+    std::vector<PitchCorrectionSegment> writeSegments;
     const F0Timeline timeline = F0Timeline::forCurve(*displayedCurve);
+    for (const auto& target : displayedCurve->getCorrectionSegments()) {
+        if (std::none_of(selectedRanges.begin(), selectedRanges.end(),
+                         [&target](const F0FrameRange& range) {
+                             return halfOpenRangesOverlap(target.startFrame, target.endFrame,
+                                                          range.startFrame, range.endFrameExclusive);
+                         }))
+            continue;
 
-    for (const auto& target : targetSegments) {
+        result.status = ContentFrameParameterBakeResult::Status::NoChange;
+        const bool manual = isManualCorrectionSource(target.source);
+        if (manual && parameterId == AudioEditingScheme::ParameterId::RetuneSpeed)
+            continue;
+        if (!manual && target.source != PitchCorrectionSegment::Source::NoteBased)
+            continue;
+
         auto updated = target;
-        if (isManualCorrectionSource(updated.source)) {
-            if (parameterId == AudioEditingScheme::ParameterId::RetuneSpeed)
-                continue;
-            setSegmentParameter(updated.parameterSnapshot, parameterId, value);
-            if (sameSegmentContent(updated, target))
-                continue;
+        setSegmentParameter(updated.parameterSnapshot, parameterId, value);
+        if (!manual)
+            updated.parameterSnapshot.parametersAuthored = true;
+        if (sameSegmentContent(updated, target))
+            continue;
 
+        if (manual) {
             updated.parameterSnapshot.parametersAuthored = false;
             updated.f0Data = recomputeManualSegmentData(updated, timeline);
             if (updated.baseF0Data.empty())
                 updated.baseF0Data = target.f0Data;
-            afterSegments = replaceSegmentsInFrameRange(
-                afterSegments, {updated}, updated.startFrame, updated.endFrame);
-            anyChanged = true;
-            continue;
+            writeSegments.push_back(std::move(updated));
+        } else {
+            // 每段从同一展示快照独立复算，显式覆盖本段的整组参数。
+            NoteCorrectionParams params;
+            params.sourcePitchRatio = pitchRatio;
+            params.explicitParameters = updated.parameterSnapshot;
+            auto scratch = PitchCurve::fromSnapshot(displayedCurve);
+            scratch->applyCorrectionToRange(displayedNotes, target.startFrame, target.endFrame, params);
+            auto replacements = clipSegmentsToFrameRange(
+                scratch->copyCorrectionSegments(), target.startFrame, target.endFrame);
+            replacements.erase(
+                std::remove_if(replacements.begin(), replacements.end(),
+                               [](const PitchCorrectionSegment& segment) {
+                                   return segment.source != PitchCorrectionSegment::Source::NoteBased;
+                               }),
+                replacements.end());
+            if (replacements.empty()
+                || (replacements.size() == 1 && sameSegmentContent(replacements.front(), target)))
+                continue;
+            for (auto& piece : replacements)
+                writeSegments.push_back(std::move(piece));
         }
-
-        if (updated.source != PitchCorrectionSegment::Source::NoteBased)
-            continue;
-
-        setSegmentParameter(updated.parameterSnapshot, parameterId, value);
-        updated.parameterSnapshot.parametersAuthored = true;
-        if (sameSegmentContent(updated, target))
-            continue;
-
-        // F0 选区参数编辑：该段的 parameterSnapshot 就是这一段生效的参数集，
-        // 四个字段整体作为显式覆盖进入重算（段级参数是统一值）。
-        NoteCorrectionParams params;
-        params.sourcePitchRatio = pitchRatio;
-        params.explicitParameters = updated.parameterSnapshot;
-        auto scratch = PitchCurve::fromSnapshot(afterSnapshot);
-        scratch->applyCorrectionToRange(
-            displayedNotes,
-            updated.startFrame,
-            updated.endFrame,
-            params);
-        auto replacements = clipSegmentsToFrameRange(
-            scratch->copyCorrectionSegments(), updated.startFrame, updated.endFrame);
-        replacements.erase(
-            std::remove_if(replacements.begin(), replacements.end(),
-                           [](const PitchCorrectionSegment& segment) {
-                               return segment.source != PitchCorrectionSegment::Source::NoteBased;
-                           }),
-            replacements.end());
-        if (replacements.empty())
-            continue;
-        afterSegments = replaceSegmentsInFrameRange(
-            afterSegments, replacements, updated.startFrame, updated.endFrame);
-        afterSnapshot = scratch->getSnapshot();
-        anyChanged = true;
+        changedRanges.push_back({target.startFrame, target.endFrame});
     }
 
-    if (!anyChanged) {
-        result.status = ContentFrameParameterBakeResult::Status::NoChange;
+    if (changedRanges.empty())
         return result;
-    }
 
-    const auto& displayedSegments = displayedCurve->getCorrectionSegments();
-    if (afterSegments.size() == displayedSegments.size()
-        && std::equal(afterSegments.begin(), afterSegments.end(), displayedSegments.begin(),
-                      sameSegmentContent)) {
-        result.status = ContentFrameParameterBakeResult::Status::NoChange;
-        return result;
-    }
-
-    const auto writes = mergeFrameRanges(targetRanges);
-    std::vector<PitchCorrectionSegment> writeSegments;
-    for (const auto& write : writes)
-        for (auto piece : clipSegmentsToFrameRange(afterSegments, write.startFrame,
-                                                   write.endFrameExclusive))
-            writeSegments.push_back(std::move(piece));
-
+    const auto writes = mergeFrameRanges(std::move(changedRanges));
     result.status = ContentFrameParameterBakeResult::Status::CommitFailed;
     if (commands == nullptr || !key.isValid())
         return result;

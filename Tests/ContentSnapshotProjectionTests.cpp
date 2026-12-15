@@ -1524,6 +1524,169 @@ bool testCrossNoteSegmentRateEditPreservesPerNoteDepth()
     return spread(*pieceA) == 0.0f && spread(*pieceB) > 0.0f;
 }
 
+OpenTune::EditableContentSnapshot makeMixedSegmentSelection(const OpenTune::PitchCorrectionSegment& second)
+{
+    using namespace OpenTune;
+    PitchCurve curve;
+    curve.setHopSize(10);
+    curve.setSampleRate(1000.0);
+    curve.setOriginalF0(std::vector<float>(100, 220.0f));
+    PitchCorrectionSegment first(
+        20, 40, std::vector<float>(20, 220.0f), PitchCorrectionSegment::Source::NoteBased);
+    first.parameterSnapshot.parametersAuthored = true;
+    first.parameterSnapshot.retuneSpeed = 0.15f;
+    first.parameterSnapshot.vibratoDepth = 0.0f;
+    curve.replaceCorrectionSegments({first, second});
+
+    Note note;
+    note.startTime = 0.20;
+    note.endTime = 0.60;
+    note.pitch = note.originalPitch = 220.0f;
+    EditableContentSnapshot presented;
+    presented.pitchCurve = curve.getSnapshot();
+    presented.notes = {note};
+    return presented;
+}
+
+bool testSegmentParameterEditExcludesUnchangedNoteBasedSegment()
+{
+    using namespace OpenTune;
+    PitchCorrectionSegment unchanged(
+        40, 60, std::vector<float>(20, 220.0f), PitchCorrectionSegment::Source::NoteBased);
+    unchanged.parameterSnapshot.parametersAuthored = true;
+    unchanged.parameterSnapshot.vibratoDepth = 70.0f;
+    const auto presented = makeMixedSegmentSelection(unchanged);
+    RecordingBakeCommands commands;
+    commands.published = std::make_shared<const EditableContentSnapshot>(presented);
+    const auto result = ContentEditCommands::commitSegmentParameterEdit(
+        &commands, ContentKey{DomainKind::StandaloneClip, 91, 0},
+        presented.pitchCurve, presented.notes, {{20, 60}},
+        AudioEditingScheme::ParameterId::VibratoDepth, 70.0f, 1.0f, "Edit depth");
+
+    return result.status == ContentFrameParameterBakeResult::Status::Committed
+        && commands.commitCount == 1
+        && commands.writesSeen.size() == 1
+        && commands.writesSeen[0].startFrame == 20
+        && commands.writesSeen[0].endFrameExclusive == 40
+        && commands.segmentsSeen.size() == 1
+        && commands.segmentsSeen[0].source == PitchCorrectionSegment::Source::NoteBased
+        && commands.segmentsSeen[0].startFrame == 20
+        && commands.segmentsSeen[0].endFrame == 40
+        && commands.segmentsSeen[0].parameterSnapshot.vibratoDepth == 70.0f;
+}
+
+bool testRetuneSpeedEditExcludesManualSegment()
+{
+    using namespace OpenTune;
+    PitchCorrectionSegment manual(
+        80, 90, std::vector<float>(10, 300.0f), PitchCorrectionSegment::Source::HandDraw);
+    const auto presented = makeMixedSegmentSelection(manual);
+    RecordingBakeCommands commands;
+    commands.published = std::make_shared<const EditableContentSnapshot>(presented);
+    const auto result = ContentEditCommands::commitSegmentParameterEdit(
+        &commands, ContentKey{DomainKind::StandaloneClip, 91, 0},
+        presented.pitchCurve, presented.notes, {{25, 90}},
+        AudioEditingScheme::ParameterId::RetuneSpeed, 0.75f, 1.0f, "Edit retune speed");
+
+    return result.status == ContentFrameParameterBakeResult::Status::Committed
+        && commands.commitCount == 1
+        && commands.writesSeen.size() == 1
+        && commands.writesSeen[0].startFrame == 20
+        && commands.writesSeen[0].endFrameExclusive == 40
+        && commands.segmentsSeen.size() == 1
+        && commands.segmentsSeen[0].source == PitchCorrectionSegment::Source::NoteBased
+        && commands.segmentsSeen[0].startFrame == 20
+        && commands.segmentsSeen[0].endFrame == 40
+        && commands.segmentsSeen[0].parameterSnapshot.retuneSpeed == 0.75f;
+}
+
+OpenTune::ContentFrameParameterBakeResult editVibratoDepth(
+    RecordingBakeCommands& commands, const OpenTune::EditableContentSnapshot& presented,
+    OpenTune::F0FrameRange selection)
+{
+    using namespace OpenTune;
+    commands.published = std::make_shared<const EditableContentSnapshot>(presented);
+    return ContentEditCommands::commitSegmentParameterEdit(
+        &commands, ContentKey{DomainKind::StandaloneClip, 91, 0},
+        presented.pitchCurve, presented.notes, {selection},
+        AudioEditingScheme::ParameterId::VibratoDepth, 70.0f, 1.0f, "Edit depth");
+}
+
+bool testNoteBasedDepthEditWithoutNotesDoesNotWrite()
+{
+    using namespace OpenTune;
+    PitchCurve curve;
+    curve.setHopSize(10);
+    curve.setSampleRate(1000.0);
+    curve.setOriginalF0(std::vector<float>(100, 220.0f));
+    PitchCorrectionSegment segment(
+        20, 40, std::vector<float>(20, 220.0f), PitchCorrectionSegment::Source::NoteBased);
+    curve.replaceCorrectionSegments({segment});
+    EditableContentSnapshot presented;
+    presented.pitchCurve = curve.getSnapshot();
+
+    RecordingBakeCommands commands;
+    const auto result = editVibratoDepth(commands, presented, {20, 40});
+    return result.status == ContentFrameParameterBakeResult::Status::NoChange
+        && commands.commitCount == 0
+        && commands.writesSeen.empty()
+        && commands.segmentsSeen.empty();
+}
+
+OpenTune::EditableContentSnapshot makeNoteWithCorrectionContext()
+{
+    using namespace OpenTune;
+    PitchCurve curve;
+    curve.setHopSize(10);
+    curve.setSampleRate(1000.0);
+    curve.setOriginalF0(std::vector<float>(100, 220.0f));
+    Note note;
+    note.startTime = 0.20;
+    note.endTime = 0.60;
+    note.pitch = note.originalPitch = 220.0f;
+    EditableContentSnapshot presented;
+    presented.notes = {note};
+    curve.applyCorrectionToRange(presented.notes, 20, 60, NoteCorrectionParams{});
+    presented.pitchCurve = curve.getSnapshot();
+    return presented;
+}
+
+bool testNoteBasedDepthEditWithoutOwnerDoesNotWrite()
+{
+    using namespace OpenTune;
+    const auto presented = makeNoteWithCorrectionContext();
+    const auto& segments = presented.pitchCurve->getCorrectionSegments();
+    if (std::none_of(segments.begin(), segments.end(), [](const PitchCorrectionSegment& segment) {
+            return segment.source == PitchCorrectionSegment::Source::NoteBased
+                && segment.startFrame == 4 && segment.endFrame == 20;
+        }))
+        return false;
+
+    RecordingBakeCommands commands;
+    const auto result = editVibratoDepth(commands, presented, {10, 11});
+    return result.status == ContentFrameParameterBakeResult::Status::NoChange
+        && commands.commitCount == 0;
+}
+
+bool testNoteBasedDepthEditWritesOnlyOwnedSegment()
+{
+    using namespace OpenTune;
+    const auto presented = makeNoteWithCorrectionContext();
+    RecordingBakeCommands commands;
+    const auto result = editVibratoDepth(commands, presented, {10, 60});
+    return result.status == ContentFrameParameterBakeResult::Status::Committed
+        && commands.commitCount == 1
+        && commands.writesSeen.size() == 1
+        && commands.writesSeen[0].startFrame == 20
+        && commands.writesSeen[0].endFrameExclusive == 60
+        && commands.segmentsSeen.size() == 1
+        && commands.segmentsSeen[0].source == PitchCorrectionSegment::Source::NoteBased
+        && commands.segmentsSeen[0].startFrame == 20
+        && commands.segmentsSeen[0].endFrame == 60
+        && commands.segmentsSeen[0].parameterSnapshot.parametersAuthored
+        && commands.segmentsSeen[0].parameterSnapshot.vibratoDepth == 70.0f;
+}
+
 bool testInitialNotesKeepContinuousDetectedPitchWithoutF0Correction()
 {
     auto curve = std::make_shared<OpenTune::PitchCurve>();
@@ -1862,6 +2025,30 @@ int main()
         std::fputs("FAIL: cross-note rate edit must preserve per-note depth\n", stderr);
         return 1;
     }
+
+    if (!testSegmentParameterEditExcludesUnchangedNoteBasedSegment())
+    {
+        std::fputs("FAIL: depth edit must exclude unchanged NoteBased segments from writes\n", stderr);
+        return 1;
+    }
+
+    if (!testRetuneSpeedEditExcludesManualSegment())
+    {
+        std::fputs("FAIL: retune speed edit must exclude manual segments from writes\n", stderr);
+        return 1;
+    }
+
+    const bool emptyNotes = testNoteBasedDepthEditWithoutNotesDoesNotWrite();
+    const bool unowned = testNoteBasedDepthEditWithoutOwnerDoesNotWrite();
+    const bool mixed = testNoteBasedDepthEditWritesOnlyOwnedSegment();
+    if (!emptyNotes)
+        std::fputs("FAIL: depth edit without notes must not commit\n", stderr);
+    if (!unowned)
+        std::fputs("FAIL: depth edit of unowned context must not commit\n", stderr);
+    if (!mixed)
+        std::fputs("FAIL: mixed depth edit must write only the owned segment\n", stderr);
+    if (!emptyNotes || !unowned || !mixed)
+        return 1;
 
     if (!testInitialNotesKeepContinuousDetectedPitchWithoutF0Correction())
     {
