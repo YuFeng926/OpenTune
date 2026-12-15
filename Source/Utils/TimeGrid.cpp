@@ -204,9 +204,14 @@ std::shared_ptr<const TimeGridSnapshot> TimeGridSnapshot::sliceToLocalRange(doub
         return makeIdentity(duration);
 
     const double outputStart = tauForward(startSeconds);
+    const double outputEnd = tauForward(endSeconds);
+    const double outputSpan = outputEnd - outputStart;
+    if (!(outputSpan > 0.0))
+        return makeIdentity(duration);
+    const double outputScale = duration / outputSpan;
 
     std::vector<TimeHandle> handles;
-    handles.reserve(handles_.size() + 1);
+    handles.reserve(handles_.size());
 
     TimeHandle clipStart;
     clipStart.id = makeStableId();
@@ -215,21 +220,14 @@ std::shared_ptr<const TimeGridSnapshot> TimeGridSnapshot::sliceToLocalRange(doub
 
     for (const auto& handle : handles_)
     {
-        if (handle.isEndpoint())
+        if (handle.isEndpoint() || handle.source_seconds <= startSeconds)
             continue;
-
-        const double sourceLocal = handle.source_seconds - startSeconds;
-        const double outputLocal = handle.output_seconds - outputStart;
-        if (sourceLocal >= duration || outputLocal >= duration)
-            break;  // 源/输出单调：后续 handle 只会更靠外
-        if (!hasMinimumSourceSpacing(handles.back().source_seconds, sourceLocal)
-            || !hasMinimumSourceSpacing(sourceLocal, duration)
-            || outputLocal <= handles.back().output_seconds)
-            continue;
+        if (handle.source_seconds >= endSeconds)
+            break;
 
         TimeHandle sliced = handle;
-        sliced.source_seconds = sourceLocal;
-        sliced.output_seconds = outputLocal;
+        sliced.source_seconds = handle.source_seconds - startSeconds;
+        sliced.output_seconds = (handle.output_seconds - outputStart) * outputScale;
         handles.push_back(sliced);
     }
 
@@ -243,8 +241,6 @@ std::shared_ptr<const TimeGridSnapshot> TimeGridSnapshot::sliceToLocalRange(doub
     if (auto sliced = makeFromHandles(std::move(handles)))
         return sliced;
 
-    AppLogger::error("[TimeGrid] sliceToLocalRange produced invalid handles");
-    jassertfalse;
     return makeIdentity(duration);
 }
 

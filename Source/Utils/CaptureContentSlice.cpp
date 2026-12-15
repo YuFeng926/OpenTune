@@ -198,7 +198,7 @@ ContentState sliceContentState(const ContentState& source,
         slicedStartSeconds, TimeCoordinate::kRenderSampleRate);
     sliced.sampleRate = sampleRate;
 
-    // 时间网格保留局部 warp：内部 handle 保持父坐标不拉伸，尾段延到总时长守恒。
+    // 按父网格在窗口两端的输出跨度统一归一化内锚输出，保持局部变速的相对形状和切片总时长。
     sliced.timeGrid = source.timeGrid != nullptr
         ? source.timeGrid->sliceToLocalRange(offsetSeconds, endSeconds)
         : TimeGridSnapshot::makeIdentity(

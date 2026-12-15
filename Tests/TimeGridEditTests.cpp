@@ -55,7 +55,7 @@ bool checkSlicePreservesLocalWarp()
         return false;
     if (std::abs(sliced->totalDurationSeconds() - 1.0) > 1e-12)
         return false;
-    // 内部 handle 保持父坐标（0.5, 0.75），局部斜率 1.5 不变；尾段延到总时长守恒。
+    // 该窗口的输出跨度等于源时长，归一化比例为 1，局部斜率 1.5 不变。
     const auto& inner = sliced->handles()[1];
     if (std::abs(inner.source_seconds - 0.5) > 1e-12 || std::abs(inner.output_seconds - 0.75) > 1e-12)
         return false;
@@ -81,7 +81,7 @@ bool checkSlicePreservesMinimumTailSpacing()
         && sliced->handles()[1].output_seconds == 1.8;
 }
 
-bool checkSliceUnrepresentableWarpIsIdentity()
+bool checkSliceNormalizesOutputSpan()
 {
     const auto original = grid({
         handle(20, 0.0, 0.0, HandleKind::ClipStart),
@@ -89,7 +89,64 @@ bool checkSliceUnrepresentableWarpIsIdentity()
         handle(22, 2.0, 2.0, HandleKind::ClipEnd)
     });
     const auto sliced = original->sliceToLocalRange(0.0, 1.0);
-    return sliced && sliced->isIdentity() && sliced->totalDurationSeconds() == 1.0;
+    if (!sliced || sliced->handles().size() != 3 || sliced->totalDurationSeconds() != 1.0)
+        return false;
+    const auto& inner = sliced->handles()[1];
+    const auto& last = sliced->handles().back();
+    return inner.id == 21 && inner.source_seconds == 0.5
+        && std::abs(inner.output_seconds - 9.0 / 11.0) < 1e-12
+        && std::abs(sliced->tauForward(0.5) - 9.0 / 11.0) < 1e-12
+        && last.kind == HandleKind::ClipEnd
+        && last.source_seconds == 1.0 && last.output_seconds == 1.0;
+}
+
+bool checkSliceNormalizesBoundaryHandles(const TimeGridSnapshot& original)
+{
+    const auto aligned = original.sliceToLocalRange(0.5, 1.5);
+    if (!aligned || aligned->handles().size() != 3)
+        return false;
+    const auto& anchors = aligned->handles();
+    if (anchors[0].source_seconds != 0.0 || anchors[0].output_seconds != 0.0
+        || anchors[1].id != 21 || anchors[1].source_seconds != 0.5
+        || std::abs(anchors[1].output_seconds - 2.0 / 3.0) > 1e-12
+        || anchors[2].source_seconds != 1.0 || anchors[2].output_seconds != 1.0)
+        return false;
+
+    const auto wider = original.sliceToLocalRange(0.25, 1.75);
+    if (!wider || wider->handles().size() != 5)
+        return false;
+    const auto& handles = wider->handles();
+    return handles[1].source_seconds == 0.25 && std::abs(handles[1].output_seconds - 6.0 / 13.0) < 1e-12
+        && handles[2].source_seconds == 0.75 && std::abs(handles[2].output_seconds - 12.0 / 13.0) < 1e-12
+        && handles[3].source_seconds == 1.25 && std::abs(handles[3].output_seconds - 15.0 / 13.0) < 1e-12;
+}
+
+bool checkSlicePreservesExactEndpointSpacing(const TimeGridSnapshot& original)
+{
+    const auto sliced = original.sliceToLocalRange(0.35, 1.65);
+    if (!sliced || sliced->handles().size() != 5)
+        return false;
+
+    const auto& handles = sliced->handles();
+    return std::abs(handles[1].source_seconds - 0.15) < 1e-12
+        && std::abs(handles[1].output_seconds - 26.0 / 85.0) < 1e-12
+        && std::abs(handles[2].source_seconds - 0.65) < 1e-12
+        && std::abs(handles[2].output_seconds - 208.0 / 255.0) < 1e-12
+        && std::abs(handles[3].source_seconds - 1.15) < 1e-12
+        && std::abs(handles[3].output_seconds - 91.0 / 85.0) < 1e-12
+        && std::abs(handles.back().source_seconds - 1.3) < 1e-12
+        && std::abs(handles.back().output_seconds - 1.3) < 1e-12;
+}
+
+bool checkSliceInsufficientEndpointSpacingIsIdentity(const TimeGridSnapshot& original)
+{
+    // 各有一个内锚距端点仅 100 ms，不能只删掉它而保留另一个合法内锚。
+    const auto nearStart = original.sliceToLocalRange(0.4, 1.5);
+    const auto nearEnd = original.sliceToLocalRange(0.5, 1.6);
+    return nearStart && nearStart->isIdentity() && nearStart->handles().size() == 2
+        && std::abs(nearStart->totalDurationSeconds() - 1.1) < 1e-12
+        && nearEnd && nearEnd->isIdentity() && nearEnd->handles().size() == 2
+        && std::abs(nearEnd->totalDurationSeconds() - 1.1) < 1e-12;
 }
 
 bool checkSliceIdentityAndEmptyWindow()
@@ -254,8 +311,27 @@ int main()
         std::cerr << "TimeGrid slice lost handle at 150 ms tail boundary\n";
         return 1;
     }
-    if (!checkSliceUnrepresentableWarpIsIdentity()) {
-        std::cerr << "TimeGrid slice with out-of-window output must be identity\n";
+    if (!checkSliceNormalizesOutputSpan()) {
+        std::cerr << "TimeGrid slice output span normalization failed\n";
+        return 1;
+    }
+    const auto boundaryGrid = grid({
+        handle(19, 0.0, 0.0, HandleKind::ClipStart),
+        handle(20, 0.5, 0.8),
+        handle(21, 1.0, 1.2),
+        handle(22, 1.5, 1.4),
+        handle(23, 2.0, 2.0, HandleKind::ClipEnd)
+    });
+    if (!boundaryGrid || !checkSliceNormalizesBoundaryHandles(*boundaryGrid)) {
+        std::cerr << "TimeGrid slice boundary handle normalization failed\n";
+        return 1;
+    }
+    if (!checkSlicePreservesExactEndpointSpacing(*boundaryGrid)) {
+        std::cerr << "TimeGrid slice failed at exact 150 ms spacing from both endpoints\n";
+        return 1;
+    }
+    if (!checkSliceInsufficientEndpointSpacingIsIdentity(*boundaryGrid)) {
+        std::cerr << "TimeGrid slice with insufficient endpoint spacing must be entirely identity\n";
         return 1;
     }
     if (!checkSliceIdentityAndEmptyWindow()) {
