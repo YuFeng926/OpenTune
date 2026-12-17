@@ -787,7 +787,7 @@ set(OPENTUNE_COMMON_SOURCES
         Source/Inference/TimeStretchCache.cpp
         Source/Inference/TimeStretchCache.h
         # AI Model Interfaces
-        Source/Inference/IF0Extractor.h
+        Source/Inference/F0Model.h
         Source/Inference/VocoderInterface.h
         Source/Inference/OnnxVocoderBase.h
         Source/Inference/OnnxVocoderBase.cpp
@@ -803,7 +803,6 @@ set(OPENTUNE_COMMON_SOURCES
         Source/Inference/F0InferenceService.cpp
         Source/Runtime/ProcessF0Runtime.cpp
         Source/Runtime/ProcessRenderRuntime.cpp
-        Source/Inference/VocoderDomain.cpp
         Source/Inference/VocoderInferenceService.cpp
 
         # DSP

@@ -183,7 +183,14 @@ private:
         const PlaybackReadSource& readSource,
         std::vector<PlaybackSampleGeometry::SampleSpan> requestRanges,
         std::shared_ptr<const EditableContentSnapshot> snapshot);
-
+    void submitFullModificationRender(
+        ContentKey key,
+        std::shared_ptr<const EditableContentSnapshot> snapshot);
+    bool applyContentToModificationWithScopes(
+        const ContentKey& key,
+        std::optional<std::vector<Note>> notes,
+        std::shared_ptr<PitchCurve> curve,
+        juce::ARAContentUpdateScopes additionalScopes);
     AppPreferences appPreferences_;
     juce::ChangeBroadcaster presentationChanges_;
     bool editingTransaction_{false};
@@ -315,8 +322,9 @@ private:
     // presentation change, refresh every playback renderer's plan through the
     // SDK's role list, then drop the consumed CRS snapshots. Inside an editing
     // transaction the call returns early; didEndEditing publishes once.
-    // refreshRenderPlans is false only for analysis results that leave the
-    // frozen plan valid; the rest of the fan-out is unconditional.
+    // refreshRenderPlans is false when the frozen plan remains valid (analysis
+    // results and region-sequence properties); the rest of the fan-out is
+    // unconditional.
     void publishDocumentChanges(bool refreshRenderPlans = true);
     bool publishPlaybackReadSourceForModification(
         AudioModification& modification,
@@ -325,8 +333,14 @@ private:
         int64_t firstCanonicalSample);
     void audioEditingSchemeChanged(AudioEditingScheme::Scheme scheme);
     void initializePendingNoteTopologies();
-    bool initializePendingNoteTopology(AudioModification& modification);
-    bool generateNotesOnly(AudioModification& modification, const NoteGeneratorParams& params);
+    bool initializePendingNoteTopology(
+        AudioModification& modification,
+        juce::ARAContentUpdateScopes additionalScopes =
+            juce::ARAContentUpdateScopes::nothingIsAffected());
+    bool generateNotesOnly(AudioModification& modification,
+                           const NoteGeneratorParams& params,
+                           juce::ARAContentUpdateScopes additionalScopes =
+                               juce::ARAContentUpdateScopes::nothingIsAffected());
     void readRestoredAudio(const AudioSource* enabledSource);
     bool birthContentForModification(AudioModification& modification, const AudioSource& source,
                                       const OriginalF0InputStamp& currentStamp);

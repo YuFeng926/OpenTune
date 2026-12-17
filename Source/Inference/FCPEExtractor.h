@@ -1,10 +1,10 @@
 #pragma once
 
-#include "IF0Extractor.h"
 #include <onnxruntime_cxx_api.h>
 #include <memory>
 #include <functional>
 #include <stdexcept>
+#include <string>
 #include <vector>
 #include <cmath>
 #include <juce_dsp/juce_dsp.h>
@@ -13,7 +13,7 @@ namespace OpenTune {
 
 class ResamplingManager;
 
-class FCPEExtractor : public IF0Extractor {
+class FCPEExtractor {
 public:
     FCPEExtractor(
         std::unique_ptr<Ort::Session> session,
@@ -21,21 +21,21 @@ public:
         std::function<std::unique_ptr<Ort::Session>()> cpuSessionFactory = nullptr,
         bool dmlActive = false
     );
-    ~FCPEExtractor() override;
+    ~FCPEExtractor();
 
     std::vector<float> extractF0(
         const float* audio,
         size_t length,
         int sampleRate,
         Ort::RunOptions& runOptions
-    ) override;
+    );
 
-    int getHopSize() const override { return HOP; }
-    int getTargetSampleRate() const override { return SAMPLE_RATE; }
+    int getHopSize() const { return HOP; }
+    int getTargetSampleRate() const { return SAMPLE_RATE; }
 
-    void setConfidenceThreshold(float threshold) override { confidenceThreshold_ = threshold; }
-    void setF0Min(float minHz) override { f0Min_ = minHz; }
-    void setF0Max(float maxHz) override { f0Max_ = maxHz; }
+    void setConfidenceThreshold(float threshold) { confidenceThreshold_ = threshold; }
+    void setF0Min(float minHz) { f0Min_ = minHz; }
+    void setF0Max(float maxHz) { f0Max_ = maxHz; }
 
     // True if a DirectML Session::Run() failed this lifetime and the CPU
     // fallback path was engaged (regardless of whether the retry succeeded).

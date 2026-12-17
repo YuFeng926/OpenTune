@@ -5,7 +5,7 @@
 #include <mutex>
 #include <string>
 
-#include "../Inference/IF0Extractor.h"
+#include "../Inference/F0Model.h"
 
 namespace Ort { struct Env; }
 

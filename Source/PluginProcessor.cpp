@@ -2053,6 +2053,17 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     if (numSamples <= 0)
         return;
 
+#if JucePlugin_Build_Standalone
+    const double deviceSampleRate = currentSampleRate_.load();
+#else
+    const double deviceSampleRate = getSampleRate();
+#endif
+    NotePitchAudition::LocalBlock localAudition;
+    const juce::ScopeGuard finishAudioBlock{[&] {
+        mixAuditions(buffer, numSamples, deviceSampleRate, &localAudition);
+        outputSpectrumAnalyzer_.push(buffer);
+    }};
+
 #if JucePlugin_Enable_ARA
     if (isBoundToARA())
     {
@@ -2069,11 +2080,7 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
             updateHostTransportSnapshot(araPositionInfo);
 
         if (processBlockForARA(buffer, isRealtime(), araPositionInfo))
-        {
-            mixAuditions(buffer, numSamples, static_cast<double>(getSampleRate()));
-            outputSpectrumAnalyzer_.push(buffer);
             return;
-        }
     }
 #endif
 
@@ -2083,9 +2090,8 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     // of truth for audio positioning. No fallback from timeInSeconds.
     if (auto* captureSession = getCaptureSession())
     {
-        const double rate = getSampleRate();
-        auto localAudition = (!isNonRealtime() && localNotePitchAudition_ != nullptr)
-            ? localNotePitchAudition_->beginLocalBlock(rate)
+        localAudition = (!isNonRealtime() && localNotePitchAudition_ != nullptr)
+            ? localNotePitchAudition_->beginLocalBlock(deviceSampleRate)
             : NotePitchAudition::LocalBlock{};
 
         if (hostPosOpt.hasValue())
@@ -2099,11 +2105,9 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
             isPlaying = hostPosOpt->getIsPlaying();
         }
 
-        captureSession->processBlock(buffer, hostAbsoluteSample, rate, isPlaying);
+        captureSession->processBlock(buffer, hostAbsoluteSample, deviceSampleRate, isPlaying);
         if (localAudition.isActive())
             buffer.clear();
-        mixAuditions(buffer, numSamples, rate, &localAudition);
-        outputSpectrumAnalyzer_.push(buffer);
         return;
     }
 
@@ -2112,8 +2116,6 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     for (int i = 0; i < totalNumOutputChannels; ++i) {
         buffer.clear(i, 0, numSamples);
     }
-    mixAuditions(buffer, numSamples, static_cast<double>(getSampleRate()));
-    outputSpectrumAnalyzer_.push(buffer);
 #else
     // --- Standalone state machine ---
     // Clear output buffer
@@ -2121,7 +2123,6 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         buffer.clear(i, 0, numSamples);
     }
 
-    const double deviceSampleRate = currentSampleRate_.load();
     const int rampTotal = static_cast<int>(TimeCoordinate::secondsToSamples(kTransportRampDurationSeconds, deviceSampleRate));
 
     // Capture the transport generation and command snapshot before consumption.
@@ -2160,14 +2161,12 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     // Determine read cursor for this block (fixed from audioReadCursor_)
     const int64_t blockStartSample = audioReadCursor_;
 
-    auto localAudition = (!isNonRealtime() && localNotePitchAudition_ != nullptr)
+    localAudition = (!isNonRealtime() && localNotePitchAudition_ != nullptr)
         ? localNotePitchAudition_->beginLocalBlock(deviceSampleRate)
         : NotePitchAudition::LocalBlock{};
 
     // Stopped/Paused with no active transition: auditions only.
     if (phase_ != RuntimePhase::Playing && !transitionActive_) {
-        mixAuditions(buffer, numSamples, deviceSampleRate, &localAudition);
-        outputSpectrumAnalyzer_.push(buffer);
         jassert(standaloneArrangement_ != nullptr);
         for (int trackId = 0; trackId < MAX_TRACKS; ++trackId) {
             standaloneArrangement_->setTrackRmsDb(trackId, -100.0f);
@@ -2337,11 +2336,6 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
             }
         }
     }
-
-    mixAuditions(buffer, numSamples, deviceSampleRate, &localAudition);
-
-    // Standalone 频谱分析：接收最终输出（含 pianoKeyAudition 混音）
-    outputSpectrumAnalyzer_.push(buffer);
 
     // ==== Block-end: cursor advance (unconditional) ====
     audioReadCursor_ = blockEndSample;

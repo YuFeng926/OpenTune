@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 #include <atomic>
-#include "IF0Extractor.h"
+#include "F0Model.h"
 #include "../Utils/Error.h"
 #include "../Utils/AccelerationDetector.h"
 

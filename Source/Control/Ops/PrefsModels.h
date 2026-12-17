@@ -2,7 +2,7 @@
 #pragma once
 
 #include "Control/ControlJson.h"
-#include "Inference/IF0Extractor.h"
+#include "Inference/F0Model.h"
 
 #include <cstddef>
 #include <string>

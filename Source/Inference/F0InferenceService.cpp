@@ -126,9 +126,8 @@ public:
             extractorModel_ = model;
         }
 
-        auto* fcpe = dynamic_cast<FCPEExtractor*>(extractor.get());
         const auto backendInUse = [&] {
-            return fcpe != nullptr && !fcpe->isGpuActive()
+            return !extractor->isGpuActive()
                 ? AccelerationDetector::AccelBackend::CPU : config.backend.backend;
         };
         if (actualBackend != nullptr)
@@ -158,11 +157,9 @@ public:
         extractor->setF0Max(config.f0Max);
 
         // 回调只属于本次 Run。DML 失败即切换后续请求，即使 CPU 重试被拒绝或抛错。
-        const juce::ScopeGuard finishRetry{[this, fcpe] {
-            if (fcpe == nullptr)
-                return;
-            fcpe->setCpuRetryAuthorize({});
-            if (fcpe->didDmlRunFail()) {
+        const juce::ScopeGuard finishRetry{[this, &runExtractor = *extractor] {
+            runExtractor.setCpuRetryAuthorize({});
+            if (runExtractor.didDmlRunFail()) {
                 std::lock_guard<std::mutex> lock(extractorMutex_);
                 if (!cpuFallbackSticky_) {
                     cpuFallbackSticky_ = true;
@@ -172,13 +169,11 @@ public:
         }};
 
         try {
-            if (fcpe != nullptr) {
-                fcpe->setCpuRetryAuthorize([this, lease] {
-                    std::lock_guard<std::mutex> lock(runMutex_);
-                    return activeLease_ == lease
-                        && !lease->ownerState->closed.load(std::memory_order_acquire);
-                });
-            }
+            extractor->setCpuRetryAuthorize([this, lease] {
+                std::lock_guard<std::mutex> lock(runMutex_);
+                return activeLease_ == lease
+                    && !lease->ownerState->closed.load(std::memory_order_acquire);
+            });
             auto f0 = extractor->extractF0(audio, length, sampleRate, runOptions_);
             const auto backend = backendInUse();
             if (actualBackend != nullptr)
@@ -283,7 +278,7 @@ private:
     int f0SampleRate_{16000};
 
     // 仅活跃 lease 可以取用、替换或归还 extractor。配置锁不保护会话寿命。
-    std::unique_ptr<IF0Extractor> extractor_;
+    std::unique_ptr<FCPEExtractor> extractor_;
     F0ExtractionConfigSnapshot extractorConfig_;
     F0ModelVersion extractorModel_;
 

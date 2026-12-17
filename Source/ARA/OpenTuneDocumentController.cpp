@@ -552,9 +552,9 @@ void OpenTuneDocumentController::handleAsyncUpdate()
 void OpenTuneDocumentController::didUpdateRegionSequenceProperties(juce::ARARegionSequence* regionSequence)
 {
     // RegionSequence 属性（颜色）变化：projection 每次从 SDK 对象实时读取
-    // getEffectiveColor，无需 wrapper 缓存同步；这里只刷新 renderer plan。
+    // getEffectiveColor，无需 wrapper 缓存同步；只发布 presentation。
     juce::ignoreUnused(regionSequence);
-    publishDocumentChanges();
+    publishDocumentChanges(false);
 }
 
 void OpenTuneDocumentController::willBeginEditing(juce::ARADocument* document)
@@ -1346,7 +1346,9 @@ void OpenTuneDocumentController::initializePendingNoteTopologies()
         initializePendingNoteTopology(modification);
 }
 
-bool OpenTuneDocumentController::initializePendingNoteTopology(AudioModification& modification)
+bool OpenTuneDocumentController::initializePendingNoteTopology(
+    AudioModification& modification,
+    juce::ARAContentUpdateScopes additionalScopes)
 {
     if (!modification.noteTopologyInitPending
         || !modification.hasReadyOriginalF0()
@@ -1355,7 +1357,7 @@ bool OpenTuneDocumentController::initializePendingNoteTopology(AudioModification
         || modification.audioModification->getAudioSource()->isDeactivatedForUndoHistory())
         return false;
 
-    return generateNotesOnly(modification, {});
+    return generateNotesOnly(modification, {}, additionalScopes);
 }
 
 bool OpenTuneDocumentController::generateNotesOnly(ContentKey key, const NoteGeneratorParams& params)
@@ -1365,16 +1367,20 @@ bool OpenTuneDocumentController::generateNotesOnly(ContentKey key, const NoteGen
     return modification != nullptr && modification->hasContentState() && generateNotesOnly(*modification, params);
 }
 
-bool OpenTuneDocumentController::generateNotesOnly(AudioModification& modification, const NoteGeneratorParams& params)
+bool OpenTuneDocumentController::generateNotesOnly(
+    AudioModification& modification,
+    const NoteGeneratorParams& params,
+    juce::ARAContentUpdateScopes additionalScopes)
 {
     const auto snapshot = modification.snapshotContent();
     const auto patch = ContentEditCommands::planGenerateNotesOnly(*snapshot, params);
     if (!patch)
         return false;
 
-    applyContentToModification(modification.contentKey(),
-                               mergeNotesRange(snapshot->notes, patch->affectedRange, patch->afterNotesInRange),
-                               nullptr);
+    applyContentToModificationWithScopes(
+        modification.contentKey(),
+        mergeNotesRange(snapshot->notes, patch->affectedRange, patch->afterNotesInRange),
+        nullptr, additionalScopes);
     requestFullModificationRender(modification.contentKey());
     return true;
 }
@@ -2100,24 +2106,30 @@ void OpenTuneDocumentController::requestFullModificationRender(
     ContentKey key,
     std::shared_ptr<const EditableContentSnapshot> snapshot)
 {
-    if (contentRenderService_ != nullptr)
-    {
-        if (!snapshot)
-            snapshot = snapshotAudioModification(key);
-        if (snapshot)
-        {
-            PlaybackReadSource readSource;
-            if (contentRenderService_->resolveRenderSource(key, readSource))
-            {
-                submitModificationRenderRanges(
-                    key, readSource,
-                    std::vector<PlaybackSampleGeometry::SampleSpan>{
-                        {0, readSource.canonicalBuffer->getNumSamples()}},
-                    std::move(snapshot));
-            }
-        }
-    }
+    submitFullModificationRender(key, std::move(snapshot));
     publishDocumentChanges();
+}
+
+void OpenTuneDocumentController::submitFullModificationRender(
+    ContentKey key,
+    std::shared_ptr<const EditableContentSnapshot> snapshot)
+{
+    if (contentRenderService_ == nullptr)
+        return;
+    if (!snapshot)
+        snapshot = snapshotAudioModification(key);
+    if (!snapshot)
+        return;
+
+    PlaybackReadSource readSource;
+    if (contentRenderService_->resolveRenderSource(key, readSource))
+    {
+        submitModificationRenderRanges(
+            key, readSource,
+            std::vector<PlaybackSampleGeometry::SampleSpan>{
+                {0, readSource.canonicalBuffer->getNumSamples()}},
+            std::move(snapshot));
+    }
 }
 
 // 失效 + 立即排队整段重算：重算完成前播放退回干声。两段各走一遍 modification 列表，
@@ -2143,12 +2155,16 @@ void OpenTuneDocumentController::invalidateAllModificationCaches()
                                  RenderSignal::WorkChanged);
         }
     }
+    bool hasRenderRequests = false;
     for (const auto& mod : audioModifications_)
     {
         if (!mod.isRenderable())
             continue;
-        requestFullModificationRender(mod.contentKey());
+        submitFullModificationRender(mod.contentKey(), nullptr);
+        hasRenderRequests = true;
     }
+    if (hasRenderRequests)
+        publishDocumentChanges();
 }
 
 void OpenTuneDocumentController::removePlaybackRegion(juce::ARAPlaybackRegion* playbackRegion)
@@ -2346,6 +2362,17 @@ bool OpenTuneDocumentController::applyContentToModification(
     std::optional<std::vector<Note>> notes,
     std::shared_ptr<PitchCurve> curve)
 {
+    return applyContentToModificationWithScopes(
+        key, std::move(notes), std::move(curve),
+        juce::ARAContentUpdateScopes::nothingIsAffected());
+}
+
+bool OpenTuneDocumentController::applyContentToModificationWithScopes(
+    const ContentKey& key,
+    std::optional<std::vector<Note>> notes,
+    std::shared_ptr<PitchCurve> curve,
+    juce::ARAContentUpdateScopes additionalScopes)
+{
     jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
     auto* mod = findAudioModificationByContentKey(key);
     if (mod == nullptr || !mod->hasContentState()) return false;
@@ -2361,6 +2388,7 @@ bool OpenTuneDocumentController::applyContentToModification(
         scopes = scopes + juce::ARAContentUpdateScopes::notesAreAffected();
     if (curveChanged)
         scopes = scopes + juce::ARAContentUpdateScopes::tuningIsAffected();
+    scopes = scopes + additionalScopes;
     if (mod->audioModification != nullptr)
         mod->audioModification->notifyContentChanged(scopes, true);
 
@@ -2423,10 +2451,14 @@ bool OpenTuneDocumentController::applyOriginalF0ToModification(const ContentKey&
 
     // 原始 F0 只是分析结果：音高内容变更按 tuningIsAffected 事件同步，不触发整段渲染。
     // 经统一发布入口发布，只跳过渲染计划刷新（冻结计划对分析结果仍有效）。
-    const bool generatedNotes = initializePendingNoteTopology(*mod);
-    mod->audioModification->notifyContentChanged(juce::ARAContentUpdateScopes::tuningIsAffected(), true);
+    const bool generatedNotes = initializePendingNoteTopology(
+        *mod, juce::ARAContentUpdateScopes::tuningIsAffected());
     if (!generatedNotes)
+    {
+        mod->audioModification->notifyContentChanged(
+            juce::ARAContentUpdateScopes::tuningIsAffected(), true);
         publishDocumentChanges(false);
+    }
     return true;
 }
 

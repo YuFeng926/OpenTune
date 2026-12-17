@@ -1,7 +1,7 @@
 #include "StandalonePreferencePages.h"
 #include "Utils/TimeCoordinate.h"
 
-#include "Inference/IF0Extractor.h"
+#include "Inference/F0Model.h"
 #include "Standalone/StandaloneAudioDeviceSync.h"
 #include "Standalone/UI/UIColors.h"
 #include "Editor/Preferences/SharedPreferencePages.h"

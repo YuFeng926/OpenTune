@@ -34,14 +34,12 @@ public:
 
             currentVocoder_ = std::move(result.vocoder);
             currentBackend_ = result.backend;
-            initialized_.store(true, std::memory_order_release);
 
             const char* backendName = "CPU";
             if (currentBackend_ == VocoderBackend::DML) backendName = "DML";
             else if (currentBackend_ == VocoderBackend::CoreML) backendName = "CoreML";
             AppLogger::info("[VocoderInferenceService] Initialized with vocoder ("
                 + juce::String(backendName) + ")");
-            return true;
 
         } catch (const std::exception& e) {
             if (errorMessage != nullptr)
@@ -54,19 +52,18 @@ public:
             AppLogger::error("[VocoderInferenceService] Initialization error: unknown exception");
             return false;
         }
-    }
 
-    void shutdown() {
-        initialized_.store(false, std::memory_order_release);
-        currentVocoder_.reset();
+        // 与原调用链一致：RunOptions 创建异常由 control worker 结算。
+        runOptions_ = std::make_unique<Ort::RunOptions>();
+        initialized_.store(true, std::memory_order_release);
+        return true;
     }
 
     Result<std::vector<float>> synthesize(
         const std::vector<float>& f0,
         const std::vector<float>& uv,
         const float* conditioning,
-        size_t conditioningSize,
-        Ort::RunOptions& runOptions)
+        size_t conditioningSize)
     {
         if (!initialized_.load(std::memory_order_acquire)) {
             return Result<std::vector<float>>::failure(
@@ -74,7 +71,7 @@ public:
         }
 
         try {
-            auto audio = currentVocoder_->synthesize(f0, uv, conditioning, conditioningSize, runOptions);
+            auto audio = currentVocoder_->synthesize(f0, uv, conditioning, conditioningSize, *runOptions_);
             return Result<std::vector<float>>::success(audio);
         } catch (const std::exception& e) {
             return Result<std::vector<float>>::failure(
@@ -82,22 +79,36 @@ public:
         }
     }
 
+    void terminateRun() {
+        // 未初始化的服务没有在途 Run；初始化后只置标志，不等待执行结束。
+        if (runOptions_) {
+            runOptions_->SetTerminate();
+        }
+    }
+
+    void unsetTerminate() {
+        // 调用方已取得执行权，清除中止标志使后续 Run 可继续执行。
+        if (runOptions_) {
+            runOptions_->UnsetTerminate();
+        }
+    }
+
     int getConditioningBins() const {
-        return currentVocoder_ ? currentVocoder_->getConditioningBins() : 128;
+        return currentVocoder_->getConditioningBins();
     }
 
     VocoderConditioningType getConditioningType() const {
-        return currentVocoder_ ? currentVocoder_->getConditioningType()
-                               : VocoderConditioningType::LogMel;
+        return currentVocoder_->getConditioningType();
     }
 
     float getFMax() const {
-        return currentVocoder_ ? currentVocoder_->getFMax() : 16000.0f;
+        return currentVocoder_->getFMax();
     }
 
 private:
     std::shared_ptr<Ort::Env> env_;
     std::unique_ptr<VocoderInterface> currentVocoder_;
+    std::unique_ptr<Ort::RunOptions> runOptions_;
     VocoderBackend currentBackend_ = VocoderBackend::CPU;
     std::atomic<bool> initialized_{false};
 };
@@ -111,18 +122,21 @@ bool VocoderInferenceService::initialize(const std::string& modelPath, std::stri
     return pImpl_->initialize(modelPath, errorMessage);
 }
 
-void VocoderInferenceService::shutdown() {
-    pImpl_->shutdown();
-}
-
 Result<std::vector<float>> VocoderInferenceService::synthesize(
     const std::vector<float>& f0,
     const std::vector<float>& uv,
     const float* conditioning,
-    size_t conditioningSize,
-    Ort::RunOptions& runOptions)
+    size_t conditioningSize)
 {
-    return pImpl_->synthesize(f0, uv, conditioning, conditioningSize, runOptions);
+    return pImpl_->synthesize(f0, uv, conditioning, conditioningSize);
+}
+
+void VocoderInferenceService::terminateRun() {
+    pImpl_->terminateRun();
+}
+
+void VocoderInferenceService::unsetTerminate() {
+    pImpl_->unsetTerminate();
 }
 
 int VocoderInferenceService::getConditioningBins() const {

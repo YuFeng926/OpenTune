@@ -1,7 +1,7 @@
 #pragma once
 
 #include "../Content/EditableContentSnapshot.h"
-#include "../Inference/VocoderDomain.h"
+#include "../Inference/VocoderInferenceService.h"
 #include "../Render/ContentRenderService.h"
 #include <condition_variable>
 #include <atomic>
@@ -210,7 +210,7 @@ private:
     ProcessRenderRuntime();
     ~ProcessRenderRuntime() = default;
 
-    std::unique_ptr<VocoderDomain> createVocoderDomain(juce::String& errorMessage);
+    std::unique_ptr<VocoderInferenceService> createVocoderDomain(juce::String& errorMessage);
 
     // 域配置快照：只在 state == Ready 且 epoch 匹配时读取，杜绝跨域混用
     // （旧配置配新 domain 等）。
@@ -319,7 +319,7 @@ private:
 
     // control worker 是域的唯一 owner；worker 线程只在持有 vocoderRunMutex_ 的
     // 区间内借用裸指针。锁序固定为 vocoderRunMutex_ → vocoderMutex_。
-    std::unique_ptr<VocoderDomain> vocoderDomain_;
+    std::unique_ptr<VocoderInferenceService> vocoderDomain_;
     // 当前占用 vocoderRunMutex_ 执行 Run 的 lane；退出前置据此只中止自己的 Run。
     std::atomic<const ContentRenderService*> activeRunLane_{nullptr};
     // iOS 模拟器不加载 hifigan：修音回放保持无声，域创建不记为失败。

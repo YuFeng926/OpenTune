@@ -1,6 +1,7 @@
 #pragma once
 
-#include "IF0Extractor.h"
+#include "F0Model.h"
+#include "FCPEExtractor.h"
 #include "../Utils/AccelerationDetector.h"
 #include "../Utils/Error.h"
 #include <onnxruntime_cxx_api.h>
@@ -15,7 +16,7 @@ struct F0ModelVersion;
 
 class ModelFactory {
 public:
-    using F0ExtractorResult = Result<std::unique_ptr<IF0Extractor>>;
+    using F0ExtractorResult = Result<std::unique_ptr<FCPEExtractor>>;
 
     static F0ExtractorResult createF0Extractor(
         F0ModelType type,

@@ -13,7 +13,7 @@
 
 #include "AudioEditingScheme.h"
 #include "CursorTheme.h"
-#include "../Inference/IF0Extractor.h"
+#include "../Inference/F0Model.h"
 #include "KeyShortcutConfig.h"
 #include "LocalizationManager.h"
 #include "MouseTrailConfig.h"

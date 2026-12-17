@@ -75,7 +75,7 @@ void OpenTune::recordRenderCommitCandidatePcmHook(const float* pcm) noexcept
 
 void OpenTune::RenderCommitProbe::installDomain(ProcessRenderRuntime& runtime)
 {
-    auto domain = std::make_unique<VocoderDomain>(nullptr);
+    auto domain = std::make_unique<VocoderInferenceService>(nullptr);
     std::lock_guard lock(runtime.vocoderMutex_);
     runtime.vocoderDomain_ = std::move(domain);
     runtime.vocoderState_ = ProcessRenderRuntime::VocoderState::Ready;
