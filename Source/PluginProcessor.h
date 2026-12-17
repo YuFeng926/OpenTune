@@ -124,7 +124,6 @@ struct DeleteOutcome {
 
 #if JucePlugin_Enable_ARA
 class OpenTuneDocumentController;
-struct AuditionRoute;
 #endif
 
 // ============================================================================
@@ -626,9 +625,9 @@ private:
     void analysisFinished(const ReferenceAnalysisService::AnalysisJobKey& jobKey,
                           const ReferenceFeatureSet& result);
 
-    /** 始终混入 pianoKeyAudition_。ARA 模式另混入文档键盘试听，移调试听由
-        OpenTuneEditorRenderer 负责。非 ARA 模式混入本地 noteAudition_，
-        移调试听仅使用当前实时块已领取的租约。 */
+    /** 始终混入 pianoKeyAudition_。ARA 模式下键盘试听和移调试听由
+        OpenTuneEditorRenderer 混入自己的 buffer。非 ARA 模式混入本地
+        noteAudition_，移调试听仅使用当前实时块已领取的租约。 */
     void mixAuditions(juce::AudioBuffer<float>& buffer, int numSamples, double sampleRate,
                       NotePitchAudition::LocalBlock* localAudition = nullptr);
 
@@ -750,12 +749,7 @@ public:
     std::vector<juce::ARAPlaybackRegion*> getAssignedPlaybackRegions() const;
     void didBindToARA() noexcept override;
 
-    void setNotePitchAuditionTargetRegion(juce::ARAPlaybackRegion* region) noexcept
-    {
-        if (region != notePitchAuditionTargetRegion_)
-            stopNotePitchAudition();
-        notePitchAuditionTargetRegion_ = region;
-    }
+    void setNotePitchAuditionTargetRegion(juce::ARAPlaybackRegion* region) noexcept;
 #endif
 
 #if JucePlugin_Build_Standalone
@@ -1180,14 +1174,12 @@ private:
     // claimed once per key+render generation.
     std::unordered_map<ContentKey, uint64_t> lastCompletedRenderGeneration_;
     void notifyRenderTerminal(ContentKey key, bool completed, uint64_t renderGeneration = 0);
-    void mixDocumentAuditions(juce::AudioBuffer<float>& buffer, int numSamples, double sampleRate) noexcept;
 #if !JucePlugin_Build_Standalone
     ReaperHostBridge reaperHost_;
 #endif
 #if JucePlugin_Enable_ARA
     juce::ARAPlaybackRegion* notePitchAuditionTargetRegion_ = nullptr;
     uint64_t notePitchAuditionSessionId_ = 0;
-    std::atomic<AuditionRoute*> auditionRoute_{nullptr};
     std::atomic<PlayHeadState*> sharedPlayHeadStateForAudio_{nullptr};
     uint64_t renderTerminalSubscription_{0};
 #endif

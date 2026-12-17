@@ -29,6 +29,8 @@ private:
     NotePitchAudition& audition_;
     std::atomic<double> preparedSampleRate_{0.0};
     std::atomic<uint64_t> auditionGrant_{0};
+    // The keyboard note audition of the editor view that owns this renderer's regions.
+    std::atomic<NoteAudition*> keyboardAudition_{nullptr};
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(OpenTuneEditorRenderer)
 };

@@ -225,9 +225,6 @@ OpenTuneDocumentController::~OpenTuneDocumentController()
     revokeDocumentF0();
     transportRelay_->revoke();
     renderTerminalRelay_->clear();
-    auditionRoute_.keyboardAudition.store(nullptr, std::memory_order_release);
-    auditionRoute_.keyboardMixer.store(nullptr, std::memory_order_release);
-
     // 停止渲染服务：detach execution lease（清 lease、失败收敛排队 job，
     // 等待同步回调和异步 completion 全部归还）。
     if (contentRenderService_)
@@ -365,21 +362,48 @@ void OpenTuneDocumentController::verifyActiveAuditionOwnership()
     notePitchAudition_.revokeAll();
 }
 
-void OpenTuneDocumentController::setKeyboardAuditionSource(std::shared_ptr<NoteAudition> source)
+void OpenTuneDocumentController::registerKeyboardAuditionSource(std::shared_ptr<NoteAudition> source)
 {
     JUCE_ASSERT_MESSAGE_THREAD
     if (source != nullptr)
         keyboardAuditionSources_.push_back(std::move(source));
+}
 
-    // Retained by keyboardAuditionSources_ for the document lifetime: an audio
-    // callback that already loaded the pointer can finish without a lock.
-    // Ownership of keyboardMixer is never reset here: the first editor renderer
-    // to observe a published source keeps mixing every later source, so two
-    // renderers can never mix the same NoteAudition concurrently. Ownership is
-    // released only by the owning renderer's destructor.
-    auditionRoute_.keyboardAudition.store(
-        keyboardAuditionSources_.empty() ? nullptr : keyboardAuditionSources_.back().get(),
-        std::memory_order_release);
+void OpenTuneDocumentController::routeKeyboardAuditionSource(NoteAudition* source,
+                                                              juce::ARAPlaybackRegion* region) noexcept
+{
+    JUCE_ASSERT_MESSAGE_THREAD
+    auto* document = getDocumentController();
+    if (document == nullptr)
+        return;
+
+    // The region tells whose view is speaking. Do not replace another instance's source.
+    OpenTuneEditorRenderer* owner = nullptr;
+    if (region != nullptr)
+    {
+        for (auto* renderer : document->getEditorRenderers<OpenTuneEditorRenderer>())
+        {
+            if (editorRendererOwnsRegion(renderer, region))
+            {
+                owner = renderer;
+                break;
+            }
+        }
+    }
+
+    for (auto* renderer : document->getEditorRenderers<OpenTuneEditorRenderer>())
+    {
+        auto& slot = renderer->keyboardAudition_;
+        if (renderer == owner)
+        {
+            if (slot.load(std::memory_order_acquire) != source)
+                slot.store(source, std::memory_order_release);
+        }
+        else if (slot.load(std::memory_order_acquire) == source)
+        {
+            slot.store(nullptr, std::memory_order_release);
+        }
+    }
 }
 
 OpenTuneDocumentController::RenderTerminalSubscription
