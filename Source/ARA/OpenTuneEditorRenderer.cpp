@@ -1,4 +1,5 @@
 #include "OpenTuneEditorRenderer.h"
+#include "../Utils/NoteAudition.h"
 
 namespace OpenTune {
 
@@ -38,6 +39,8 @@ bool OpenTuneEditorRenderer::processBlock(juce::AudioBuffer<float>& buffer,
         {
             const auto grant = auditionGrant_.load(std::memory_order_acquire);
             audition_.mixForGrant(grant, buffer, buffer.getNumSamples(), rate, positionInfo.getIsPlaying());
+            if (auto* keyboard = keyboardAudition_.load(std::memory_order_acquire))
+                keyboard->mixIntoBuffer(buffer, buffer.getNumSamples(), rate);
         }
     }
     return true;

@@ -38,13 +38,6 @@ class NoteAudition;
 struct RenderJob;
 struct NoteGeneratorParams;
 
-// Only the keyboard source is shared. Its single mixer is claimed with a CAS.
-struct AuditionRoute
-{
-    std::atomic<NoteAudition*> keyboardAudition{nullptr};
-    std::atomic<juce::ARAEditorRenderer*> keyboardMixer{nullptr};
-};
-
 class OpenTuneDocumentController : public juce::ARADocumentControllerSpecialisation,
                                    private juce::AsyncUpdater
 {
@@ -255,10 +248,12 @@ public:
                                       double startSeconds, double endSeconds, float targetHz);
     void stopNotePitchAudition(uint64_t sessionId);
 
-    // Keyboard note audition. The editor view owns it, but as an item FX in REAPER that
-    // instance is a playback renderer and gets no audio blocks while stopped, so the
-    // realtime editor renderer of the document mixes it instead.
-    void setKeyboardAuditionSource(std::shared_ptr<NoteAudition> source);
+    // Keyboard note audition. Each editor view owns its own source; the document only keeps
+    // it alive. The view's edited playback region selects the editor renderer that mixes it,
+    // the same ownership rule as the drag audition. There is no document-wide "current"
+    // source: a document can host several OpenTune instances, each with its own view.
+    void registerKeyboardAuditionSource(std::shared_ptr<NoteAudition> source);
+    void routeKeyboardAuditionSource(NoteAudition* source, juce::ARAPlaybackRegion* region) noexcept;
 
     // Message-thread render work-state notification. The editor consumes every
     // signal as one RenderWork heartbeat mark; Completed/Failed additionally
@@ -273,9 +268,6 @@ public:
     using RenderTerminalSubscription = uint64_t;
     RenderTerminalSubscription subscribeRenderTerminalCallback(RenderTerminalCallback callback);
     void unsubscribeRenderTerminalCallback(RenderTerminalSubscription subscription);
-
-    /** Audio callbacks read this stable route; no controller API is touched there. */
-    AuditionRoute* getAuditionRoute() noexcept { return &auditionRoute_; }
 
     /** Shared PlayHeadState for all ARA roles bound to this document. The
      *  realtime editor renderer publishes host transport here; UI binds to this. */
@@ -379,7 +371,6 @@ private:
 
     NotePitchAudition notePitchAudition_;
 
-    AuditionRoute auditionRoute_;
     std::vector<std::shared_ptr<NoteAudition>> keyboardAuditionSources_;
 
     // Render work-state signals are published and dispatched on the message

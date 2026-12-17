@@ -94,6 +94,14 @@ struct OpenTuneDocumentControllerTestAccess
         return controller.notePitchAudition_.suppressionView().phase.load(std::memory_order_acquire) == 0;
     }
 
+    static bool hasKeyboardSource(const OpenTuneDocumentController& controller,
+                                  const NoteAudition* source)
+    {
+        return std::any_of(controller.keyboardAuditionSources_.begin(),
+                           controller.keyboardAuditionSources_.end(),
+                           [source](const auto& retained) { return retained.get() == source; });
+    }
+
     static NotePitchAudition& audition(OpenTuneDocumentController& controller)
     {
         return controller.notePitchAudition_;
@@ -195,6 +203,11 @@ struct AuditionRealtimeTestAccess
     {
         return editor.auditionGrant_.load();
     }
+
+    static NoteAudition* keyboardSource(const OpenTuneEditorRenderer& editor)
+    {
+        return editor.keyboardAudition_.load(std::memory_order_acquire);
+    }
 };
 
 struct PluginProcessorARALifecycleTestAccess
@@ -214,10 +227,6 @@ struct PluginProcessorARALifecycleTestAccess
         return processor.notePitchAuditionSessionId_;
     }
 
-    static AuditionRoute* auditionRoute(OpenTuneAudioProcessor& processor)
-    {
-        return processor.auditionRoute_.load(std::memory_order_acquire);
-    }
 };
 }
 
@@ -921,7 +930,8 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
         controller->unsubscribeRenderTerminalCallback(dedupSubscription);
     }
 
-    // A view-only instance borrows the keyboard audition route.
+    // A view-only instance registers its own keyboard source and routes it to the editor
+    // renderer that owns its region. Removing the view stops that routing.
     {
         auto viewProcessor = std::make_unique<OpenTune::OpenTuneAudioProcessor>();
         const auto allRoles = static_cast<ARA::ARAPlugInInstanceRoleFlags>(
@@ -930,15 +940,19 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
             static_cast<ARA::ARAPlugInInstanceRoleFlags>(ARA::kARAEditorViewRole);
         const auto* viewInstance = viewProcessor->bindToARA(documentControllerRef,
                                                             allRoles, editorViewRole);
-        auto* viewRoute = controller->getAuditionRoute();
+        auto* viewSource = &viewProcessor->getNoteAudition();
         if (expect(viewInstance != nullptr && viewProcessor->isEditorView()
                        && !viewProcessor->isEditorRenderer(),
                    "view_only_instance_binding_failed"))
-            expect(OpenTune::PluginProcessorARALifecycleTestAccess::auditionRoute(*viewProcessor)
-                       == viewRoute,
-                   "view_only_instance_did_not_borrow_the_audition_route");
-        expect(viewRoute->keyboardAudition.load(std::memory_order_acquire) != nullptr,
-               "view_only_keyboard_source_not_published");
+        {
+            expect(OpenTune::OpenTuneDocumentControllerTestAccess::hasKeyboardSource(
+                       *controller, viewSource),
+                   "view_only_keyboard_source_not_registered");
+            viewProcessor->setNotePitchAuditionTargetRegion(playbackRegion);
+            expect(PitchAccess::keyboardSource(firstEditor) == viewSource
+                       || PitchAccess::keyboardSource(secondEditor) == viewSource,
+                   "view_keyboard_source_not_routed_to_its_editor_renderer");
+        }
 
         // 渲染工作态订阅：每个信号都置 RenderWork 脏位（不依赖预听 sink），
         // 仅 Completed/Failed 按既有 (key, completed) 契约转发给预听。
@@ -977,8 +991,9 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
                "render_failure_was_not_forwarded_to_the_terminal_sink");
 
         viewProcessor.reset();
-        expect(viewRoute->keyboardAudition.load(std::memory_order_acquire) == nullptr,
-               "view_only_teardown_kept_the_keyboard_source_published");
+        expect(PitchAccess::keyboardSource(firstEditor) != viewSource
+                   && PitchAccess::keyboardSource(secondEditor) != viewSource,
+               "view_only_teardown_kept_the_keyboard_source_routed");
     }
 
     const auto lastSession = startFirst();
