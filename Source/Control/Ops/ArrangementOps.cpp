@@ -7,7 +7,6 @@
 #include "WriteEnvelope.h"
 
 #include "Content/EditableContentSnapshot.h"
-#include "Standalone/StandaloneUiControl.h"
 #include "Control/Edit/ControlUndoId.h"
 #include "PluginProcessor.h"
 #include "Utils/PlacementActions.h"
@@ -169,13 +168,6 @@ void reportRevealedTracks(ControlWriteEnvelope& envelope, const std::vector<int>
     effect.appendMember("trackIds", std::move(ids));
     effect.appendMember("revert", JsonValue());
     envelope.addSideEffect("tracksRevealed", std::move(effect));
-}
-
-/** After a change of the arrangement, let the editor synchronize its active selection. */
-void afterChange(ControlOpContext& context)
-{
-    if (auto* bridge = context.bridge())
-        bridge->onStructureChanged();
 }
 
 /** A revert recipe using one arrangement.edit op at the current arrangement revision. */
@@ -552,7 +544,6 @@ Result<JsonValue> runSplit(ControlOpContext& context, const EditParams& params, 
     const auto split = performPlacementSplit(processor, clip.trackId, clip.placement.placementId, plan, outcome);
     if (split.undoEntryId == 0)
         return controlOpError("UNSUPPORTED", "upstream_absent", "OpenTune did not split the clip at this position");
-    afterChange(context);
 
     const auto after = controlLivePlacements(context);
     envelope.addRemoved("placement", placementRef(clip.placementId), JsonValue::string(label));
@@ -598,7 +589,6 @@ Result<JsonValue> runMerge(ControlOpContext& context, const EditParams& params, 
     if (merge.undoEntryId == 0)
         return controlOpError("INVALID_ARGUMENT", "merge_not_possible",
                               "OpenTune did not merge the clips: their keys or their pitch analyses do not join");
-    afterChange(context);
 
     const auto after = controlLivePlacements(context);
     addRemoved();
@@ -629,7 +619,6 @@ Result<JsonValue> runDelete(ControlOpContext& context, const EditParams& params,
         deletion = performPlacementDelete(processor, keys, outcomes);
         if (deletion.undoEntryId == 0)
             return controlOpError("INTERNAL", "", "OpenTune did not delete the clip");
-        afterChange(context);
         if (item.clips.size() != outcomes.size())
             return controlOpErrorAfterChange("INTERNAL", "",
                                              "OpenTune did not delete every clip; read the project again");
@@ -754,10 +743,8 @@ Result<JsonValue> runInPlace(ControlOpContext& context, const EditParams& params
     UndoOriginScope originScope(processor.getUndoManager(), UndoOrigin::Control);
     const auto applied = performPlacementEdit(processor, plan);
     const bool changed = applied.undoEntryId != 0;
-    if (changed) {
-        afterChange(context);
+    if (changed)
         reportRevealedTracks(envelope, applied.revealedTracks);
-    }
     if (applied.refusedAfterChange)
         return controlOpErrorAfterChange(
             "INTERNAL", "",
@@ -913,7 +900,6 @@ Result<JsonValue> runCopy(ControlOpContext& context, const CopyParams& params)
     if (copies.empty())
         return controlOpError("INTERNAL", "",
                               "OpenTune could not copy the content of a clip or insert the copied clip");
-    afterChange(context);
 
     // created: the new clips, then their contents; idMap relates every source to its copy.
     const auto after = controlLivePlacements(context);

@@ -5,10 +5,12 @@
 //    端点——窗口 [48,52) 发射修正值、窗口 [48,60) 整段跳过（OpenTune），
 //    OpenDyne 在跳过区回落 original×gapRatio。两窗口 × 两 scheme 的缓存路径
 //    与直算路径逐点一致。
-// 3. 缓存键 = 强持有的不可变内容对象（PitchCurveSnapshot / TimeGridSnapshot）
-//    + gapRatio + placement 投影 4 double + scheme：插件路径每次读取新建外层
-//    快照，内层对象身份稳定 → 命中。
-// 4. 拖拽预览（owner ≠ committed）与空曲线（导入待分析）不缓存返回空。
+// 3. 缓存键 = 帧轴数值 + committed 网格身份 + placement 投影。
+// 4. 拖拽修正曲线与基础快照共享原始 F0、能量和时间数组，独立保留修正段。
+
+#include "../Source/Standalone/UI/PianoRoll/PianoRollRenderer.h"
+#include "../Source/Standalone/UI/PianoRoll/InteractionState.h"
+#include "../Source/Content/ContentEditCommands.h"
 
 #include "../Source/Standalone/UI/PianoRoll/F0VisualCache.h"
 #include "../Source/Standalone/UI/PianoRoll/F0VisualSegments.h"
@@ -390,9 +392,77 @@ bool testF0VisualCacheStoreKeys()
     check(store.resolve(retuned.owner, retuned.owner, retuned.projection) == first,
           "same frame axis reuses the timeline array across curve objects");
 
-    // 拖拽预览（owner ≠ committed，帧轴不变）→ 与 committed 共用同一条目。
-    const auto* previewEntry = store.resolve(retuned.owner, fx.owner, fx.projection);
-    check(previewEntry == first, "preview pair reuses the committed time array");
+    // 通过真实的规划入口生成拖拽曲线，绘制期间只借用草稿音符。
+    InteractionState state;
+    auto& draft = state.noteDraft;
+    draft.active = true;
+    draft.expectedNotesRevision = fx.owner->notesRevision;
+    draft.workingNotes = fx.owner->notes;
+    draft.workingNotes.front().pitch = 330.0f;
+    draft.workingNotes.front().pitchOffset = 2.0f;
+    auto plan = ContentEditCommands::planNoteCorrectionInRanges(
+        *fx.owner, draft.workingNotes, {{8, 24}}, {{0.064, 0.7}}, 1.0f, {});
+    check(plan.has_value(), "note drag creates a correction plan");
+    if (!plan) return false;
+    state.noteDrag.previewCurve = std::move(plan->curve);
+    PianoRollRenderer::ContentRenderItem item;
+    item.ownerSnapshot = item.committedSnapshot = fx.owner;
+    item.displayNotes = &draft.workingNotes;
+    item.previewCurve = state.noteDrag.previewCurve;
+    const auto* preview = item.correctionCurve();
+    const auto& base = *fx.owner->pitchCurve;
+    check(preview != &base && preview == state.noteDrag.previewCurve.get(),
+          "render pass uses the planned curve");
+    check(!base.getOriginalF0().empty() && preview->getOriginalF0().data() == base.getOriginalF0().data(),
+          "preview shares the nonempty original F0 array");
+    check(!base.getOriginalEnergy().empty() && preview->getOriginalEnergy().data() == base.getOriginalEnergy().data(),
+          "preview shares the nonempty original energy array");
+    const auto* previewEntry = store.resolve(item.ownerSnapshot, item.committedSnapshot, fx.projection);
+    check(previewEntry == first && previewEntry->timelineSeconds.data() == first->timelineSeconds.data(),
+          "preview reuses committed time array");
+    check(item.displayNotes->front().pitchOffset == 2.0f && fx.owner->notes.front().pitchOffset == 0.0f,
+          "draft note does not mutate the base note");
+
+    // 与把曲线发布为正式结果后的逐帧数值对比，包括全局移调的空档。
+    EditableContentSnapshot published;
+    published.pitchCurve = item.previewCurve;
+    published.pitchShiftSettings = fx.owner->pitchShiftSettings;
+    const auto effective = [](const EditableContentSnapshot& content, const PitchCurveSnapshot* correction) {
+        std::vector<float> values(kFrames);
+        content.forEachEffectiveF0Span(0, kFrames, [&](int start, const float* data, int length, float gain) {
+            for (int i = 0; i < length; ++i)
+                values[static_cast<std::size_t>(start + i)] = data[i] * gain;
+        }, correction);
+        return values;
+    };
+    const auto display = effective(*item.ownerSnapshot, preview);
+    check(display == effective(published, nullptr) && display != effective(*fx.owner, nullptr),
+          "preview emits the published correction and effective gaps");
+    check(base.getCorrectionSegments().front().f0Data.front() == 220.0f,
+          "planning leaves the original correction layer untouched");
+    auto updated = std::make_shared<EditableContentSnapshot>(makeContentSnapshot(fx.state));
+    ++updated->notesRevision;
+    updated->notes.front().pitchOffset = -3.0f;
+    const auto* updatedEntry = store.resolve(updated, updated, fx.projection);
+    check(!state.displaysNoteDraft(updated->notesRevision, updated->pitchCurve.get())
+              && draft.active && draft.expectedNotesRevision == fx.owner->notesRevision
+              && updated->notes.front().pitchOffset != draft.workingNotes.front().pitchOffset,
+          "external revision rejects both draft notes and corrections without cancelling the transaction");
+    check(updatedEntry == first && updated->timeGrid == fx.owner->timeGrid
+              && updated->pitchCurve.get() == &base && updated->pitchCurve->isVocoderFrame(8) == base.isVocoderFrame(8),
+          "notes-only revision retains the committed frame axis, analysis and correction mask");
+    check(state.displaysNoteDraft(fx.owner->notesRevision, &base)
+              && !state.displaysNoteDraft(fx.owner->notesRevision, retuned.owner->pitchCurve.get()),
+          "a correction draft requires its original F0 owner");
+    state.noteDrag.previewCurve.reset();
+    check(state.displaysNoteDraft(updated->notesRevision, updated->pitchCurve.get()),
+          "an ordinary note draft without a preview curve remains visible");
+    state.noteDrag.previewCurve = item.previewCurve;
+    state.resetTransient();
+    check(!state.noteDrag.previewCurve && !draft.active && item.correctionCurve() == preview,
+          "cancellation clears the draft while the render pass retains its curve");
+    item.previewCurve.reset();
+    check(item.correctionCurve() == &base, "without preview the base curve is used");
 
     // 帧轴变更（帧数不同）→ 重建独立条目。
     auto shorter = makeFixture();

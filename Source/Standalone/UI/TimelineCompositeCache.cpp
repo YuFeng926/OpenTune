@@ -20,8 +20,7 @@ bool ForegroundGenerationSignature::operator==(const ForegroundGenerationSignatu
     return pixelsPerSecond == o.pixelsPerSecond
         && renderScale == o.renderScale
         && trackHeight == o.trackHeight
-        && contentRevision == o.contentRevision
-        && selectionRevision == o.selectionRevision;
+        && contentRevision == o.contentRevision;
 }
 
 void TimelineCompositeCache::prepare(
@@ -30,13 +29,16 @@ void TimelineCompositeCache::prepare(
     int64_t firstTimeTile, int64_t lastTimeTile,
     int firstVertRow, int lastVertRow,
     TileBuilder backgroundBuilder,
-    TileBuilder foregroundBuilder)
+    TileBuilder foregroundBuilder,
+    juce::Rectangle<int64_t> retainedTiles)
 {
-    // Evict tiles outside coverage
+    // Retained surface pixels may outlive the playback preparation window. Keep
+    // their source tiles without filling the gap or changing the build range.
     for (auto it = tiles_.begin(); it != tiles_.end(); ) {
         const auto& key = it->first;
-        if (key.timeTile < firstTimeTile || key.timeTile > lastTimeTile
-            || key.vertRow < firstVertRow || key.vertRow > lastVertRow)
+        const bool inCoverage = key.timeTile >= firstTimeTile && key.timeTile <= lastTimeTile
+            && key.vertRow >= firstVertRow && key.vertRow <= lastVertRow;
+        if (!inCoverage && !retainedTiles.contains(key.timeTile, key.vertRow))
             it = tiles_.erase(it);
         else
             ++it;

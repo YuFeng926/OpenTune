@@ -235,7 +235,8 @@ private:
     juce::Rectangle<float> topBarBounds() const;
     void commitSettings();
     bool removeFilterAt(int index);
-    void updateHoverBandFade(double dt);
+    bool updateHoverBandFade(double dt);
+    void repaintGraph();
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(EqPopupComponent)
 };

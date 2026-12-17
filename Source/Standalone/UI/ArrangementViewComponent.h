@@ -253,11 +253,19 @@ private:
     bool requestTransition_ = false;
     static constexpr double kContinuousTransitionDurationSec = 0.18;
 
+    using PlacementSelectionKey = StandaloneArrangement::PlacementSelectionKey;
+    using PlacementSelectionState = StandaloneArrangement::SelectionState;
+    using PlacementKeys = std::set<PlacementSelectionKey>;
+
     // ---- View retained surface helper methods ----
     juce::Rectangle<int> timeAxisRect() const noexcept;
+    juce::Rectangle<float> surfaceDestination() const;
     void surfaceInvalidate();
     void surfaceRebuildFromReadyTiles(int64_t firstTile, int64_t lastTile);
     void surfaceScrollAndFillExposed(int64_t newOriginPx, int64_t firstTile, int64_t lastTile);
+    void composeSurface(int64_t firstTile, int64_t lastTile, juce::RectangleList<int> dirty,
+                        const PlacementKeys& selected);
+    juce::RectangleList<int> placementRegions(const PlacementKeys& keys) const;
     juce::Rectangle<int> playheadDirtyRect() const;
     // ---- Timeline rendering pipeline ----
     TimelineViewportCamera camera_{0.0, TimelineViewportCamera::kDefaultPixelsPerSecond};
@@ -265,9 +273,8 @@ private:
     double tileCoverageEndSeconds_ = 0.0;
     WaveformMipmapCache waveformMipmapCache_;
 
-    // Last render background signature — only used to detect BPM/time sig/display mode changes
+    // Published tile signatures for the retained surface.
     BackgroundGenerationSignature lastBgSignature_{};
-    // Last render foreground signature — only used to detect content/selection revision changes
     ForegroundGenerationSignature lastFgSignature_{};
 
     juce::ScrollBar horizontalScrollBar_{ false };
@@ -300,11 +307,10 @@ private:
 
     BackgroundGenerationSignature makeBackgroundSignature() const;
     ForegroundGenerationSignature makeForegroundSignature() const;
-    uint64_t computeSelectionRevision() const noexcept;
     void buildCompositeBackground(juce::Graphics& g, juce::Rectangle<int> tileBounds,
                                   TimelineCompositeCache::TileKey key);
     void buildCompositeForeground(juce::Graphics& g, juce::Rectangle<int> tileBounds,
-                                  TimelineCompositeCache::TileKey key);
+                                  TimelineCompositeCache::TileKey key, const PlacementKeys& selected = {});
     void prepareCoverageCompositeTiles();
 
     // Smooth scrolling
@@ -329,8 +335,7 @@ private:
 
 
     // === 多选支持 ===
-    using PlacementSelectionKey = StandaloneArrangement::PlacementSelectionKey;
-    using PlacementSelectionState = StandaloneArrangement::SelectionState;
+    void applyPlacementSelection(const PlacementSelectionState& selection);
     PlacementSelectionKey shiftAnchor_;
     bool hasShiftAnchor_{false};
 
@@ -370,6 +375,8 @@ private:
                                                  double deltaSeconds,
                                                  int trackDelta) const;
 
+    juce::Rectangle<int> moveDragBounds(const MoveDragStartState& state,
+                                         const MoveDragResolvedTarget& target) const;
     std::vector<MoveDragStartState> resolveMoveDragParticipants(const HitTestResult& hit) const;
     bool beginMoveDrag(const HitTestResult& hit, juce::Point<int> mousePos);
     void finishMoveDrag(const juce::MouseEvent& e);

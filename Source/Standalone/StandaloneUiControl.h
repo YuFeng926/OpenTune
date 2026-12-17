@@ -86,10 +86,6 @@ public:
     /** The busy state; nullopt when not supported (the control API then cannot tell). */
     virtual std::optional<BusyState> queryBusy() const { return std::nullopt; }
 
-    /** One of the reasons of queryBusy() changed (a gesture, a dialog, a project operation, an import, an
-        export): the control API re-evaluates its BUSY checks. Default: nothing. Message thread. */
-    virtual void busyStateChanged() {}
-
     // ---- Notifications after changes made through the control API -----------------------------
 
     /** Tracks or placements were added, removed or moved. Default: nothing. */

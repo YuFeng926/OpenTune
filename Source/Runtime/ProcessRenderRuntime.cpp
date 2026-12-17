@@ -89,8 +89,7 @@ thread_local int t_activeAsyncDeliveries = 0;
 // ==============================================================================
 // Effective F0 Materialization
 // ==============================================================================
-// 将 contentSnap 的 forEachEffectiveF0Span 复制与 gain 应用封装为文件内函数，
-// 消除 leading lookback、trailing lookahead、主 chunk 三处完全相同的逻辑。
+// 路由只检查当前块，Vocoder 使用同一 gain 规则物化完整时间线。
 
 std::vector<float> materializeEffectiveF0Range(
     const EditableContentSnapshot& contentSnap, int startFrame, int endFrame)
@@ -1583,64 +1582,37 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
         return;
     }
 
-    const auto contentSnap = job.contentSnapshot;
-
-    auto pitchCurve = contentSnap->pitchCurve;
-
-    std::vector<float> monoAudio;
-    std::vector<float> vocoderF0;
-    std::vector<float> vocoderUv;
-
     auto coreJob = std::move(job);
+    const auto& contentSnap = coreJob.contentSnapshot;
+    const auto& pitchCurve = contentSnap->pitchCurve;
     FrozenRenderBoundaries boundaries;
-    int numFrames = 0;
-    bool clipFound = false;
-    bool boundariesFrozen = false;
 
     // 边界冻结使用唯一渲染 hop（RenderChunkPlanner::kRenderHopSize），与
     // Vocoder domain 配置无关；vocoder 配置延后到真实 mel/vocoder 分支前获取。
     const int audioNumSamples = coreJob.audioBuffer->getNumSamples();
     const int audioNumChannels = coreJob.audioBuffer->getNumChannels();
-
-    if (freezeRenderBoundaries(audioNumSamples,
-                               coreJob.startSample,
-                               coreJob.endSampleExclusive,
-                               RenderChunkPlanner::kRenderHopSize,
-                               boundaries))
-    {
-        boundariesFrozen = true;
-        if (audioNumChannels > 0)
-        {
-            numFrames = boundaries.frameCount;
-            monoAudio.resize(static_cast<size_t>(boundaries.synthSampleCount), 0.0f);
-            const float* ch0 = coreJob.audioBuffer->getReadPointer(0);
-            for (int64_t i = 0; i < boundaries.publishSampleCount; ++i)
-                monoAudio[static_cast<size_t>(i)] = ch0[static_cast<int>(boundaries.trueStartSample + i)];
-            ChannelLayoutLog::logChunkRender(
-                static_cast<juce::int64>(coreJob.contentKey.objectId),
-                audioNumChannels);
-            clipFound = true;
-        }
-    }
-    if (!boundariesFrozen)
+    if (!freezeRenderBoundaries(audioNumSamples,
+                                coreJob.startSample,
+                                coreJob.endSampleExclusive,
+                                RenderChunkPlanner::kRenderHopSize,
+                                boundaries))
     {
         // claim 身份不成立：以原始 claim 结算失败，不推诿给其他代际。
         failFrozen("Render chunk boundaries could not be frozen (startSample="
                    + juce::String(coreJob.startSample)
                    + ", endSampleExclusive=" + juce::String(coreJob.endSampleExclusive)
-                   + ", audioSamples=" + juce::String(coreJob.audioBuffer->getNumSamples())
+                   + ", audioSamples=" + juce::String(audioNumSamples)
                    + ", hopSize=" + juce::String(RenderChunkPlanner::kRenderHopSize) + ")");
         return;
     }
-    if (!clipFound || monoAudio.empty() || numFrames <= 0)
+    if (audioNumChannels <= 0)
     {
-        // 无原始音频可发布：保持既有失败语义
-        failFrozen("Render audio chunk could not be prepared for publication (clipFound="
-                   + juce::String(clipFound ? "true" : "false")
-                   + ", monoSamples=" + juce::String(static_cast<juce::int64>(monoAudio.size()))
-                   + ", frames=" + juce::String(numFrames) + ")");
+        failFrozen("Render audio chunk could not be prepared for publication "
+                   "(clipFound=false, monoSamples=0, frames=0)");
         return;
     }
+    ChannelLayoutLog::logChunkRender(
+        static_cast<juce::int64>(coreJob.contentKey.objectId), audioNumChannels);
 
     const auto decision = decideRoute(*contentSnap, boundaries, coreJob.lightPitchEnabled);
     if (decision.failureReason.isNotEmpty())
@@ -1659,9 +1631,10 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
     const double f0FrameRate = decision.f0FrameRate;
     const double firstSampleFramePhase = decision.firstSampleFramePhase;
 
+    const float* chunkAudio = route == RenderRoute::Blank ? nullptr
+        : coreJob.audioBuffer->getReadPointer(0) + boundaries.trueStartSample;
     if (route == RenderRoute::Raw)
-        publishedAudio.assign(monoAudio.begin(),
-                              monoAudio.begin() + static_cast<size_t>(boundaries.publishSampleCount));
+        publishedAudio.assign(chunkAudio, chunkAudio + boundaries.publishSampleCount);
 
     if (route == RenderRoute::AutoTune)
     {
@@ -1729,7 +1702,7 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
         const std::vector<AutoTunePeriodDetector::DetectedPeriod>
             detectorFrames = AutoTunePeriodDetector::analyze(
                 shifterLookbehind, shifterLookbehindSamples,
-                monoAudio.data(), detectorNumSamples,
+                chunkAudio, detectorNumSamples,
                 RenderCache::kSampleRate,
                 originalF0Full.data(), originalF0Size, f0FrameRate,
                 static_cast<double>(f0StartFrame) + firstSampleFramePhase);
@@ -1751,7 +1724,7 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
             safeNumF0Frames, pitchCurve->getOriginSeconds());
 
         auto repair = autoTuneShifter.shiftChunkWithOctaveRepair(
-            monoAudio.data(),
+            chunkAudio,
             detectorNumSamples,
             originalF0Full.data() + f0StartFrame,
             autoTuneTargetF0.data(),
@@ -1828,36 +1801,47 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
         conditioningConfig.nMels = conditioningBins;
         conditioningConfig.fMax = fMax;
 
+        // 只有末块可能需要补零。其余块直接借用 job 的只读首声道。
+        const float* synthInput = chunkAudio;
+        std::vector<float> paddedAudio;
+        if (boundaries.synthSampleCount > boundaries.publishSampleCount)
+        {
+            paddedAudio.resize(static_cast<size_t>(boundaries.synthSampleCount), 0.0f);
+            std::copy_n(chunkAudio, boundaries.publishSampleCount, paddedAudio.data());
+            synthInput = paddedAudio.data();
+        }
+        const int synthSamples = static_cast<int>(boundaries.synthSampleCount);
         const bool linearSpec = vocoderCfg.conditioningType == VocoderConditioningType::LogLinearSpec;
-        std::vector<float> conditioning;
-        int actualFrames = 0;
         auto conditioningResult = linearSpec
-            ? computeLogLinearSpectrogram(monoAudio.data(),
-                                          static_cast<int>(monoAudio.size()),
-                                          numFrames,
-                                          conditioningConfig)
-            : computeLogMelSpectrogram(monoAudio.data(),
-                                       static_cast<int>(monoAudio.size()),
-                                       numFrames,
-                                       conditioningConfig);
+            ? computeLogLinearSpectrogram(synthInput, synthSamples, boundaries.frameCount, conditioningConfig)
+            : computeLogMelSpectrogram(synthInput, synthSamples, boundaries.frameCount, conditioningConfig);
         if (!conditioningResult.ok())
         {
             failFrozen(juce::String(conditioningResult.error().fullMessage()));
             return;
         }
 
-        conditioning = std::move(conditioningResult).value();
-        actualFrames = static_cast<int>(conditioning.size() / conditioningConfig.nMels);
+        auto conditioning = std::move(conditioningResult).value();
+        const int actualFrames = static_cast<int>(conditioning.size() / conditioningConfig.nMels);
 
-        // Gap filling remains the ordinary vocoder's complete-timeline conditioning rule.
-        const auto& originalF0 = pitchCurve->getOriginalF0();
-        auto vocoderSourceF0 = materializeEffectiveF0Range(
-            *contentSnap, 0, static_cast<int>(originalF0.size()));
-        const auto preFillF0 = vocoderSourceF0;
-        OpenTune::fillF0GapsForVocoder(vocoderSourceF0, pitchCurve->getErasedRanges());
+        // 单块只用栈上的结果，多块共用本次渲染快照。先在局部完成填隙，
+        // 异常退出时不会把未完成的轨道留给后续块。
+        RenderJob::VocoderF0 localF0;
+        auto& track = coreJob.vocoderF0 ? *coreJob.vocoderF0 : localF0;
+        const auto& erasedRanges = pitchCurve->getErasedRanges();
+        if (track.filled.empty())
+        {
+            auto preFill = materializeEffectiveF0Range(
+                *contentSnap, 0, static_cast<int>(pitchCurve->size()));
+            auto filled = preFill;
+            fillF0GapsForVocoder(filled, erasedRanges);
+            track = {std::move(preFill), std::move(filled)};
+        }
 
-        vocoderF0.assign(static_cast<size_t>(actualFrames), 0.0f);
-        vocoderUv.assign(static_cast<size_t>(actualFrames), 0.0f);
+        std::vector<float> vocoderF0(static_cast<size_t>(actualFrames), 0.0f);
+        std::vector<float> vocoderUv(static_cast<size_t>(actualFrames), 0.0f);
+        auto erased = std::partition_point(erasedRanges.begin(), erasedRanges.end(),
+            [f0StartFrame](const F0FrameRange& r) { return r.endFrameExclusive <= f0StartFrame; });
         // 帧号由时间线的乘法判据给出，插值小数在同一网格上取：
         // 连续帧位置在最坏情况会落到 -1 ULP，用它判断越界会把合法帧误丢。
         const F0Timeline melTimeline = F0Timeline::forCurve(*pitchCurve);
@@ -1877,21 +1861,17 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
             const double frac = TimeCoordinate::secondsToStepPosition(
                 melTimeSec - melTimeline.timeAtFrame(globalIdx0), melTimeline.secondsPerFrame());
             const int globalIdx1 = f0StartFrame + srcIdx1;
-            const auto isErased = [&](int frame) {
-                return std::any_of(pitchCurve->getErasedRanges().begin(), pitchCurve->getErasedRanges().end(),
-                    [frame](const F0FrameRange& range) { return frame >= range.startFrame && frame < range.endFrameExclusive; });
-            };
-            const bool erased0 = isErased(globalIdx0);
-            const bool erased1 = isErased(globalIdx1);
-            const float f0_0 = erased0 ? 0.0f : (globalIdx0 >= 0
-                && globalIdx0 < static_cast<int>(vocoderSourceF0.size())
-                ? vocoderSourceF0[static_cast<size_t>(globalIdx0)] : 0.0f);
-            const float f0_1 = erased1 ? 0.0f : (globalIdx1 >= 0
-                && globalIdx1 < static_cast<int>(vocoderSourceF0.size())
-                ? vocoderSourceF0[static_cast<size_t>(globalIdx1)] : 0.0f);
-            if (erased0 || erased1)
-                vocoderF0[static_cast<size_t>(i)] = 0.0f;
-            else if (f0_0 > 0.0f && f0_1 > 0.0f)
+            // mel 帧按时间递增，两端相邻或同帧。命中任一端时 F0 与 UV 都保持零。
+            while (erased != erasedRanges.end() && erased->endFrameExclusive <= globalIdx0)
+                ++erased;
+            if (erased != erasedRanges.end() && erased->startFrame <= globalIdx1)
+                continue;
+
+            const auto left = static_cast<size_t>(globalIdx0);
+            const auto right = static_cast<size_t>(globalIdx1);
+            const float f0_0 = track.filled[left];
+            const float f0_1 = track.filled[right];
+            if (f0_0 > 0.0f && f0_1 > 0.0f)
                 vocoderF0[static_cast<size_t>(i)] =
                     static_cast<float>(std::exp(std::log(f0_0) * (1.0 - frac) + std::log(f0_1) * frac));
             else if (f0_0 > 0.0f)
@@ -1899,13 +1879,8 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
             else if (f0_1 > 0.0f)
                 vocoderF0[static_cast<size_t>(i)] = f0_1;
 
-            const bool voiced0 = globalIdx0 >= 0
-                && globalIdx0 < static_cast<int>(preFillF0.size())
-                && preFillF0[static_cast<size_t>(globalIdx0)] > 0.0f;
-            const bool voiced1 = globalIdx1 >= 0
-                && globalIdx1 < static_cast<int>(preFillF0.size())
-                && preFillF0[static_cast<size_t>(globalIdx1)] > 0.0f;
-            vocoderUv[static_cast<size_t>(i)] = (erased0 || erased1) ? 0.0f : ((voiced0 || voiced1) ? 1.0f : 0.0f);
+            if (track.preFill[left] > 0.0f || track.preFill[right] > 0.0f)
+                vocoderUv[static_cast<size_t>(i)] = 1.0f;
         }
 
         // ---- 阶段 A：执行（持执行权；此处不做任何逐样本后处理）----
@@ -1984,8 +1959,8 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
         publishedAudio = applyPerNoteEq(contentSnap->notes, boundaries, std::move(publishedAudio));
 
     // ---- 阶段 C：候选就绪 + 域锁内短提交 ----
-    // 候选（PCM 预算、canonical 快照、被替代 owner）在域锁外构建；域锁内只复核
-    // 双代际、写 chunk 状态并发布候选。prepared 收尾在域锁外由 finish() 完成。
+    // prepareChunkCompletion 在域锁外构建候选和 prepared 快照。域锁内只复核
+    // 双代际、写 chunk 状态并发布候选。finish() 在域锁外仅负责收集。
     // 事务在走完 finish/丢弃后先析构，再进入失败结算（结算需要 cache 写事务）。
     bool retired = false;
 #if defined(OPENTUNE_RENDER_COMMIT_TEST_HOOKS)

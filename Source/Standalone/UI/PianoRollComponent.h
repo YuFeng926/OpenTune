@@ -575,9 +575,10 @@ private:
     bool selectNotesOverlappingFrames(int startFrame, int endFrameExclusive);
     juce::Rectangle<int> getNoteBounds(const Note& note) const;
     juce::Rectangle<int> getNotesBounds(const std::vector<Note>& notes) const;
-    juce::Rectangle<int> getHandDrawPreviewBounds() const;
-    juce::Rectangle<int> getLineAnchorPreviewBounds() const;
-    void invalidateLiveNotes(const std::vector<Note>& beforeNotes, const std::vector<Note>& afterNotes);
+    juce::Rectangle<int> getHandDrawPreviewBounds(const PianoRollToolHandler::PointerView& view) const;
+    juce::Rectangle<int> getLineAnchorPreviewBounds(const PianoRollToolHandler::PointerView& view) const;
+    void invalidateLiveNotes(const std::vector<Note>& beforeNotes, const std::vector<Note>& afterNotes,
+                             const EditableContentSnapshot* snapshot);
     void invalidateSelectionFeedback();
     void invalidateInteractionPreview(const juce::Rectangle<int>& bounds);
     void parameterTargetWillChange(Listener::ParameterTargetChangePolicy policy);
@@ -645,7 +646,7 @@ private:
     std::optional<ViewportState> savedOpenDyneZoomState_;
     void saveOpenDyneZoomState();
     void restoreOpenDyneZoomState();
-    void fitToNote(const Note& note);
+    void fitToNote(const Note& note, const PianoRollTimeMap& map);
 
     float dragStartVerticalScrollOffset_ = 0.0f;
     double dragStartVisibleStartSeconds_ = 0.0;
@@ -775,7 +776,11 @@ private:
     // Accessibility: per-note UIA children and speech for the keyboard-selected note.
     class NoteAccessibilityItem;
     std::vector<std::unique_ptr<NoteAccessibilityItem>> noteAccessibilityItems_;
+    void installCommittedNotes(const EditableContentSnapshot& snapshot);
     void syncNoteAccessibilityItems();
+    void syncNoteAccessibilityItems(const TimeGridSnapshot* grid);
+    juce::Rectangle<int> getNoteBounds(const Note& note, const PianoRollTimeMap& map) const;
+    void commitViewportGeometry();
     void clearNoteAccessibilityItems();
     void handleKeyboardNote(PianoRollToolHandler::KeyboardNoteEvent event, const std::vector<Note>& notes, int index);
     enum class NoteDetail { Navigation, Target, Full };

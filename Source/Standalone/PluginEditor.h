@@ -264,7 +264,6 @@ private:
     void applyImportDropTarget(ImportDropTarget target, const juce::File& file);
     void updateImportDropPreview(ImportDropTarget target);
     void clearImportDropPreview();
-    void notifyControlBusyStateChanged();
     void finishImport();
 
     bool rejectProjectOperationIfBusy();
@@ -385,7 +384,7 @@ private:
     std::unique_ptr<PendingExport> pendingExport_;
     // 导入进行态由产品唯一编排提供：非空且未 finished() 即「导入进行中」。
     std::unique_ptr<StandaloneMediaOperations::ImportOperation> importOperation_;
-    // 已做过表现层（选择/钢琴卷帘/F0/显轨）的已提交项数。
+    // 已做过表现层（选择、焦点、缩放与 F0）的已提交项数。
     int presentedImportCount_ = 0;
 
     // Layout constants

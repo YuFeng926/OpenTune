@@ -1186,7 +1186,7 @@ bool runRenderWorkSignalRegression(OpenTune::OpenTuneDocumentController& control
     using CacheAccess = OpenTune::RenderCacheLifecycleTestAccess;
     using ControllerAccess = OpenTune::OpenTuneDocumentControllerTestAccess;
     const auto documentCache = documentService->getOrCreateRenderCache(settledKey);
-    auto pinned = CacheAccess::readPrepared(*documentCache);
+    auto pinned = CacheAccess::readPlayback(*documentCache);
     for (double rate : {48000.0, 44100.0, 48000.0, 44100.0, 96000.0})
         documentService->preparePlaybackSampleRate(rate);
     expect(!ControllerAccess::collectionQueued(controller), "retry_queued_before_settlement");
@@ -1249,8 +1249,9 @@ bool runRenderWorkSignalRegression(OpenTune::OpenTuneDocumentController& control
     expect(queuedAtSettlement && !ControllerAccess::collectionQueued(controller),
            "settlement_did_not_run_one_shot_collection");
     pinned = {};
-    const auto latest = CacheAccess::readPrepared(*documentCache);
-    expect(latest && latest->sampleRate == 96000.0, "fifth_generation_stale_after_retry");
+    const auto latest = CacheAccess::readPlayback(*documentCache);
+    expect(latest && latest->prepared && latest->prepared->sampleRate == 96000.0,
+           "fifth_generation_stale_after_retry");
 
     {
         const auto settledSignals = signalsFor(settledKey);        const auto stats = settledCache->getChunkStats();

@@ -24,7 +24,7 @@ class F0InferenceService;
  * held). In the VST3 build the module itself is pinned for process lifetime
  * (Source/Utils/Vst3ModulePin.cpp), so Env/service state survives instance
  * teardown and is released only at process exit. The F0 service configures
- * on init and creates/destroys ONNX sessions on demand per extraction call.
+ * on init and reuses one matching extractor across successful calls.
  * Actual owners (processors, DCs) resolve the service via getF0Service();
  * there is no attach/detach lease — the singleton is process-lifetime.
  */

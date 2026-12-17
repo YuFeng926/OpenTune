@@ -15,7 +15,7 @@ ProcessF0Runtime& ProcessF0Runtime::getInstance()
 {
     // 进程寿命 heap 单例：显式分配、永不析构，避免 DLL detach（持 loader lock）
     // 时执行静态析构。VST3 构建中模块已被 pin（Vst3ModulePin.cpp），单例与其
-    // 持有的 Env / 服务存活到进程退出；F0 session 由 extractF0 按需创建并返回前析构。
+    // 持有的 Env / 服务存活到进程退出；F0 服务按需创建并复用匹配的提取器。
     static auto* instance = new ProcessF0Runtime();
     return *instance;
 }

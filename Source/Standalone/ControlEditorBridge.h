@@ -3,8 +3,6 @@
 
 #include "StandaloneUiControl.h"
 
-#include <juce_gui_basics/juce_gui_basics.h>
-
 #include <memory>
 
 namespace OpenTune {
@@ -31,7 +29,7 @@ class ControlTrackColourWatch;
  *
  * Threading: message thread, like the editor.
  */
-class ControlEditorBridge final : public StandaloneUiControl, private juce::MouseListener
+class ControlEditorBridge final : public StandaloneUiControl
 {
 public:
     explicit ControlEditorBridge(OpenTuneAudioProcessorEditor& editor);
@@ -42,7 +40,6 @@ public:
 
     std::optional<ProjectInfo> projectInfo() const override;
     std::optional<BusyState> queryBusy() const override;
-    void busyStateChanged() override;
     void onStructureChanged() override;
     UndoAction* performUndoRedo(bool undo, const std::function<bool(UndoAction*)>& validateTop) override;
     void onTimeGridChanged() override;
@@ -99,8 +96,6 @@ public:
                                                                    const std::string& reason) override;
 
 private:
-    void mouseUp(const juce::MouseEvent& event) override;
-
     /** The placement the arrangement selects on its active track, or 0. */
     std::uint64_t activeSelection() const;
 

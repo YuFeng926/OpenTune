@@ -41,6 +41,7 @@ public:
     static constexpr float kAnchorHoverRadius   = 4.9f;
     static constexpr float kHaloNormalRadius    = 5.6f;
     static constexpr float kHaloHoverRadius     = 7.1f;
+    static constexpr float kHoverGlowRadius     = 13.5f;
 
     // ── ViewRange 双圆形按钮 ──
     static constexpr float kViewRangeCircleRadius = 16.0f;
@@ -63,11 +64,11 @@ public:
     EqGraphRenderer() = default;
 
     // ── 坐标映射 ──
-    void setGraphBounds(juce::Rectangle<float> bounds) { graphBounds_ = bounds; }
-    void setViewGainRangeDb(double rangeDb) { gainRangeDb_ = std::clamp(rangeDb, 6.0, 30.0); }
-    void setSettings(const EqSettings& s) { settings_ = s; }
-    void setPreviewFreqRange(double minHz, double maxHz) { previewMinFreq_ = minHz; previewMaxFreq_ = maxHz; }
-    void clearPreviewFreqRange() { previewMinFreq_ = kMinFrequencyHz; previewMaxFreq_ = kMaxFrequencyHz; }
+    void setGraphBounds(juce::Rectangle<float> bounds);
+    void setViewGainRangeDb(double rangeDb);
+    void setSettings(const EqSettings& settings);
+    void setPreviewFreqRange(double minHz, double maxHz);
+    void clearPreviewFreqRange() { setPreviewFreqRange(kMinFrequencyHz, kMaxFrequencyHz); }
     double viewGainRangeDb() const { return gainRangeDb_; }
     juce::Rectangle<float> graphBounds() const { return graphBounds_; }
 
@@ -95,6 +96,7 @@ public:
                   int activeCardBand = -1) const;
 
     // ── 频谱背景动画 ──
+    juce::Rectangle<float> spectrumBounds() const;
     void drawSpectrumBackground(juce::Graphics& g,
                                 const SpectrumArray& spectrum,
                                 const SpectrumArray& peaks) const;
@@ -132,6 +134,12 @@ private:
     double previewMinFreq_ = kMinFrequencyHz;
     double previewMaxFreq_ = kMaxFrequencyHz;
     EqSettings settings_;
+    struct BandPaths { juce::Path curve, influence; };
+    std::vector<BandPaths> bandPaths_;
+    juce::Path combinedPath_;
+    void rebuildResponsePaths();
+    void drawResponseCurves(juce::Graphics& g) const;
+
     mutable SpectrumArray spectrumPeakTrace_{};
 
     // ── 频谱颜色循环状态 ──

@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <unordered_map>
 
 namespace OpenTune {
 
@@ -319,17 +320,18 @@ Result<JsonValue> runEditNotes(ControlOpContext& context, const EditNotesParams&
     const auto beforeWorld = controlCaptureWorldVersions(context);
     ControlWriteEnvelope envelope(context);
     envelope.touchContent(ref.contentId);
-    std::vector<Note> working = before;
+    std::unordered_map<std::size_t, Note> pending;
     juce::String description;
     std::size_t plannedOps = 0;
     std::vector<F0FrameRange> correctionRanges;
     std::vector<NoteRangeSeconds> noteRanges;
     for (std::size_t i = 0; i < params.ops.size(); ++i) {
         const auto& op = params.ops[i];
-        const auto previous = working;
-        std::vector<F0FrameRange> affected;
+        std::unordered_map<std::size_t, Note> previous;
+        previous.reserve(selections[i].size());
         ContentNoteValueEditRequest request;
         for (const auto position : selections[i]) {
+            previous.try_emplace(position, planning.notes[position]);
             ContentNoteValueEdit edit;
             edit.position = position;
             switch (op.kind) {
@@ -347,7 +349,7 @@ Result<JsonValue> runEditNotes(ControlOpContext& context, const EditNotesParams&
                     const auto scaleSnap = makeScaleSnapConfig(
                                                op.clipKey ? snapshot.detectedKey : *op.key)
                                                .value_or(ScaleSnapConfig{});
-                    const float midi = PitchUtils::freqToMidi(working[position].pitch);
+                    const float midi = PitchUtils::freqToMidi(planning.notes[position].pitch);
                     edit.kind = ContentNoteValueEdit::Kind::SetPitchOffset;
                     edit.pitchOffset = scaleSnap.quantizeMidiToActiveScale(midi) - midi;
                     break;
@@ -362,50 +364,54 @@ Result<JsonValue> runEditNotes(ControlOpContext& context, const EditNotesParams&
             }
             request.edits.push_back(std::move(edit));
         }
-        auto valuePlan = commands->planNoteValueEdit(working, request);
-        working = std::move(valuePlan.notes);
-        const auto changed = std::move(valuePlan.changedPositions);
-        if (changed.empty())
+        auto valuePlan = commands->planNoteValueEdit(std::move(planning.notes), request);
+        planning.notes = std::move(valuePlan.notes);
+        const auto& changed = valuePlan.changedPositions;
+        if (changed.empty()) {
+            // 精确存储值仍供后续 op 使用；同一位置只保留上次成功规划后的最早旧值。
+            pending.merge(previous);
             continue;
+        }
 
-        // N = 本 op 目标音符旧秒区 ∪ 新秒区（旧记录来自 previous 的同一位置）。
+        // N = 本 op 实际变动音符旧秒区 ∪ 新秒区。
         std::vector<NoteRangeSeconds> opNoteRanges;
         opNoteRanges.reserve(changed.size());
         for (const auto position : changed) {
-            const auto& beforeNote = previous[position];
-            const auto& afterNote = working[position];
+            const auto& beforeNote = previous.at(position);
+            const auto& afterNote = planning.notes[position];
             opNoteRanges.push_back({std::min(beforeNote.startTime, afterNote.startTime),
                                     std::max(beforeNote.endTime, afterNote.endTime)});
         }
 
         // 每个改动音符各自的精确帧界：逐段重算曲线，不做首尾包络。
-        const auto ranges = ContentEditCommands::noteFrameRanges(*planning.pitchCurve, working, changed);
+        const auto ranges = ContentEditCommands::noteFrameRanges(*planning.pitchCurve, planning.notes, changed);
         if (ranges.empty()) {
             // 帧空短音没有曲线写区：按 N 纯音符提交，不丢弃该次字段改动。
-            planning.notes = working;
             noteRanges.insert(noteRanges.end(), opNoteRanges.begin(), opNoteRanges.end());
         } else {
             const auto correction = ContentEditCommands::planNoteCorrectionInRanges(
-                planning, working, ranges, std::move(opNoteRanges),
+                planning, planning.notes, ranges, std::move(opNoteRanges),
                 productNoteGenerationDefaults(context).retuneSpeed);
             if (!correction) {
-                working = previous;
+                for (auto& [position, note] : previous)
+                    planning.notes[position] = std::move(note);
                 continue;
             }
-            planning.notes = working;
             planning.pitchCurve = correction->curve;
-            affected = correction->writes;
+            correctionRanges.insert(correctionRanges.end(), correction->writes.begin(), correction->writes.end());
             noteRanges.insert(noteRanges.end(),
                               correction->noteRanges.begin(), correction->noteRanges.end());
         }
+        pending.clear();
         if (plannedOps == 0)
             description = descriptionOf(op);
-        for (const auto& range : affected)
-            correctionRanges.push_back(range);
         ++plannedOps;
     }
 
-    std::vector<Note> after = planning.notes;
+    // 末尾尚未随成功规划生效的存储变化不进入预测和提交。
+    for (auto& [position, note] : pending)
+        planning.notes[position] = std::move(note);
+    auto after = std::move(planning.notes);
     auto affectedRanges = mergeFrameRanges(std::move(correctionRanges));
 
     std::vector<PitchCorrectionSegment> segments;

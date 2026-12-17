@@ -2270,20 +2270,17 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
                 clipReadScratch_.clear();
                 const int availableReadSamples = readPlaybackAudio(readRequest, clipReadScratch_, 0);
 
-                for (int ch = 0; ch < totalNumOutputChannels; ++ch) {
-                    const float* src = clipReadScratch_.getReadPointer(ch);
-                    float* dst = trackMixScratch_.getWritePointer(ch, offsetInBlock);
-
-                    for (int s = 0; s < availableReadSamples; ++s) {
-                        // 显式放置锚点 A 加相对样本遍历；每个声道独立求值。
-                        const double fadeSeconds = TimeCoordinate::samplesToSeconds(
-                            overlap.begin + s - geometry.playbackBeginSample, deviceSampleRate);
-                        const float fade = placementFadeGain(fadeSeconds,
-                                                             placement.durationSeconds,
-                                                             fadeInSeconds,
-                                                             fadeOutSeconds);
-                        dst[s] += src[s] * placementGain * fade;
-                    }
+                const auto* src = clipReadScratch_.getArrayOfReadPointers();
+                auto* dst = trackMixScratch_.getArrayOfWritePointers();
+                for (int s = 0; s < availableReadSamples; ++s) {
+                    const double fadeSeconds = TimeCoordinate::samplesToSeconds(
+                        overlap.begin + s - geometry.playbackBeginSample, deviceSampleRate);
+                    const float fade = placementFadeGain(fadeSeconds,
+                                                         placement.durationSeconds,
+                                                         fadeInSeconds,
+                                                         fadeOutSeconds);
+                    for (int ch = 0; ch < totalNumOutputChannels; ++ch)
+                        dst[ch][offsetInBlock + s] += src[ch][s] * placementGain * fade;
                 }
 
                 if (availableReadSamples > 0) {

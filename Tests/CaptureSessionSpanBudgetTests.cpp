@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -304,42 +305,140 @@ bool testDiscontinuityAppendsSpanAndContiguousExtends()
     return published == 2;
 }
 
-bool testExplicitRecordingIgnoresExistingContent()
+// Install one frozen Edited source covering [0, 125) at 1000 Hz.
+void installEditedSource(CaptureSession& session, OpenTune::PlaybackReadSource& source)
+{
+    auto pcm = std::make_shared<juce::AudioBuffer<float>>(1, 125);
+    std::fill_n(pcm->getWritePointer(0), 125, 0.75f);
+    session.testInjectEditedSegment(0.0, 0.125, 1, pcm, 1000.0);
+    const auto& edited = session.testSegments().front();
+    source.contentKey = edited->contentKey;
+    source.contentSnapshot = edited->content->snapshotContent();
+    source.nativeSource = source.contentSnapshot->nativeSource;
+    source.canonicalBuffer = source.contentSnapshot->audioBuffer;
+    source.canonicalSampleRate = source.contentSnapshot->audioSampleRate;
+    source.firstCanonicalSample = source.contentSnapshot->firstCanonicalSample;
+    session.refreshPublishedReplacementGeometry();
+}
+
+ProcessorBindings replacementBindings(Counters& counters, OpenTune::PlaybackReadSource& source,
+                                      int& replacements)
+{
+    auto bindings = countingBindings(counters);
+    bindings.getPlaybackReadSource = [&source](ContentKey key, OpenTune::PlaybackReadSource& out) {
+        if (key != source.contentKey)
+            return false;
+        out = source;
+        return true;
+    };
+    bindings.replaceWithRendered = [&replacements](juce::AudioBuffer<float>& buffer, int start, int count,
+                                                   const OpenTune::PlaybackReadSource& frozen,
+                                                   int64_t readStart, double, double) {
+        ++replacements;
+        for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+            buffer.copyFrom(ch, start, *frozen.canonicalBuffer, 0, static_cast<int>(readStart), count);
+    };
+    return bindings;
+}
+
+bool testDryCaptureBeforeReplacement(int declared, int channels, int recorded)
 {
     Counters counters;
-    CaptureSession session(countingBindings(counters));
-    session.prepareToPlay(48000.0, 256, 2);
-
-    // Existing Edited content covering the recording range.
-    auto pcm = std::make_shared<juce::AudioBuffer<float>>(2, 256);
-    pcm->clear();
-    session.testInjectEditedSegment(0.0, 256.0 / 48000.0, 1, pcm, 48000.0);
-
+    int replacements = 0;
+    OpenTune::PlaybackReadSource source;
+    CaptureSession session(replacementBindings(counters, source, replacements));
+    session.prepareToPlay(1000.0, 128, declared);
+    installEditedSource(session, source);
     if (!session.armNewCapture())
         return false;
 
-    feedBlock(session, 256, 0, true, 0.4f, 0.4f);
-    CaptureSegment* capturing = findCapturing(session);
-    if (capturing == nullptr)
-        return false;
-    if (capturing->numSpans.load(std::memory_order_acquire) != 1)
-        return false;
-    if (capturing->spans[0].hostStartSample != 0 || capturing->spans[0].sampleCount != 256)
-        return false;
-
-    session.stopCapture();
-    session.tick();
-
-    for (auto& seg : session.testSegments()) {
-        if (seg->hostStartSample.load(std::memory_order_acquire) != 0)
-            continue;
-        if (seg->contentKey.objectId == 1)
-            continue;
-        const auto* audio = publishedAudio(*seg);
-        if (audio != nullptr && audio->getNumSamples() == 256 && audio->getSample(0, 0) == 0.4f)
-            return true;
+    juce::AudioBuffer<float> buffer(channels, 128);
+    const auto dryValue = [](int ch) { return ch == 0 ? 0.25f : ch == 1 ? -0.5f : 0.9f; };
+    for (int ch = 0; ch < channels; ++ch) {
+        std::fill_n(buffer.getWritePointer(ch), 128, dryValue(ch));
+        buffer.setSample(ch, 0, std::numeric_limits<float>::quiet_NaN());
+        buffer.setSample(ch, 1, std::numeric_limits<float>::infinity());
+        buffer.setSample(ch, 2, -std::numeric_limits<float>::infinity());
     }
-    return false;
+    session.processBlock(buffer, 0, 1000.0, true);
+    const auto* capturing = findCapturing(session);
+    if (!capturing || replacements != 1 || capturing->numSpans.load() != 1
+        || capturing->spans[0].hostStartSample != 0 || capturing->spans[0].sampleCount != 128
+        || capturing->observedPeak.load() != (recorded == 2 && channels >= 2 ? 0.5f : 0.25f))
+        return false;
+    const auto key = capturing->contentKey;
+    for (int ch = 0; ch < channels; ++ch)
+        for (int s = 0; s < 128; ++s)
+            if (buffer.getSample(ch, s) != (s < 125 ? 0.75f : dryValue(ch)))
+                return false;
+
+    // Pure recording at the right edge must leave host samples untouched.
+    buffer.setSample(0, 0, std::numeric_limits<float>::quiet_NaN());
+    session.processBlock(buffer, 128, 1000.0, true);
+    if (replacements != 1 || !std::isnan(buffer.getSample(0, 0)))
+        return false;
+    session.processBlock(buffer, 0, 1000.0, false);
+    session.tick();
+    const auto* finalized = session.findSegmentByContentKey(key);
+    if (!finalized || replacements != 1 || finalized->getState() != SegmentState::Processing)
+        return false;
+    const auto* audio = publishedAudio(*finalized);
+    if (!audio || audio->getNumChannels() != recorded || audio->getNumSamples() != 256
+        || audio->getSample(0, 128) != 0.0f)
+        return false;
+    for (int ch = 0; ch < recorded; ++ch)
+        for (int s = 0; s < 128; ++s)
+            if (audio->getSample(ch, s) != (s < 3 || ch >= channels ? 0.0f : dryValue(ch)))
+                return false;
+    return true;
+}
+
+bool testRejectedCaptureStillPlays()
+{
+    Counters counters;
+    int replacements = 0;
+    OpenTune::PlaybackReadSource source;
+    CaptureSession session(replacementBindings(counters, source, replacements));
+    session.prepareToPlay(1000.0, 64, 1);
+    installEditedSource(session, source);
+    session.testSetSpanCapacityOverride(1);
+    if (!session.armNewCapture())
+        return false;
+    auto* take = findCapturing(session);
+    juce::AudioBuffer<float> empty;
+    session.processBlock(empty, 0, 1000.0, true);
+    feedBlock(session, 0, 0, true, 0.25f, 0.5f, 1000.0);
+    feedBlock(session, 64, -1, true, 0.25f, 0.5f, 1000.0);
+    feedBlock(session, 513, 0, true, 0.25f, 0.5f, 1000.0);
+    feedBlock(session, 64, 0, false, 0.25f, 0.5f, 1000.0);
+    if (!take || take->numSpans.load() != 0 || replacements != 0 || !take->tryAcquireWriter())
+        return false;
+    feedBlock(session, 64, 0, true, 0.25f, 0.5f, 1000.0);
+    take->releaseWriter();
+    if (replacements != 1 || take->numSpans.load() != 0)
+        return false;
+
+    // No overlap at 125. Rewinding then exhausts the one-span budget.
+    feedBlock(session, 64, 125, true, 0.25f, 0.5f, 1000.0);
+    feedBlock(session, 64, 0, true, 0.25f, 0.5f, 1000.0);
+    feedBlock(session, 64, 0, true, 0.25f, 0.5f, 1000.0);
+    if (replacements != 3 || !take->spanBudgetExhausted.load() || take->numSpans.load() != 1)
+        return false;
+    session.tick();
+    if (!session.armNewCapture())
+        return false;
+    take = findCapturing(session);
+    session.prepareToPlay(2000.0, 64, 1);
+    feedBlock(session, 64, 0, true, 0.25f, 0.5f, 2000.0);
+    if (!take || !take->captureRateMismatch.load() || take->numSpans.load() != 0 || replacements != 4)
+        return false;
+    session.tick();
+    if (!session.armNewCapture())
+        return false;
+    session.stopCapture();
+    feedBlock(session, 64, 0, true, 0.25f, 0.5f, 2000.0);
+    session.tick();
+    return replacements == 5 && counters.publishCount == 0 && session.testSegments().size() == 1;
 }
 
 bool testReclaimWaitsForPublishedViewReaders()
@@ -1145,8 +1244,14 @@ int main()
         std::fputs("FAIL: contiguous blocks extend a span, jumps append one\n", stderr);
         ++failed;
     }
-    if (!testExplicitRecordingIgnoresExistingContent()) {
-        std::fputs("FAIL: explicit recording writes over existing Edited content\n", stderr);
+    if (!testDryCaptureBeforeReplacement(1, 1, 1) || !testDryCaptureBeforeReplacement(2, 2, 2)
+        || !testDryCaptureBeforeReplacement(1, 4, 1) || !testDryCaptureBeforeReplacement(4, 4, 2)
+        || !testDryCaptureBeforeReplacement(2, 1, 2)) {
+        std::fputs("FAIL: dry capture and wet playback across host channel layouts\n", stderr);
+        ++failed;
+    }
+    if (!testRejectedCaptureStillPlays()) {
+        std::fputs("FAIL: capture rejection must preserve valid playback\n", stderr);
         ++failed;
     }
     if (!testReclaimWaitsForPublishedViewReaders()) {

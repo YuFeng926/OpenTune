@@ -567,12 +567,11 @@ bool CapturePersistence::deserialize(CaptureSession& session, const juce::Memory
     }
     session.publishSegmentsView();
 
-    // Restore: owner truth (audio + pitch curve + detected key) already persisted.
-    // CRS republished above; now immediately rebuild render cache from restored owner truth.
+    // Failed segments keep their audio but cannot consume a render until retried.
     if (session.bindings_.requestFullRender) {
         for (const ContentKey& key : keysToPublish) {
             auto* seg = session.findSegmentByContentKey(key);
-            if (!seg || seg->durationSeconds <= 0.0)
+            if (!seg || seg->durationSeconds <= 0.0 || seg->getState() == SegmentState::Failed)
                 continue;
             session.bindings_.requestFullRender(key);
         }

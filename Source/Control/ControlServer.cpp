@@ -742,12 +742,6 @@ std::string ControlServer::instanceId() const
     return shared_->instanceId;
 }
 
-std::vector<std::string> ControlServer::secrets() const
-{
-    std::lock_guard<std::mutex> lock(shared_->mutex);
-    return {shared_->token, shared_->serverProof};
-}
-
 bool ControlServer::start(std::string& error)
 {
     std::lock_guard<std::mutex> lifecycle(lifecycleMutex_);
@@ -759,11 +753,6 @@ bool ControlServer::start(std::string& error)
 
     if (const auto problem = controlValidateBuildIdentity(build_); !problem.empty()) {
         error = "invalid build identity: " + problem;
-        return false;
-    }
-    shared_->capabilities = shared_->handler->capabilities();
-    if (!shared_->reports("session.v1")) {
-        error = "the request handler does not report session.v1";
         return false;
     }
     const auto token = SecureRandom::hex(kTokenBytes);
@@ -780,6 +769,11 @@ bool ControlServer::start(std::string& error)
         shared_->instanceId = *instanceId;
         shared_->appVersion = build_.appVersion;
         shared_->pid = controlCurrentProcessId();
+    }
+    shared_->capabilities = shared_->handler->prepareInstance(*instanceId, {*token, *serverProof});
+    if (!shared_->reports("session.v1")) {
+        error = "the request handler does not report session.v1";
+        return false;
     }
     if (!discovery_.prepareDirectory(error))
         return false;

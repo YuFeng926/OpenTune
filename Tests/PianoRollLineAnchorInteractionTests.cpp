@@ -89,7 +89,15 @@ struct InteractionHarness
         ctx.getContentProjection = []() {
             return ContentTimelineProjection{ 0.0, 3.0, 0.0, 3.0 };
         };
-        ctx.getLineAnchorPreviewBounds = []() { return juce::Rectangle<int>(0, 0, 10, 10); };
+        ctx.getLineAnchorPreviewBounds = [this](const PianoRollToolHandler::PointerView& view) {
+            const auto& drawing = state.drawing;
+            if (!view.timeMap || drawing.pendingAnchors.empty())
+                return juce::Rectangle<int>{};
+            const int anchor = view.sourceToX(drawing.pendingAnchors.back().time);
+            const int cursor = juce::roundToInt(drawing.currentMousePos.x);
+            return juce::Rectangle<int>(std::min(anchor, cursor), kRulerHeight,
+                                        std::abs(anchor - cursor) + 1, view.mapper.contentHeight);
+        };
         ctx.getRetuneSpeed = []() { return 0.73f; };
         ctx.getVibratoDepth = []() { return 0.2f; };
         ctx.getVibratoRate = []() { return 5.5f; };
@@ -112,7 +120,7 @@ struct InteractionHarness
             lastOps = std::move(ops);
             return ManualCorrectionEditResult{ editStatus, {} };
         };
-        ctx.getOriginalF0 = [this]() { return originalF0; };
+        ctx.getPitchCurve = [this]() { return pitchCurve; };
         ctx.getF0Timeline = [this]() { return F0Timeline::forCurve(*pitchCurve); };
         ctx.getActiveContentTimeGrid = [this]() { return timeGrid; };
         return ctx;
@@ -127,6 +135,205 @@ juce::MouseEvent makeMouseEvent(juce::Component& component, int x, int y, int nu
     return juce::MouseEvent(source, position, juce::ModifierKeys::leftButtonModifier, 1.0f,
                             0.0f, 0.0f, 0.0f, 0.0f, &component, &component, now, position, now,
                             numberOfClicks, false);
+}
+
+bool checkPointerHits(juce::Component& component)
+{
+    InteractionHarness harness;
+    auto ctx = harness.makeContext();
+    const auto mapper = ctx.getViewMapper();
+    const auto projection = ctx.getContentProjection();
+    int views = 0, projections = 0, snapshots = 0, gridReads = 0;
+    ctx.getViewMapper = [&] { ++views; return mapper; };
+    ctx.getContentProjection = [&] { ++projections; return projection; };
+    ctx.getEditableContentSnapshot = [&] { ++snapshots; return harness.contentSnapshot; };
+    ctx.getActiveContentTimeGrid = [&] { ++gridReads; return harness.timeGrid; };
+    const auto revision = harness.contentSnapshot->notesRevision;
+    ctx.getNotesRevision = [revision] { return revision; };
+    const auto oneReadPerEvent = [&](int events) {
+        return views == events && projections == events && snapshots == events && gridReads == 0;
+    };
+
+    // 同一音高、乱序且重叠。展示列表先命中窄音符，实际选择应按已提交列表
+    // 的首个命中处理；反向音符的屏幕左端对应源时间右边缘。
+    Note note;
+    note.pitch = mapper.yToFreq(200.0f);
+    note.startTime = 1.0;
+    note.endTime = 1.5;
+    harness.notes.assign(64, note);
+    note.startTime = 0.75;
+    note.endTime = 0.25;
+    harness.notes.push_back(note);
+    note.startTime = 0.0;
+    note.endTime = 0.5;
+    harness.notes.push_back(note);
+    note.startTime = 0.25;
+    note.endTime = 0.38;
+    std::vector<Note> display{note};
+    ctx.getDisplayNotes = [&]() -> const std::vector<Note>& { return display; };
+    PianoRollToolHandler handler(std::move(ctx));
+    const auto atEdge = makeMouseEvent(component, 85, kRulerHeight + 200);
+    handler.mouseMove(atEdge);
+    if (!oneReadPerEvent(1) || harness.lastCursor != juce::MouseCursor::UpDownLeftRightResizeCursor)
+        return false;
+    // 组件先判定 Ctrl 是否开始平移，再将同一份视图交给工具。
+    const auto hitView = handler.pointerView();
+    handler.mouseDown(atEdge, &hitView);
+    const auto& resize = harness.state.noteResize;
+    if (!oneReadPerEvent(2) || !resize.isResizing || resize.noteIndex != 64 || resize.edge != NoteResizeEdge::Right)
+        return false;
+
+    // 新事件要读取新网格。缺网格时 sourceToX 保持 timeToX(0) 的旧语义。
+    harness.contentSnapshot.reset();
+    handler.mouseMove(makeMouseEvent(component, kContentStartX, kRulerHeight + 200));
+    return oneReadPerEvent(3) && harness.lastCursor == juce::MouseCursor::UpDownLeftRightResizeCursor;
+}
+
+bool checkPreviewViews(juce::Component& component)
+{
+    InteractionHarness harness;
+    auto ctx = harness.makeContext();
+    const auto mapper = ctx.getViewMapper();
+    auto projection = ctx.getContentProjection();
+    int views = 0, projections = 0, snapshots = 0, gridReads = 0;
+    ctx.getViewMapper = [&] { ++views; return mapper; };
+    ctx.getContentProjection = [&] { ++projections; return projection; };
+    ctx.getEditableContentSnapshot = [&] { ++snapshots; return harness.contentSnapshot; };
+    ctx.getActiveContentTimeGrid = [&] { ++gridReads; return harness.timeGrid; };
+    const auto oneReadPerEvent = [&](int events) {
+        return views == events && projections == events && snapshots == events && gridReads == 0;
+    };
+
+    juce::Rectangle<int> dirty;
+    ctx.invalidateInteractionPreview = [&](const juce::Rectangle<int>& rect) { dirty = rect; };
+    ctx.getHandDrawPreviewBounds = [&](const PianoRollToolHandler::PointerView& view) {
+        const auto& drawing = harness.state.drawing;
+        if (!drawing.isDrawingF0 || !view.timeMap)
+            return juce::Rectangle<int>{};
+        const int left = view.sourceToX(drawing.dirtyStartTime);
+        const int right = view.sourceToX(drawing.dirtyEndTime);
+        return juce::Rectangle<int>(left, kRulerHeight, right - left + 1, view.mapper.contentHeight);
+    };
+    bool snapped = false;
+    ctx.applyAutoSnap = [&](const EditableContentSnapshot& snapshot, const std::vector<std::size_t>& targets,
+                            const ScaleSnapConfig&, const juce::String&) {
+        snapped = &snapshot == harness.contentSnapshot.get() && targets == std::vector<std::size_t>{0};
+        return snapped;
+    };
+    ctx.getAudioEditingScheme = [] { return AudioEditingScheme::Scheme::NotesPrimary; };
+    PianoRollToolHandler handler(std::move(ctx));
+    auto& note = harness.notes.emplace_back();
+    note.pitch = mapper.yToFreq(200.0f);
+    note.startTime = 0.0;
+    note.endTime = 0.5;
+    handler.setTool(ToolId::Pitch);
+    handler.mouseDoubleClick(makeMouseEvent(component, 85, kRulerHeight + 200, 2));
+    if (!snapped || !oneReadPerEvent(1)) return false;
+
+    handler.setTool(ToolId::LineAnchor);
+    handler.mouseDown(makeMouseEvent(component, 64, 200));
+    if (!oneReadPerEvent(2) || dirty.getX() != 64) return false;
+    handler.mouseMove(makeMouseEvent(component, 80, 200));
+    if (!oneReadPerEvent(3) || dirty.getRight() != 81) return false;
+    handler.mouseDrag(makeMouseEvent(component, 61, 200));
+    if (!oneReadPerEvent(4) || dirty.getX() != 61 || dirty.getRight() != 81) return false;
+    handler.mouseDown(makeMouseEvent(component, 61, 200, 2));
+    if (!oneReadPerEvent(5) || dirty.getX() != 61 || dirty.getRight() != 65
+        || harness.state.drawing.isPlacingAnchors) return false;
+
+    // 首次拖拽补采按下点。释放时投影失效，仍应提交此前已录的笔迹。
+    handler.setTool(ToolId::HandDraw);
+    handler.mouseDown(makeMouseEvent(component, 60, 200));
+    if (!oneReadPerEvent(6)) return false;
+    handler.mouseDrag(makeMouseEvent(component, 65, 180));
+    if (!oneReadPerEvent(7) || !harness.state.drawing.isDrawingF0 || dirty.getX() != 60
+        || dirty.getRight() != 66) return false;
+    projection = {};
+    handler.mouseUp(makeMouseEvent(component, 65, 160));
+    return oneReadPerEvent(8) && !harness.state.drawing.isDrawingF0
+        && harness.editManualCorrectionCount == 1 && !harness.lastOps.empty()
+        && harness.lastOps.front().startFrame == 0 && harness.lastOps.back().endFrameExclusive == 6;
+}
+
+bool checkNoteDragPreview(juce::Component& component)
+{
+    if (!checkPointerHits(component)) {
+        std::cerr << "pointer hit semantics or per-event snapshot reads changed\n";
+        return false;
+    }
+    if (!checkPreviewViews(component)) {
+        std::cerr << "preview bounds, snap or hand-draw event reads changed\n";
+        return false;
+    }
+    InteractionHarness harness;
+    auto ctx = harness.makeContext();
+    ctx.getAudioEditingScheme = [] { return AudioEditingScheme::Scheme::NotesPrimary; };
+    auto& state = harness.state;
+    auto& draft = state.noteDraft;
+    auto& note = harness.notes.emplace_back();
+    note.startTime = 0.0;
+    note.endTime = 0.5;
+    note.pitch = ctx.getViewMapper().yToFreq(200.0f);
+    uint64_t revision = 17;
+    ctx.getNotesRevision = [&] { return revision; };
+    ctx.getNoteDraft = [&]() -> NoteInteractionDraft& { return draft; };
+    ctx.getDisplayNotes = [&]() -> const std::vector<Note>& {
+        return state.displaysNoteDraft(revision, harness.pitchCurve.get()) ? draft.workingNotes : harness.notes;
+    };
+    ctx.beginNoteDraft = [&] { draft = {true, revision, harness.notes, harness.notes}; };
+    ctx.clearNoteDraft = [&] { draft.clear(); };
+    ctx.setUndoDescription = [](juce::String) {};
+    ctx.planNoteValueEdit = [](const auto& notes, const ContentNoteValueEditRequest& request) {
+        ContentNoteValueEditPlan plan;
+        plan.notes = notes;
+        for (const auto& edit : request.edits)
+            plan.notes[edit.position].pitchOffset = static_cast<float>(edit.pitchOffset);
+        return plan;
+    };
+    int snapshotReads = 0, invalidations = 0;
+    ctx.getEditableContentSnapshot = [&] { ++snapshotReads; return harness.contentSnapshot; };
+    ctx.invalidateLiveNotes = [&](const auto&, const auto&, const EditableContentSnapshot* snapshot) {
+        if (snapshot == harness.contentSnapshot.get()) ++invalidations;
+    };
+    std::shared_ptr<const PitchCurveSnapshot> planned;
+    ctx.planNoteCorrection = [&](const EditableContentSnapshot& snapshot, const auto& notes,
+                                 const auto& ranges, const auto& seconds) {
+        auto plan = ContentEditCommands::planNoteCorrectionInRanges(
+            snapshot, notes, ranges, seconds, 1.0f, {});
+        planned = plan && &snapshot == harness.contentSnapshot.get() ? plan->curve : nullptr;
+        return plan;
+    };
+    int commits = 0;
+    uint64_t submittedRevision = 0;
+    ctx.commitNoteCorrectionDraft = [&](uint64_t expected, const auto&, const auto&) {
+        ++commits;
+        if (!state.noteDrag.previewCurve)
+            submittedRevision = expected;
+        return expected == revision;
+    };
+    PianoRollToolHandler handler(std::move(ctx));
+    handler.setTool(ToolId::Select);
+    handler.setPitchGridMode(PitchGridMode::NoSnap);
+    const auto down = makeMouseEvent(component, 85, kRulerHeight + 200);
+    const auto moved = makeMouseEvent(component, 85, kRulerHeight + 180);
+    handler.mouseDown(down);
+    handler.mouseDrag(moved);
+    if (!planned || state.noteDrag.previewCurve != planned || !draft.active
+        || snapshotReads != 2 || invalidations != 1)
+        return false;
+    handler.mouseDrag(down);
+    if (state.noteDrag.previewCurve) return false;
+    handler.mouseDrag(moved);
+    handler.setTool(ToolId::LineAnchor);
+    if (state.noteDrag.previewCurve || draft.active || commits != 0) return false;
+
+    handler.setTool(ToolId::Select);
+    handler.mouseDown(down);
+    handler.mouseDrag(moved);
+    ++revision;
+    handler.mouseUp(moved);
+    return commits == 1 && submittedRevision == 17 && !state.noteDrag.previewCurve && !draft.active
+        && snapshotReads == 7 && invalidations == 6;
 }
 
 bool checkSeekBelowRuler(juce::Component& component)
@@ -352,6 +559,8 @@ int main()
         const char* failure;
     };
     const TestCase cases[] = {
+        { "note drag preview", checkNoteDragPreview,
+          "note drag must discard stale curves and submit the original draft revision" },
         { "seek below ruler", checkSeekBelowRuler,
           "line-anchor seek below ruler check failed" },
         { "seek inside ruler", checkSeekInsideRuler,

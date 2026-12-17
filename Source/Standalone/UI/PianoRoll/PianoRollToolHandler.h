@@ -18,6 +18,7 @@
 #include "Utils/PitchCurve.h"
 #include "Utils/ScaleSnap.h"          // ScaleSnapConfig — OpenDyne Pitch 吸附
 #include "UI/ToolIds.h"
+#include "PianoRollTimeMap.h"
 #include "InteractionState.h"
 #include "UI/ViewMapper.h"
 #include "../../../Content/ContentEditCommands.h"
@@ -116,6 +117,48 @@ public:
     // PianoRoll 组件提供的回调上下文。
     // 所有数据读写均通过这些 std::function 回调完成，
     // 使 ToolHandler 可独立于具体组件实例进行测试。
+    struct Context;
+    struct PointerView
+    {
+        explicit PointerView(const Context& ctx)
+            : projection(ctx.getContentProjection()), mapper(ctx.getViewMapper()),
+              snapshot(ctx.getEditableContentSnapshot())
+        {
+            // 投影失效只阻止新增采样，释放时仍可用快照提交已有笔迹。
+            if (projection.isValid() && snapshot && snapshot->timeGrid)
+                timeMap.emplace(projection, *snapshot->timeGrid, mapper);
+        }
+
+        std::optional<double> xToSource(int x) const
+        {
+            if (!timeMap) return std::nullopt;
+            return timeMap->xToSource(x);
+        }
+
+        int sourceToX(double seconds) const
+        {
+            return timeMap ? timeMap->sourceToX(seconds) : mapper.timeToX(0.0);
+        }
+
+        SourceEditRange editRange(double minDurationSeconds = 0.0) const
+        {
+            return SourceEditRange::fromTimeGrid(*timeMap->timeGrid, minDurationSeconds);
+        }
+
+        std::optional<double> editTimeAt(int x) const
+        {
+            const auto time = xToSource(x);
+            return time && editRange().contains(*time) ? time : std::nullopt;
+        }
+
+        const ContentTimelineProjection projection;
+        const ViewMapper mapper;
+        // 声明顺序保证先释放借用网格的 map，再释放 owner。
+        const std::shared_ptr<const EditableContentSnapshot> snapshot;
+        std::optional<PianoRollTimeMap> timeMap;
+    };
+    PointerView pointerView() const { return PointerView(ctx_); }
+
     struct Context
     {
         std::function<InteractionState&()> getState;
@@ -154,12 +197,13 @@ public:
         std::function<std::shared_ptr<const EditableContentSnapshot>()> getEditableContentSnapshot;
         std::function<ContentNoteValueEditPlan(const std::vector<Note>&,
                                                const ContentNoteValueEditRequest&)> planNoteValueEdit;
-        std::function<std::optional<ContentCorrectionRangesPlan>(const std::vector<Note>&,
+        std::function<std::optional<ContentCorrectionRangesPlan>(const EditableContentSnapshot&,
+                                                                 const std::vector<Note>&,
                                                                  const std::vector<F0FrameRange>&,
                                                                  const std::vector<NoteRangeSeconds>&)>
             planNoteCorrection;
-        std::function<bool(const std::vector<std::size_t>&, const ScaleSnapConfig&, const juce::String&)>
-            applyAutoSnap;
+        std::function<bool(const EditableContentSnapshot&, const std::vector<std::size_t>&,
+                           const ScaleSnapConfig&, const juce::String&)> applyAutoSnap;
         std::function<uint64_t()> getNotesRevision;
         std::function<SelectedNoteDeleteResult(const std::vector<int>&, uint64_t, juce::String)>
             deleteSelectedPianoRollNotes;
@@ -168,8 +212,8 @@ public:
 
         std::function<int()> getPianoKeyWidth;
         std::function<ContentTimelineProjection()> getContentProjection;
-        std::function<juce::Rectangle<int>()> getHandDrawPreviewBounds;
-        std::function<juce::Rectangle<int>()> getLineAnchorPreviewBounds;
+        std::function<juce::Rectangle<int>(const PointerView&)> getHandDrawPreviewBounds;
+        std::function<juce::Rectangle<int>(const PointerView&)> getLineAnchorPreviewBounds;
 
         std::function<float()> getMinMidi;
         std::function<float()> getMaxMidi;
@@ -181,7 +225,8 @@ public:
 
         // === 精确 invalidation ===
         // 拖拽/缩放 note 内容变化时调用
-        std::function<void(const std::vector<Note>&, const std::vector<Note>&)> invalidateLiveNotes;
+        std::function<void(const std::vector<Note>&, const std::vector<Note>&,
+                           const EditableContentSnapshot*)> invalidateLiveNotes;
         // 仅选择变化（Ctrl+A、点击选择、框选），不涉及 note 内容变化
         std::function<void()> invalidateSelectionFeedback;
         std::function<void()> parameterTargetWillChange;
@@ -227,7 +272,7 @@ public:
         std::function<ManualCorrectionEditResult(
             std::vector<ManualCorrectionOp>, int, int, juce::String)> editManualCorrection;
         std::function<bool(int, int)> selectNotesOverlappingFrames;
-        std::function<std::vector<float>()> getOriginalF0;
+        std::function<std::shared_ptr<const PitchCurveSnapshot>()> getPitchCurve;
         std::function<F0Timeline()> getF0Timeline;
 
         std::function<void(juce::String)> setUndoDescription;
@@ -257,7 +302,7 @@ public:
     void setTool(ToolId tool);
     void setPitchGridMode(PitchGridMode mode) { pitchGridMode_ = mode; }
     void mouseMove(const juce::MouseEvent& e);
-    void mouseDown(const juce::MouseEvent& e);
+    void mouseDown(const juce::MouseEvent& e, const PointerView* hitView = nullptr);
     void mouseDrag(const juce::MouseEvent& e);
     void mouseUp(const juce::MouseEvent& e);
     // ⚡️ §8.4 — double-click insert (Time tool only)
@@ -290,35 +335,31 @@ private:
     void finishMouseParameterTargetChange();
 
     // === 各工具的 mouseDown/mouseDrag/mouseUp 分派 ===
-    void handleSelectTool(const juce::MouseEvent& e);
-    void beginAreaSelection(const juce::MouseEvent& e);
-    void handleDrawCurveTool(const juce::MouseEvent& e);
-    void handleDrawNoteTool(const juce::MouseEvent& e);
-    void handleDrawNoteMouseDown(const juce::MouseEvent& e);
+    void handleSelectTool(const juce::MouseEvent& e, const PointerView& view, int f0Frame);
+    void beginAreaSelection(const juce::MouseEvent& e, const PointerView& view);
+    void handleDrawCurveTool(const juce::MouseEvent& e, const PointerView& view);
+    void handleDrawNoteTool(const juce::MouseEvent& e, const PointerView& view);
+    void handleDrawNoteMouseDown(const juce::MouseEvent& e, const PointerView& view);
     void handleAutoTuneTool();
-    void handleLineAnchorMouseDown(const juce::MouseEvent& e);
-    void handleLineAnchorMouseDrag(const juce::MouseEvent& e);
-    void clearLineAnchorPreview();
-    void handleEraserTool(const juce::MouseEvent& e);
+    void handleLineAnchorMouseDown(const juce::MouseEvent& e, const PointerView& view);
+    void updateLineAnchorPreview(const juce::MouseEvent& e);
+    void clearLineAnchorPreview(const PointerView& view);
+    void handleEraserTool(const juce::MouseEvent& e, const PointerView& view);
     void handleEraserUp();
     void updateEraserCursor(const juce::MouseEvent& e);
 
     // === OpenDyne（NotesPrimary）工具 ===
     // 唯一 pitch-drag 内部流程：OpenTune Select 与 OpenDyne Pitch 共用。
     void beginNotePitchDrag(const std::vector<Note>& notes, int anchorNoteIndex);
-    void dragNotePitch(const juce::MouseEvent& e, bool allowAudition = true);
+    void dragNotePitch(const juce::MouseEvent& e, const PointerView& view, bool allowAudition = true);
     bool endNotePitchDrag(const juce::MouseEvent& e);
-    // 唯一拖拽 editRange：只聚合实际变化的音符（普通 Pitch 比 pitchOffset、
-    // Modulation 比有效 retuneSpeed、Drift 比 pitchDriftScale，阈值 0.001f），
-    // 无变化时返回空列表。预览与 mouseUp 提交共用。
+    // 只聚合实际变化的音符，最终采样的写区与预览共用。
     std::vector<F0FrameRange> noteDragEditRanges(const std::vector<Note>& notes) const;
-    // 拖拽预览：经 noteDragEditRanges 获取逐段帧范围，
-    // 再经 buildNoteBasedCorrectionState 构建临时 snapshot 写入 noteDrag.previewSnapshot。
-    void updateNoteBasedCorrectionPreview(const std::vector<Note>& notes);
-    void handlePitchToolMouseDown(const juce::MouseEvent& e);
+    void updateNoteBasedCorrectionPreview(const std::vector<Note>& notes, const PointerView& view);
+    void handlePitchToolMouseDown(const juce::MouseEvent& e, const PointerView& view);
     void handlePitchToolDoubleClick(const juce::MouseEvent& e);
     void handlePitchToolMouseUp(const juce::MouseEvent& e);
-    void handleVolumeEnvelopeToolMouseDown(const juce::MouseEvent& e);
+    void handleVolumeEnvelopeToolMouseDown(const juce::MouseEvent& e, const PointerView& view);
     void handleVolumeEnvelopeToolDrag(const juce::MouseEvent& e);
     void handleVolumeEnvelopeToolUp(const juce::MouseEvent& e);
     void handleVolumeEnvelopeToolDoubleClick(const juce::MouseEvent& e);
@@ -327,21 +368,18 @@ private:
     void updateScissorsPreview(const juce::MouseEvent& e);
     void handleScissorsToolMouseDown(const juce::MouseEvent& e);
     void handleScissorsToolUp(const juce::MouseEvent& e);
-    // 双击分离线：合并相邻音符（left.endTime ≈ right.startTime ≈ 点击时间）。
-    // 命中分离线返回 true；未命中返回 false（调用方回退为切割）。
-    bool handleScissorsToolMerge(const juce::MouseEvent& e);
-    // Scissors 切割/合并共用：加载 effective (corrected) F0 数组（不可用返回空）。
-    std::vector<float> loadEffectiveF0() const;
-    
+    static std::vector<float> loadEffectiveF0(const EditableContentSnapshot* contentSnapshot,
+                                               const F0Timeline& f0tl);
+
     // === EQ Tool ===
-    void handleEqToolMouseDown(const juce::MouseEvent& e);
+    void handleEqToolMouseDown(const juce::MouseEvent& e, const PointerView& view);
     void handleEqToolMouseDrag(const juce::MouseEvent& e);
     void handleEqToolMouseUp();
 
     // ⚡️ §8.4 — Time tool handlers (drag math, double-click insert,
     // Alt-snap-disable, group multi-handle drag, output spacing clamp).
     void handleTimeToolMouseMove(const juce::MouseEvent& e);
-    void handleTimeToolMouseDown(const juce::MouseEvent& e);
+    void handleTimeToolMouseDown(const juce::MouseEvent& e, const PointerView& view);
     void handleTimeToolMouseDrag(const juce::MouseEvent& e);
     void handleTimeToolMouseUp(const juce::MouseEvent& e);
     // §8.4: double-click empty area to insert UserAdded handle.
@@ -367,10 +405,10 @@ private:
                                 const juce::String& undoDescription);
     // Hit-test handles within ±5 px of a TimeGrid handle's output_seconds.
     // Returns 0 if no hit.
-    uint64_t hitTestTimeGridHandle(const juce::MouseEvent& e) const;
+    static uint64_t hitTestTimeGridHandle(const juce::MouseEvent& e, const PointerView& view);
 
-    void handleSelectDrag(const juce::MouseEvent& e);
-    void handleDrawNoteDrag(const juce::MouseEvent& e);
+    void handleSelectDrag(const juce::MouseEvent& e, const PointerView& view);
+    void handleDrawNoteDrag(const juce::MouseEvent& e, const PointerView& view);
 
     void handleSelectUp(const juce::MouseEvent& e);
     void handleDrawCurveUp(const juce::MouseEvent& e);
@@ -378,11 +416,9 @@ private:
 
     void showToolContextMenu();
 
-    bool isEmptySpaceMouseDown(const juce::MouseEvent& e);
-    bool hitsNoteBodyOrResizeEdge(const juce::MouseEvent& e);
-    bool hitTestF0Curve(const juce::MouseEvent& e, int& frameIndex) const;
-    void updateF0SelectionDrag(const juce::MouseEvent& e);
-    void beginEmptySpaceIntent(const juce::MouseEvent& e);
+    bool hitTestF0Curve(const juce::MouseEvent& e, const PointerView& view, int& frameIndex) const;
+    void updateF0SelectionDrag(const juce::MouseEvent& e, const PointerView& view);
+    void beginEmptySpaceIntent(const juce::MouseEvent& e, const PointerView& view);
     void cancelActiveMouseGesture();
 
 
@@ -393,34 +429,24 @@ private:
         NoteResizeEdge edge = NoteResizeEdge::None;
     };
 
-    NoteHitResult hitTestNoteAt(const std::vector<Note>& notes, const juce::MouseEvent& e) const;
-    int findNoteIndexAt(const std::vector<Note>& notes, double time, float targetPitchHz, float pitchToleranceSemitones);
+    NoteHitResult hitTestNoteAt(const std::vector<Note>& notes, const juce::MouseEvent& e,
+                                const PointerView& view) const;
+    static int findNoteIndexAt(const std::vector<Note>& notes, double time, float targetPitchHz,
+                               float pitchToleranceSemitones, const ViewMapper& mapper);
     std::vector<int> collectSelectedNoteIndices(const std::vector<Note>& notes);
     void deselectAllNotes();
     void selectAllNotes(const std::vector<Note>& notes);
     int findLastSelectedNoteIndex(const std::vector<Note>& notes);
     void selectNotesBetween(const std::vector<Note>& notes, int startIndex, int endIndex);
     // 收集指定时间范围内所有有效 F0 帧的连续段（committed 由调用方取得一次传入）
-    void collectF0StretchesInRange(double startTime, double endTime, FrameSelection& out) const;
+    static void collectF0StretchesInRange(const PointerView& view, const F0Timeline& f0tl,
+                                          double startTime, double endTime, FrameSelection& out);
     static void collectF0StretchesInFrames(const EditableContentSnapshot& committed,
                                            int startFrame, int endFrameExclusive, FrameSelection& out);
-    // 找到指定帧所在的连续 F0 段
-    bool findF0ContiguousStretch(int frame, int& outStart, int& outEndExclusive) const;
+    static bool findF0ContiguousStretch(const EditableContentSnapshot& contentSnapshot,
+                                        int frame, int& outStart, int& outEndExclusive);
 
-    // ⚡️ vocal-time-stretch §8.5 — 唯一时间域转换链
-    //
-    // 数据层 Note/F0/curve/anchor 存储 source time。
-    // TimeGrid 负责 source <-> output(content)。
-    // Projection 负责 output(content) <-> timeline。
-    // ViewMapper 负责 timeline <-> screen x。
-    //
-    // pixel → source: xToTime → projectTimelineTimeToContent → tauInverse
-    // source → screen: tauForward → projectContentTimeToTimeline → timeToX
-    //
-    // 所有编辑入口只接受 source-domain double。
-    // invalid projection 意味着没有 edit target，返回 nullopt。
-    std::optional<double> pixelXToSourceTime(int pixelX) const;
-    int sourceTimeToScreenX(double sourceSeconds) const;
+    // 键盘调整不依赖屏幕坐标。
     SourceEditRange sourceEditRange(double minDurationSeconds = 0.0) const;
 
     Context ctx_;
@@ -439,7 +465,7 @@ private:
     static constexpr int kScissorsSeparatorTolerancePx = 10;
     static constexpr float kEraserBrushRadiusPx = 18.0f;
 
-    void armTimelineSeek(const juce::MouseEvent& e, bool commit);
+    void armTimelineSeek(const juce::MouseEvent& e, bool commit, const ViewMapper* mapper = nullptr);
     bool timelineSeekActive_ = false;
     double timelineSeekTime_ = -1.0;
 

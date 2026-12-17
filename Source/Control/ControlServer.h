@@ -61,7 +61,7 @@ private:
  * Runs the requests that passed the server's framing and session rules. ControlDispatcher implements
  * this interface in OpenTune.
  *
- * Threading: called on connection threads, concurrently for different sessions; implementations
+ * Threading: handleRequest() runs on connection threads, concurrently for different sessions. Implementations
  * must be thread-safe and must not block a connection thread for long. ControlDispatcher submits
  * message-thread work asynchronously; dispatchTimeoutMs bounds only the time before that work starts,
  * and longer work is queued instead.
@@ -71,9 +71,9 @@ class ControlRequestHandler
 public:
     virtual ~ControlRequestHandler() = default;
 
-    /** Capabilities the instance reports in session.hello; must contain "session.v1". Read once by
-        ControlServer::start(). */
-    virtual std::vector<std::string> capabilities() const = 0;
+    /** Called once on the start thread before listening. Prepare the instance and return the capabilities
+        for session.hello (including session.v1). The token and server proof are only for log redaction. */
+    virtual std::vector<std::string> prepareInstance(std::string instanceId, std::vector<std::string> secrets) = 0;
 
     /**
      * Handles a request whose method is defined by the protocol, whose capability is reported and
@@ -155,9 +155,6 @@ public:
 
     /** The instance id (not secret), empty before start(). */
     std::string instanceId() const;
-    /** The session token and the server proof (secrets), after start(); empty before. Only for redacting
-        them from text that leaves the process (app.getLog); never log, return or store them elsewhere. */
-    std::vector<std::string> secrets() const;
 
     /** Internal: state shared with the connection threads, and one connection thread. */
     struct Shared;

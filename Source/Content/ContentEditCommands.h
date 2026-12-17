@@ -238,7 +238,7 @@ public:
 
     // Shared note-field rules used by editor tools and Control API operation planning.
     ContentNoteValueEditPlan planNoteValueEdit(
-        const std::vector<Note>& notes,
+        std::vector<Note> notes,
         const ContentNoteValueEditRequest& request) const;
 
     // TimeGrid anchor seed entry (async preheat + seed). Actual grid changes are

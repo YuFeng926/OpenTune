@@ -10,7 +10,7 @@
 
 #include <juce_events/juce_events.h>
 
-#include <chrono>
+#include <memory>
 #include <optional>
 #include <utility>
 
@@ -42,68 +42,27 @@ ControlDispatcher::ControlDispatcher(Setup setup) : setup_(std::move(setup))
 {
     jassert(setup_.processor != nullptr && setup_.messageThread.isAlive());
     registerControlMethods(methods_);
-    capabilities_ = methods_.capabilities();
-    auto facts = std::make_shared<ControlInstanceFacts>();
-    facts->limits = setup_.limits;
-    facts->build = setup_.build;
-    facts->capabilities = capabilities_;
-    // juce::File::getSpecialLocation(userHomeDirectory): the user's home directory, taken once here on the
-    // message thread, so that app.getLog, which runs on connection threads, only reads a copy.
-    facts->homeDirectorySpellings = controlHomeDirectorySpellings(
+    facts_.limits = setup_.limits;
+    facts_.build = setup_.build;
+    facts_.capabilities = methods_.capabilities();
+    // app.getLog runs on connection threads. Resolve the home directory once on the message thread.
+    facts_.homeDirectorySpellings = controlHomeDirectorySpellings(
         juce::File::getSpecialLocation(juce::File::userHomeDirectory).getFullPathName().toStdString());
-    facts_ = std::move(facts);
 }
 
-std::vector<std::string> ControlDispatcher::capabilities() const
+std::vector<std::string> ControlDispatcher::prepareInstance(std::string instanceId, std::vector<std::string> secrets)
 {
-    return capabilities_;
-}
-
-void ControlDispatcher::setInstanceId(std::string instanceId)
-{
+    facts_.instanceId = std::move(instanceId);
+    facts_.redactionSecrets = std::move(secrets);
     if (setup_.jobs != nullptr)
-        setup_.jobs->setInstanceShort(controlInstanceShort(instanceId));
-    std::lock_guard<std::mutex> lock(factsMutex_);
-    auto facts = std::make_shared<ControlInstanceFacts>(*facts_);
-    facts->instanceId = std::move(instanceId);
-    facts_ = std::move(facts);
-}
-
-void ControlDispatcher::setRedactionSecrets(std::vector<std::string> secrets)
-{
-    {
-        std::lock_guard<std::mutex> lock(factsMutex_);
-        auto facts = std::make_shared<ControlInstanceFacts>(*facts_);
-        facts->redactionSecrets = std::move(secrets);
-        facts_ = std::move(facts);
-        redactionSecretsSet_ = true;
-    }
-    factsChanged_.notify_all();
-}
-
-std::shared_ptr<const ControlInstanceFacts> ControlDispatcher::currentFacts() const
-{
-    std::lock_guard<std::mutex> lock(factsMutex_);
-    return facts_;
+        setup_.jobs->setInstanceShort(controlInstanceShort(facts_.instanceId));
+    return facts_.capabilities;
 }
 
 void ControlDispatcher::serverStopping()
 {
-    enterStopping();
-}
-
-void ControlDispatcher::enterStopping()
-{
-    // Requests that reach handleRequest() from now on answer themselves with SHUTTING_DOWN (they may have
-    // passed the listener's stop check just before its flag was set). Functions already queued for the
-    // message thread check the flag before they start; ControlService::stop() resolves their submissions
-    // by stopping the message-thread marshalling. A method off the message thread that waits for the
-    // redaction secrets is woken here.
-    {
-        std::lock_guard<std::mutex> lock(factsMutex_);
-        stopping_ = true;
-    }
-    factsChanged_.notify_all();
+    // Both incoming requests and work queued on the message thread check this flag before running.
+    stopping_ = true;
 }
 
 void ControlDispatcher::handleRequest(ControlRequest request, ControlCompletion completion)
@@ -167,9 +126,8 @@ void ControlDispatcher::execute(const ControlMethod& method, const void* parsed,
         outcome.error = {"SHUTTING_DOWN", "", "the control API is stopping"};
         return;
     }
-    const auto facts = currentFacts();
     try {
-        ControlOpContext context(*setup_.processor, setup_.uiBridge(), *facts, setup_.jobs, setup_.uiBridge);
+        ControlOpContext context(*setup_.processor, setup_.uiBridge(), facts_, setup_.jobs, setup_.uiBridge);
         auto result = method.run(context, parsed);
         if (result.ok()) {
             outcome.result = std::move(result).value();
@@ -178,7 +136,7 @@ void ControlDispatcher::execute(const ControlMethod& method, const void* parsed,
                 // thread and before any other request can run: a request of another session that was queued behind this
                 // one is answered with SHUTTING_DOWN and cannot change what the method has just checked. The result
                 // itself is still written (respond() does not look at the flag), and the exit step follows it.
-                enterStopping();
+                serverStopping();
                 outcome.afterReply = std::move(action);
             }
         } else {
@@ -200,28 +158,12 @@ void ControlDispatcher::execute(const ControlMethod& method, const void* parsed,
 
 void ControlDispatcher::executeOffMainThread(const ControlMethod& method, const void* parsed, Outcome& outcome)
 {
-    std::shared_ptr<const ControlInstanceFacts> facts;
-    {
-        // ControlService sets the secrets right after ControlServer::start() returned, so a request can
-        // only arrive before them by a moment; the bound is a safety net, not a wait anyone should see.
-        std::unique_lock<std::mutex> lock(factsMutex_);
-        factsChanged_.wait_for(lock, std::chrono::milliseconds(setup_.limits.dispatchTimeoutMs),
-                               [this] { return redactionSecretsSet_ || stopping_.load(); });
-        if (redactionSecretsSet_)
-            facts = facts_;
-    }
     if (stopping_.load()) {
         outcome.error = {"SHUTTING_DOWN", "", "the control API is stopping"};
         return;
     }
-    if (facts == nullptr) {
-        // Without the secrets nothing could be redacted; never answer without them.
-        logFailure(method.name, "found the instance facts incomplete");
-        outcome.error = {"INTERNAL", "", "the instance is not ready"};
-        return;
-    }
     try {
-        auto result = method.runOffMainThread(*facts, parsed);
+        auto result = method.runOffMainThread(facts_, parsed);
         if (result.ok()) {
             outcome.result = std::move(result).value();
         } else {

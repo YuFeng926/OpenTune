@@ -22,12 +22,10 @@ ControlEditorBridge::ControlEditorBridge(OpenTuneAudioProcessorEditor& editor)
     // OpenTuneAudioProcessor::controlHost(): the processor's side of the API. It exists whenever this object does,
     // because both factories ask the same run-time switch.
     editor_.processorRef_.controlHost()->setUiControl(this);
-    editor_.addMouseListener(this, true);
 }
 
 ControlEditorBridge::~ControlEditorBridge()
 {
-    editor_.removeMouseListener(this);
     auto* controlHost = editor_.processorRef_.controlHost();
     controlHost->setUiControl(nullptr);
     controlHost->wakeJobs();
@@ -61,6 +59,7 @@ void ControlEditorBridge::onStructureChanged()
 {
     // The operation has already marked the project dirty; sync selection and redraw without marking it again.
     editor_.syncActiveSelectionFromProcessor();
+    editor_.arrangementView_.requestContentRedraw();
 }
 
 UndoAction* ControlEditorBridge::performUndoRedo(bool undo, const std::function<bool(UndoAction*)>& validateTop)
@@ -155,16 +154,6 @@ bool ControlEditorBridge::requestQuit(bool discardUnsaved)
     if (standaloneWindowOf(editor_) == nullptr)
         return false;
     return editor_.requestExit(discardUnsaved);
-}
-
-void ControlEditorBridge::busyStateChanged()
-{
-    editor_.processorRef_.controlHost()->wakeJobs();
-}
-
-void ControlEditorBridge::mouseUp(const juce::MouseEvent&)
-{
-    editor_.processorRef_.controlHost()->wakeJobs();
 }
 
 } // namespace OpenTune

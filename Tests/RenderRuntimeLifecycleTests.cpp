@@ -52,8 +52,15 @@ void operator delete[](void* ptr) noexcept { ::operator delete(ptr); }
 void operator delete(void* ptr, std::size_t) noexcept { ::operator delete(ptr); }
 void operator delete[](void* ptr, std::size_t) noexcept { ::operator delete(ptr); }
 
+static thread_local OpenTune::RenderCommitProbe* pauseAtSrc = nullptr;
+
 void OpenTune::recordRenderCommitSrcHook() noexcept
 {
+    if (auto* pause = pauseAtSrc) {
+        pauseAtSrc = nullptr;
+        pause->candidateReady.signal();
+        pause->resume.wait();
+    }
     if (auto* probe = OpenTune::RenderCommitProbe::active) {
         ++probe->srcCalls;
         probe->lockedSrcCalls += probe->inDomainLock;
@@ -1013,10 +1020,9 @@ bool runVocoderCommitInterleavings(CompletionCounts& accepted, CompletionCounts&
 
         RenderCommitProbe probe;
         {
-            const auto canonical = RenderCacheLifecycleTestAccess::readCanonical(*cache);
-            const auto prepared = RenderCacheLifecycleTestAccess::readPrepared(*cache);
-            probe.oldCanonicalPcm = canonical->chunks.front().audio->data();
-            probe.oldPreparedPcm = prepared->chunks.front().audio->data();
+            const auto playback = RenderCacheLifecycleTestAccess::readPlayback(*cache);
+            probe.oldCanonicalPcm = playback->canonical->chunks.front().audio->data();
+            probe.oldPreparedPcm = playback->prepared->chunks.front().audio->data();
         }
         cache->reconcileFullPlanAndRequest({{0, 512}}, {{0, 512}}, 2);
         jobs = cache->getPendingJobs();
@@ -1063,19 +1069,22 @@ bool runVocoderCommitInterleavings(CompletionCounts& accepted, CompletionCounts&
         const bool sameDomain = probe.candidateDomain == probe.currentDomain;
         const bool sameLane = probe.candidateLane == probe.currentLane;
         const auto stats = cache->getChunkStats();
-        const auto prepared = RenderCacheLifecycleTestAccess::readPrepared(*cache);
+        const auto playback = RenderCacheLifecycleTestAccess::readPlayback(*cache);
         legalCommits += probe.committed && sameDomain && sameLane;
         retiredRejections += !probe.committed && probe.candidateDomain < retirement;
         acceptedAfterRetirement += probe.committed && probe.candidateDomain < retirement;
         if (!checkRenderContract(sameDomain == (order != retireFirst) && sameLane == (order != laneFirst)
                 && probe.committed == (order == commitFirst) && stats.running == 0
                 && (probe.committed ? stats.idle == 1 : stats.failed == 1), "wrong_commit_interleaving")
-            || !checkRenderContract(probe.committed
-                                    ? (probe.srcCalls >= 1 && probe.releasedOldPrepared == 1
-                                       && probe.releasedOldCanonical == 1 && probe.releasedCandidate == 0
-                                       && prepared->chunks.size() == 1)
-                                    : (probe.srcCalls == 0 && probe.releasedCandidate == 1
-                                       && probe.releasedOldPrepared == 0 && probe.releasedOldCanonical == 0),
+            || !checkRenderContract(probe.srcCalls == 1 && playback->canonical->chunks.size() == 1
+                                    && playback->prepared->chunks.size() == 1
+                                    && playback->canonical->chunks.front().contentRevision == (probe.committed ? 2 : 1)
+                                    && playback->prepared->chunks.front().sourceRevision == (probe.committed ? 2 : 1)
+                                    && (probe.committed
+                                        ? (probe.releasedOldPrepared == 1 && probe.releasedOldCanonical == 1
+                                           && probe.releasedCandidate == 0)
+                                        : (probe.releasedCandidate == 1 && probe.releasedOldPrepared == 0
+                                           && probe.releasedOldCanonical == 0)),
                                     "commit_probes_not_exercised")
             || !checkRenderContract(probe.allocations == 0 && probe.lockedSrcCalls == 0
                                     && probe.lockedDeletes == 0, "heavy_work_inside_domain_lock"))
@@ -1109,12 +1118,13 @@ bool runPlaybackSnapshotRetirementContract()
     auto cache = service.getOrCreateRenderCache(key);
     using Access = OpenTune::RenderCacheLifecycleTestAccess;
     {
-        const auto held = Access::readPrepared(*cache);
+        const auto held = Access::readPlayback(*cache);
         if (!checkRenderContract(!service.collectPlaybackSnapshots(), "idle_reader_requested_retry"))
             return false;
         for (double rate : {48000.0, 44100.0, 48000.0, 44100.0, 96000.0})
             service.preparePlaybackSampleRate(rate);
-        if (!checkRenderContract(Access::readPrepared(*cache)->sampleRate == 96000.0,
+        if (!checkRenderContract(Access::readPlayback(*cache)->prepared->sampleRate == 96000.0
+                                  && held->prepared->sampleRate == OpenTune::RenderCache::kSampleRate,
                                  "active_reader_blocked_latest_snapshot"))
             return false;
         const bool first = service.collectPlaybackSnapshots();
@@ -1122,8 +1132,168 @@ bool runPlaybackSnapshotRetirementContract()
         if (!checkRenderContract(first && retry, "pinned_snapshot_not_retained_across_both_sweeps"))
             return false;
     }
-    return checkRenderContract(Access::readPrepared(*cache)->sampleRate == 96000.0,
+    return checkRenderContract(Access::readPlayback(*cache)->prepared->sampleRate == 96000.0
+                               && !service.collectPlaybackSnapshots(),
                                "latest_snapshot_required_another_sweep");
+}
+
+// Hold the worker inside SRC while a second writer changes the claim or the
+// published base. The lifecycle watchdog also catches a writer held across SRC.
+bool runPlaybackBuildInterleavings()
+{
+    using namespace OpenTune;
+    using Access = RenderCacheLifecycleTestAccess;
+    using Result = RenderCache::ChunkRenderResult;
+    const auto baseline = RenderCache::renderCacheCurrentBytes().load();
+    auto pcm = std::make_shared<juce::AudioBuffer<float>>(1, 512);
+    pcm->clear();
+    const NativePcmSource native{pcm, RenderCache::kSampleRate, 0, 1};
+    const std::vector<RenderCache::PlannedChunk> plan{{0, 256}, {256, 512}};
+    const auto complete = [](RenderCache& cache, RenderCache::PendingJob job, float value) {
+        return cache.claimPendingJob(job)
+            && runChunkCompletion(cache, job.startSample, job.endSampleExclusive,
+                                  std::vector<float>(256, value), job.targetRevision) == Result::Published;
+    };
+    enum Change { replaceClaim, clearCache, editNeighbor, finishNeighbor, switchRate, shrinkPlan };
+    for (auto change : {replaceClaim, clearCache, editNeighbor, finishNeighbor, switchRate, shrinkPlan}) {
+        RenderCache cache;
+        cache.setCanonicalSource(pcm, 0, native);
+        cache.reconcileFullPlanAndRequest(plan, {{0, 512}}, 1);
+        auto jobs = cache.getPendingJobs();
+        if (!checkRenderContract(jobs.size() == 2 && complete(cache, jobs.front(), 1.0f)
+                                 && complete(cache, jobs.back(), 1.0f)
+                                 && cache.prepareForPlaybackSampleRate(48000.0), "src_race_setup"))
+            return false;
+        const auto held = Access::readPlayback(cache);
+        const auto before = RenderCache::renderCacheCurrentBytes().load();
+        const auto& span = change == shrinkPlan ? plan.back() : plan.front();
+        cache.reconcileFullPlanAndRequest(plan, {{span.startSample, span.endSampleExclusive}}, 2);
+        jobs = cache.getPendingJobs();
+        if (!checkRenderContract(jobs.size() == 1 && cache.claimPendingJob(jobs.front()), "src_race_claim"))
+            return false;
+        RenderCommitProbe pause;
+        Result result{};
+        std::thread worker([&, job = jobs.front()] {
+            pauseAtSrc = &pause;
+            result = runChunkCompletion(cache, job.startSample, job.endSampleExclusive,
+                                        std::vector<float>(256, 2.0f), job.targetRevision);
+        });
+        pause.candidateReady.wait();
+        bool ok = cache.getChunkStats().running == 1 && Access::readPlayback(cache).get() == held.get();
+        if (change == clearCache) {
+            cache.clear();
+        } else if (change == replaceClaim) {
+            cache.reconcileFullPlanAndRequest(plan, {{0, 256}}, 3);
+        } else if (change == switchRate) {
+            ok = ok && cache.prepareForPlaybackSampleRate(RenderCache::kSampleRate);
+        } else if (change == shrinkPlan) {
+            const auto generation = cache.getStateSnapshot().renderGeneration;
+            const auto shrink = cache.reconcileFullPlanAndRequest({plan.back()}, {{256, 512}}, 2);
+            ok = ok && shrink.stateChanged && cache.getStateSnapshot().renderGeneration != generation;
+        } else {
+            cache.reconcileFullPlanAndRequest(plan, {{256, 512}}, 3);
+            jobs = cache.getPendingJobs();
+            ok = ok && jobs.size() == 1 && jobs.front().startSample == 256;
+            if (change == finishNeighbor)
+                ok = ok && complete(cache, jobs.front(), 3.0f);
+        }
+        pause.resume.signal();
+        worker.join();
+        ok = ok && cache.getChunkStats().running == 0 && held->canonical->chunks.size() == 2
+            && held->prepared->chunks.size() == 2 && held->canonical->chunks.front().contentRevision == 1
+            && held->prepared->chunks.front().sourceRevision == 1 && held->prepared->sampleRate == 48000.0;
+        if (change == replaceClaim || change == clearCache) {
+            const auto now = Access::readPlayback(cache);
+            ok = ok && result == Result::Stale && RenderCache::renderCacheCurrentBytes().load() == before
+                && (change == replaceClaim ? (cache.getChunkStats().pending == 1 && now.get() == held.get())
+                                           : (cache.getChunkStats().total() == 0 && now->canonical->chunks.empty()
+                                              && now->prepared->chunks.empty()));
+        } else if (change == shrinkPlan) {
+            const auto now = Access::readPlayback(cache);
+            ok = ok && result == Result::Published && cache.isCanonicalSettled() && cache.getChunkStats().idle == 1
+                && now->canonical->chunks.size() == 1 && now->prepared->chunks.size() == 1
+                && now->canonical->chunks.front().startSample == 256
+                && now->prepared->chunks.front().startSample == held->prepared->chunks.back().startSample
+                && now->prepared->chunks.front().sourceRevision == 2;
+        } else {
+            if (change == editNeighbor)
+                ok = ok && Access::readPlayback(cache).get() == held.get() && cache.getChunkStats().idle == 1
+                    && complete(cache, jobs.front(), 3.0f);
+            const auto now = Access::readPlayback(cache);
+            const uint64_t revision = change == switchRate ? 2 : 3;
+            ok = ok && result == Result::Published && cache.isCanonicalSettled()
+                && now->canonical->chunks.size() == 2 && now->prepared->chunks.size() == 2
+                && now->prepared->sampleRate == (change == switchRate ? RenderCache::kSampleRate : 48000.0)
+                && now->canonical->chunks.front().audio->front() == 2.0f
+                && now->canonical->chunks.back().audio->front() == (change == switchRate ? 1.0f : 3.0f);
+            for (size_t i = 0; ok && i < 2; ++i)
+                ok = now->canonical->chunks[i].contentRevision == revision
+                    && now->prepared->chunks[i].sourceRevision == revision;
+            if (ok && change != switchRate) {
+                // A serial render of the final plan must match every prepared sample,
+                // including the FIR support across the boundary between the edits.
+                RenderCache reference;
+                reference.setCanonicalSource(pcm, 0, native);
+                reference.reconcileFullPlanAndRequest(plan, {{0, 512}}, 3);
+                const auto expectedJobs = reference.getPendingJobs();
+                ok = expectedJobs.size() == 2 && complete(reference, expectedJobs.front(), 2.0f)
+                    && complete(reference, expectedJobs.back(), 3.0f)
+                    && reference.prepareForPlaybackSampleRate(48000.0);
+                const auto expected = Access::readPlayback(reference);
+                ok = ok && expected->prepared->chunks.size() == 2;
+                for (size_t i = 0; ok && i < 2; ++i)
+                    ok = *now->prepared->chunks[i].audio == *expected->prepared->chunks[i].audio;
+            }
+        }
+        if (!checkRenderContract(ok, "src_race_mixed_generation_or_lost_claim"))
+            return false;
+    }
+
+    // The second cache has no native halo, so a non-alias rate build must fail
+    // without ever replacing the first cache's published root.
+    {
+        RenderCacheRegistry registry;
+        auto first = registry.getOrCreate({DomainKind::StandaloneClip, 931, 0});
+        auto second = registry.getOrCreate({DomainKind::StandaloneClip, 932, 0});
+        first->setCanonicalSource(pcm, 0, native);
+        for (const auto& cache : {first, second}) {
+            cache->reconcileFullPlanAndRequest({{0, 256}}, {{0, 256}}, 1);
+            const auto jobs = cache->getPendingJobs();
+            if (!checkRenderContract(jobs.size() == 1 && complete(*cache, jobs.front(), 1.0f), "registry_src_setup"))
+                return false;
+        }
+        const auto held = Access::readPlayback(*first);
+        const auto before = RenderCache::renderCacheCurrentBytes().load();
+        if (!checkRenderContract(!registry.preparePlaybackSampleRate(48000.0)
+                                 && Access::readPlayback(*first).get() == held.get()
+                                 && Access::readPlayback(*second)->prepared->sampleRate == RenderCache::kSampleRate
+                                 && RenderCache::renderCacheCurrentBytes().load() == before,
+                                 "registry_published_before_all_candidates_ready"))
+            return false;
+
+        // First reuses its prepared PCM, so the SRC hook fires on the second cache.
+        second->setCanonicalSource(pcm, 0, native);
+        if (!checkRenderContract(first->prepareForPlaybackSampleRate(48000.0), "registry_first_rate_setup"))
+            return false;
+        const auto original = Access::readPlayback(*first);
+        RenderCommitProbe pause;
+        bool switched = false;
+        std::thread writer([&] {
+            pauseAtSrc = &pause;
+            switched = registry.preparePlaybackSampleRate(48000.0);
+        });
+        pause.candidateReady.wait();
+        const bool unchanged = Access::readPlayback(*first).get() == original.get()
+            && Access::readPlayback(*second)->prepared->sampleRate == RenderCache::kSampleRate;
+        pause.resume.signal();
+        writer.join();
+        if (!checkRenderContract(unchanged && switched
+                                 && Access::readPlayback(*second)->prepared->sampleRate == 48000.0,
+                                 "registry_first_root_changed_during_second_src"))
+            return false;
+    }
+    return checkRenderContract(RenderCache::renderCacheCurrentBytes().load() == baseline,
+                               "src_race_pcm_not_reclaimed");
 }
 
 int runChild(int argc, char** argv)
@@ -1140,7 +1310,7 @@ int runChild(int argc, char** argv)
     }
     if (!runTimeStretchCacheInvalidationContract())
         return 1;
-    if (!runChunkCompletionTransactionContract())
+    if (!runChunkCompletionTransactionContract() || !runPlaybackBuildInterleavings())
         return 1;
     CompletionCounts acceptedCallbacks, silentCallbacks;
     if (!runVocoderCommitInterleavings(acceptedCallbacks, silentCallbacks))

@@ -37,7 +37,6 @@ void ControlEditorBridge::setProjectOperationRunning(bool running)
     if (!running) {
         editor_.maybeStartOnboarding();
         editor_.updateDemoTour();
-        busyStateChanged();
     }
 }
 

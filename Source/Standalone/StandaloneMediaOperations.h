@@ -78,8 +78,7 @@ struct ImportItem {
     one commit at a time on the message thread, in `files` order. */
 class ImportOperation {
 public:
-    ImportOperation(OpenTuneAudioProcessor& processor, ImportRequest request,
-                    std::function<void()> busyChanged = {});
+    ImportOperation(OpenTuneAudioProcessor& processor, ImportRequest request);
     ~ImportOperation();
 
     ImportOperation(const ImportOperation&) = delete;
@@ -204,8 +203,7 @@ public:
                     juce::File destination,
                     ExportDestinationPolicy destinationPolicy,
                     bool allowDry,
-                    Language language,
-                    std::function<void()> busyChanged = {});
+                    Language language);
     ~ExportOperation();
 
     ExportOperation(const ExportOperation&) = delete;

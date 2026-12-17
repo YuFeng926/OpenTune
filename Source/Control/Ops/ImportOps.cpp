@@ -331,11 +331,6 @@ private:
             revealedTracks.append(JsonValue::integer(trackId));
         result.appendMember("revealedTracks", std::move(revealedTracks));
 
-        // 表现层与 GUI 相同：轨道面板跟随产品揭示的轨数，编辑器选中产品已提交的 clip。
-        // 没有编辑器时桥的调用空转。
-        if (auto* bridge = context.bridge())
-            bridge->onStructureChanged();
-
         if (cancelRequested_)
             step.cancel(std::move(result), imported > 0);
         else

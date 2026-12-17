@@ -11,7 +11,6 @@
 
 #include <cmath>
 #include <algorithm>
-#include <numeric>
 
 namespace OpenTune {
 
@@ -187,6 +186,63 @@ void EqGraphRenderer::assignPaletteSlots(EqSettings& settings)
 // ============================================================================
 // 坐标映射
 // ============================================================================
+
+void EqGraphRenderer::setGraphBounds(juce::Rectangle<float> bounds)
+{
+    if (graphBounds_ == bounds)
+        return;
+    graphBounds_ = bounds;
+    rebuildResponsePaths();
+}
+
+void EqGraphRenderer::setViewGainRangeDb(double rangeDb)
+{
+    rangeDb = std::clamp(rangeDb, 6.0, 30.0);
+    if (gainRangeDb_ == rangeDb)
+        return;
+    gainRangeDb_ = rangeDb;
+    rebuildResponsePaths();
+}
+
+void EqGraphRenderer::setPreviewFreqRange(double minHz, double maxHz)
+{
+    if (previewMinFreq_ == minHz && previewMaxFreq_ == maxHz)
+        return;
+    previewMinFreq_ = minHz;
+    previewMaxFreq_ = maxHz;
+    rebuildResponsePaths();
+}
+
+void EqGraphRenderer::setSettings(const EqSettings& settings)
+{
+    if (settings_.filters.size() != settings.filters.size() || graphBounds_.isEmpty())
+    {
+        settings_ = settings;
+        rebuildResponsePaths();
+        return;
+    }
+
+    // 按 filterResponseDb 的输入更新路径。配色和旁通只影响绘制。
+    settings_.active = settings.active;
+    bool responseChanged = false;
+    for (int i = 0; i < static_cast<int>(settings.filters.size()); ++i)
+    {
+        auto& current = settings_.filters[i];
+        const auto& next = settings.filters[i];
+        const bool usesGain = next.type != EqFilterType::LowCut && next.type != EqFilterType::HighCut;
+        const bool usesQ = next.type != EqFilterType::LowShelf && next.type != EqFilterType::HighShelf;
+        const bool changed = current.type != next.type || current.frequencyHz != next.frequencyHz
+                          || (usesGain && current.gainDb != next.gainDb) || (usesQ && current.q != next.q);
+        current = next;
+        if (changed)
+        {
+            bandPaths_[i] = { buildSingleBandPath(i), buildBandInfluencePath(i) };
+            responseChanged = true;
+        }
+    }
+    if (responseChanged)
+        combinedPath_ = buildCombinedPath();
+}
 
 float EqGraphRenderer::freqToX(double frequencyHz) const
 {
@@ -479,6 +535,19 @@ void EqGraphRenderer::monotonicCubicPath(juce::Path& path,
 // 曲线路径生成
 // ============================================================================
 
+void EqGraphRenderer::rebuildResponsePaths()
+{
+    bandPaths_.clear();
+    combinedPath_.clear();
+    if (graphBounds_.isEmpty() || settings_.filters.empty())
+        return;
+
+    bandPaths_.reserve(settings_.filters.size());
+    for (int i = 0; i < static_cast<int>(settings_.filters.size()); ++i)
+        bandPaths_.push_back({ buildSingleBandPath(i), buildBandInfluencePath(i) });
+    combinedPath_ = buildCombinedPath();
+}
+
 juce::Path EqGraphRenderer::buildCombinedPath() const
 {
     const auto responseDb = [this](double freq) -> double {
@@ -583,6 +652,17 @@ void EqGraphRenderer::advanceSpectrumColorCycle(double dt)
 // 源自 TPPEQ_频谱动画_34f044a 五层管线，迁移至 JUCE
 // ============================================================================
 
+static constexpr float kSpectrumHeight = 0.7f;
+static constexpr float kPeakGlowWidth = 4.8f;
+
+juce::Rectangle<float> EqGraphRenderer::spectrumBounds() const
+{
+    // Catmull-Rom 的两个控制点最多再伸出点集高度的 1/6。底部由组件边界裁剪。
+    const float height = graphBounds_.getHeight() * kSpectrumHeight;
+    return graphBounds_.withTop(graphBounds_.getBottom() - height - height / 6.0f)
+                       .expanded(kPeakGlowWidth * 0.5f);
+}
+
 void EqGraphRenderer::drawSpectrumBackground(juce::Graphics& g,
                                               const SpectrumArray& spectrum,
                                               const SpectrumArray& peaks) const
@@ -605,13 +685,13 @@ void EqGraphRenderer::drawSpectrumBackground(juce::Graphics& g,
     {
         const float norm = static_cast<float>(i) / static_cast<float>(numBins - 1);
         const float x = gx + norm * gw;
-        const float h = std::clamp(spectrum[static_cast<size_t>(i)], 0.0f, 1.0f) * gh * 0.7f;
+        const float h = std::clamp(spectrum[static_cast<size_t>(i)], 0.0f, 1.0f) * gh * kSpectrumHeight;
         const float peak = std::clamp(peaks[static_cast<size_t>(i)], 0.0f, 1.0f);
         spectrumPeakTrace_[static_cast<size_t>(i)] = std::max(
             peak, std::max(0.0f, spectrumPeakTrace_[static_cast<size_t>(i)] - 0.012f));
         linePoints[static_cast<size_t>(i)] = { x, gy + gh - h };
         peakPoints[static_cast<size_t>(i)] = {
-            x, gy + gh - spectrumPeakTrace_[static_cast<size_t>(i)] * gh * 0.7f };
+            x, gy + gh - spectrumPeakTrace_[static_cast<size_t>(i)] * gh * kSpectrumHeight };
     }
 
     // ── Catmull-Rom 样条路径（替代二次贝塞尔，更平滑自然） ──
@@ -658,13 +738,10 @@ void EqGraphRenderer::drawSpectrumBackground(juce::Graphics& g,
     }
 
     // ── 层 4：峰值轨迹（辉光 + 高亮 + 白芯） ──
-    // 辉光宽度随质量等级变化（源自 SRC glowQuality 控制）
     {
-        const float glowWidth = 4.8f;
-        const float glowAlpha = 0.12f;
         const auto glowColor = curColor.interpolatedWith(juce::Colours::white, 0.35f);
-        g.setColour(glowColor.withAlpha(glowAlpha));
-        g.strokePath(peakPath, juce::PathStrokeType(glowWidth,
+        g.setColour(glowColor.withAlpha(0.12f));
+        g.strokePath(peakPath, juce::PathStrokeType(kPeakGlowWidth,
             juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     }
     {
@@ -1002,29 +1079,27 @@ EqGraphRenderer::ViewRangeButton EqGraphRenderer::hitTestViewRangeButton(juce::P
 // 渲染入口 — 动态迭代 filters
 // ============================================================================
 
-void EqGraphRenderer::drawPreview(juce::Graphics& g) const
+void EqGraphRenderer::drawResponseCurves(juce::Graphics& g) const
 {
     const float bypassAlpha = settings_.active ? 1.0f : 0.28f;
-    const int n = static_cast<int>(settings_.filters.size());
-
-    for (int i = 0; i < n; ++i)
+    for (int i = 0; i < static_cast<int>(bandPaths_.size()); ++i)
     {
-        const auto path = buildSingleBandPath(i);
         g.setColour(bandColor(i).withAlpha(0.6f * bypassAlpha));
-        g.strokePath(path, juce::PathStrokeType(kSingleCurveWidth,
-                                                juce::PathStrokeType::curved,
-                                                juce::PathStrokeType::rounded));
+        g.strokePath(bandPaths_[i].curve, juce::PathStrokeType(kSingleCurveWidth,
+            juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     }
 
-    if (n > 0)
+    if (!bandPaths_.empty())
     {
-        const auto path = buildCombinedPath();
         g.setColour(combinedCurveColor().withAlpha(bypassAlpha));
-        g.strokePath(path, juce::PathStrokeType(kCombinedCurveWidth,
-                                                juce::PathStrokeType::curved,
-                                                juce::PathStrokeType::rounded));
+        g.strokePath(combinedPath_, juce::PathStrokeType(kCombinedCurveWidth,
+            juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     }
+}
 
+void EqGraphRenderer::drawPreview(juce::Graphics& g) const
+{
+    drawResponseCurves(g);
     drawAnchors(g, -1, false);
 
     g.setColour(axisLabelColor().withAlpha(0.35f));
@@ -1039,28 +1114,10 @@ void EqGraphRenderer::drawFull(juce::Graphics& g, int hoveredBand,
                                int activeCardBand) const
 {
     drawGrid(g);
-
-    const float bypassAlpha = settings_.active ? 1.0f : 0.28f;
-    const int n = static_cast<int>(settings_.filters.size());
-
-    for (int i = 0; i < n; ++i)
-    {
-        const auto path = buildSingleBandPath(i);
-        g.setColour(bandColor(i).withAlpha(0.6f * bypassAlpha));
-        g.strokePath(path, juce::PathStrokeType(kSingleCurveWidth,
-                                                juce::PathStrokeType::curved,
-                                                juce::PathStrokeType::rounded));
-    }
-    if (n > 0)
-    {
-        const auto path = buildCombinedPath();
-        g.setColour(combinedCurveColor().withAlpha(bypassAlpha));
-        g.strokePath(path, juce::PathStrokeType(kCombinedCurveWidth,
-                                                juce::PathStrokeType::curved,
-                                                juce::PathStrokeType::rounded));
-    }
-
+    drawResponseCurves(g);
     drawAxisLabels(g);
+
+    const int n = static_cast<int>(bandPaths_.size());
 
     if (settings_.active && isDragging && hoveredBand >= 0 && hoveredBand < n)
     {
@@ -1102,32 +1159,30 @@ void EqGraphRenderer::drawFull(juce::Graphics& g, int hoveredBand,
         const auto bright = color.brighter(0.38f);
         const float a = static_cast<float>(amount);
 
+        const auto& paths = bandPaths_[i];
         {
             juce::Graphics::ScopedSaveState saved(g);
             g.reduceClipRegion(graphBounds_.toNearestInt().expanded(8));
-            const auto influencePath = buildBandInfluencePath(i);
 
             juce::ColourGradient grad(
                 bright.withAlpha(0.15f * a), 0.0f, graphBounds_.getY(),
                 color.withAlpha(0.0f),        0.0f, graphBounds_.getBottom(), true);
             grad.addColour(0.5, color.withAlpha(0.06f * a));
             g.setGradientFill(grad);
-            g.fillPath(influencePath);
+            g.fillPath(paths.influence);
         }
 
-        const auto curvePath = buildSingleBandPath(i);
-
         g.setColour(bright.withAlpha(0.15f * a));
-        g.strokePath(curvePath, juce::PathStrokeType(2.35f,
+        g.strokePath(paths.curve, juce::PathStrokeType(2.35f,
             juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
         g.setColour(bright.withAlpha(0.78f * a));
-        g.strokePath(curvePath, juce::PathStrokeType(1.12f,
+        g.strokePath(paths.curve, juce::PathStrokeType(1.12f,
             juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
         {
             const auto node = anchorPosition(i);
-            const float r = 13.5f;
+            const float r = kHoverGlowRadius;
             juce::ColourGradient glow(
                 bright.withAlpha(0.15f * a), node.x, node.y,
                 color.withAlpha(0.0f),        node.x, node.y + r, true);

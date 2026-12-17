@@ -38,7 +38,7 @@ void PitchCurve::replaceOriginalAnalysis(std::vector<float> f0, std::vector<floa
         }
     }
     auto next = std::make_shared<const PitchCurveSnapshot>(
-        std::move(f0), std::make_shared<const OriginalEnergy>(std::move(energy)),
+        std::move(f0), std::move(energy),
         previous->getCorrectionSegments(),
         hopSize, sampleRate, incrementGeneration(), erasedRanges, previous->getOriginSeconds());
     std::atomic_store(&snapshot_, std::move(next));
@@ -766,7 +766,7 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToRange(
 
     uint64_t newGen = incrementGeneration();
     auto newSnapshot = std::make_shared<const PitchCurveSnapshot>(
-        oldSnapshot->getOriginalF0(),
+        oldSnapshot->getOriginalF0Ref(),
         oldSnapshot->getOriginalEnergyRef(),
         std::move(correctionSegments),
         hopSize,
@@ -790,7 +790,7 @@ void PitchCurve::retainVoicedCorrectionSegments()
 
     const uint64_t newGen = incrementGeneration();
     auto newSnapshot = std::make_shared<const PitchCurveSnapshot>(
-        oldSnapshot->getOriginalF0(),
+        oldSnapshot->getOriginalF0Ref(),
         oldSnapshot->getOriginalEnergyRef(),
         std::move(voicedSegments),
         oldSnapshot->getHopSize(),
@@ -821,7 +821,7 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::setManualCorrectionRange(
 
     uint64_t newGen = incrementGeneration();
     auto newSnapshot = std::make_shared<const PitchCurveSnapshot>(
-        oldSnapshot->getOriginalF0(),
+        oldSnapshot->getOriginalF0Ref(),
         oldSnapshot->getOriginalEnergyRef(),
         std::move(correctionSegments),
         oldSnapshot->getHopSize(),
@@ -843,7 +843,7 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::clearCorrectionRange(int s
 
     uint64_t newGen = incrementGeneration();
     auto newSnapshot = std::make_shared<const PitchCurveSnapshot>(
-        oldSnapshot->getOriginalF0(),
+        oldSnapshot->getOriginalF0Ref(),
         oldSnapshot->getOriginalEnergyRef(),
         std::move(correctionSegments),
         oldSnapshot->getHopSize(),

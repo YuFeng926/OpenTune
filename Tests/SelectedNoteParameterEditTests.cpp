@@ -178,6 +178,20 @@ bool checkSharedNoteValuePlanner()
     if (centsPlan.notes[0].pitchOffset != 0.25f || !centsPlan.notes[0].dirty)
         return false;
 
+    // 小于 material 阈值的精确改动仍由下一次值编辑沿用，工作表不重建。
+    auto notes = snapshot.notes;
+    const auto* storage = notes.data();
+    ContentNoteValueEdit tiny{ContentNoteValueEdit::Kind::Parameters, 0};
+    tiny.vibratoDepth = 5.0e-7;
+    auto tinyPlan = commands.planNoteValueEdit(std::move(notes), {{tiny}});
+    if (!tinyPlan.changedPositions.empty() || !tinyPlan.notes[0].dirty
+        || tinyPlan.notes.data() != storage || tinyPlan.notes[0].vibratoDepth != 5.0e-7f)
+        return false;
+    const auto shifted = commands.planNoteValueEdit(std::move(tinyPlan.notes), centsRequest);
+    if (shifted.changedPositions != std::vector<std::size_t>{0} || shifted.notes.data() != storage
+        || shifted.notes[0].vibratoDepth != 5.0e-7f || shifted.notes[0].pitchOffset != 0.25f)
+        return false;
+
     ContentNoteValueEditRequest offsetRequest;
     ContentNoteValueEdit offset{ContentNoteValueEdit::Kind::SetPitchOffset, 0};
     offset.pitchOffset = -0.5;

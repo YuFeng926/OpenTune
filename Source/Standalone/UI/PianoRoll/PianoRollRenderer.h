@@ -59,6 +59,12 @@ public:
         F0Timeline f0Timeline;
         const AutomationLane* volumeEnvelope = nullptr; // OpenDyne blob 音量包络（含拖拽预览），构建时由 owner 决定
         bool notesPrimaryScheme = false;                // OpenDyne：波形 blob 模式
+        std::shared_ptr<const PitchCurveSnapshot> previewCurve;
+
+        const PitchCurveSnapshot* correctionCurve() const noexcept
+        {
+            return previewCurve ? previewCurve.get() : ownerSnapshot->pitchCurve.get();
+        }
     };
 
     /// placement（投影 + 显示色，多个 placement 可指向同一 content）与共享只读 content 的配对。

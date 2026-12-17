@@ -128,10 +128,9 @@ ImportPlan planImport(const OpenTuneAudioProcessor& processor, const ImportReque
 }
 
 struct ImportOperation::State {
-    State(OpenTuneAudioProcessor& processorIn, ImportRequest requestIn, std::function<void()> busyChangedIn)
+    State(OpenTuneAudioProcessor& processorIn, ImportRequest requestIn)
         : processor(processorIn)
         , request(std::move(requestIn))
-        , busyChanged(std::move(busyChangedIn))
     {}
 
     ~State() { lifetime->alive = false; }
@@ -141,7 +140,6 @@ struct ImportOperation::State {
     ImportPlan plan;
     std::vector<ImportItem> items;
     AsyncAudioLoader loader;
-    std::function<void()> busyChanged;
     std::function<void()> wake;
     std::vector<int> revealed;
     std::optional<double> sequentialCursorSec;
@@ -164,12 +162,6 @@ struct ImportOperation::State {
     };
     std::shared_ptr<Decode> decode;
 
-    void notifyBusy()
-    {
-        if (busyChanged)
-            busyChanged();
-    }
-
     void wakeCaller()
     {
         if (!wake)
@@ -187,7 +179,6 @@ struct ImportOperation::State {
             return;
         done = true;
         decode.reset();
-        notifyBusy();
     }
 
     void beginDecode(int index)
@@ -316,9 +307,8 @@ struct ImportOperation::State {
     }
 };
 
-ImportOperation::ImportOperation(OpenTuneAudioProcessor& processor, ImportRequest request,
-                                 std::function<void()> busyChanged)
-    : state_(std::make_unique<State>(processor, std::move(request), std::move(busyChanged)))
+ImportOperation::ImportOperation(OpenTuneAudioProcessor& processor, ImportRequest request)
+    : state_(std::make_unique<State>(processor, std::move(request)))
 {}
 
 ImportOperation::~ImportOperation() = default;
@@ -354,7 +344,6 @@ void ImportOperation::start(ImportPlan plan)
         item.error = trimmedItemError();
     }
 
-    state.notifyBusy();
     step();
 }
 
@@ -963,8 +952,7 @@ private:
 
 struct ExportOperation::State {
     State(OpenTuneAudioProcessor& processorIn, ExportTarget targetIn, juce::File destinationIn,
-          ExportDestinationPolicy policyIn, bool allowDry, Language languageIn,
-          std::function<void()> busyChangedIn)
+          ExportDestinationPolicy policyIn, bool allowDry, Language languageIn)
         : processor(processorIn)
         , target(targetIn)
         , destination(destinationIn.hasFileExtension(".wav")
@@ -973,7 +961,6 @@ struct ExportOperation::State {
         , policy(policyIn)
         , language(languageIn)
         , readiness(allowDry)
-        , busyChanged(std::move(busyChangedIn))
     {}
 
     OpenTuneAudioProcessor& processor;
@@ -982,7 +969,6 @@ struct ExportOperation::State {
     ExportDestinationPolicy policy;
     Language language;
     ExportReadinessTracker readiness;
-    std::function<void()> busyChanged;
     std::function<void()> wake;
     ExportPlan plan;
     ExportOperationProgress progress;
@@ -1000,8 +986,6 @@ struct ExportOperation::State {
             return;
         admitted = false;
         processor.finishExport();
-        if (busyChanged)
-            busyChanged();
     }
 
     void removeTemporary()
@@ -1040,10 +1024,9 @@ ExportOperation::ExportOperation(OpenTuneAudioProcessor& processor,
                                  juce::File destination,
                                  ExportDestinationPolicy destinationPolicy,
                                  bool allowDry,
-                                 Language language,
-                                 std::function<void()> busyChanged)
+                                 Language language)
     : state_(std::make_unique<State>(processor, target, std::move(destination), destinationPolicy,
-                                     allowDry, language, std::move(busyChanged)))
+                                     allowDry, language))
 {}
 
 ExportOperation::~ExportOperation()
@@ -1064,8 +1047,6 @@ ExportFailure ExportOperation::start()
         return state.progress.failure;
     }
     state.admitted = true;
-    if (state.busyChanged)
-        state.busyChanged();
 
     state.plan = buildExportPlan(state.processor, state.target);
     if (state.plan.targetGone) {

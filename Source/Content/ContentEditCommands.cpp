@@ -97,11 +97,11 @@ std::optional<ContentNoteRangePatch> ContentEditCommands::planInitialNotesOnly(
 }
 
 ContentNoteValueEditPlan ContentEditCommands::planNoteValueEdit(
-    const std::vector<Note>& notes,
+    std::vector<Note> notes,
     const ContentNoteValueEditRequest& request) const
 {
     ContentNoteValueEditPlan plan;
-    plan.notes = notes;
+    plan.notes = std::move(notes);
     const float tuningHz = TuningConfig::currentTuningHz();
 
     // 存储字段一律写入精确目标值。epsilon 只决定本次是否值得建立事务（material），

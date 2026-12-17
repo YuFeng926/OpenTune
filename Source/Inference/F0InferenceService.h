@@ -55,9 +55,9 @@ struct F0ExtractionConfigSnapshot
  * - Configure F0 extraction: store model directory and selected model type
  *   without loading an ONNX session; FCPE extraction parameters (confidence,
  *   f0Min, f0Max) are fixed defaults applied to each extractor.
- * - On-demand session lifecycle: each extractF0() call creates a local
- *   Ort::Session via ModelFactory, runs inference, and destroys the session
- *   before returning. No session persists across calls.
+ * - Retain one successful extractor across calls with the same configuration
+ *   and model version. The admitted worker replaces it on a mismatch and
+ *   discards it on failure, cancellation or backend fallback.
  * - Serialize inference: DML contract allows only one Run() at a time;
  *   runMutex_ admission gate ensures serial execution.
  * - Run lease admission gate: waiters queue on runCv_; cancellation is per-owner
@@ -70,8 +70,8 @@ struct F0ExtractionConfigSnapshot
  *   An admitted call keeps its configuration snapshot for the whole extraction.
  *
  * Thread-safe: Yes (runMutex_ serializes all Runs; extractorMutex_ guards config)
- * Lifecycle: Ort::Env/service are process-level; sessions are created on demand
- *   per extractF0() call and destroyed before the call returns.
+ * Lifecycle: Ort::Env/service are process-level; only the admitted worker
+ *   accesses the extractor, including its per-run retry callback.
  */
 class F0InferenceService {
 public:

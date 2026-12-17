@@ -807,7 +807,7 @@ static NoteDisplayStyle computeNoteDisplayStyle(
     const auto base = (note.eq.has_value() && note.eq->active)
         ? item.placement.displayColour.darker(0.30f)
         : item.placement.displayColour;
-    const auto& pitchSnapshot = item.content.ownerSnapshot->pitchCurve;
+    const auto* pitchSnapshot = item.content.correctionCurve();
     if (pitchSnapshot
         && pitchSnapshot->noteNeedsVocoder(note.startTime, note.endTime, item.content.f0Timeline))
         return vocoderShiftedColour(base, note, *pitchSnapshot, item.content.f0Timeline);
@@ -1664,15 +1664,16 @@ void PianoRollRenderer::drawF0Curve(juce::Graphics& g,
     // OpenDyne（notesPrimaryScheme）：显示有效F0（修正段+回退OriginalF0）；
     // OpenTune：仅 correction segment 覆盖的区域（绘制的音符范围）派生CorrectedF0，
     // 其余区域只显示OriginalF0红色细线。
+    const auto* correctionCurve = item.content.correctionCurve();
     const bool shouldDrawCorrected = item.content.notesPrimaryScheme
         ? pitchSnapshot->hasOriginalF0Data()
-        : pitchSnapshot->hasCorrectionLayer();
+        : correctionCurve->hasCorrectionLayer();
     if (shouldDrawCorrected) {
         auto correctedProducer = [&](auto&& sink) {
             if (item.content.notesPrimaryScheme)
-                item.content.ownerSnapshot->forEachEffectiveF0Span(startFrame, endFrame, sink);
+                item.content.ownerSnapshot->forEachEffectiveF0Span(startFrame, endFrame, sink, correctionCurve);
             else
-                pitchSnapshot->forEachCorrectionF0Span(startFrame, endFrame,
+                correctionCurve->forEachCorrectionF0Span(startFrame, endFrame,
                     [&](int spanStartFrame, const float* values, int count) {
                         sink(spanStartFrame, values, count, 1.0f);
                     });

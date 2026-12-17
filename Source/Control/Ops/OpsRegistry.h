@@ -31,8 +31,7 @@ public:
 
 /**
  * What session.info, the handles and app.getLog need to know about the running instance. ControlDispatcher
- * keeps it as an immutable snapshot: a change makes a new copy, so a method can read the copy it got from
- * any thread without a lock.
+ * finishes the snapshot before listening. All request threads then read it without a lock.
  */
 struct ControlInstanceFacts
 {

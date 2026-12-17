@@ -161,6 +161,42 @@ std::shared_ptr<OpenTune::PitchCurve> makePitchCurve()
     return OpenTune::PitchCurve::fromSnapshot(snapshot);
 }
 
+bool testRestoreSkipsOnlyFailedRenderRequests()
+{
+    using OpenTune::Capture::SegmentState;
+    using OpenTune::OriginalF0State;
+    CaptureSession source({});
+    const ContentKey failed{DomainKind::RegularVST3Capture, 1, 0};
+    source.testInjectProcessingSegment(0.0, 0.1, failed.objectId, makeAudio(4410), 44100.0);
+    if (!source.commitSegmentF0Result(failed, makePitchCurve(), OriginalF0State::Ready))
+        return false;
+    source.onRenderFailed(failed, "test render failure");
+    source.testInjectEditedSegment(1.0, 0.1, 2, makeAudio(4410), 44100.0);
+    source.testInjectProcessingSegment(2.0, 0.1, 3, makeAudio(4410), 44100.0);
+
+    auto archive = source.serialize();
+    for (int pass = 0; pass < 2; ++pass) {
+        std::vector<ContentKey> requests;
+        std::vector<ContentKey> published;
+        ProcessorBindings bindings;
+        bindings.publishPlaybackSource = [&](ContentKey key, const auto&) { published.push_back(key); };
+        bindings.requestFullRender = [&](ContentKey key) { requests.push_back(key); };
+        CaptureSession restored(std::move(bindings));
+        if (!restored.deserialize(archive))
+            return false;
+        const auto* seg = restored.findSegmentByContentKey(failed);
+        if (!seg || seg->getState() != SegmentState::Failed
+            || seg->content->content().analysis.originalF0State != OriginalF0State::Ready
+            || !containsObjectId(published, failed.objectId)
+            || restored.getActiveDisplaySegmentId() != 2
+            || requests.size() != 2 || !containsObjectId(requests, 2) || !containsObjectId(requests, 3))
+            return false;
+        if (pass == 0)
+            archive = restored.serialize();
+    }
+    return true;
+}
+
 // 三条滤波器的合法链：slot 唯一、其中一条 bypassed，覆盖 v10 的全部 EQ 字段。
 OpenTune::EqSettings makeNoteEq()
 {
@@ -636,6 +672,12 @@ int main()
     if (!testOpenTune183Otst11Capz14())
     {
         std::fputs("FAIL: OpenTune 1.8.3 OTST v11 / CAPz v14 restore\n", stderr);
+        return 1;
+    }
+
+    if (!testRestoreSkipsOnlyFailedRenderRequests())
+    {
+        std::fputs("FAIL: restore must request renders for Edited and Processing but not Failed\n", stderr);
         return 1;
     }
 

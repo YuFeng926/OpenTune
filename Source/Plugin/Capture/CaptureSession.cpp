@@ -189,80 +189,20 @@ void CaptureSession::processBlock(juce::AudioBuffer<float>& buffer,
     if (numChannels <= 0 || numSamples <= 0)
         return;
 
-    // Invalid host position: skip both replace and capture.
-    if (hostAbsoluteSample < 0)
+    if (!isPlaying || hostAbsoluteSample < 0)
         return;
 
-    // Step 1: Backup dry input into the scratch buffer, but only up to the
-    // session's declared capture channel count. Anything beyond that is host-side
-    // bus padding we explicitly do not capture (per channel-layout-policy spec).
+    // Host bus padding is excluded. An oversized block skips both operations.
     const int sessionChannels = captureChannels_.load(std::memory_order_acquire);
-    const int copyChannels = juce::jmin(numChannels, sessionChannels,
-                                         dryScratch_.getNumChannels());
-    if (copyChannels <= 0 || dryScratch_.getNumSamples() < numSamples) {
-        return;
-    }
-    for (int ch = 0; ch < copyChannels; ++ch)
-        dryScratch_.copyFrom(ch, 0, buffer, ch, 0, numSamples);
-
-    // Numerical safety only: replace NaN / +Inf / -Inf with 0. NOT a content sanitizer.
-    for (int ch = 0; ch < copyChannels; ++ch) {
-        float* p = dryScratch_.getWritePointer(ch);
-        for (int s = 0; s < numSamples; ++s) {
-            const float v = p[s];
-            if (!std::isfinite(v)) {
-                p[s] = 0.0f;
-            }
-        }
-    }
-
-    // Step 2: replace every overlapping Edited segment in creation order.
-    // Later segments run last, so later reads overwrite earlier reads. Each call
-    // covers only the intersection and leaves the rest of the host block intact.
-    // The replacement source and its fixed geometry are the same frozen entry.
-    if (isPlaying && bindings_.replaceWithRendered) {
-        const int64_t blockStart = hostAbsoluteSample;
-        const int64_t blockEnd = hostAbsoluteSample + static_cast<int64_t>(numSamples);
-        for (auto* seg : view->snapshot) {
-            if (seg->getState() != SegmentState::Edited)
-                continue;
-
-            const SegmentsView::Replacement* replacement = nullptr;
-            for (const auto& entry : view->replacements) {
-                if (entry.contentKey == seg->contentKey) {
-                    replacement = &entry;
-                    break;
-                }
-            }
-            if (replacement == nullptr
-                || replacement->placement.playbackRate != hostSampleRate) {
-                continue;
-            }
-
-            const auto overlap = PlaybackSampleGeometry::intersect(
-                PlaybackSampleGeometry::hostPlaybackSpan(replacement->placement),
-                {blockStart, blockEnd});
-            if (overlap.empty())
-                continue;
-
-            const int destStart = static_cast<int>(overlap.begin - blockStart);
-            const int overlapNumSamples = static_cast<int>(overlap.end - overlap.begin);
-            const int64_t readStartSample = overlap.begin - replacement->placement.offsetSamples;
-            const double outputStartSeconds = replacement->outputAnchorSeconds
-                + TimeCoordinate::samplesToSeconds(
-                    overlap.begin - replacement->placement.playbackBeginSample, hostSampleRate);
-            bindings_.replaceWithRendered(buffer, destStart, overlapNumSamples,
-                                          replacement->source, readStartSample,
-                                          outputStartSeconds, hostSampleRate);
-        }
-    }
-
-    if (!isPlaying)
+    const int copyChannels = juce::jmin(numChannels, sessionChannels, dryScratch_.getNumChannels());
+    if (copyChannels <= 0 || dryScratch_.getNumSamples() < numSamples)
         return;
 
-    // Step 3: write the dry block into the Capturing take's host window and append
-    // its span. The audio thread never queries existing coverage: explicit recording
-    // always writes, and a rewind overwrites the earlier pass sample by sample.
+    const int64_t blockStart = hostAbsoluteSample;
+    const int64_t blockEnd = blockStart + static_cast<int64_t>(numSamples);
+
+    // Capture the dry input before any replacement. A rejected write still
+    // allows overlapping Edited segments to play.
     for (auto* seg : view->snapshot) {
         if (seg->getState() != SegmentState::Capturing)
             continue;
@@ -289,8 +229,6 @@ void CaptureSession::processBlock(juce::AudioBuffer<float>& buffer,
             break;
         }
 
-        const int64_t blockStart = hostAbsoluteSample;
-        const int64_t blockEnd = blockStart + static_cast<int64_t>(numSamples);
         const int64_t capacity = static_cast<int64_t>(seg->capacitySamples);
         const int64_t newMin = seg->hasWritten ? std::min(seg->minHostSample, blockStart) : blockStart;
         const int64_t newMax = seg->hasWritten ? std::max(seg->maxHostSampleExclusive, blockEnd) : blockEnd;
@@ -317,12 +255,19 @@ void CaptureSession::processBlock(juce::AudioBuffer<float>& buffer,
             break;
         }
 
-        const int chCount = juce::jmin(seg->captureChannels, copyChannels, 32);
-        const float* srcPtrs[32];
-        for (int ch = 0; ch < chCount; ++ch)
-            srcPtrs[ch] = dryScratch_.getReadPointer(ch);
-
-        seg->window.writeAt(seg->windowOffset(blockStart), srcPtrs, chCount, numSamples);
+        const int chCount = juce::jmin(seg->captureChannels, copyChannels);
+        float blockPeak = 0.0f;
+        for (int ch = 0; ch < chCount; ++ch) {
+            const float* src = buffer.getReadPointer(ch);
+            float* dry = dryScratch_.getWritePointer(ch);
+            for (int s = 0; s < numSamples; ++s) {
+                const float sample = std::isfinite(src[s]) ? src[s] : 0.0f;
+                dry[s] = sample;
+                blockPeak = std::max(blockPeak, std::abs(sample));
+            }
+        }
+        seg->window.writeAt(seg->windowOffset(blockStart), dryScratch_.getArrayOfReadPointers(),
+                            chCount, numSamples);
 
         if (extendLastSpan) {
             seg->spans[static_cast<size_t>(curSpans - 1)].sampleCount
@@ -340,21 +285,47 @@ void CaptureSession::processBlock(juce::AudioBuffer<float>& buffer,
         seg->minHostSample = newMin;
         seg->maxHostSampleExclusive = newMax;
 
-        float blockPeak = 0.0f;
-        for (int ch = 0; ch < chCount; ++ch) {
-            const float* src = srcPtrs[ch];
-            for (int s = 0; s < numSamples; ++s) {
-                const float a = std::abs(src[s]);
-                if (a > blockPeak)
-                    blockPeak = a;
-            }
-        }
         if (blockPeak > seg->observedPeak.load(std::memory_order_relaxed))
             seg->observedPeak.store(blockPeak, std::memory_order_relaxed);
 
         seg->releaseWriter();
 
         break;  // single-Capturing invariant
+    }
+
+    // Replace only intersections in creation order. Later reads overwrite earlier ones.
+    if (!bindings_.replaceWithRendered || view->replacements.empty())
+        return;
+
+    for (auto* seg : view->snapshot) {
+        if (seg->getState() != SegmentState::Edited)
+            continue;
+
+        const SegmentsView::Replacement* replacement = nullptr;
+        for (const auto& entry : view->replacements) {
+            if (entry.contentKey == seg->contentKey) {
+                replacement = &entry;
+                break;
+            }
+        }
+        if (replacement == nullptr || replacement->placement.playbackRate != hostSampleRate)
+            continue;
+
+        const auto overlap = PlaybackSampleGeometry::intersect(
+            PlaybackSampleGeometry::hostPlaybackSpan(replacement->placement),
+            {blockStart, blockEnd});
+        if (overlap.empty())
+            continue;
+
+        const int destStart = static_cast<int>(overlap.begin - blockStart);
+        const int overlapNumSamples = static_cast<int>(overlap.end - overlap.begin);
+        const int64_t readStartSample = overlap.begin - replacement->placement.offsetSamples;
+        const double outputStartSeconds = replacement->outputAnchorSeconds
+            + TimeCoordinate::samplesToSeconds(
+                overlap.begin - replacement->placement.playbackBeginSample, hostSampleRate);
+        bindings_.replaceWithRendered(buffer, destStart, overlapNumSamples,
+                                      replacement->source, readStartSample,
+                                      outputStartSeconds, hostSampleRate);
     }
 }
 

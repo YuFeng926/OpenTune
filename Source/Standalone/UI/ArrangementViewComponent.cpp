@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 #include <set>
 
 namespace OpenTune {
@@ -47,6 +48,7 @@ struct ArrangementClipPaintInput {
     double pixelsPerSecond = 1.0;
     std::shared_ptr<const TimeGridSnapshot> timeGrid;
     double audioSampleRate = 0.0;
+    std::optional<int> publishedWaveformLevel;
 };
 
 juce::String formatGainLabel(float gain)
@@ -90,8 +92,9 @@ static void paintHistoricalClipWaveform(juce::Graphics& g,
     if (mipmap == nullptr || !mipmap->hasSource() || visibleWaveformBounds.isEmpty() || clip.durationSeconds <= 0.0)
         return;
 
-    const int levelIndex = mipmap->selectBestLevelIndex(clip.pixelsPerSecond);
-    if (levelIndex < 0)
+    const int levelIndex = clip.publishedWaveformLevel ? *clip.publishedWaveformLevel
+                                                       : mipmap->selectBestLevelIndex(clip.pixelsPerSecond);
+    if (levelIndex < 0 || !mipmap->getLevel(levelIndex).fullyBuilt())
         return;
     const auto& level = mipmap->getLevel(levelIndex);
 
@@ -346,6 +349,14 @@ static void paintHistoricalArrangementClips(juce::Graphics& g,
         paintHistoricalClipTextFadeGain(g, clip);
 }
 
+juce::Rectangle<int> clipRasterBounds(const StandaloneArrangement::Placement& placement, double tileStart,
+                                      double pixelsPerSecond, int64_t originPx, int trackY, int trackHeight)
+{
+    const auto x = std::llround((placement.timelineStartSeconds - tileStart) * pixelsPerSecond) - originPx;
+    const int width = juce::jmax(8, static_cast<int>(std::llround(placement.durationSeconds * pixelsPerSecond)));
+    return {static_cast<int>(x), trackY + 2, width, trackHeight - 4};
+}
+
 template <typename IsSelected>
 std::vector<ArrangementClipPaintInput> collectVisibleArrangementClips(const StandaloneArrangement& arrangement,
                                                        const OpenTuneAudioProcessor& processor,
@@ -354,6 +365,7 @@ std::vector<ArrangementClipPaintInput> collectVisibleArrangementClips(const Stan
                                                        const ArrangementVerticalWindow& verticalWindow,
                                                        double pixelsPerSecond,
                                                        int tileWidth,
+                                                       juce::Graphics& g,
                                                        IsSelected&& isSelected)
 {
     std::vector<ArrangementClipPaintInput> clips;
@@ -377,23 +389,12 @@ std::vector<ArrangementClipPaintInput> collectVisibleArrangementClips(const Stan
             if (visibleEnd <= visibleStart)
                 continue;
 
-            const int x = static_cast<int>(std::llround((placementStart - tileStart) * pixelsPerSecond));
-            const int width = juce::jmax(8,
-                static_cast<int>(std::llround(placement.durationSeconds * pixelsPerSecond)));
-            const int y = trackY + 2;
-            const int height = verticalWindow.trackHeight - 4;
-
-            const auto fullBounds = juce::Rectangle<float>(static_cast<float>(x),
-                                                           static_cast<float>(y),
-                                                           static_cast<float>(width),
-                                                           static_cast<float>(height));
+            const auto fullBounds = clipRasterBounds(placement, tileStart, pixelsPerSecond, 0,
+                                                     trackY, verticalWindow.trackHeight).toFloat();
             const auto tileBounds = juce::Rectangle<int>(0, 0, tileWidth, verticalWindow.viewportContentHeight);
-            const auto laneBounds = juce::Rectangle<int>(0, y, tileWidth, height);
-            const auto paintClip = fullBounds.getSmallestIntegerContainer()
-                .getIntersection(tileBounds)
-                .getIntersection(laneBounds);
+            const auto paintClip = fullBounds.getSmallestIntegerContainer().getIntersection(tileBounds);
 
-            if (paintClip.isEmpty())
+            if (paintClip.isEmpty() || !g.clipRegionIntersects(paintClip))
                 continue;
 
             auto snapshot = processor.getContentSnapshot(placement.contentKey);
@@ -538,6 +539,23 @@ void ArrangementViewComponent::cancelTilePreparation() noexcept
     playbackCoveragePreparationActive_ = false;
 }
 
+static juce::Rectangle<int64_t> retainedSurfaceTiles(const juce::Image& surface,
+                                                       juce::Rectangle<int> viewport,
+                                                       int64_t originPx, int scrollY)
+{
+    if (!surface.isValid() || viewport.isEmpty())
+        return {};
+
+    // Tile coordinates and the retained raster origin are logical pixels. The
+    // image dimensions include render scale and may be rounded up by one texel.
+    constexpr int width = TimelineCompositeCache::kTileWidthPx;
+    constexpr int height = TimelineCompositeCache::kWorldTileHeight;
+    const auto left = originPx / width;
+    const auto top = scrollY / height;
+    return {left, top, (originPx + viewport.getWidth() - 1) / width - left + 1,
+                       (scrollY + viewport.getHeight() - 1) / height - top + 1};
+}
+
 void ArrangementViewComponent::timerCallback()
 {
     if (playbackCoveragePreparationActive_) {
@@ -562,7 +580,8 @@ void ArrangementViewComponent::timerCallback()
             compositeCache_.prepare(bg, fg, playbackPrepareFirstTile_, playbackPrepareLastTile_,
                 playbackPrepareFirstRow_, playbackPrepareLastRow_,
                 [this](juce::Graphics& g, juce::Rectangle<int> b, TimelineCompositeCache::TileKey k) { buildCompositeBackground(g, b, k); },
-                [this](juce::Graphics& g, juce::Rectangle<int> b, TimelineCompositeCache::TileKey k) { buildCompositeForeground(g, b, k); });
+                [this](juce::Graphics& g, juce::Rectangle<int> b, TimelineCompositeCache::TileKey k) { buildCompositeForeground(g, b, k); },
+                retainedSurfaceTiles(viewportSurface_, getContentViewportBounds(), surfaceOriginPx_, verticalScrollOffset_));
             lastBgSignature_ = bg;
             lastFgSignature_ = fg;
             if (surfaceSignatureChanged) {
@@ -599,6 +618,20 @@ juce::Rectangle<int> ArrangementViewComponent::timeAxisRect() const noexcept
     return { kArrangementContentStartX, 0, vp.getWidth(), rulerHeight_ + vp.getHeight() };
 }
 
+juce::Rectangle<float> ArrangementViewComponent::surfaceDestination() const
+{
+    const auto axis = getContentViewportBounds().toFloat();
+    const auto cameraOrigin = static_cast<int64_t>(std::llround(camera_.visibleStartSeconds * camera_.pixelsPerSecond));
+    if (surfaceOriginPx_ == cameraOrigin)
+        return axis;
+
+    const double originAtCameraScale = static_cast<double>(surfaceOriginPx_)
+        * (camera_.pixelsPerSecond / surfacePps_);
+    const float surfaceX = static_cast<float>(axis.getX() + originAtCameraScale
+        - camera_.visibleStartSeconds * camera_.pixelsPerSecond);
+    return {surfaceX, axis.getY(), viewportSurface_.getWidth() / renderScale_, viewportSurface_.getHeight() / renderScale_};
+}
+
 void ArrangementViewComponent::surfaceInvalidate()
 {
     viewportSurface_ = juce::Image();
@@ -627,35 +660,92 @@ void ArrangementViewComponent::surfaceRebuildFromReadyTiles(int64_t firstTimeTil
     surfaceOriginPx_ = static_cast<int64_t>(std::llround(camera_.visibleStartSeconds * pps));
     surfacePps_ = pps;
 
-    juce::Graphics g(viewportSurface_);
-    g.addTransform(juce::AffineTransform::scale(renderScale_));
-    if (themeBackdrop_.isValid())
-        g.drawImage(themeBackdrop_, -rect.getX(), -rect.getY(), getWidth(), getHeight(),
-                    0, 0, themeBackdrop_.getWidth(), themeBackdrop_.getHeight(), false);
+    composeSurface(firstTimeTile, lastTimeTile, juce::RectangleList<int>(viewportSurface_.getBounds()),
+                   processor_.getStandaloneArrangement()->getSelectedPlacements());
+}
 
-    const int visibleTopY = verticalScrollOffset_;
-    const int firstVertRow = visibleTopY / TimelineCompositeCache::kWorldTileHeight;
-    const int lastVertRow = (visibleTopY + sh - 1) / TimelineCompositeCache::kWorldTileHeight;
+juce::RectangleList<int> ArrangementViewComponent::placementRegions(const PlacementKeys& keys) const
+{
+    juce::RectangleList<int> regions;
+    const int trackHeight = processor_.getTrackHeight();
+    for (const auto& key : keys) {
+        StandaloneArrangement::Placement placement;
+        if (!getStandalonePlacementById(processor_, key.trackId, key.placementId, placement))
+            continue;
 
-    for (int64_t tt = firstTimeTile; tt <= lastTimeTile; ++tt) {
-        for (int vr = firstVertRow; vr <= lastVertRow; ++vr) {
-            TimelineCompositeCache::TileKey key{tt, vr};
-            if (const auto* entry = compositeCache_.findTile(key)) {
-                const int destX = static_cast<int>(tt * TimelineCompositeCache::kTileWidthPx - surfaceOriginPx_);
-                const int destY = static_cast<int>(vr * TimelineCompositeCache::kWorldTileHeight - visibleTopY);
-                if (entry->background.isValid())
-                    g.drawImage(entry->background,
-                                destX, destY,
-                                TimelineCompositeCache::kTileWidthPx, TimelineCompositeCache::kWorldTileHeight,
-                                0, 0, entry->background.getWidth(), entry->background.getHeight(), false);
-                if (entry->foreground.isValid())
-                    g.drawImage(entry->foreground,
-                                destX, destY,
-                                TimelineCompositeCache::kTileWidthPx, TimelineCompositeCache::kWorldTileHeight,
-                                0, 0, entry->foreground.getWidth(), entry->foreground.getHeight(), false);
+        // Use the shell raster, not the more inset hit-test bounds. Cover the tile-local
+        // rounding boundary and the neighbouring texel sampled at fractional scales.
+        const auto bounds = clipRasterBounds(placement, 0.0, surfacePps_, surfaceOriginPx_,
+                                             key.trackId * trackHeight - verticalScrollOffset_, trackHeight);
+        const auto physical = (bounds.expanded(1, 0).toFloat() * renderScale_).getSmallestIntegerContainer();
+        regions.add(physical.expanded(1).getIntersection(viewportSurface_.getBounds()));
+    }
+    return regions;
+}
+
+void ArrangementViewComponent::composeSurface(int64_t firstTimeTile, int64_t lastTimeTile,
+                                              juce::RectangleList<int> dirty, const PlacementKeys& selected)
+{
+    const auto rect = getContentViewportBounds();
+    constexpr int width = TimelineCompositeCache::kTileWidthPx;
+    constexpr int height = TimelineCompositeCache::kWorldTileHeight;
+    const int firstRow = verticalScrollOffset_ / height;
+    const int lastRow = (verticalScrollOffset_ + rect.getHeight() - 1) / height;
+    const auto scale = juce::AffineTransform::scale(renderScale_);
+
+    // Partition in physical pixels before scaling: adjacent regions must composite exactly once.
+    auto selectedArea = placementRegions(selected);
+    selectedArea.clipTo(dirty);
+    dirty.subtract(selectedArea);
+    const auto drawTiles = [&](const juce::RectangleList<int>& area, bool drawSelection) {
+        if (area.isEmpty())
+            return;
+        juce::Graphics g(viewportSurface_);
+        g.reduceClipRegion(area);
+        g.addTransform(scale);
+        if (themeBackdrop_.isValid())
+            g.drawImage(themeBackdrop_, -rect.getX(), -rect.getY(), getWidth(), getHeight(),
+                        0, 0, themeBackdrop_.getWidth(), themeBackdrop_.getHeight(), false);
+
+        for (int64_t tt = firstTimeTile; tt <= lastTimeTile; ++tt) {
+            for (int row = firstRow; row <= lastRow; ++row) {
+                const int x = static_cast<int>(tt * width - surfaceOriginPx_);
+                const int y = row * height - verticalScrollOffset_;
+                const auto tile = juce::Rectangle<int>(x, y, width, height);
+                const auto physical = (tile.toFloat() * renderScale_).getSmallestIntegerContainer();
+                if (!area.intersectsRectangle(physical))
+                    continue;
+                const TimelineCompositeCache::TileKey key{tt, row};
+                const auto* entry = compositeCache_.findTile(key);
+                if (!entry)
+                    continue;
+                const auto blit = [&](const juce::Image& image) {
+                    g.drawImage(image, x, y, width, height, 0, 0, image.getWidth(), image.getHeight(), false);
+                };
+                blit(entry->background);
+                if (!drawSelection) {
+                    blit(entry->foreground);
+                    continue;
+                }
+
+                // Rasterise only intersecting clips in original z-order. Keep the same ARGB
+                // intermediate as the cached foreground so translucent shells blend identically.
+                juce::Image scratch(juce::Image::ARGB, entry->foreground.getWidth(), entry->foreground.getHeight(), true);
+                {
+                    juce::Graphics fg(scratch);
+                    juce::RectangleList<int> local;
+                    for (const auto& r : area)
+                        local.add(r.translated(-physical.getX(), -physical.getY()).expanded(2));
+                    fg.reduceClipRegion(local);
+                    fg.addTransform(scale);
+                    buildCompositeForeground(fg, {0, 0, width, height}, key, selected);
+                }
+                blit(scratch);
             }
         }
-    }
+    };
+    drawTiles(dirty, false);
+    drawTiles(selectedArea, true);
 }
 
 void ArrangementViewComponent::surfaceScrollAndFillExposed(int64_t newOriginPx, int64_t firstTimeTile, int64_t lastTimeTile)
@@ -712,50 +802,10 @@ void ArrangementViewComponent::surfaceScrollAndFillExposed(int64_t newOriginPx, 
         viewportSurface_.clear({0, 0, physDelta, physH}, juce::Colours::transparentBlack);
     }
 
-    // 曝光条带以物理像素反推回逻辑坐标，保证 clear/move 与重绘区域一致
-    const juce::Rectangle<float> exposed = deltaPx > 0
-        ? juce::Rectangle<float>(static_cast<float>(physW - physDelta) / renderScale_, 0.0f,
-                                 static_cast<float>(physDelta) / renderScale_,
-                                 static_cast<float>(physH) / renderScale_)
-        : juce::Rectangle<float>(0.0f, 0.0f,
-                                 static_cast<float>(physDelta) / renderScale_,
-                                 static_cast<float>(physH) / renderScale_);
-
-    const int visibleTopY = verticalScrollOffset_;
-    const int firstVertRow = visibleTopY / TimelineCompositeCache::kWorldTileHeight;
-    const int lastVertRow = (visibleTopY + sh - 1)
-        / TimelineCompositeCache::kWorldTileHeight;
-
-    juce::Graphics g(viewportSurface_);
-    g.addTransform(juce::AffineTransform::scale(renderScale_));
-    juce::Graphics::ScopedSaveState st(g);
-    g.reduceClipRegion(exposed.getSmallestIntegerContainer());
-    if (themeBackdrop_.isValid())
-        g.drawImage(themeBackdrop_, -(rect.getX() + juce::roundToInt(exposed.getX())), -rect.getY(),
-                    getWidth(), getHeight(),
-                    0, 0, themeBackdrop_.getWidth(), themeBackdrop_.getHeight(), false);
-
-    for (int64_t tt = firstTimeTile; tt <= lastTimeTile; ++tt) {
-        for (int vr = firstVertRow; vr <= lastVertRow; ++vr) {
-            TimelineCompositeCache::TileKey key{tt, vr};
-            if (const auto* entry = compositeCache_.findTile(key)) {
-                const int destX = static_cast<int>(tt * TimelineCompositeCache::kTileWidthPx - newOriginPx);
-                const int destY = static_cast<int>(vr * TimelineCompositeCache::kWorldTileHeight - visibleTopY);
-                if (entry->background.isValid())
-                    g.drawImage(entry->background,
-                                destX, destY,
-                                TimelineCompositeCache::kTileWidthPx, TimelineCompositeCache::kWorldTileHeight,
-                                0, 0, entry->background.getWidth(), entry->background.getHeight(), false);
-                if (entry->foreground.isValid())
-                    g.drawImage(entry->foreground,
-                                destX, destY,
-                                TimelineCompositeCache::kTileWidthPx, TimelineCompositeCache::kWorldTileHeight,
-                                0, 0, entry->foreground.getWidth(), entry->foreground.getHeight(), false);
-            }
-        }
-    }
-
+    const juce::Rectangle<int> exposed(deltaPx > 0 ? physW - physDelta : 0, 0, physDelta, physH);
     surfaceOriginPx_ = newOriginPx;
+    composeSurface(firstTimeTile, lastTimeTile, juce::RectangleList<int>(exposed),
+                   processor_.getStandaloneArrangement()->getSelectedPlacements());
 }
 
 void ArrangementViewComponent::rebuildTimelineCoverage()
@@ -1095,6 +1145,7 @@ void ArrangementViewComponent::rebuildContentMetrics()
     // P1-5: Include clipInSeconds in revision (waveform visual updates go through pending mechanism)
     // Include waveform build state (tiles embed waveform pixels)
     revision = hashCombine(revision, waveformRevision_);
+    revision = hashCombine(revision, static_cast<uint64_t>(UIColors::currentThemeId()));
     // Include visible track count (tile builder depends on it for lane rendering)
     revision = hashCombine(revision, static_cast<uint64_t>(visibleTrackCount_));
 
@@ -1129,7 +1180,6 @@ ForegroundGenerationSignature ArrangementViewComponent::makeForegroundSignature(
     sig.renderScale = renderScale_;
     sig.trackHeight = processor_.getTrackHeight();
     sig.contentRevision = contentMetrics_.revision;
-    sig.selectionRevision = computeSelectionRevision();
     return sig;
 }
 
@@ -1197,7 +1247,8 @@ void ArrangementViewComponent::buildCompositeBackground(
 void ArrangementViewComponent::buildCompositeForeground(
     juce::Graphics& g,
     juce::Rectangle<int> tileBounds,
-    TimelineCompositeCache::TileKey key)
+    TimelineCompositeCache::TileKey key,
+    const PlacementKeys& selected)
 {
     const double tileDuration = static_cast<double>(TimelineCompositeCache::kTileWidthPx)
         / camera_.pixelsPerSecond;
@@ -1210,11 +1261,30 @@ void ArrangementViewComponent::buildCompositeForeground(
     // Content layer: clips + waveform
     const ArrangementVerticalWindow vwin{trackHeight, worldTopY, tileBounds.getHeight()};
     auto& arrangement = *processor_.getStandaloneArrangement();
-    const auto selection = arrangement.getSelectionState();
     auto clips = collectVisibleArrangementClips(arrangement, processor_, tileStartSec, tileEndSec, vwin, camera_.pixelsPerSecond,
-        tileBounds.getWidth(), [this, &selection](int trackId, uint64_t placementId) {
-            return isPlacementSelected(selection.placements, trackId, placementId);
+        tileBounds.getWidth(), g, [&selected](int trackId, uint64_t placementId) {
+            return selected.count({trackId, placementId}) != 0;
         });
+    // A completed mip level is immutable while finer levels build. Keep just the
+    // level number (including -1 for no waveform) with the pixels that used it.
+    // Playback can publish different tiles at different points in that build.
+    if (selected.empty()) {
+        auto& levels = compositeCache_.beginForegroundWaveformLevels(key);
+        for (auto& clip : clips) {
+            const auto* mipmap = waveformMipmapCache_.get(clip.contentKey);
+            const auto snapshot = processor_.getContentSnapshot(clip.contentKey);
+            const int level = mipmap && snapshot && !mipmap->isSourceChanged(snapshot->audioBuffer)
+                ? mipmap->selectBestLevelIndex(clip.pixelsPerSecond) : -1;
+            levels[clip.contentKey.objectId] = level;
+            clip.publishedWaveformLevel = level;
+        }
+    } else {
+        const auto& levels = compositeCache_.findTile(key)->foregroundWaveformLevels;
+        for (auto& clip : clips) {
+            const auto it = levels.find(clip.contentKey.objectId);
+            clip.publishedWaveformLevel = it != levels.end() ? it->second : -1;
+        }
+    }
     paintHistoricalArrangementClips(g, clips, waveformMipmapCache_);
 }
 
@@ -1251,7 +1321,8 @@ void ArrangementViewComponent::prepareCoverageCompositeTiles()
         },
         [this](juce::Graphics& g, juce::Rectangle<int> b, TimelineCompositeCache::TileKey k) {
             buildCompositeForeground(g, b, k);
-        });
+        },
+        retainedSurfaceTiles(viewportSurface_, getContentViewportBounds(), surfaceOriginPx_, verticalScrollOffset_));
 
     // Record published tile signatures for the next update
     lastBgSignature_ = bgSig;
@@ -1404,8 +1475,18 @@ int ArrangementViewComponent::trackIdForViewportY(int y) const noexcept
 
 void ArrangementViewComponent::clearMoveDragOverlay()
 {
+    if (moveDragStartStates_.empty())
+        return;
+
+    const double deltaSeconds = viewportXToAbsoluteTime(dragCurrentPos_.x)
+        - viewportXToAbsoluteTime(dragStartPos_.x);
+    const int trackDelta = trackIdForViewportY(dragCurrentPos_.y) - moveDragPrimaryStart_.trackId;
+    const auto viewport = getContentViewportBounds();
+    for (const auto& state : moveDragStartStates_) {
+        const auto target = resolveMoveDragTarget(state, deltaSeconds, trackDelta);
+        repaint(moveDragBounds(state, target).getIntersection(viewport));
+    }
     moveDragStartStates_.clear();
-    repaint();
 }
 
 // ============================================================================
@@ -1551,8 +1632,6 @@ void ArrangementViewComponent::finishMoveDrag(const juce::MouseEvent& e)
     moveDragStartStates_.clear();
     currentDragOp_ = DragOperation::None;
     isDraggingPlacement_ = false;
-
-    invalidateStableScene();
 }
 
 void ArrangementViewComponent::drawImportDropPreview(juce::Graphics& g)
@@ -1599,6 +1678,14 @@ void ArrangementViewComponent::drawImportDropPreview(juce::Graphics& g)
     }
 }
 
+juce::Rectangle<int> ArrangementViewComponent::moveDragBounds(
+    const MoveDragStartState& state, const MoveDragResolvedTarget& target) const
+{
+    const auto lane = getTrackLaneBounds(target.trackId);
+    const int width = juce::jmax(8, static_cast<int>(std::round(state.durationSeconds * camera_.pixelsPerSecond)));
+    return {absoluteTimeToViewportX(target.startSeconds), lane.getY() + 2, width, lane.getHeight() - 4};
+}
+
 void ArrangementViewComponent::drawMoveDragOverlay(juce::Graphics& g)
 {
     if (!isDraggingPlacement_ || currentDragOp_ != DragOperation::Move || moveDragStartStates_.empty())
@@ -1612,13 +1699,7 @@ void ArrangementViewComponent::drawMoveDragOverlay(juce::Graphics& g)
 
     for (const auto& state : moveDragStartStates_) {
         const auto target = resolveMoveDragTarget(state, deltaSeconds, trackDelta);
-        const int x = absoluteTimeToViewportX(target.startSeconds);
-        const int width = juce::jmax(8, static_cast<int>(std::round(state.durationSeconds * camera_.pixelsPerSecond)));
-        const auto lane = getTrackLaneBounds(target.trackId);
-        const juce::Rectangle<float> bounds(static_cast<float>(x),
-                                            static_cast<float>(lane.getY() + 2),
-                                            static_cast<float>(width),
-                                            static_cast<float>(lane.getHeight() - 4));
+        const auto bounds = moveDragBounds(state, target).toFloat();
 
         StandaloneArrangement::Placement placement;
         [[maybe_unused]] const bool found = arrangement.getPlacementById(state.trackId, state.placementId, placement);
@@ -1798,23 +1879,8 @@ void ArrangementViewComponent::paint(juce::Graphics& g)
         juce::Graphics::ScopedSaveState contentSave(g);
         const auto axis = getContentViewportBounds();
         g.reduceClipRegion(axis);
-        if (viewportSurface_.isValid()) {
-            const int64_t cameraOrigin = static_cast<int64_t>(std::llround(camera_.visibleStartSeconds * camera_.pixelsPerSecond));
-            if (surfaceOriginPx_ != cameraOrigin && surfacePps_ > 0.0 && renderScale_ > 0.0f) {
-                const double surfaceStartSeconds = static_cast<double>(surfaceOriginPx_) / surfacePps_;
-                const float surfaceX = static_cast<float>(axis.getX()
-                    + (surfaceStartSeconds - camera_.visibleStartSeconds) * camera_.pixelsPerSecond);
-                const float logicalWidth = static_cast<float>(viewportSurface_.getWidth()) / renderScale_;
-                const float logicalHeight = static_cast<float>(viewportSurface_.getHeight()) / renderScale_;
-                g.drawImage(viewportSurface_,
-                    juce::Rectangle<float>(surfaceX, static_cast<float>(axis.getY()), logicalWidth, logicalHeight),
-                    juce::RectanglePlacement::stretchToFit, false);
-            } else {
-                g.drawImage(viewportSurface_,
-                            axis.getX(), axis.getY(), axis.getWidth(), axis.getHeight(),
-                            0, 0, viewportSurface_.getWidth(), viewportSurface_.getHeight(), false);
-            }
-        }
+        if (viewportSurface_.isValid())
+            g.drawImage(viewportSurface_, surfaceDestination(), juce::RectanglePlacement::stretchToFit, false);
 
         // Import/move overlays
         {
@@ -2356,16 +2422,10 @@ void ArrangementViewComponent::dispatchMouseDown(const juce::MouseEvent& e)
             playheadPresentation_.cancelPreRollHold();
         listeners_.call([newPosSeconds](Listener& l) { l.playheadPositionChangeRequested(newPosSeconds); });
         requestTransition_ = true;
-        repaint();
 
+        // The presented playhead already invalidates its old and new positions on seek.
         if (!e.mods.isCtrlDown() && !e.mods.isShiftDown())
-        {
             commitEmptyPlacementSelection(std::move(selection));
-        }
-        else
-        {
-            repaint();
-            }
         return;
     }
 
@@ -2534,6 +2594,23 @@ void ArrangementViewComponent::dispatchMouseDrag(const juce::MouseEvent& e)
         return;
     }
 
+    // Targets stay anchored at mouse-down. Only the preview transition is relative
+    // to the live placement; mouse-up still records the entire gesture as one edit.
+    const auto preview = [this](std::optional<PlacementEditPlan> plan) {
+        if (!plan || !getStandalonePlacementById(processor_, plan->trackBefore,
+                                                  plan->after.placementId, plan->before))
+            return;
+        if (plan->kind == PlacementEditPlan::Kind::Trim) {
+            // The trim setters only shorten existing fades, even when extending again.
+            plan->after.fadeInDuration = std::min(plan->before.fadeInDuration, plan->after.fadeInDuration);
+            plan->after.fadeOutDuration = std::min(plan->before.fadeOutDuration, plan->after.fadeOutDuration);
+        }
+        if (applyPlacementEdit(processor_, *plan))
+            listeners_.call([this, track = plan->trackAfter](Listener& l) {
+                l.placementTimingChanged(track, selectedPlacementIndex_);
+            });
+    };
+
     if (currentDragOp_ == DragOperation::TrimLeft || currentDragOp_ == DragOperation::TrimRight) {
         const double pixelsPerSec = camera_.pixelsPerSecond;
         const double deltaSeconds = static_cast<double>(e.x - dragStartPos_.x) / pixelsPerSec;
@@ -2549,12 +2626,7 @@ void ArrangementViewComponent::dispatchMouseDrag(const juce::MouseEvent& e)
         const double edge = trimStart
                                 ? std::max(0.0, dragStartPlacementSeconds_ + snappedDelta)
                                 : dragStartPlacementSeconds_ + trimStartDurationSeconds_ + snappedDelta;
-        const auto plan = planPlacementTrim(dragStartPlacement_, *contentSnapshot, dragStartTrackId_,
-                                            trimStart, edge);
-        if (plan && applyPlacementEdit(processor_, *plan))
-            listeners_.call([this](Listener& l) {
-                l.placementTimingChanged(dragStartTrackId_, selectedPlacementIndex_);
-            });
+        preview(planPlacementTrim(dragStartPlacement_, *contentSnapshot, dragStartTrackId_, trimStart, edge));
         return;
     }
 
@@ -2564,21 +2636,12 @@ void ArrangementViewComponent::dispatchMouseDrag(const juce::MouseEvent& e)
 
         if (dragOperationPlacementId_ == 0)
             return;
-        if (currentDragOp_ == DragOperation::FadeIn) {
-            const auto plan = planPlacementFade(dragStartPlacement_, dragStartTrackId_,
-                                                fadeStartInDuration_ + deltaSeconds, std::nullopt);
-            if (applyPlacementEdit(processor_, plan))
-                listeners_.call([this](Listener& l) {
-                    l.placementTimingChanged(dragStartTrackId_, selectedPlacementIndex_);
-                });
-        } else {
-            const auto plan = planPlacementFade(dragStartPlacement_, dragStartTrackId_, std::nullopt,
-                                                fadeStartOutDuration_ - deltaSeconds);
-            if (applyPlacementEdit(processor_, plan))
-                listeners_.call([this](Listener& l) {
-                    l.placementTimingChanged(dragStartTrackId_, selectedPlacementIndex_);
-                });
-        }
+        if (currentDragOp_ == DragOperation::FadeIn)
+            preview(planPlacementFade(dragStartPlacement_, dragStartTrackId_,
+                                      fadeStartInDuration_ + deltaSeconds, std::nullopt));
+        else
+            preview(planPlacementFade(dragStartPlacement_, dragStartTrackId_, std::nullopt,
+                                      fadeStartOutDuration_ - deltaSeconds));
         return;
     }
 
@@ -2601,12 +2664,8 @@ void ArrangementViewComponent::dispatchMouseDrag(const juce::MouseEvent& e)
     else if (isAdjustingGain_)
     {
         auto delta = e.getPosition() - dragStartPos_;
-        const auto plan = planPlacementGain(dragStartPlacement_, selectedTrack_,
-                                            placementGainFromDrag(dragStartPlacementGain_, delta.y));
-        if (plan && applyPlacementEdit(processor_, *plan))
-            listeners_.call([this](Listener& l) {
-                l.placementTimingChanged(selectedTrack_, selectedPlacementIndex_);
-            });
+        preview(planPlacementGain(dragStartPlacement_, selectedTrack_,
+                                  placementGainFromDrag(dragStartPlacementGain_, delta.y)));
     }
 }
 
@@ -2637,24 +2696,12 @@ void ArrangementViewComponent::dispatchMouseUp(const juce::MouseEvent& e)
         }
     }
 
-    // Reset drag op for non-move/gain operations (skip plain clicks — None — to avoid invalidating stable scene)
-    if (currentDragOp_ != DragOperation::None && currentDragOp_ != DragOperation::Move && currentDragOp_ != DragOperation::Gain) {
-        currentDragOp_ = DragOperation::None;
-        dragOperationPlacementId_ = 0;
-        invalidateStableScene();
-        }
-
     if (isDraggingPlacement_ && currentDragOp_ == DragOperation::Move)
     {
         const auto delta = e.getPosition() - dragStartPos_;
-        if (delta.getDistanceFromOrigin() > kPlacementDragThresholdPx) {
-            finishMoveDrag(e);  // finishMoveDrag already calls invalidateStableScene
-        }
-        // else: click only, fall through to cleanup below
+        if (delta.getDistanceFromOrigin() > kPlacementDragThresholdPx)
+            finishMoveDrag(e);
     }
-
-    if (isAdjustingGain_)
-        invalidateStableScene();
 
     isDraggingPlacement_ = false;
     isAdjustingGain_ = false;
@@ -2971,9 +3018,7 @@ bool ArrangementViewComponent::keyPressed(const juce::KeyPress& key)
 
             std::vector<PlacementCopyResult> copies;
             performPlacementCopy(processor_, requests, copies);
-            if (!copies.empty())
-                invalidateStableScene();
-            }
+        }
         return true;
     }
 
@@ -3002,7 +3047,6 @@ bool ArrangementViewComponent::keyPressed(const juce::KeyPress& key)
                     listeners_.call([this](Listener& l) {
                         l.placementTimingChanged(selectedTrack_, selectedPlacementIndex_);
                     });
-                    invalidateStableScene();
                 }
             }
         }
@@ -3050,7 +3094,6 @@ bool ArrangementViewComponent::keyPressed(const juce::KeyPress& key)
             listeners_.call([this](Listener& l) {
                 l.placementTimingChanged(selectedTrack_, selectedPlacementIndex_);
             });
-            invalidateStableScene();
         }
         return true;
     }
@@ -3091,7 +3134,6 @@ bool ArrangementViewComponent::keyPressed(const juce::KeyPress& key)
             listeners_.call([this](Listener& l) {
                 l.placementTimingChanged(selectedTrack_, selectedPlacementIndex_);
             });
-            invalidateStableScene();
         }
         return true;
     }
@@ -3106,10 +3148,7 @@ bool ArrangementViewComponent::keyPressed(const juce::KeyPress& key)
         performPlacementDelete(processor_, toDelete, outcomes);
 
         if (!outcomes.empty())
-        {
-            invalidateStableScene();
             commitEmptyPlacementSelection();
-        }
         return true;
     }
 
@@ -3138,7 +3177,6 @@ bool ArrangementViewComponent::keyPressed(const juce::KeyPress& key)
                 listeners_.call([this](Listener& l) {
                     l.placementTimingChanged(selectedTrack_, selectedPlacementIndex_);
                 });
-                invalidateStableScene();
             }
         }
         return true;
@@ -3169,7 +3207,6 @@ bool ArrangementViewComponent::keyPressed(const juce::KeyPress& key)
                 listeners_.call([this](Listener& l) {
                     l.placementTimingChanged(selectedTrack_, selectedPlacementIndex_);
                 });
-                invalidateStableScene();
             }
         }
         return true;
@@ -3323,17 +3360,7 @@ void ArrangementViewComponent::commitPlacementSelection(
     selection.activeTrackId = primary.trackId;
     selection.selectedPlacementIds[static_cast<size_t>(primary.trackId)] = primary.placementId;
 
-    if (auto* arrangement = processor_.getStandaloneArrangement())
-        arrangement->setSelectionState(selection);
-
-    syncPrimarySelection(selection);
-
-    listeners_.call([this](Listener& l) {
-        l.placementSelectionChanged(selectedTrack_, selectedPlacementId_);
-    });
-
-    // Selection is baked into tile shells — rebuild the stable scene
-    invalidateStableScene();
+    applyPlacementSelection(selection);
 }
 
 void ArrangementViewComponent::commitEmptyPlacementSelection(PlacementSelectionState selection)
@@ -3341,17 +3368,71 @@ void ArrangementViewComponent::commitEmptyPlacementSelection(PlacementSelectionS
     selection.placements.clear();
     selection.selectedPlacementIds.fill(0);
     hasShiftAnchor_ = false;
+    applyPlacementSelection(selection);
+}
 
-    if (auto* arrangement = processor_.getStandaloneArrangement())
+void ArrangementViewComponent::applyPlacementSelection(const PlacementSelectionState& selection)
+{
+    auto* arrangement = processor_.getStandaloneArrangement();
+    const auto previous = arrangement ? arrangement->getSelectedPlacements() : PlacementKeys{};
+    if (arrangement)
         arrangement->setSelectionState(selection);
 
     syncPrimarySelection(selection);
-
     listeners_.call([this](Listener& l) {
         l.placementSelectionChanged(selectedTrack_, selectedPlacementId_);
     });
-    // Selection is baked into tile shells — rebuild the stable scene
-    invalidateStableScene();
+
+    if (!arrangement || !viewportSurface_.isValid())
+        return;
+
+    // The model resolves stable track identities and discards retired placements.
+    const auto selected = arrangement->getSelectedPlacements();
+    PlacementKeys changed;
+    std::set_symmetric_difference(previous.begin(), previous.end(), selected.begin(), selected.end(),
+                                  std::inserter(changed, changed.end()));
+    if (changed.empty())
+        return;
+
+    const auto dirty = placementRegions(changed);
+    if (dirty.isEmpty())
+        return;
+    // Playback preparation can evict the beginning of the retained page. Check the
+    // surface's tiles, not the current camera (which may already have moved on).
+    const auto viewport = getContentViewportBounds();
+    constexpr int width = TimelineCompositeCache::kTileWidthPx;
+    constexpr int height = TimelineCompositeCache::kWorldTileHeight;
+    const auto firstTile = surfaceOriginPx_ / width;
+    const auto lastTile = (surfaceOriginPx_ + viewport.getWidth() - 1) / width;
+    const int lastRow = (verticalScrollOffset_ + viewport.getHeight() - 1) / height;
+    for (auto tt = firstTile; tt <= lastTile; ++tt) {
+        for (int row = verticalScrollOffset_ / height; row <= lastRow; ++row) {
+            const juce::Rectangle<int> tile(static_cast<int>(tt * width - surfaceOriginPx_),
+                                             row * height - verticalScrollOffset_, width, height);
+            if (!dirty.intersectsRectangle((tile.toFloat() * renderScale_).getSmallestIntegerContainer()))
+                continue;
+
+            const TimelineCompositeCache::TileKey key{tt, row};
+            compositeCache_.prepareTile(lastBgSignature_, lastFgSignature_, key,
+                [this](auto& g, auto b, auto k) { buildCompositeBackground(g, b, k); },
+                [this](auto& g, auto b, auto k) { buildCompositeForeground(g, b, k); });
+            const auto* entry = compositeCache_.findTile(key);
+            if (!entry || !entry->hasBackgroundFor(lastBgSignature_) || !entry->hasForegroundFor(lastFgSignature_))
+                return;
+        }
+    }
+
+    for (const auto& region : dirty)
+        viewportSurface_.clear(region, juce::Colours::transparentBlack);
+    composeSurface(firstTile, lastTile, dirty, selected);
+    const auto destination = surfaceDestination();
+    const auto toComponent = juce::AffineTransform::scale(destination.getWidth() / viewportSurface_.getWidth(),
+                                                          destination.getHeight() / viewportSurface_.getHeight())
+                                 .translated(destination.getX(), destination.getY());
+    for (const auto& region : dirty) {
+        const auto bounds = region.toFloat().transformedBy(toComponent).getSmallestIntegerContainer();
+        repaint(bounds.getIntersection(viewport));
+    }
 }
 
 void ArrangementViewComponent::commitEmptyPlacementSelection()
@@ -3392,19 +3473,6 @@ ViewMapper ArrangementViewComponent::makeViewMapper() const noexcept
         0.0f,  // verticalScrollOffset (not used in ArrangementView)
         127.0f // maxMidi (not used in ArrangementView)
     };
-}
-
-uint64_t ArrangementViewComponent::computeSelectionRevision() const noexcept
-{
-    uint64_t h = 0;
-    const auto* arrangement = processor_.getStandaloneArrangement();
-    if (arrangement == nullptr)
-        return h;
-    for (const auto& key : arrangement->getSelectedPlacements()) {
-        h ^= std::hash<uint64_t>{}(key.placementId) + 0x9e3779b9ULL + (h << 6) + (h >> 2);
-        h ^= std::hash<int>{}(key.trackId) + 0x9e3779b9ULL + (h << 6) + (h >> 2);
-    }
-    return h;
 }
 
 } // namespace OpenTune

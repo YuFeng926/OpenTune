@@ -155,16 +155,22 @@ void RenderWorker::syncStage1QueueLocked(
     for (const auto& pending : pendingJobs)
         desired.emplace(pending.startSample, pending);
 
+    // 仅在仍有同一内容快照的排队块时沿用结果，重排 chunk 不改变 F0。
+    std::shared_ptr<RenderJob::VocoderF0> vocoderF0;
     queue_.erase(std::remove_if(queue_.begin(), queue_.end(),
-        [cache, &desired](const RenderJob& queued) {
+        [cache, &desired, &templateJob, &vocoderF0](const RenderJob& queued) {
             if (queued.kind != RenderJob::Kind::Stage1Render || queued.renderCache.get() != cache)
                 return false;
+            if (queued.contentSnapshot == templateJob.contentSnapshot)
+                vocoderF0 = queued.vocoderF0;
             const auto pending = desired.find(queued.startSample);
             return pending == desired.end()
                 || queued.endSampleExclusive != pending->second.endSampleExclusive
                 || queued.targetRevision != pending->second.targetRevision;
         }), queue_.end());
 
+    if (!vocoderF0 && pendingJobs.size() > 1)
+        vocoderF0 = std::make_shared<RenderJob::VocoderF0>();
     for (const auto& pending : pendingJobs)
     {
         auto queuedIt = std::find_if(queue_.begin(), queue_.end(),
@@ -178,6 +184,7 @@ void RenderWorker::syncStage1QueueLocked(
         if (queuedIt != queue_.end())
         {
             queuedIt->contentSnapshot = templateJob.contentSnapshot;
+            queuedIt->vocoderF0 = vocoderF0;
             queuedIt->contentRevision = templateJob.contentRevision;
             queuedIt->audioBuffer = templateJob.audioBuffer;
             queuedIt->audioSampleRate = templateJob.audioSampleRate;
@@ -185,6 +192,7 @@ void RenderWorker::syncStage1QueueLocked(
         }
 
         RenderJob queued = templateJob;
+        queued.vocoderF0 = vocoderF0;
         queued.startSample = pending.startSample;
         queued.endSampleExclusive = pending.endSampleExclusive;
         queued.targetRevision = pending.targetRevision;

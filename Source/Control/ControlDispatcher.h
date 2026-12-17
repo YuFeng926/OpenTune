@@ -6,10 +6,7 @@
 #include "Ops/OpsRegistry.h"
 
 #include <atomic>
-#include <condition_variable>
 #include <functional>
-#include <memory>
-#include <mutex>
 #include <string>
 #include <vector>
 
@@ -56,9 +53,8 @@ class OpenTuneAudioProcessor;
  * session reach the message thread in arrival order; different sessions
  * do not wait for each other.
  *
- * Threading: handleRequest() on connection threads, concurrently; serverStopping() and setInstanceId() on
- * the thread that starts and stops the listener (the message thread in OpenTune); the accessors from any
- * thread.
+ * Threading: prepareInstance() completes on the start thread before any connection thread can call
+ * handleRequest(). serverStopping() may run concurrently with requests.
  */
 class ControlDispatcher final : public ControlRequestHandler
 {
@@ -83,22 +79,11 @@ public:
 
     explicit ControlDispatcher(Setup setup);
 
-    /** session.v1 and the capabilities of the registered methods. */
-    std::vector<std::string> capabilities() const override;
+    std::vector<std::string> prepareInstance(std::string instanceId, std::vector<std::string> secrets) override;
     void handleRequest(ControlRequest request, ControlCompletion completion) override;
     /** From now on every request is answered with SHUTTING_DOWN, also one that is waiting for the
         message thread and has not started yet. */
     void serverStopping() override;
-
-    /** The instance id the listener generated, also for the job ids; set after ControlServer::start(),
-        before the message loop runs any request. Message thread. */
-    void setInstanceId(std::string instanceId);
-
-    /** The session token and the server proof, for redacting app.getLog; set once after
-        ControlServer::start(), like the instance id. Message thread. Methods that run off the message
-        thread wait for it (bounded by the dispatch timeout): a request can reach the handler between
-        ControlServer::start() and this call. */
-    void setRedactionSecrets(std::vector<std::string> secrets);
 
 private:
     struct Outcome;
@@ -107,19 +92,10 @@ private:
     void executeOffMainThread(const ControlMethod& method, const void* parsed, Outcome& outcome);
     static void respond(Outcome& outcome, const ControlCompletion& completion,
                         ControlMessageThread::Handle messageThread);
-    /** Sets the stopping flag and wakes the waiters of the facts; idempotent, any thread. */
-    void enterStopping();
-    std::shared_ptr<const ControlInstanceFacts> currentFacts() const;
 
     Setup setup_;
     ControlMethodTable methods_;
-    std::vector<std::string> capabilities_;
-    mutable std::mutex factsMutex_;
-    /** Set by setRedactionSecrets() and serverStopping(); methods off the message thread wait on it. */
-    std::condition_variable factsChanged_;
-    /** Replaced, never changed in place: a reader keeps the copy it got. Guarded by factsMutex_. */
-    std::shared_ptr<const ControlInstanceFacts> facts_;
-    bool redactionSecretsSet_ = false;
+    ControlInstanceFacts facts_;
     std::atomic<bool> stopping_{false};
 };
 

@@ -69,14 +69,16 @@ struct EditableContentSnapshot
             && pitchCurve->getSampleRate() > 0.0;
     }
 
+    // 拖拽预览仅替换同一帧轴上的修正段，空档仍使用基础快照的原始 F0 和全局移调。
     template <typename Sink>
-    void forEachEffectiveF0Span(int startFrame, int endFrame, Sink&& sink) const
+    void forEachEffectiveF0Span(int startFrame, int endFrame, Sink&& sink,
+                                const PitchCurveSnapshot* correctionCurve = nullptr) const
     {
         if (pitchCurve == nullptr)
             return;
 
-        const auto& curveSnapshot = *pitchCurve;
-        const auto& originalF0 = curveSnapshot.getOriginalF0();
+        const auto& curveSnapshot = correctionCurve ? *correctionCurve : *pitchCurve;
+        const auto& originalF0 = pitchCurve->getOriginalF0();
         const float gapGain = static_cast<float>(pitchShiftSettings.getPitchRatio());
 
         curveSnapshot.forEachCorrectionF0Span(

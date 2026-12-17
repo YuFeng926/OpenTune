@@ -761,11 +761,13 @@ OpenTuneAudioProcessorEditor::OpenTuneAudioProcessorEditor(OpenTuneAudioProcesso
     });
     processorRef_.setPlacementChangedCallback([this] {
         projectSession_.markDirty();
-        // 显轨：产品命令（导入、移动、复制）把写入的目标轨显示在编曲模型里；轨道面板与 arrangement 跟随同一份
-        // 产品状态，相等时 setVisibleTrackCount 不改任何东西。
+        const int previousCount = trackPanel_.getVisibleTrackCount();
         if (auto* arrangement = processorRef_.getStandaloneArrangement())
             trackPanel_.setVisibleTrackCount(arrangement->getVisibleTrackCount());
-        arrangementView_.requestContentRedraw();
+        syncActiveSelectionFromProcessor();
+        // 显轨时 visibleTrackCountChanged 已使编曲整景失效。
+        if (trackPanel_.getVisibleTrackCount() == previousCount)
+            arrangementView_.requestContentRedraw();
         triggerAsyncUpdate();
     });
     juce::Component::SafePointer<OpenTuneAudioProcessorEditor> safeThis(this);
@@ -2253,7 +2255,6 @@ void OpenTuneAudioProcessorEditor::syncActiveSelectionFromProcessor()
     const int placementIndex = getStandaloneSelectedPlacementIndex(processorRef_, activeTrack);
     trackPanel_.setActiveTrack(activeTrack);
     syncActiveContentFromProcessor(activeTrack, placementIndex, false);
-    arrangementView_.requestContentRedraw();
 }
 
 std::optional<StandaloneUiControl::SelectionPlan> OpenTuneAudioProcessorEditor::planPlacementSelectionContext(
@@ -2625,7 +2626,7 @@ void OpenTuneAudioProcessorEditor::startImport(StandaloneMediaOperations::Import
     // 隐式生成（NotesPrimary 方案）用钢琴卷帘的当前参数；产品只在生成时读取该值。
     request.noteParams = pianoRoll_.getCurrentAutoTuneParams();
     importOperation_ = std::make_unique<StandaloneMediaOperations::ImportOperation>(
-        processorRef_, std::move(request), [this] { notifyControlBusyStateChanged(); });
+        processorRef_, std::move(request));
 
     juce::Component::SafePointer<OpenTuneAudioProcessorEditor> safeThis(this);
     importOperation_->setWakeCallback([safeThis] {
@@ -2648,13 +2649,11 @@ void OpenTuneAudioProcessorEditor::advanceImport()
     // 表现层：每个已提交项一次；提交、显轨、dirty 与内容刷新请求已在产品侧完成。
     const bool externalEditImport = externalEditActive_ && externalEditDocument_.has_value();
     int presented = 0;
-    bool applied = false;
     for (const auto& item : importOperation_->items()) {
         if (!item.imported)
             continue;
         if (presented++ < presentedImportCount_)
             continue;
-        applied = true;
         // 选择与 focus：活动轨、选中 clip，钢琴卷帘装入该项内容。
         applyPlacementSelectionContext(item.trackId, item.placementId);
         if (externalEditImport)
@@ -2669,11 +2668,6 @@ void OpenTuneAudioProcessorEditor::advanceImport()
         }
     }
     presentedImportCount_ = presented;
-    // 显轨：轨道面板与 arrangement 的可见轨数同步到产品揭示的最高轨。
-    if (const auto revealed = importOperation_->revealedTracks(); !revealed.empty())
-        trackPanel_.setVisibleTrackCount(revealed.back() + 1);
-    if (applied)
-        arrangementView_.requestContentRedraw();
 
     if (importOperation_->finished())
         finishImport();
@@ -2682,7 +2676,6 @@ void OpenTuneAudioProcessorEditor::advanceImport()
 void OpenTuneAudioProcessorEditor::finishImport()
 {
     auto operation = std::move(importOperation_);
-    notifyControlBusyStateChanged();
 
     // external-edit 交接：把返回的编辑结果写入新内容，必要时补一次刷新，再切回钢琴卷帘。
     if (externalEditActive_ && externalEditDocument_.has_value()) {
@@ -2719,12 +2712,6 @@ void OpenTuneAudioProcessorEditor::finishImport()
             importErrorMessage(item.error->reason, OpenTuneAudioProcessor::MAX_TRACKS));
         break;
     }
-}
-
-void OpenTuneAudioProcessorEditor::notifyControlBusyStateChanged()
-{
-    if (uiControlBridge_ != nullptr)
-        uiControlBridge_->busyStateChanged();
 }
 
 void OpenTuneAudioProcessorEditor::exportAudioRequested(MenuBarComponent::ExportType exportType)
@@ -2823,11 +2810,7 @@ void OpenTuneAudioProcessorEditor::exportAudioRequested(MenuBarComponent::Export
                 file.existsAsFile()
                     ? StandaloneMediaOperations::ExportDestinationPolicy::Overwrite
                     : StandaloneMediaOperations::ExportDestinationPolicy::FailIfExists,
-                false, LocalizationManager::getInstance().resolveLanguage(),
-                [safeThis] {
-                    if (safeThis != nullptr)
-                        safeThis->notifyControlBusyStateChanged();
-                });
+                false, LocalizationManager::getInstance().resolveLanguage());
             pending->operation->setWakeCallback([safeThis] {
                 juce::MessageManager::callAsync([safeThis] {
                     if (safeThis != nullptr)
@@ -3424,7 +3407,6 @@ void OpenTuneAudioProcessorEditor::afterUndoRedo()
     // A history step can retire contents and change the arrangement: report it as one structural change, as the
     // product commands do, so that every consumer (dirty, redraw, API jobs) sees the settled history.
     processorRef_.notifyPlacementChanged();
-    syncActiveSelectionFromProcessor();
 }
 
 void OpenTuneAudioProcessorEditor::undoRequested() { performUndoRedoAction(true); }
@@ -3784,13 +3766,26 @@ bool OpenTuneAudioProcessorEditor::setTrackMix(int trackId, std::optional<bool> 
                                                             static_cast<juce::uint8>(*colourRgb >> 8),
                                                             static_cast<juce::uint8>(*colourRgb)));
 
-    const bool changed = mutedBefore != arrangement->isTrackMuted(trackId)
-                         || soloBefore != arrangement->isTrackSolo(trackId)
-                         || volumeBefore != arrangement->getTrackVolume(trackId)
-                         || colourBefore != arrangement->getTrackColour(trackId);
-    if (changed) {
-        projectSession_.markDirty();
-        syncTrackMixToPanel();
+    const bool mutedAfter = arrangement->isTrackMuted(trackId);
+    const bool soloAfter = arrangement->isTrackSolo(trackId);
+    const float volumeAfter = arrangement->getTrackVolume(trackId);
+    const auto colourAfter = arrangement->getTrackColour(trackId);
+    if (mutedBefore == mutedAfter && soloBefore == soloAfter
+        && volumeBefore == volumeAfter && colourBefore == colourAfter)
+        return true;
+
+    projectSession_.markDirty();
+    if (trackPanel_.isTrackMuted(trackId) != mutedAfter)
+        trackPanel_.setTrackMuted(trackId, mutedAfter);
+    if (trackPanel_.isTrackSolo(trackId) != soloAfter)
+        trackPanel_.setTrackSolo(trackId, soloAfter);
+    if (trackPanel_.getTrackVolume(trackId) != volumeAfter)
+        trackPanel_.setTrackVolume(trackId, volumeAfter);
+    if (colourBefore != colourAfter) {
+        trackPanel_.setTrackColour(trackId, colourAfter);
+        if (trackId == arrangement->getActiveTrackId())
+            pianoRoll_.setTrackDisplayColour(colourAfter);
+        arrangementView_.requestContentRedraw();
     }
     return true;
 }
@@ -3809,7 +3804,6 @@ void OpenTuneAudioProcessorEditor::syncTrackMixToPanel()
     const int activeTrack = arrangement->getActiveTrackId();
     if (activeTrack >= 0 && activeTrack < arrangement->getNumTracks())
         pianoRoll_.setTrackDisplayColour(arrangement->getTrackColour(activeTrack));
-    arrangementView_.requestContentRedraw();
 }
 
 // Y-axis zoom sync: when TrackPanel or ArrangementView zooms via Ctrl+scrollwheel, sync the other component
@@ -4079,7 +4073,6 @@ ControlTrackCommandResult OpenTuneAudioProcessorEditor::deleteTrack(int trackId)
         return ControlTrackCommandResult::Failed;
 
     trackPanel_.setVisibleTrackCount(visibleCount - 1);
-    syncActiveSelectionFromProcessor();
     return ControlTrackCommandResult::Applied;
 }
 

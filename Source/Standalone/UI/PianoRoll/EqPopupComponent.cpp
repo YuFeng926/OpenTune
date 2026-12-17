@@ -12,6 +12,7 @@
 #include "../../../Utils/EqFilterEditOps.h"
 #include "../../../Utils/ScreenReaderAnnouncer.h"
 #include "../../../Utils/TimeCoordinate.h"
+#include <algorithm>
 #include <cmath>
 #include <utility>
 
@@ -447,7 +448,7 @@ void EqPopupComponent::cardSliderChanged(int parameterIndex)
         scheduleCommit();
     else
         commitSettings();
-    repaint();
+    repaintGraph();
 }
 
 // ============================================================================
@@ -456,6 +457,9 @@ void EqPopupComponent::cardSliderChanged(int parameterIndex)
 
 void EqPopupComponent::setEqSettings(const EqSettings& settings)
 {
+    const bool activeChanged = settings_.active != settings.active;
+    const bool graphChanged = settings_.filters != settings.filters || cardBand_ >= 0
+        || std::any_of(hoverBandAmounts_.begin(), hoverBandAmounts_.end(), [](double a) { return a > 0.0; });
     hideCardControls();
     settings_ = settings;
     renderer_.setSettings(settings_);
@@ -463,7 +467,10 @@ void EqPopupComponent::setEqSettings(const EqSettings& settings)
     cardBand_ = -1;
     for (auto& a : hoverBandAmounts_)
         a = 0.0;
-    repaint();
+    if (activeChanged && isPreview_)
+        repaint();
+    else if (activeChanged || graphChanged)
+        repaintGraph();
 }
 
 void EqPopupComponent::setPreviewMode(bool isPreview)
@@ -1157,7 +1164,7 @@ void EqPopupComponent::mouseDrag(const juce::MouseEvent& event)
     {
         configureCardControls(cardBand_);
     }
-    repaint();
+    repaintGraph();
 }
 
 void EqPopupComponent::mouseUp(const juce::MouseEvent& event)
@@ -1219,7 +1226,7 @@ void EqPopupComponent::mouseUp(const juce::MouseEvent& event)
             }
         }
         pressedViewRange_ = -1;
-        repaint();
+        repaintGraph();
     }
 }
 
@@ -1260,7 +1267,7 @@ void EqPopupComponent::mouseDoubleClick(const juce::MouseEvent& event)
         renderer_.setSettings(settings_);
         commitSettings();
         updateCardState();
-        repaint();
+        repaintGraph();
         return;
     }
 }
@@ -1305,7 +1312,7 @@ void EqPopupComponent::mouseWheelMove(const juce::MouseEvent& event, const juce:
 
     commitSettings();
     updateCardState();
-    repaint();
+    repaintGraph();
 }
 
 void EqPopupComponent::mouseExit(const juce::MouseEvent&)
@@ -1334,26 +1341,37 @@ void EqPopupComponent::timerCallback()
     }
 
     renderer_.advanceSpectrumColorCycle(dt);
-    updateHoverBandFade(dt);
+    const bool hoverChanged = updateHoverBandFade(dt);
 
     if (commitPending_ && OpenTune::TimeCoordinate::monotonicMilliseconds() >= commitDeadlineMs_)
         flushPendingCommit();
 
-    // 频谱动画每帧刷新（60fps 流畅动画）
-    repaint();
+    if (hoverChanged && !isPreview_)
+        repaintGraph();
+    else
+        repaint(renderer_.spectrumBounds().getSmallestIntegerContainer());
 }
 
-void EqPopupComponent::updateHoverBandFade(double dt)
+void EqPopupComponent::repaintGraph()
 {
+    repaint(renderer_.graphBounds().expanded(EqGraphRenderer::kHoverGlowRadius).getSmallestIntegerContainer());
+}
+
+bool EqPopupComponent::updateHoverBandFade(double dt)
+{
+    bool changed = false;
     const int n = static_cast<int>(settings_.filters.size());
     for (int i = 0; i < n; ++i)
     {
         double& amount = hoverBandAmounts_[static_cast<size_t>(i)];
+        const double previous = amount;
         if (i == hoveredBand_)
             amount = std::min(1.0, amount + dt / kHoverFadeInTime);
         else
             amount = std::max(0.0, amount - dt / kHoverFadeOutTime);
+        changed |= amount != previous;
     }
+    return changed;
 }
 
 // ============================================================================
@@ -1452,7 +1470,7 @@ bool EqPopupComponent::removeFilterAt(int index)
     renderer_.setSettings(settings_);
     updateCardState();
     commitSettings();
-    repaint();
+    repaintGraph();
     return false;
 }
 
@@ -1506,7 +1524,7 @@ void EqPopupComponent::setFilterType(int filterIndex, EqFilterType newType)
     renderer_.setSettings(settings_);
     configureCardControls(filterIndex);
     commitSettings();
-    repaint();
+    repaintGraph();
 }
 
 // ============================================================================
@@ -1895,7 +1913,7 @@ void EqPopupComponent::addBandFromKeyboard()
     renderer_.setSettings(settings_);
     commitSettings();
     updateCardState();
-    repaint();
+    repaintGraph();
     a11y::announce(*this, Loc::format(LOC_RAW("Band {0} added"), juce::String(selectedFilterIndex_ + 1))
                               + ", " + describeRow(keyRow_));
 }
@@ -1918,7 +1936,6 @@ void EqPopupComponent::removeBandFromKeyboard()
         return;
     selectedFilterIndex_ = juce::jmin(band, static_cast<int>(settings_.filters.size()) - 1);
     updateCardState();
-    repaint();
     a11y::announce(*this, Loc::format(LOC_RAW("Band {0} removed"), juce::String(band + 1))
                               + ", " + describeBandAndRow());
 }

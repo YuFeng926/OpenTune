@@ -8,7 +8,7 @@
 
 namespace OpenTune {
 
-// Background-plane generation parameters (BPM/time sig/display mode/theme only affect grid/lanes)
+// Background-plane generation parameters (BPM, time signature and display mode define grid and lanes)
 struct BackgroundGenerationSignature {
     double pixelsPerSecond = 0.0;
     float renderScale = 1.0f;   // 有效倍率（peer/host/root transform 真实绘制栈）
@@ -24,13 +24,12 @@ struct BackgroundGenerationSignature {
 };
 
 // Foreground-plane generation parameters: rasterization depends on horizontal zoom,
-// content revision, and the current placement selection
+// content revision and vertical geometry; placement selection is drawn dynamically.
 struct ForegroundGenerationSignature {
     double pixelsPerSecond = 0.0;
     float renderScale = 1.0f;   // 与背景平面同一有效倍率；变化时清除前景平面
     int trackHeight = 0;
     uint64_t contentRevision = 0;
-    uint64_t selectionRevision = 0;
 
     bool operator==(const ForegroundGenerationSignature&) const;
 };
@@ -56,6 +55,8 @@ public:
     struct TileEntry {
         juce::Image background;
         juce::Image foreground;
+        // Content object ID -> mip level used for these foreground pixels (-1: no waveform).
+        std::unordered_map<uint64_t, int> foregroundWaveformLevels;
         BackgroundGenerationSignature backgroundSignature;
         ForegroundGenerationSignature foregroundSignature;
         bool hasBackgroundSignature = false;
@@ -82,11 +83,20 @@ public:
         int64_t firstTimeTile, int64_t lastTimeTile,
         int firstVertRow, int lastVertRow,
         TileBuilder backgroundBuilder,
-        TileBuilder foregroundBuilder);
+        TileBuilder foregroundBuilder,
+        juce::Rectangle<int64_t> retainedTiles = {});
 
     void prepareTile(const BackgroundGenerationSignature& bgSig,
                      const ForegroundGenerationSignature& fgSig, TileKey key,
                      TileBuilder backgroundBuilder, TileBuilder foregroundBuilder);
+
+    // Called by the static foreground builder after the tile image is replaced.
+    auto& beginForegroundWaveformLevels(TileKey key)
+    {
+        auto& levels = tiles_.at(key).foregroundWaveformLevels;
+        levels.clear();
+        return levels;
+    }
 
     const TileEntry* findTile(TileKey key) const noexcept;
 
