@@ -1577,17 +1577,9 @@ void OpenTuneAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBloc
     if (localNotePitchAudition_ != nullptr)
         localNotePitchAudition_->revokeAll();
 
-    // Real sample rate change: project transportCursor_ from old rate to new rate
-    if (realRateChange) {
-        const double oldRate = preparedPlaybackSampleRate_;
-        const int64_t oldCursor = transportCursor_;
-        transportCursor_ = TimeCoordinate::sampleRateProject(oldCursor, oldRate, sampleRate);
-        audioReadCursor_ = transportCursor_;
-        AppLogger::log("prepareToPlay: transportCursor projected from " + juce::String(oldCursor)
-                       + " to " + juce::String(transportCursor_));
-    } else {
-        audioReadCursor_ = transportCursor_;
-    }
+    // Keep the canonical seconds across device-rate changes; only the read address is quantized.
+    transportSeconds_ = playHeadState_.getCanonicalPositionSeconds();
+    audioReadCursor_ = TimeCoordinate::secondsToSamples(transportSeconds_, sampleRate);
 
     // Cancel any active transition; gain=0
     transitionActive_ = false;
@@ -1622,12 +1614,11 @@ void OpenTuneAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBloc
     // Transport reset on (re)prepare: clear play/loop flags; keep last known time/loop range
     playHeadState_.reset();
 
-    // Sync time mirror after projection
+    // Sync time mirror from canonical seconds.
     {
-        const double posSec = TimeCoordinate::samplesToSeconds(transportCursor_, sampleRate);
         const uint64_t controlSeq = controlSequence_.load(std::memory_order_acquire);
         const uint64_t epoch = playHeadState_.presentationEpoch.load(std::memory_order_relaxed);
-        playHeadState_.mirrorLocalTransport(posSec, false, controlSequence_, controlSeq, epoch);
+        playHeadState_.mirrorLocalTransport(transportSeconds_, false, controlSequence_, controlSeq, epoch);
     }
 
 #if JucePlugin_Enable_ARA
@@ -1651,12 +1642,13 @@ void OpenTuneAudioProcessor::releaseResources() {
         localNotePitchAudition_->revokeAll();
 
     const RuntimePhase entryPhase = phase_;  // snapshot before any mutation
-    // Cancel transition; align cursors, gain=0
+    // Cancel transition; align the read address to the transport seconds, gain=0
     transitionActive_ = false;
     currentOutputGain_ = 0.0f;
     targetOutputGain_ = 0.0f;
     rampSamplesRemaining_ = 0;
-    audioReadCursor_ = transportCursor_;
+    audioReadCursor_ = TimeCoordinate::secondsToSamples(
+        transportSeconds_, currentSampleRate_.load(std::memory_order_relaxed));
 
     phase_ = (entryPhase == RuntimePhase::Stopped) ? RuntimePhase::Stopped : RuntimePhase::Paused;
 
@@ -2126,7 +2118,7 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     const int rampTotal = static_cast<int>(TimeCoordinate::secondsToSamples(kTransportRampDurationSeconds, deviceSampleRate));
 
     // Capture the transport generation and command snapshot before consumption.
-    // A control write racing this block must not be followed by an old cursor
+    // A control write racing this block must not be followed by a stale position
     // mirror at block end.
     const uint64_t blockEpoch = playHeadState_.presentationEpoch.load(std::memory_order_acquire);
     const uint64_t blockControlSequence = controlSequence_.load(std::memory_order_acquire);
@@ -2145,10 +2137,7 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         std::atomic_thread_fence(std::memory_order_acquire);
         if (controlSequence_.load(std::memory_order_acquire) == blockControlSequence) {
             appliedControlSequence_ = blockControlSequence;
-            applyTransportTransition(cmd,
-                                     TimeCoordinate::secondsToSamples(presTime, deviceSampleRate),
-                                     TimeCoordinate::secondsToSamples(compTime, deviceSampleRate),
-                                     termPhase, rampTotal);
+            applyTransportTransition(cmd, presTime, compTime, termPhase, rampTotal, deviceSampleRate);
         } else {
             controlSnapshotStable = false;
         }
@@ -2172,9 +2161,8 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
             standaloneArrangement_->setTrackRmsDb(trackId, -100.0f);
         }
         // 本块即块尾：镜像写的是无代际的公开位置与播放态，必须在提交门内复核
-        // 块首控制快照，否则本块期间受理的命令会被旧游标覆盖。
-        const double posSec = TimeCoordinate::samplesToSeconds(transportCursor_, deviceSampleRate);
-        playHeadState_.mirrorLocalTransport(posSec, shouldPresentAsPlaying(),
+        // 块首控制快照，否则本块期间受理的命令会被旧位置覆盖。
+        playHeadState_.mirrorLocalTransport(transportSeconds_, shouldPresentAsPlaying(),
                                             controlSequence_, blockControlSequence, blockEpoch);
         return;
     }
@@ -2186,8 +2174,8 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
 
     const double blockDurationSeconds =
         TimeCoordinate::samplesToSeconds(numSamples, deviceSampleRate);
-    const double currentPosSeconds = TimeCoordinate::samplesToSeconds(blockStartSample, deviceSampleRate);
-    const double blockEndSeconds = currentPosSeconds + blockDurationSeconds;
+    const double blockStartSeconds = transportSeconds_;
+    const double blockEndSeconds = blockStartSeconds + blockDurationSeconds;
     const int64_t blockEndSample = blockStartSample + static_cast<int64_t>(numSamples);
 
     // Publish projection: Playing (including fade-in), NOT during fade-out
@@ -2197,7 +2185,7 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
             && controlSnapshotHeldAtStart;
         if (publishProjection) {
             const double nowClock = TimeCoordinate::monotonicSeconds();
-            playHeadState_.presentationProjection.publish(currentPosSeconds, nowClock, blockEndSeconds, blockEpoch);
+            playHeadState_.presentationProjection.publish(blockStartSeconds, nowClock, blockEndSeconds, blockEpoch);
         }
     }
 
@@ -2337,13 +2325,12 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         }
     }
 
-    // ==== Block-end: cursor advance (unconditional) ====
+    // ==== Block-end: advance the read address ====
     audioReadCursor_ = blockEndSample;
 
-    // Handle fade-out completion (land at completion cursor; start fade-in if terminal is Playing)
+    // Fade-out completion lands on the command's absolute completion seconds.
     if (fadeOutCompletedThisBlock) {
-        audioReadCursor_ = transitionCompletionCursor_;
-        transportCursor_ = transitionCompletionCursor_;
+        alignTransportToSeconds(transitionCompletionSeconds_, deviceSampleRate);
 
         if (transitionCompletionPhase_ == RuntimePhase::Playing) {
             phase_ = RuntimePhase::Playing;
@@ -2354,19 +2341,13 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
             phase_ = transitionCompletionPhase_;
             transitionActive_ = false;
         }
-    }
-
-    // Update transportCursor_: frozen during fade-out, follows audioReadCursor_ otherwise
-    if (!isFadingOut()) {
-        transportCursor_ = audioReadCursor_;
+    } else if (!isFadingOut()) {
+        transportSeconds_ = blockEndSeconds;
     }
 
     // UI mirror：块首控制快照在提交门内复核（见 mirrorLocalTransport）。
-    {
-        const double posSec = TimeCoordinate::samplesToSeconds(transportCursor_, deviceSampleRate);
-        playHeadState_.mirrorLocalTransport(posSec, shouldPresentAsPlaying(),
-                                            controlSequence_, blockControlSequence, blockEpoch);
-    }
+    playHeadState_.mirrorLocalTransport(transportSeconds_, shouldPresentAsPlaying(),
+                                        controlSequence_, blockControlSequence, blockEpoch);
 #endif // host-plugin / Standalone audio path
 }
 
@@ -3798,8 +3779,8 @@ OpenTuneAudioProcessor::getTransportStateDiagnostics() const
     TransportStateDiagnostics diagnostics;
     diagnostics.phase = phase_;
     diagnostics.audioReadCursor = audioReadCursor_;
-    diagnostics.transportCursor = transportCursor_;
-    diagnostics.transitionCompletionCursor = transitionCompletionCursor_;
+    diagnostics.transportSeconds = transportSeconds_;
+    diagnostics.transitionCompletionSeconds = transitionCompletionSeconds_;
     diagnostics.transitionCompletionPhase = transitionCompletionPhase_;
     diagnostics.currentOutputGain = currentOutputGain_;
     diagnostics.targetOutputGain = targetOutputGain_;
@@ -3835,34 +3816,38 @@ void OpenTuneAudioProcessor::postTransportCommand(TransportCommand cmd, double p
     controlSequence_.fetch_add(1, std::memory_order_release);
 }
 
-void OpenTuneAudioProcessor::applyTransportTransition(TransportCommand cmd, int64_t presentationSample,
-                                                     int64_t completionSample, RuntimePhase terminalPhase,
-                                                     int rampTotal)
+void OpenTuneAudioProcessor::alignTransportToSeconds(double seconds, double deviceSampleRate) noexcept
+{
+    transportSeconds_ = seconds;
+    audioReadCursor_ = TimeCoordinate::secondsToSamples(seconds, deviceSampleRate);
+}
+
+void OpenTuneAudioProcessor::applyTransportTransition(TransportCommand cmd, double presentationSeconds,
+                                                      double completionSeconds, RuntimePhase terminalPhase,
+                                                      int rampTotal, double deviceSampleRate)
 {
     const auto continueFadeOut = [&] {
-        transportCursor_ = presentationSample;
-        transitionCompletionCursor_ = completionSample;
+        transportSeconds_ = presentationSeconds;
+        transitionCompletionSeconds_ = completionSeconds;
         transitionCompletionPhase_ = terminalPhase;
     };
     const auto startFadeOut = [&] {
-        transportCursor_ = presentationSample;
+        transportSeconds_ = presentationSeconds;
         targetOutputGain_ = 0.0f;
         rampSamplesRemaining_ = rampTotal;
-        transitionCompletionCursor_ = completionSample;
+        transitionCompletionSeconds_ = completionSeconds;
         transitionCompletionPhase_ = terminalPhase;
         transitionActive_ = true;
     };
     const auto startPlayback = [&] {
-        audioReadCursor_ = presentationSample;
-        transportCursor_ = presentationSample;
+        alignTransportToSeconds(presentationSeconds, deviceSampleRate);
         phase_ = RuntimePhase::Playing;
         targetOutputGain_ = 1.0f;
         rampSamplesRemaining_ = rampTotal;
         transitionActive_ = true;
     };
     const auto landNow = [&] {
-        audioReadCursor_ = completionSample;
-        transportCursor_ = completionSample;
+        alignTransportToSeconds(completionSeconds, deviceSampleRate);
         phase_ = terminalPhase;
         currentOutputGain_ = 0.0f;
         targetOutputGain_ = 0.0f;
@@ -3898,7 +3883,7 @@ void OpenTuneAudioProcessor::applyTransportTransition(TransportCommand cmd, int6
         break;
     case TransportCommand::PlayFromLastStart:
         // 从起点重新起播：淡出中只改落点与终态；淡入中与稳态播放从当前增益转淡出，
-        // 落到起点后再淡入；空闲直接对齐双游标并起播。
+        // 落到起点后再淡入；空闲直接以起点秒对齐读取地址并起播。
         if (isFadingOut())
             continueFadeOut();
         else if (transitionActive_ || phase_ == RuntimePhase::Playing)

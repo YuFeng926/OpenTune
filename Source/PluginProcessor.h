@@ -495,12 +495,12 @@ private:
 
     // ---- Transport ramp (audio-thread only writes) ----
     static constexpr double kTransportRampDurationSeconds = 0.2;
-    int64_t audioReadCursor_{0};                                 // 下一段尚未生成的设备样本位置
-    int64_t transportCursor_{0};                                 // UI 冻结/恢复/最终落点
+    int64_t audioReadCursor_{0};                                 // 下一段尚未生成的设备样本读取地址
+    double  transportSeconds_{0.0};                             // 当前块的绝对呈现秒
     float   currentOutputGain_{0.0f};                            // 块首样本增益
     float   targetOutputGain_{0.0f};                             // ramp 目标增益（0 淡出，1 淡入）
     int     rampSamplesRemaining_{0};                            // ramp 剩余样本数
-    int64_t transitionCompletionCursor_{0};                      // transition 完成落点
+    double  transitionCompletionSeconds_{0.0};                   // transition 完成落点的绝对秒
     RuntimePhase transitionCompletionPhase_{RuntimePhase::Stopped}; // transition 完成后的 phase
     bool    transitionActive_{false};                            // 是否处于 transition
     double  preparedPlaybackSampleRate_{0.0};                    // 首次 prepare 或真实采样率变化触发 CRS prepare
@@ -531,10 +531,12 @@ private:
                               double completionSeconds, RuntimePhase terminalPhase);
 
     // 块首命令转移：六命令 × 四状态的唯一实现。
-    void applyTransportTransition(TransportCommand cmd, int64_t presentationSample,
-                                  int64_t completionSample, RuntimePhase terminalPhase, int rampTotal);
+    void applyTransportTransition(TransportCommand cmd, double presentationSeconds,
+                                  double completionSeconds, RuntimePhase terminalPhase,
+                                  int rampTotal, double deviceSampleRate);
+    void alignTransportToSeconds(double seconds, double deviceSampleRate) noexcept;
 
-    // 淡出中：读前沿继续推进、冻结游标不动、增益目标为 0。
+    // 淡出中：读前沿继续推进、呈现秒冻结、增益目标为 0。
     bool isFadingOut() const noexcept { return transitionActive_ && targetOutputGain_ == 0.0f; }
 
     // 对外呈现的播放态：淡出中由完成态决定，否则由音频相位决定。
@@ -1075,8 +1077,8 @@ public:
     {
         RuntimePhase phase{RuntimePhase::Stopped};
         int64_t audioReadCursor{0};
-        int64_t transportCursor{0};
-        int64_t transitionCompletionCursor{0};
+        double transportSeconds{0.0};
+        double transitionCompletionSeconds{0.0};
         RuntimePhase transitionCompletionPhase{RuntimePhase::Stopped};
         float currentOutputGain{0.0f};
         float targetOutputGain{0.0f};
