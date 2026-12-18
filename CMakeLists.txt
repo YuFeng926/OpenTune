@@ -1834,6 +1834,9 @@ endif()
 message(STATUS "========================================")
 message(STATUS "")
 
+# Optional local Control API entry point for Standalone.
+option(OPENTUNE_ENABLE_CONTROL_API "Build the local control API (OTCP v2) into OpenTune Standalone" OFF)
+
 # ==============================================================================
 # Tests (optional; the state-codec test links JUCE Core only)
 # ==============================================================================
@@ -2502,8 +2505,30 @@ if(OPENTUNE_BUILD_TESTS)
         "${ARA_SDK_PATH}/ARA_API"
     )
     target_link_libraries(ARALifecycleContractTests PRIVATE OpenTuneResources)
+
+    if(OPENTUNE_ENABLE_CONTROL_API)
+        foreach(control_test IN ITEMS
+                ControlDispatchTests)
+            add_executable(OpenTune${control_test}
+                Tests/${control_test}.cpp
+                Tests/HeadlessEditorFactory.cpp)
+            target_include_directories(OpenTune${control_test} PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/Source
+                ${ONNXRUNTIME_INCLUDE_DIR})
+            target_compile_definitions(OpenTune${control_test} PRIVATE
+                JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1 JUCE_USE_CURL=0
+                JucePlugin_Build_Standalone=1)
+            target_link_libraries(OpenTune${control_test} PRIVATE
+                OpenTuneStandalone
+                OpenTuneResources
+                juce::juce_audio_basics
+                juce::juce_gui_basics
+                juce::juce_core
+                juce::juce_events)
+            add_test(NAME ${control_test} COMMAND OpenTune${control_test})
+            set_tests_properties(${control_test} PROPERTIES TIMEOUT 60)
+        endforeach()
+    endif()
 endif()
 
-# Optional local Control API entry point for Standalone.
-option(OPENTUNE_ENABLE_CONTROL_API "Build the local control API (OTCP v2) into OpenTune Standalone" OFF)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/OpenTuneControl.cmake")

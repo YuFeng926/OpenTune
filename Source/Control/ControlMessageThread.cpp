@@ -7,7 +7,6 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
-#include <deque>
 #include <iterator>
 #include <list>
 #include <map>
@@ -24,12 +23,6 @@ using Clock = std::chrono::steady_clock;
 
 struct AsyncCallState;
 using AsyncDeadlines = std::multimap<Clock::time_point, std::shared_ptr<AsyncCallState>>;
-
-struct AsyncCompletion
-{
-    std::function<void(ControlMessageThread::CallResult)> callback;
-    ControlMessageThread::CallResult result;
-};
 
 struct AsyncCallState
 {
@@ -96,7 +89,6 @@ struct ControlMessageThread::Shared
     /** The liveness token. Cleared by stop() while holding mutex; queued functions read it atomically. */
     std::atomic<bool> alive{true};
     AsyncDeadlines deadlines;
-    std::deque<AsyncCompletion> ready;
     PostedCalls posts;
 };
 
@@ -229,18 +221,13 @@ void ControlMessageThread::Handle::submit(std::function<void()> fn, int timeoutM
                     threw = true;
                 }
 
-                std::function<void(CallResult)> stoppedCompletion;
+                std::function<void(CallResult)> finishedCompletion;
                 {
                     std::lock_guard<std::mutex> lock(shared->mutex);
                     state->phase = AsyncCallState::Phase::Finished;
-                    const auto result = threw ? CallResult::Failed : CallResult::Done;
-                    if (shared->alive.load())
-                        shared->ready.push_back({std::move(state->completion), result});
-                    else
-                        stoppedCompletion = std::move(state->completion);
+                    finishedCompletion = std::move(state->completion);
                 }
-                shared->changed.notify_all();
-                completeAsync(std::move(stoppedCompletion), threw ? CallResult::Failed : CallResult::Done);
+                completeAsync(std::move(finishedCompletion), threw ? CallResult::Failed : CallResult::Done);
             });
             if (!posted) {
                 shared->deadlines.erase(state->deadline);
@@ -257,17 +244,8 @@ void ControlMessageThread::timeoutLoop(std::shared_ptr<Shared> shared)
 {
     std::unique_lock<std::mutex> lock(shared->mutex);
     for (;;) {
-        if (!shared->ready.empty()) {
-            auto completion = std::move(shared->ready.front());
-            shared->ready.pop_front();
-            lock.unlock();
-            completeAsync(std::move(completion.callback), completion.result);
-            lock.lock();
-            continue;
-        }
-        if (!shared->alive.load()) {
+        if (!shared->alive.load())
             return;
-        }
         if (shared->deadlines.empty()) {
             shared->changed.wait(lock);
             continue;
@@ -296,6 +274,7 @@ void ControlMessageThread::close()
     auto shared = shared_;
     std::vector<std::function<void(CallResult)>> completions;
     std::vector<std::function<void()>> postStops;
+    AsyncDeadlines pendingDeadlines;
     {
         std::lock_guard<std::mutex> lock(shared->mutex);
         if (shared->alive.exchange(false)) {
@@ -306,12 +285,11 @@ void ControlMessageThread::close()
                 state->fn = {};
             }
             shared->posts.clear();
-            for (auto& [deadline, state] : shared->deadlines) {
-                (void)deadline;
-                state->phase = AsyncCallState::Phase::Stopped;
-                completions.push_back(std::move(state->completion));
+            pendingDeadlines.swap(shared->deadlines);
+            for (auto& entry : pendingDeadlines) {
+                entry.second->phase = AsyncCallState::Phase::Stopped;
+                completions.push_back(std::move(entry.second->completion));
             }
-            shared->deadlines.clear();
         }
     }
     shared->changed.notify_all();
