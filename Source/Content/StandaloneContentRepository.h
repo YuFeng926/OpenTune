@@ -54,6 +54,7 @@ public:
     bool isSourceReferenced(uint64_t sourceId) const;
 
     void clear();
+    void reserveClipId(StandaloneClipId id);
 
     /// 内容纪元：区分不同项目会话的句柄；clear() 递增。
     uint64_t getContentEpoch() const noexcept { return contentEpoch_.load(std::memory_order_relaxed); }

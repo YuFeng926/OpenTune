@@ -19,6 +19,7 @@
 
 #pragma once
 
+#include <map>
 #include <juce_core/juce_core.h>
 
 #include <memory>
@@ -167,6 +168,12 @@ public:
     std::vector<juce::File> getRecentProjects() const;
 
 private:
+    struct UnloadedReferences {
+        std::vector<ProjectSourceEntry> sources;
+        std::vector<ProjectContentEntry> contents;
+        std::map<int, std::vector<ProjectPlacementEntry>> placements;
+    } unloaded_;
+
     // ============================================================================
     // 媒体辅助
     // ============================================================================
@@ -177,7 +184,7 @@ private:
                                                      Language language);
 
     /** 生成媒体文件的稳定目标文件名 */
-    static juce::String generateMediaFileName(const ProjectSourceEntry& source);
+    static juce::String generateMediaFileName(const ProjectSourceEntry& source, uint64_t hash);
 
     // ============================================================================
     // 成员

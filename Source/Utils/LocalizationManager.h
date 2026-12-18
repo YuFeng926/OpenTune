@@ -424,6 +424,7 @@ constexpr const char* kProjectWriteFailed = "Failed to write project file: {0}";
 constexpr const char* kProjectNoMediaDirectory = "Cannot copy media: no media directory";
 constexpr const char* kProjectMediaDirectoryCreateFailed = "Failed to create media directory: {0}";
 constexpr const char* kProjectSourceFileNotFoundForCopy = "Source file not found for copy: {0}";
+constexpr const char* kProjectSkippedMedia = "References retained for missing or unreadable media:";
 constexpr const char* kProjectMediaCopyFailed = "Failed to copy media file: {0} -> {1}";
 constexpr const char* kEraser = "Eraser";
 
@@ -986,6 +987,7 @@ inline juce::String get(Language lang, const char* key)
         { Keys::kProjectNoMediaDirectory, "Cannot copy media: no media directory", "无法复制媒体：没有媒体目录", "メディアをコピーできません：メディアディレクトリがありません", "Нельзя скопировать медиа: каталог медиа отсутствует", "No se puede copiar el contenido multimedia: no hay directorio multimedia" },
         { Keys::kProjectMediaDirectoryCreateFailed, "Failed to create media directory: {0}", "创建媒体目录失败：{0}", "メディアディレクトリの作成に失敗しました：{0}", "Не удалось создать каталог медиа: {0}", "No se pudo crear el directorio multimedia: {0}" },
         { Keys::kProjectSourceFileNotFoundForCopy, "Source file not found for copy: {0}", "找不到要复制的源文件：{0}", "コピーするソースファイルが見つかりません：{0}", "Исходный файл для копирования не найден: {0}", "No se encontró el archivo de origen para copiar: {0}" },
+        { Keys::kProjectSkippedMedia, "References retained for missing or unreadable media:", "以下媒体缺失或无法读取，工程已保留相关引用：", "次のメディアは見つからないか読み取れません。参照は保持されています：", "Ссылки на отсутствующие или недоступные для чтения медиафайлы сохранены:", "Se conservaron las referencias a los siguientes archivos ausentes o ilegibles:" },
         { Keys::kProjectMediaCopyFailed, "Failed to copy media file: {0} -> {1}", "复制媒体文件失败：{0} -> {1}", "メディアファイルのコピーに失敗しました：{0} -> {1}", "Не удалось скопировать медиафайл: {0} -> {1}", "No se pudo copiar el archivo multimedia: {0} -> {1}" },
         { Keys::kImportFailed, "Import Failed", "导入失败", "インポートに失敗しました", "Ошибка импорта", "Error de importación" },
         { "Export Complete", "Export Complete", "导出完成", "エクスポート完了", "Экспорт завершён", "Exportación completada" },

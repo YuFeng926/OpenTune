@@ -1633,6 +1633,124 @@ bool testProjectPersistenceRejectsInvalidTimeSignatures()
     return expect(persistence.fromValueTree(tree).ok(), "64/64 must remain valid");
 }
 
+bool testMissingMediaRoundTrip()
+{
+    using namespace OpenTune;
+    ProcessorFixture fixture(4);
+    auto& processor = fixture.processor;
+    ProjectSession session(processor, processor.getAppPreferences());
+    ProjectPersistence persistence;
+    juce::TemporaryFile temporary(juce::File::getCurrentWorkingDirectory().getChildFile("project-test"));
+    const auto directory = temporary.getFile();
+    if (!directory.createDirectory().wasOk()) return false;
+    const auto file = directory.getChildFile("missing.otproj");
+    ProjectSnapshot project;
+    auto& source = project.sources.emplace_back();
+    source.sourceId = 17;
+    source.displayName = "voice";
+    source.originalImportPath = directory.getChildFile("voice.wav").getFullPathName();
+    source.relativeMediaPath = "missing_Media/17.wav";
+    auto& content = project.contents.emplace_back();
+    content.contentKey = {DomainKind::StandaloneClip, 23, 0};
+    content.sourceId = 17;
+    content.sourceWindow = SourceWindow{17, {}, 0.0, 1.0};
+    auto& track = project.tracks.emplace_back();
+    track.trackId = 1;
+    auto& placement = track.placements.emplace_back();
+    placement.contentKey = content.contentKey;
+    placement.placementId = 31;
+    placement.timelineDurationSeconds = 1.0;
+    if (!expect(persistence.writeProjectFile(project, file), "write missing media project")) return false;
+    auto prepared = ProjectSession::prepareOpen(file, Language::English);
+    if (!expect(prepared.ok(), "prepare missing media project")) return false;
+    auto opened = session.commitPreparedOpen(std::move(prepared).value(), session.captureOpenCommitPolicy(true));
+    if (!expect(opened.ok() && opened.value().skippedMedia.size() == 1, "report missing media")) return false;
+    const auto retained = [&](const ProjectSnapshot& snap) {
+        return snap.sources.size() == 1 && snap.sources.front().sourceId == 17
+            && snap.sources.front().relativeMediaPath == source.relativeMediaPath
+            && snap.sources.front().originalImportPath == source.originalImportPath
+            && snap.sources.front().displayName == source.displayName
+            && snap.contents.size() == 1 && snap.contents.front().contentKey == content.contentKey
+            && snap.contents.front().sourceId == 17 && snap.tracks.size() > 1
+            && snap.tracks[1].trackId == 1 && snap.tracks[1].placements.size() == 1
+            && snap.tracks[1].placements.front().placementId == 31
+            && snap.tracks[1].placements.front().contentKey == content.contentKey;
+    };
+    auto task = session.prepareSave(file, ProjectSession::SaveTask::Mode::Save);
+    if (!expect(retained(task.snapshot) && task.snapshot.sources.front().mediaMissing,
+                "retain unloaded references in snapshot")) return false;
+    if (!expect(ProjectSession::executeSaveToFile(task, ProjectSession::SavePolicy::Replace).ok(),
+                "save project with missing media")) return false;
+    auto saved = persistence.readProjectFile(file);
+    if (!expect(saved.ok() && retained(saved.value()) && !saved.value().sources.front().mediaMissing,
+                "persist references without runtime flag")) return false;
+    SourceStore::CreateSourceRequest request;
+    request.sampleRate = 44100.0;
+    const auto id = processor.getSourceStore()->createSource(request);
+    StandaloneArrangement::Placement added;
+    added.contentKey = processor.getStandaloneContentRepository()->createClip();
+    added.durationSeconds = 1.0;
+    return expect(id > 17 && added.contentKey.objectId > 23
+                  && processor.getStandaloneArrangement()->insertPlacement(1, added) && added.placementId > 31,
+                  "reserve all unloaded IDs");
+}
+
+bool testImmutableProjectMedia()
+{
+    using namespace OpenTune;
+    juce::TemporaryFile temporary(juce::File::getCurrentWorkingDirectory().getChildFile("project-test"));
+    const auto directory = temporary.getFile();
+    ProjectSession::SaveTask task;
+    task.targetFile = directory.getChildFile("song.otproj");
+    task.mediaDirectory = directory.getChildFile("song_Media");
+    if (!task.mediaDirectory.createDirectory().wasOk()) return false;
+    const auto original = task.mediaDirectory.getChildFile("1.wav");
+    const auto replacement = directory.getChildFile("new.wav");
+    const auto writeAudio = [](const juce::File& file, float value) {
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::OutputStream> stream = file.createOutputStream();
+        auto writer = wav.createWriterFor(stream, juce::AudioFormatWriterOptions{}
+            .withSampleRate(44100.0).withNumChannels(1).withBitsPerSample(16));
+        juce::AudioBuffer<float> audio(1, 44100);
+        audio.clear();
+        audio.setSample(0, 44099, value);
+        return writer && writer->writeFromAudioSampleBuffer(audio, 0, audio.getNumSamples());
+    };
+    if (!expect(writeAudio(original, 0.25f) && writeAudio(replacement, 0.75f), "write distinct WAVs")) return false;
+    auto& source = task.snapshot.sources.emplace_back();
+    source.sourceId = 1;
+    source.relativeMediaPath = "song_Media/1.wav";
+    ProjectPersistence persistence;
+    juce::MemoryBlock xml, wav;
+    if (!expect(persistence.writeProjectFile(task.snapshot, task.targetFile)
+                && task.targetFile.loadFileAsData(xml) && original.loadFileAsData(wav), "capture legacy project")) return false;
+    source.originalImportPath = replacement.getFullPathName();
+    if (!expect(!ProjectSession::executeSaveToFile(task, ProjectSession::SavePolicy::NoReplace).ok(),
+                "reject existing project")) return false;
+    juce::MemoryBlock savedXml, savedWav;
+    const auto path = source.relativeMediaPath;
+    const auto copied = directory.getChildFile(path);
+    if (!expect(task.targetFile.loadFileAsData(savedXml) && savedXml == xml
+                && original.loadFileAsData(savedWav) && savedWav == wav && copied != original
+                && copied.existsAsFile() && copied.hasIdenticalContentTo(replacement), "preserve legacy bytes")) return false;
+    const auto opens = [&](const juce::String& expected) {
+        auto result = ProjectSession::prepareOpen(task.targetFile, Language::English);
+        return result.ok() && result.value().sources.size() == 1 && result.value().skippedMedia.empty()
+            && result.value().snapshot.sources.front().relativeMediaPath == expected
+            && result.value().sources.front().sourceFilePath == directory.getChildFile(expected).getFullPathName();
+    };
+    if (!expect(opens("song_Media/1.wav"), "open unchanged legacy project")) return false;
+    for (int i = 0; i < 2; ++i) {
+        source.relativeMediaPath.clear();
+        if (!expect(ProjectSession::executeSaveToFile(task, ProjectSession::SavePolicy::Replace).ok()
+                    && source.relativeMediaPath == path && opens(path), "reuse immutable media path")) return false;
+    }
+    source.originalImportPath = original.getFullPathName();
+    return expect(ProjectSession::executeSaveToFile(task, ProjectSession::SavePolicy::Replace).ok()
+                  && source.relativeMediaPath != path && copied.hasIdenticalContentTo(replacement),
+                  "distinct content gets distinct immutable path");
+}
+
 bool testImportFileErrors()
 {
     using namespace OpenTune;
@@ -1797,6 +1915,8 @@ bool testImportErrorMessages()
 int main()
 {
     bool passed = testImportErrorMessages()
+        && testMissingMediaRoundTrip()
+        && testImmutableProjectMedia()
         && testImportFileErrors()
         && testExportRejectsUnavailableClip()
         && testExportAbortsOnReadFailure()

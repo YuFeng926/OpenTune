@@ -169,6 +169,12 @@ bool StandaloneContentRepository::isSourceReferenced(uint64_t sourceId) const
     return false;
 }
 
+void StandaloneContentRepository::reserveClipId(StandaloneClipId id)
+{
+    const juce::ScopedWriteLock lock(lock_);
+    nextClipId_ = juce::jmax(nextClipId_, id + 1);
+}
+
 void StandaloneContentRepository::clear()
 {
     juce::ScopedWriteLock wl(lock_);

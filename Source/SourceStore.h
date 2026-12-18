@@ -44,6 +44,7 @@ public:
 
     uint64_t createSource(CreateSourceRequest request, uint64_t forcedSourceId = 0); // 创建新 Source 并返回分配的 sourceId；forcedSourceId 非零时使用指定 ID（用于工程恢复）
     void clear(); // 清空所有 Source（含已 retire 的）
+    void reserveSourceId(uint64_t id);
     bool deleteSource(uint64_t sourceId); // 物理删除指定 Source
     bool containsSource(uint64_t sourceId) const;        // active only
     bool getSnapshot(uint64_t sourceId, SourceSnapshot& out) const; // 获取指定 Source 的只读快照

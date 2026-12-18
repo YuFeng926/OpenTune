@@ -41,6 +41,12 @@ uint64_t SourceStore::createSource(CreateSourceRequest request, uint64_t forcedS
     return sourceId;
 }
 
+void SourceStore::reserveSourceId(uint64_t id)
+{
+    const juce::ScopedWriteLock lock(lock_);
+    nextSourceId_.store(juce::jmax(nextSourceId_.load(std::memory_order_relaxed), id + 1), std::memory_order_relaxed);
+}
+
 void SourceStore::clear()
 {
     const juce::ScopedWriteLock writeLock(lock_);

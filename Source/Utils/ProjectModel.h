@@ -64,6 +64,7 @@ struct ProjectSourceEntry {
     juce::String displayName;
     juce::String originalImportPath;         // 用户导入时的原始路径
     juce::String relativeMediaPath;           // 工程目录下的相对媒体路径
+    bool mediaMissing{false};                // 仅运行时标记，不写入工程文件
 };
 
 // ============================================================================

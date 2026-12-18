@@ -1406,6 +1406,13 @@ void OpenTuneAudioProcessorEditor::startOpenProject(const juce::File& file, bool
             }
 
             safeThis->finishProjectOpen();
+            const auto& skipped = commitResult.value().skippedMedia;
+            if (!skipped.empty()) {
+                juce::String message = LOC(kProjectSkippedMedia);
+                for (const auto& item : skipped)
+                    message << "\n" << item.path;
+                ConfirmDialogContent::showMessage(&safeThis->contentRoot_, LOC(kOpenProjectDialog), message);
+            }
             safeThis->projectOperationBusy_ = false;
             safeThis->maybeStartOnboarding();
             safeThis->updateDemoTour();

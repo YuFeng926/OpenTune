@@ -513,6 +513,12 @@ bool StandaloneArrangement::setSelectionState(const SelectionState& state)
     return true;
 }
 
+void StandaloneArrangement::reservePlacementId(uint64_t id)
+{
+    const juce::ScopedWriteLock lock(stateLock_);
+    nextPlacementId_ = juce::jmax(nextPlacementId_, id + 1);
+}
+
 void StandaloneArrangement::clear()
 {
     const juce::ScopedWriteLock lock(stateLock_);

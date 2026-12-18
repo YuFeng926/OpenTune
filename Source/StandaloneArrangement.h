@@ -211,6 +211,7 @@ public:
     SelectionState getSelectionState() const;
     bool setSelectionState(const SelectionState& state);
     void clear();
+    void reservePlacementId(uint64_t id);
 
     bool insertPlacement(int trackId, Placement& placement);
     /** Inserts at a zero-based index in the active (non-retired) placement sequence. */
