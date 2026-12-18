@@ -758,8 +758,8 @@ Result<JsonValue> runAutoTune(ControlOpContext& context, const AutoTuneParams& p
 
 void registerContentTuneOps(ControlMethodTable& table)
 {
-    table.add(controlWriteMethod<SetKeyParams>("content.setKey", parseSetKey, runSetKey));
-    table.add(controlWriteMethod<AutoTuneParams>("content.autoTune", parseAutoTune, runAutoTune));
+    table.add(controlWriteMethod<SetKeyParams>("content.setKey", {"edit.v1"}, parseSetKey, runSetKey));
+    table.add(controlWriteMethod<AutoTuneParams>("content.autoTune", {"edit.v1"}, parseAutoTune, runAutoTune));
 }
 
 } // namespace OpenTune

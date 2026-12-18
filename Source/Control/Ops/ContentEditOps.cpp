@@ -534,8 +534,9 @@ Result<JsonValue> runSetPitchShift(ControlOpContext& context, const SetPitchShif
 
 void registerContentEditOps(ControlMethodTable& table)
 {
-    table.add(controlWriteMethod<EditNotesParams>("content.editNotes", parseEditNotes, runEditNotes));
-    table.add(controlWriteMethod<SetPitchShiftParams>("content.setPitchShift", parseSetPitchShift, runSetPitchShift));
+    table.add(controlWriteMethod<EditNotesParams>("content.editNotes", {"edit.v1"}, parseEditNotes, runEditNotes));
+    table.add(controlWriteMethod<SetPitchShiftParams>("content.setPitchShift", {"edit.v1"},
+                                                     parseSetPitchShift, runSetPitchShift));
 }
 
 } // namespace OpenTune

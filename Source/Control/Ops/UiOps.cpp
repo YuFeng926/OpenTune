@@ -398,8 +398,9 @@ Result<JsonValue> runDismiss(ControlOpContext& context, const DismissParams& par
 
 void registerUiOps(ControlMethodTable& table)
 {
-    table.add(controlReadMethod<ControlNoParams>("ui.getState", controlParseNoParams, runGetState));
-    table.add(controlWriteMethod<DismissParams>("ui.dismiss", parseDismiss, runDismiss));
+    table.add(controlReadMethod<ControlNoParams>("ui.getState", {"ui.bridge"}, controlParseNoParams, runGetState));
+    table.add(controlWriteMethod<DismissParams>("ui.dismiss", {"ui.bridge", "ui.onboardingClose"},
+                                               parseDismiss, runDismiss));
 }
 
 } // namespace OpenTune

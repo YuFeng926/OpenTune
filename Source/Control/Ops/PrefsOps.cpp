@@ -516,7 +516,7 @@ Result<JsonValue> runPrefsSet(ControlOpContext& context, const PrefsRequest& par
 
 void registerPrefsOps(ControlMethodTable& table)
 {
-    table.add(controlWriteMethod<PrefsRequest>("prefs.set", parsePrefsSet, runPrefsSet));
+    table.add(controlWriteMethod<PrefsRequest>("prefs.set", {"prefs.write"}, parsePrefsSet, runPrefsSet));
 }
 
 } // namespace OpenTune

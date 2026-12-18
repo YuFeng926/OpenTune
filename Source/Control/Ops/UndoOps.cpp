@@ -170,9 +170,9 @@ Result<JsonValue> runRedo(ControlOpContext& context, const StepParams& params)
 
 void registerUndoOps(ControlMethodTable& table)
 {
-    table.add(controlReadMethod<ControlNoParams>("edit.getHistory", controlParseNoParams, runGetHistory));
-    table.add(controlWriteMethod<StepParams>("edit.undo", parseStepParams, runUndo));
-    table.add(controlWriteMethod<StepParams>("edit.redo", parseStepParams, runRedo));
+    table.add(controlReadMethod<ControlNoParams>("edit.getHistory", {"history.v1"}, controlParseNoParams, runGetHistory));
+    table.add(controlWriteMethod<StepParams>("edit.undo", {"history.v1"}, parseStepParams, runUndo));
+    table.add(controlWriteMethod<StepParams>("edit.redo", {"history.v1"}, parseStepParams, runRedo));
 }
 
 } // namespace OpenTune

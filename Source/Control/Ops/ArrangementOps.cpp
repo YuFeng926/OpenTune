@@ -944,8 +944,8 @@ Result<JsonValue> runCopy(ControlOpContext& context, const CopyParams& params)
 
 void registerArrangementOps(ControlMethodTable& table)
 {
-    table.add(controlWriteMethod<EditParams>("arrangement.edit", parseEdit, runEdit));
-    table.add(controlWriteMethod<CopyParams>("arrangement.copy", parseCopy, runCopy));
+    table.add(controlWriteMethod<EditParams>("arrangement.edit", {"arrangement.v1"}, parseEdit, runEdit));
+    table.add(controlWriteMethod<CopyParams>("arrangement.copy", {"arrangement.v1"}, parseCopy, runCopy));
 }
 
 } // namespace OpenTune

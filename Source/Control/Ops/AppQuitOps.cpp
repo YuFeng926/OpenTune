@@ -184,7 +184,7 @@ Result<JsonValue> runQuit(ControlOpContext& context, const QuitParams& params)
 
 void registerAppQuitOps(ControlMethodTable& table)
 {
-    table.add(controlWriteMethod<QuitParams>("app.quit", parseQuit, runQuit));
+    table.add(controlWriteMethod<QuitParams>("app.quit", {"app.quit"}, parseQuit, runQuit));
 }
 
 } // namespace OpenTune

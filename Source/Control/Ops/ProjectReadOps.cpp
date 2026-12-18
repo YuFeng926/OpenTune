@@ -251,8 +251,8 @@ Result<JsonValue> runTransportGet(ControlOpContext& context, const ControlNoPara
 
 void registerProjectReadOps(ControlMethodTable& table)
 {
-    table.add(controlReadMethod<ControlNoParams>("project.get", controlParseNoParams, runProjectGet));
-    table.add(controlReadMethod<ControlNoParams>("transport.get", controlParseNoParams, runTransportGet));
+    table.add(controlReadMethod<ControlNoParams>("project.get", {"read.v1"}, controlParseNoParams, runProjectGet));
+    table.add(controlReadMethod<ControlNoParams>("transport.get", {"read.v1"}, controlParseNoParams, runTransportGet));
 }
 
 } // namespace OpenTune

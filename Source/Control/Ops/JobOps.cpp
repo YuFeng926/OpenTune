@@ -129,8 +129,8 @@ Result<JsonValue> runJobCancel(ControlOpContext& context, const JobCancelParams&
 
 void registerJobOps(ControlMethodTable& table)
 {
-    table.add(controlReadMethod<JobGetParams>("job.get", parseJobGet, runJobGet));
-    table.add(controlWriteMethod<JobCancelParams>("job.cancel", parseJobCancel, runJobCancel));
+    table.add(controlReadMethod<JobGetParams>("job.get", {"jobs.v1"}, parseJobGet, runJobGet));
+    table.add(controlWriteMethod<JobCancelParams>("job.cancel", {"jobs.v1"}, parseJobCancel, runJobCancel));
 }
 
 } // namespace OpenTune

@@ -452,7 +452,7 @@ Result<JsonValue> runExportStart(ControlOpContext& context, const ExportParams& 
 
 void registerExportOps(ControlMethodTable& table)
 {
-    table.add(controlWriteMethod<ExportParams>("export.start", parseExport, runExportStart));
+    table.add(controlWriteMethod<ExportParams>("export.start", {"export.v1"}, parseExport, runExportStart));
 }
 
 } // namespace OpenTune

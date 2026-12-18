@@ -17,6 +17,7 @@
 
 namespace OpenTune {
 
+struct ControlMethod;
 struct ControlSessionChannel;
 
 /**
@@ -75,12 +76,16 @@ public:
         for session.hello (including session.v1). The token and server proof are only for log redaction. */
     virtual std::vector<std::string> prepareInstance(std::string instanceId, std::vector<std::string> secrets) = 0;
 
+    /** Looks up the registered method, or returns nullptr for an unknown name. Safe to call concurrently
+        after prepareInstance(); returned methods stay valid for the handler's lifetime. */
+    virtual const ControlMethod* findMethod(const std::string& name) const = 0;
+
     /**
-     * Handles a request whose method is defined by the protocol, whose capability is reported and
-     * which is not session.hello: validates params and runs the method. Must eventually use the completion,
-     * from any thread. Exceptions are caught and answered with INTERNAL.
+     * Handles a request whose registered method's capability is reported and which is not a handshake:
+     * validates params and runs the method. Must eventually use the completion, from any thread.
+     * Exceptions are caught and answered with INTERNAL.
      */
-    virtual void handleRequest(ControlRequest request, ControlCompletion completion) = 0;
+    virtual void handleRequest(const ControlMethod& method, ControlRequest request, ControlCompletion completion) = 0;
 
     /** Called by ControlServer::stop() after the stop flag is set (new requests already get
         SHUTTING_DOWN) and before any session closes, so that pending waits can end with SHUTTING_DOWN:

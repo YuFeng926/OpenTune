@@ -352,8 +352,8 @@ Result<JsonValue> runAudioSet(ControlOpContext& context, const AudioSetRequest& 
 
 void registerAudioDeviceOps(ControlMethodTable& table)
 {
-    table.add(controlReadMethod<ControlNoParams>("audio.get", controlParseNoParams, runAudioGet));
-    table.add(controlWriteMethod<AudioSetRequest>("audio.set", parseAudioSet, runAudioSet));
+    table.add(controlReadMethod<ControlNoParams>("audio.get", {"audio.device"}, controlParseNoParams, runAudioGet));
+    table.add(controlWriteMethod<AudioSetRequest>("audio.set", {"audio.device"}, parseAudioSet, runAudioSet));
 }
 
 } // namespace OpenTune

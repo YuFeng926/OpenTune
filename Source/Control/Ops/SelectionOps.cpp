@@ -356,7 +356,7 @@ Result<JsonValue> runSetSelection(ControlOpContext& context, const SelectionPara
 
 void registerSelectionOps(ControlMethodTable& table)
 {
-    table.add(controlWriteMethod<SelectionParams>("ui.setSelection", parseSetSelection, runSetSelection));
+    table.add(controlWriteMethod<SelectionParams>("ui.setSelection", {"ui.bridge"}, parseSetSelection, runSetSelection));
 }
 
 } // namespace OpenTune

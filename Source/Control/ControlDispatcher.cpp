@@ -65,33 +65,38 @@ void ControlDispatcher::serverStopping()
     stopping_ = true;
 }
 
-void ControlDispatcher::handleRequest(ControlRequest request, ControlCompletion completion)
+const ControlMethod* ControlDispatcher::findMethod(const std::string& name) const
+{
+    return methods_.find(name);
+}
+
+void ControlDispatcher::handleRequest(const ControlMethod& method, ControlRequest request, ControlCompletion completion)
 {
     if (stopping_.load()) {
         completion.respondError("SHUTTING_DOWN", {}, "the control API is stopping", false);
         return;
     }
-    const ControlMethod* method = methods_.find(request.method);
     // Network thread: the shape of params only.
     std::shared_ptr<const void> parsed;
     std::string why;
-    if (!method->parse(request.params, parsed, why)) {
+    if (!method.parse(request.params, parsed, why)) {
         completion.respondError("INVALID_ARGUMENT", "invalid_params", why, false);
         return;
     }
 
     auto outcome = std::make_shared<Outcome>();
-    if (!method->mainThread) {
+    if (!method.mainThread) {
         // x-otcp.mainThread false without a run on the message thread (app.getLog): runs here, on the
         // connection thread, with the instance facts only, so a busy main thread never delays it and it
         // never answers TIMEOUT.
-        executeOffMainThread(*method, parsed.get(), *outcome);
+        executeOffMainThread(method, parsed.get(), *outcome);
         respond(*outcome, completion, setup_.messageThread);
         return;
     }
     setup_.messageThread.submit(
-        [this, method, parsed, outcome] { execute(*method, parsed.get(), *outcome); }, setup_.limits.dispatchTimeoutMs,
-        [name = method->name, write = method->write, messageThread = setup_.messageThread, outcome, completion]
+        [this, method = &method, parsed, outcome] { execute(*method, parsed.get(), *outcome); },
+        setup_.limits.dispatchTimeoutMs,
+        [name = method.name, write = method.write, messageThread = setup_.messageThread, outcome, completion]
         (ControlMessageThread::CallResult callResult) {
             switch (callResult) {
                 case ControlMessageThread::CallResult::Done:

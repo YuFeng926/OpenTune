@@ -39,9 +39,6 @@ struct ControlLimits
 /** The limits object of session.hello and session.info. */
 JsonValue controlLimitsToJson(const ControlLimits& limits);
 
-/** Capability of a method defined by protocol version 2, or nullptr when the name is not a defined method. */
-const char* controlMethodCapability(std::string_view method);
-
 /**
  * A request id: a string of 1 to 128 code points, or a number whose
  * binary64 value is an integer from 0 to 2^53-1. The default-constructed id is the null id of

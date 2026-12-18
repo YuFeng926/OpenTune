@@ -2508,7 +2508,8 @@ if(OPENTUNE_BUILD_TESTS)
 
     if(OPENTUNE_ENABLE_CONTROL_API)
         foreach(control_test IN ITEMS
-                ControlDispatchTests)
+                ControlDispatchTests
+                ControlMethodRegistryTests)
             add_executable(OpenTune${control_test}
                 Tests/${control_test}.cpp
                 Tests/HeadlessEditorFactory.cpp)

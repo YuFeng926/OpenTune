@@ -104,8 +104,8 @@ Result<JsonValue> runGetLog(const ControlInstanceFacts& facts, const LogParams& 
 
 void registerAppReadOps(ControlMethodTable& table)
 {
-    table.add(controlReadMethod<ControlNoParams>("prefs.get", controlParseNoParams, runPrefsGet));
-    table.add(controlOffMainThreadReadMethod<LogParams>("app.getLog", parseLogParams, runGetLog));
+    table.add(controlReadMethod<ControlNoParams>("prefs.get", {"read.v1"}, controlParseNoParams, runPrefsGet));
+    table.add(controlOffMainThreadReadMethod<LogParams>("app.getLog", {"read.v1"}, parseLogParams, runGetLog));
 }
 
 } // namespace OpenTune

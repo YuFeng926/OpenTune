@@ -12,6 +12,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -178,16 +179,20 @@ ControlErrorReply controlMapError(const Error& error);
  *
  * run runs on the message thread with what parse kept, and returns the result object or an Error.
  *
- * A method whose schema says x-otcp.mainThread false has runOffMainThread instead of run: it gets only the
- * instance facts (an immutable snapshot) and what parse kept, never the processor or the editor bridge, so it
- * cannot read or change project content. Every other method, job.get and job.cancel included, runs on the
- * message thread and answers once, when it returns.
+ * An ordinary method whose schema says x-otcp.mainThread false has runOffMainThread instead of run:
+ * it gets only the instance facts (an immutable snapshot) and what parse kept, never the processor or the
+ * editor bridge, so it cannot read or change project content. Other ordinary methods, including job.get
+ * and job.cancel, run on the message thread and answer once, when they return. The session.hello handshake
+ * instead uses checkHello on the connection thread before a session exists.
  */
 struct ControlMethod
 {
     std::string name;
-    /** Runs on the message thread (x-otcp.mainThread of the schema): run is set when true,
-        runOffMainThread when false. */
+    /** The first capability gates requests. All entries are advertised in registration order. */
+    std::vector<std::string> capabilities;
+    /** Connection-thread authentication handler, used before a session exists. */
+    decltype(&controlCheckHello) checkHello = nullptr;
+    /** Message-thread operations use run. Connection-thread operations use runOffMainThread or checkHello. */
     bool mainThread = true;
     /** Changes state (x-otcp.write is not "no"): decides `executed` of an error that does not state it
         (an exception, or an OpenTune error that is not a controlOpError). */
@@ -204,11 +209,13 @@ struct ControlMethod
  * on the message thread.
  */
 template <typename Params>
-ControlMethod controlReadMethod(std::string name, bool (*parse)(const JsonValue&, Params&, std::string&),
+ControlMethod controlReadMethod(std::string name, std::vector<std::string> capabilities,
+                                bool (*parse)(const JsonValue&, Params&, std::string&),
                                 Result<JsonValue> (*run)(ControlOpContext&, const Params&))
 {
     ControlMethod method;
     method.name = std::move(name);
+    method.capabilities = std::move(capabilities);
     method.parse = [parse](const JsonValue& params, std::shared_ptr<const void>& parsed, std::string& why) {
         auto value = std::make_shared<Params>();
         if (!parse(params, *value, why))
@@ -227,10 +234,11 @@ ControlMethod controlReadMethod(std::string name, bool (*parse)(const JsonValue&
  * with the instance facts, on the same connection thread. Only for methods that read no project state.
  */
 template <typename Params>
-ControlMethod controlOffMainThreadReadMethod(std::string name, bool (*parse)(const JsonValue&, Params&, std::string&),
+ControlMethod controlOffMainThreadReadMethod(std::string name, std::vector<std::string> capabilities,
+                                             bool (*parse)(const JsonValue&, Params&, std::string&),
                                              Result<JsonValue> (*run)(const ControlInstanceFacts&, const Params&))
 {
-    ControlMethod method = controlReadMethod<Params>(std::move(name), parse, nullptr);
+    ControlMethod method = controlReadMethod<Params>(std::move(name), std::move(capabilities), parse, nullptr);
     method.mainThread = false;
     method.run = nullptr;
     method.runOffMainThread = [run](const ControlInstanceFacts& facts, const void* parsed) {
@@ -241,10 +249,11 @@ ControlMethod controlOffMainThreadReadMethod(std::string name, bool (*parse)(con
 
 /** A write method (x-otcp.write "yes") from typed functions, as controlReadMethod. */
 template <typename Params>
-ControlMethod controlWriteMethod(std::string name, bool (*parse)(const JsonValue&, Params&, std::string&),
+ControlMethod controlWriteMethod(std::string name, std::vector<std::string> capabilities,
+                                 bool (*parse)(const JsonValue&, Params&, std::string&),
                                  Result<JsonValue> (*run)(ControlOpContext&, const Params&))
 {
-    auto method = controlReadMethod<Params>(std::move(name), parse, run);
+    auto method = controlReadMethod<Params>(std::move(name), std::move(capabilities), parse, run);
     method.write = true;
     return method;
 }
@@ -253,15 +262,16 @@ ControlMethod controlWriteMethod(std::string name, bool (*parse)(const JsonValue
 class ControlMethodTable
 {
 public:
-    /** Adds a method; its name must be a method of protocol version 2 that is not yet in the table. */
+    /** Adds one complete method definition. Duplicate names or inconsistent handlers are registration errors. */
     void add(ControlMethod method);
     /** The method, or nullptr when this build does not implement it. Thread-safe once filled. */
-    const ControlMethod* find(std::string_view name) const;
-    /** session.v1 and the capabilities of the methods added, in the order they were first added. */
-    std::vector<std::string> capabilities() const;
+    const ControlMethod* find(const std::string& name) const;
+    /** Capabilities derived from the registered methods, in their first registration order. */
+    const std::vector<std::string>& capabilities() const noexcept { return capabilities_; }
 
 private:
-    std::vector<ControlMethod> methods_;
+    std::unordered_map<std::string, ControlMethod> methods_;
+    std::vector<std::string> capabilities_;
 };
 
 /**

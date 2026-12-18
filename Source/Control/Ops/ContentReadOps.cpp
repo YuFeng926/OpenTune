@@ -463,9 +463,9 @@ Result<JsonValue> runSegmentNotes(ControlOpContext& context, const SegmentParams
 
 void registerContentReadOps(ControlMethodTable& table)
 {
-    table.add(controlReadMethod<NotesParams>("content.getNotes", parseNotesParams, runGetNotes));
-    table.add(controlReadMethod<CurveParams>("content.getPitchCurve", parseCurveParams, runGetPitchCurve));
-    table.add(controlReadMethod<SegmentParams>("content.segmentNotes", parseSegmentParams, runSegmentNotes));
+    table.add(controlReadMethod<NotesParams>("content.getNotes", {"read.v1"}, parseNotesParams, runGetNotes));
+    table.add(controlReadMethod<CurveParams>("content.getPitchCurve", {"read.v1"}, parseCurveParams, runGetPitchCurve));
+    table.add(controlReadMethod<SegmentParams>("content.segmentNotes", {"read.v1"}, parseSegmentParams, runSegmentNotes));
 }
 
 } // namespace OpenTune

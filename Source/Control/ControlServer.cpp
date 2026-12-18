@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "ControlServer.h"
 
+#include "Ops/OpsRegistry.h"
 #include "SecureRandom.h"
 
 #include <juce_core/juce_core.h>
@@ -432,15 +433,19 @@ private:
         ControlRequest request;
         ControlRequestId errorId;
         std::string why;
-        if (!parsed.ok || !controlParseRequest(parsed.value, request, errorId, why)
-            || request.method != "session.hello") {
+        if (!parsed.ok || !controlParseRequest(parsed.value, request, errorId, why)) {
+            closeConnection(false);
+            return false;
+        }
+        const auto* method = shared_->handler->findMethod(request.method);
+        if (method == nullptr || method->checkHello == nullptr) {
             // Not a session.hello request (for example an HTTP request from a web page): close
             // without sending a single byte.
             closeConnection(false);
             return false;
         }
         std::string detail;
-        switch (controlCheckHello(parsed.value.find("params"), shared_->token, detail)) {
+        switch (method->checkHello(parsed.value.find("params"), shared_->token, detail)) {
             case ControlHelloVerdict::AuthFailed:
                 channel_->sendLine(controlAuthFailedResponse(request.id));
                 closeConnection(true);
@@ -652,17 +657,18 @@ private:
             sendError(request.id, "SHUTTING_DOWN", {}, "the control API is stopping");
             return Next::Continue;
         }
-        const char* capability = controlMethodCapability(request.method);
-        if (capability == nullptr) {
+        const auto* method = shared_->handler->findMethod(request.method);
+        if (method == nullptr) {
             sendError(request.id, "UNSUPPORTED", "unknown_method", "the method is not defined by protocol version 2");
             return Next::Continue;
         }
+        const auto& capability = method->capabilities.front();
         if (!shared_->reports(capability)) {
             sendError(request.id, "UNSUPPORTED", "capability_missing",
                       std::string("this instance does not report the capability ") + capability);
             return Next::Continue;
         }
-        if (request.method == "session.hello") {
+        if (method->checkHello != nullptr) {
             sendError(request.id, "INVALID_ARGUMENT", "hello_repeated", "the session is already authenticated");
             return Next::CloseAfterResponse;
         }
@@ -672,7 +678,7 @@ private:
         }
         const ControlCompletion completion(std::make_shared<ControlCompletion::State>(channel_, request.id));
         try {
-            shared_->handler->handleRequest(std::move(request), completion);
+            shared_->handler->handleRequest(*method, std::move(request), completion);
         } catch (...) {
             completion.respondError("INTERNAL", {}, "the request handler failed", true);
         }

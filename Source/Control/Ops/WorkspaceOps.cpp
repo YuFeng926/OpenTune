@@ -124,7 +124,7 @@ Result<JsonValue> runSetWorkspace(ControlOpContext& context, const WorkspacePara
 
 void registerWorkspaceOps(ControlMethodTable& table)
 {
-    table.add(controlWriteMethod<WorkspaceParams>("ui.setWorkspace", parseSetWorkspace, runSetWorkspace));
+    table.add(controlWriteMethod<WorkspaceParams>("ui.setWorkspace", {"ui.workspace"}, parseSetWorkspace, runSetWorkspace));
 }
 
 } // namespace OpenTune

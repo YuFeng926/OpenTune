@@ -9,61 +9,6 @@ namespace OpenTune {
 
 namespace {
 
-struct MethodCapability
-{
-    const char* method;
-    const char* capability;
-};
-
-// Every method defined by protocol version 2.
-constexpr MethodCapability kMethods[] = {
-    {"session.hello", "session.v1"},
-    {"session.info", "session.v1"},
-    {"project.get", "read.v1"},
-    {"content.getNotes", "read.v1"},
-    {"content.getPitchCurve", "read.v1"},
-    {"content.segmentNotes", "read.v1"},
-    {"content.getDetails", "read.v1"},
-    {"transport.get", "read.v1"},
-    {"prefs.get", "read.v1"},
-    {"app.getLog", "read.v1"},
-    {"job.get", "jobs.v1"},
-    {"job.cancel", "jobs.v1"},
-    {"import.start", "import.v1"},
-    {"export.start", "export.v1"},
-    {"ui.getState", "ui.bridge"},
-    {"ui.dismiss", "ui.bridge"},
-    {"content.setKey", "edit.v1"},
-    {"content.autoTune", "edit.v1"},
-    {"content.editNotes", "edit.v1"},
-    {"content.setPitchShift", "edit.v1"},
-    {"edit.getHistory", "history.v1"},
-    {"edit.undo", "history.v1"},
-    {"edit.redo", "history.v1"},
-    {"content.shiftTiming", "timing.v1"},
-    {"content.editTimeGrid", "timing.v1"},
-    {"transport.control", "transport.v1"},
-    {"transport.setTempo", "transport.v1"},
-    {"transport.setLoop", "transport.v1"},
-    {"arrangement.edit", "arrangement.v1"},
-    {"arrangement.copy", "arrangement.v1"},
-    {"track.set", "tracks.v1"},
-    {"track.add", "tracks.v1"},
-    {"track.duplicate", "tracks.v1"},
-    {"track.delete", "tracks.v1"},
-    {"ui.setSelection", "ui.bridge"},
-    {"ui.setWorkspace", "ui.workspace"},
-    {"project.save", "project.io"},
-    {"project.saveAs", "project.io"},
-    {"project.open", "project.io"},
-    {"project.clearRecent", "project.io"},
-    {"project.saveCopy", "project.copy"},
-    {"prefs.set", "prefs.write"},
-    {"audio.get", "audio.device"},
-    {"audio.set", "audio.device"},
-    {"app.quit", "app.quit"},
-};
-
 constexpr double kMaxIntegerId = 9007199254740991.0; // 2^53 - 1
 
 bool matchesCharacterClass(std::string_view text, std::size_t minLength, std::size_t maxLength,
@@ -181,14 +126,6 @@ JsonValue controlLimitsToJson(const ControlLimits& limits)
     json.appendMember("jobRetentionMs", JsonValue::integer(limits.jobRetentionMs));
     json.appendMember("jobRetentionCount", JsonValue::integer(limits.jobRetentionCount));
     return json;
-}
-
-const char* controlMethodCapability(std::string_view method)
-{
-    for (const auto& entry : kMethods)
-        if (method == entry.method)
-            return entry.capability;
-    return nullptr;
 }
 
 std::optional<ControlRequestId> ControlRequestId::fromJson(const JsonValue* member)

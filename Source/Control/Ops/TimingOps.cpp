@@ -522,8 +522,8 @@ Result<JsonValue> runEditGrid(ControlOpContext& context, const EditGridParams& p
 
 void registerTimingOps(ControlMethodTable& table)
 {
-    table.add(controlWriteMethod<ShiftParams>("content.shiftTiming", parseShift, runShift));
-    table.add(controlWriteMethod<EditGridParams>("content.editTimeGrid", parseEditGrid, runEditGrid));
+    table.add(controlWriteMethod<ShiftParams>("content.shiftTiming", {"timing.v1"}, parseShift, runShift));
+    table.add(controlWriteMethod<EditGridParams>("content.editTimeGrid", {"timing.v1"}, parseEditGrid, runEditGrid));
 }
 
 } // namespace OpenTune

@@ -170,7 +170,13 @@ ControlProcessingRuntime controlProcessingRuntime()
 
 void registerSessionOps(ControlMethodTable& table)
 {
-    table.add(controlReadMethod<ControlNoParams>("session.info", controlParseNoParams, runSessionInfo));
+    ControlMethod hello;
+    hello.name = "session.hello";
+    hello.capabilities = {"session.v1"};
+    hello.mainThread = false;
+    hello.checkHello = controlCheckHello;
+    table.add(std::move(hello));
+    table.add(controlReadMethod<ControlNoParams>("session.info", {"session.v1"}, controlParseNoParams, runSessionInfo));
 }
 
 } // namespace OpenTune

@@ -405,7 +405,7 @@ Result<JsonValue> runImportStart(ControlOpContext& context, const ImportParams& 
 
 void registerImportOps(ControlMethodTable& table)
 {
-    table.add(controlWriteMethod<ImportParams>("import.start", parseImport, runImportStart));
+    table.add(controlWriteMethod<ImportParams>("import.start", {"import.v1"}, parseImport, runImportStart));
 }
 
 } // namespace OpenTune

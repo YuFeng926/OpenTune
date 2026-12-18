@@ -973,11 +973,12 @@ Result<JsonValue> runClearRecent(ControlOpContext& context, const ControlNoParam
 
 void registerProjectOps(ControlMethodTable& table)
 {
-    table.add(controlWriteMethod<ControlNoParams>("project.save", controlParseNoParams, runSave));
-    table.add(controlWriteMethod<PathParams>("project.saveAs", parseSaveAs, runSaveAs));
-    table.add(controlWriteMethod<PathParams>("project.open", parseOpen, runOpen));
-    table.add(controlWriteMethod<ControlNoParams>("project.clearRecent", controlParseNoParams, runClearRecent));
-    table.add(controlWriteMethod<PathParams>("project.saveCopy", parseSaveCopy, runSaveCopy));
+    table.add(controlWriteMethod<ControlNoParams>("project.save", {"project.io"}, controlParseNoParams, runSave));
+    table.add(controlWriteMethod<PathParams>("project.saveAs", {"project.io"}, parseSaveAs, runSaveAs));
+    table.add(controlWriteMethod<PathParams>("project.open", {"project.io"}, parseOpen, runOpen));
+    table.add(controlWriteMethod<ControlNoParams>("project.clearRecent", {"project.io"},
+                                                  controlParseNoParams, runClearRecent));
+    table.add(controlWriteMethod<PathParams>("project.saveCopy", {"project.copy"}, parseSaveCopy, runSaveCopy));
 }
 
 } // namespace OpenTune

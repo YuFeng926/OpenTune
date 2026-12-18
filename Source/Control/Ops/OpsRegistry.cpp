@@ -49,10 +49,9 @@ Error makeOpError(std::string_view prefix, std::string_view kind, std::string_vi
 
 void registerControlMethods(ControlMethodTable& table)
 {
-    // One line per group. The order matters: session.hello and session.info list the capabilities in the order
-    // of the first method registered for each (session.v1 first). A method that is not registered is answered with
-    // UNSUPPORTED(capability_missing).
-    registerSessionOps(table);        // session.info (ControlServer answers session.hello itself)
+    // One line per group, including session.hello. The order matters: session.hello and session.info list
+    // capabilities in the order of their first registration (session.v1 first).
+    registerSessionOps(table);        // session.hello, session.info
     registerProjectReadOps(table);    // project.get, transport.get
     registerContentReadOps(table);    // content.getNotes, content.getPitchCurve, content.segmentNotes
     registerContentDetailsOps(table); // content.getDetails
@@ -196,38 +195,31 @@ ControlErrorReply controlMapError(const Error& error)
 
 void ControlMethodTable::add(ControlMethod method)
 {
-    jassert(controlMethodCapability(method.name) != nullptr && find(method.name) == nullptr);
-    // mainThread selects the message-thread dispatch of run. The other methods run on the connection
-    // thread with the instance facts only (app.getLog), and are reads.
-    const bool withFacts = static_cast<bool>(method.runOffMainThread);
-    jassert(method.mainThread ? (method.run && !withFacts)
-                              : (withFacts && !method.run && !method.write));
-    juce::ignoreUnused(withFacts);
-    methods_.push_back(std::move(method));
+    const bool hello = method.checkHello != nullptr;
+    const bool message = static_cast<bool>(method.run);
+    const bool connection = static_cast<bool>(method.runOffMainThread);
+    const bool validHandler = hello ? (!method.mainThread && !method.write && !method.parse && !message && !connection)
+                                    : (method.parse && (method.mainThread ? (message && !connection)
+                                                                         : (connection && !message && !method.write)));
+    if (method.name.empty() || method.capabilities.empty()
+        || std::any_of(method.capabilities.begin(), method.capabilities.end(),
+                       [](const auto& capability) { return capability.empty(); })
+        || !validHandler)
+        throw std::logic_error("incomplete control method registration: " + method.name);
+
+    const auto name = method.name;
+    const auto inserted = methods_.emplace(name, std::move(method));
+    if (!inserted.second)
+        throw std::logic_error("duplicate control method registration: " + name);
+    for (const auto& capability : inserted.first->second.capabilities)
+        if (std::find(capabilities_.begin(), capabilities_.end(), capability) == capabilities_.end())
+            capabilities_.push_back(capability);
 }
 
-const ControlMethod* ControlMethodTable::find(std::string_view name) const
+const ControlMethod* ControlMethodTable::find(const std::string& name) const
 {
-    for (const auto& method : methods_)
-        if (method.name == name)
-            return &method;
-    return nullptr;
-}
-
-std::vector<std::string> ControlMethodTable::capabilities() const
-{
-    std::vector<std::string> out{"session.v1"};
-    for (const auto& method : methods_) {
-        const char* capability = controlMethodCapability(method.name);
-        if (capability != nullptr && std::find(out.begin(), out.end(), capability) == out.end()) {
-            out.emplace_back(capability);
-            // ui.dismiss with target=onboarding rides with the editor bridge and carries no method of its own:
-            // clients gate the call on this advertised capability, so it is listed right after its base.
-            if (std::string_view(capability) == "ui.bridge")
-                out.emplace_back("ui.onboardingClose");
-        }
-    }
-    return out;
+    const auto method = methods_.find(name);
+    return method == methods_.end() ? nullptr : &method->second;
 }
 
 } // namespace OpenTune

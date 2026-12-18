@@ -620,10 +620,10 @@ Result<JsonValue> runDelete(ControlOpContext& context, const DeleteParams& param
 
 void registerTrackOps(ControlMethodTable& table)
 {
-    table.add(controlWriteMethod<SetParams>("track.set", parseSet, runSet));
-    table.add(controlWriteMethod<AddParams>("track.add", parseAdd, runAdd));
-    table.add(controlWriteMethod<DuplicateParams>("track.duplicate", parseDuplicate, runDuplicate));
-    table.add(controlWriteMethod<DeleteParams>("track.delete", parseDelete, runDelete));
+    table.add(controlWriteMethod<SetParams>("track.set", {"tracks.v1"}, parseSet, runSet));
+    table.add(controlWriteMethod<AddParams>("track.add", {"tracks.v1"}, parseAdd, runAdd));
+    table.add(controlWriteMethod<DuplicateParams>("track.duplicate", {"tracks.v1"}, parseDuplicate, runDuplicate));
+    table.add(controlWriteMethod<DeleteParams>("track.delete", {"tracks.v1"}, parseDelete, runDelete));
 }
 
 } // namespace OpenTune

@@ -223,7 +223,7 @@ Result<JsonValue> runGetDetails(ControlOpContext& context, const DetailsParams& 
 
 void registerContentDetailsOps(ControlMethodTable& table)
 {
-    table.add(controlReadMethod<DetailsParams>("content.getDetails", parseDetailsParams, runGetDetails));
+    table.add(controlReadMethod<DetailsParams>("content.getDetails", {"read.v1"}, parseDetailsParams, runGetDetails));
 }
 
 } // namespace OpenTune

@@ -389,9 +389,9 @@ Error controlViewSwitchError(ControlOpContext& context, double bpmBefore, std::s
 
 void registerTransportOps(ControlMethodTable& table)
 {
-    table.add(controlWriteMethod<ControlParams>("transport.control", parseControl, runControl));
-    table.add(controlWriteMethod<TempoParams>("transport.setTempo", parseTempo, runSetTempo));
-    table.add(controlWriteMethod<LoopParams>("transport.setLoop", parseSetLoop, runSetLoop));
+    table.add(controlWriteMethod<ControlParams>("transport.control", {"transport.v1"}, parseControl, runControl));
+    table.add(controlWriteMethod<TempoParams>("transport.setTempo", {"transport.v1"}, parseTempo, runSetTempo));
+    table.add(controlWriteMethod<LoopParams>("transport.setLoop", {"transport.v1"}, parseSetLoop, runSetLoop));
 }
 
 } // namespace OpenTune

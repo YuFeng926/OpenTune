@@ -17,32 +17,30 @@ class StandaloneUiControl;
 class OpenTuneAudioProcessor;
 
 /**
- * The single entry point of every method on the C++ side, and the request handler of the listener
- * (ControlServerConfig::handler). For each request it:
+ * The listener's request handler (ControlServerConfig::handler). The listener looks up the method in
+ * the dispatcher's registry and checks the required capability. For each accepted ordinary request, the dispatcher:
  * 1. answers SHUTTING_DOWN once serverStopping() began (a request can pass the listener's own stop check
  *    just before the flag is set and reach the handler afterwards);
- * 2. finds the method in the method table (Ops/OpsRegistry.cpp); the listener has already rejected unknown
- *    methods and capabilities this instance does not report;
- * 3. checks params on the network thread (shape and ranges only, never OpenTune state):
+ * 2. checks params on the network thread (shape and ranges only, never OpenTune state):
  *    INVALID_ARGUMENT(invalid_params);
- * 4. submits the method asynchronously to the message thread, with the dispatch timeout of the limits.
+ * 3. submits the method asynchronously to the message thread, with the dispatch timeout of the limits.
  *    A request that has not started within it is abandoned and answered with TIMEOUT(dispatch_timeout),
  *    executed false, and never runs later. Started work reports its actual result; stop() resolves work
  *    that has not started with SHUTTING_DOWN.
  *    A method whose schema says x-otcp.mainThread false (ControlMethod::runOffMainThread, app.getLog)
  *    runs on the connection thread instead, with the immutable facts snapshot only: it never waits for
  *    the message thread, so it never answers TIMEOUT;
- * 5. maps the method's Result to the response: the result object, or the error that controlMapError
+ * 4. maps the method's Result to the response: the result object, or the error that controlMapError
  *    gives (the only place where OpenTune errors become protocol errors). `executed` is what the
  *    operation stated (controlOpError or controlOpErrorAfterChange); for any other failure of a write
  *    it is true, because the write may have changed state;
- * 6. for a method that ends the instance (app.quit: ControlOpContext::endInstanceAfterReply), after the
+ * 5. for a method that ends the instance (app.quit: ControlOpContext::endInstanceAfterReply), after the
  *    complete reply including LF is written or sending ends with failure/closure, posts the exit step. The dispatcher is
  *    in the stopping state from the moment the method returned its result, so that every other request is answered
  *    with SHUTTING_DOWN; the exit step stops the control service (connections close, the discovery file goes) and
  *    quits the application.
  *
- * job.get and job.cancel are ordinary methods of the message thread: the registry is reached in step 4
+ * job.get and job.cancel are ordinary methods of the message thread: the jobs registry is reached in step 3
  * like every other method, and both answer at once with the snapshot of the job.
  *
  * Every access to OpenTune state goes through ControlOpContext, which refuses any thread other than the
@@ -80,7 +78,8 @@ public:
     explicit ControlDispatcher(Setup setup);
 
     std::vector<std::string> prepareInstance(std::string instanceId, std::vector<std::string> secrets) override;
-    void handleRequest(ControlRequest request, ControlCompletion completion) override;
+    const ControlMethod* findMethod(const std::string& name) const override;
+    void handleRequest(const ControlMethod& method, ControlRequest request, ControlCompletion completion) override;
     /** From now on every request is answered with SHUTTING_DOWN, also one that is waiting for the
         message thread and has not started yet. */
     void serverStopping() override;
