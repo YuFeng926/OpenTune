@@ -1899,6 +1899,14 @@ if(OPENTUNE_BUILD_TESTS)
         juce::juce_dsp)
     add_test(NAME PhaseVocoderPitchShifterTests COMMAND OpenTunePhaseVocoderPitchShifterTests)
 
+    add_executable(OpenTuneSilentGapDetectorTests
+        Tests/SilentGapDetectorTests.cpp
+        Source/Utils/SilentGapDetector.cpp
+    )
+    target_include_directories(OpenTuneSilentGapDetectorTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
+    target_link_libraries(OpenTuneSilentGapDetectorTests PRIVATE juce::juce_dsp)
+    add_test(NAME SilentGapDetectorTests COMMAND OpenTuneSilentGapDetectorTests)
+
     add_executable(OpenTuneNoteGeneratorTests
         Tests/NoteGeneratorTests.cpp
         Source/Utils/NoteGenerator.cpp

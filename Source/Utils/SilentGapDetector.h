@@ -18,6 +18,7 @@
  */
 
 #include <juce_audio_basics/juce_audio_basics.h>
+#include <atomic>
 #include <vector>
 #include <cstdint>
 #include <cmath>
@@ -81,10 +82,12 @@ public:
      * 注意：音频必须是 44.1kHz 采样率（符合内部存储标准）
      * 
      * @param audio 音频缓冲区（44.1kHz）
+     * @param stop 可选取消标志；检测到取消时返回空列表，不保留部分结果
      * @return 按起始 sample 排序的静息处列表（sample span）
      */
     static std::vector<SilentGap> detectAllGapsAdaptive(
-        const juce::AudioBuffer<float>& audio);
+        const juce::AudioBuffer<float>& audio,
+        const std::atomic_bool* stop = nullptr);
     
     // ============================================================================
     // 辅助函数
