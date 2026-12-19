@@ -18,6 +18,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 #include "../Content/ContentKey.h"
@@ -52,7 +53,9 @@ public:
     TimeStretchCache();
     ~TimeStretchCache();
 
-    void store(ContentKey key,
+    /** Publishes a Stage2 result only when its target-rate projection is
+     *  representable. A false result leaves the previous published entry. */
+    bool store(ContentKey key,
                std::vector<float> audio,
                uint64_t contentRevision,
                uint64_t timeGridRevision,
@@ -80,8 +83,49 @@ public:
                                      int destinationStartSample,
                                      int numSamples) const;
 
-    /** 将所有已 publish 的 canonical entry 重采样到目标率（writer mutex 内完成）。 */
-    void prepareForPlaybackSampleRate(double targetSr);
+    /**
+     * Builds every target-rate candidate while holding the writer admission.
+     * The transaction keeps Stage2 writes out until commit or destruction, so
+     * the registry can build its candidates and commit without observing an
+     * intermediate target rate. A false result leaves target rate and entries
+     * untouched; commit never computes geometry or allocates PCM.
+     */
+    class PlaybackRateTransaction {
+    public:
+        PlaybackRateTransaction() = default;
+        PlaybackRateTransaction(PlaybackRateTransaction&&) = delete;
+        PlaybackRateTransaction& operator=(PlaybackRateTransaction&&) = delete;
+        PlaybackRateTransaction(const PlaybackRateTransaction&) = delete;
+        PlaybackRateTransaction& operator=(const PlaybackRateTransaction&) = delete;
+
+        explicit operator bool() const noexcept { return owner_ != nullptr; }
+        void commit() noexcept;
+
+    private:
+        friend class TimeStretchCache;
+        PlaybackRateTransaction(
+            TimeStretchCache* owner,
+            double targetSr,
+            std::unique_lock<std::mutex>&& lock,
+            std::map<ContentKey, std::shared_ptr<const Entry>>&& nextEntries,
+            std::shared_ptr<const std::map<ContentKey, std::shared_ptr<const Entry>>>&&
+                nextReaderMap);
+
+        TimeStretchCache* owner_{nullptr};
+        double targetSr_{0.0};
+        std::unique_lock<std::mutex> lock_;
+        std::map<ContentKey, std::shared_ptr<const Entry>> nextEntries_;
+        std::shared_ptr<const std::map<ContentKey, std::shared_ptr<const Entry>>>
+            nextReaderMap_;
+    };
+
+    PlaybackRateTransaction beginPlaybackSampleRatePrepare(double targetSr);
+
+    /** 与 sliceForOutputRange 同一判据的只读就绪查询（无锁、零分配）。 */
+    bool isPreparedForPlayback(ContentKey key,
+                               uint64_t contentRevision,
+                               uint64_t timeGridRevision,
+                               double targetSampleRate) const noexcept;
 
     void invalidate(ContentKey key);
     void clear();
@@ -94,6 +138,14 @@ private:
     using ReaderMap = std::map<ContentKey, std::shared_ptr<const Entry>>;
     mutable RealtimeSnapshot<ReaderMap> readerMap_;
 
+    // Shared readiness criterion for prepared playback slicing; the returned
+    // pointer is only valid while the caller's readerMap_ Read lease is held.
+    static const Entry* findPreparedEntry(const ReaderMap& entries,
+                                          ContentKey key,
+                                          uint64_t contentRevision,
+                                          uint64_t timeGridRevision,
+                                          double targetSampleRate) noexcept;
+
     std::map<ContentKey, uint32_t> buildGenerationByKey_;
     uint32_t nextBuildGeneration_{0};
 
@@ -102,7 +154,9 @@ private:
     ResamplingManager preparedResampler_;
 
     // Range SRC from the complete Stage2 output. mutex_ must be held.
-    void prepareEntry(Entry& entry, double targetSr);
+    // Returns false when the target-rate projection is not representable;
+    // empty or zero-coverage content is unready rather than a failure.
+    bool prepareEntry(Entry& entry, double targetSr);
     void publishReaderMapLocked();
 };
 

@@ -1200,18 +1200,11 @@ endif()
 set(SOUNDTOUCH_DIR ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/soundtouch-2.3.2)
 if(EXISTS ${SOUNDTOUCH_DIR}/source/SoundTouch/SoundTouch.cpp)
     set(OPENTUNE_SOUNDTOUCH_SOURCES
-        ${SOUNDTOUCH_DIR}/source/SoundTouch/AAFilter.cpp
         ${SOUNDTOUCH_DIR}/source/SoundTouch/FIFOSampleBuffer.cpp
         ${SOUNDTOUCH_DIR}/source/SoundTouch/FIRFilter.cpp
-        ${SOUNDTOUCH_DIR}/source/SoundTouch/InterpolateCubic.cpp
-        ${SOUNDTOUCH_DIR}/source/SoundTouch/InterpolateLinear.cpp
-        ${SOUNDTOUCH_DIR}/source/SoundTouch/InterpolateShannon.cpp
-        ${SOUNDTOUCH_DIR}/source/SoundTouch/RateTransposer.cpp
-        ${SOUNDTOUCH_DIR}/source/SoundTouch/SoundTouch.cpp
         ${SOUNDTOUCH_DIR}/source/SoundTouch/TDStretch.cpp
         ${SOUNDTOUCH_DIR}/source/SoundTouch/cpu_detect_x86.cpp
         ${SOUNDTOUCH_DIR}/source/SoundTouch/sse_optimized.cpp
-        ${SOUNDTOUCH_DIR}/source/SoundTouch/mmx_optimized.cpp
     )
     # SoundTouch's STTypes.h gates x86 SIMD using the compiler's per-slice
     # architecture macros; do not derive this from the configure host.
@@ -1221,22 +1214,15 @@ if(EXISTS ${SOUNDTOUCH_DIR}/source/SoundTouch/SoundTouch.cpp)
     endforeach()
     if(MSVC)
         # Suppress benign MSVC warnings from vendored SoundTouch code:
-        #   C4458 - 'output' parameter shadows FIFOProcessor::output member (SoundTouch.cpp:511)
         #   C4702 - unreachable code after ST_THROW_RT_ERROR (FIFOSamplePipe.h:63)
-        set(SOUNDTOUCH_MSVC_WARN "/wd4458" "/wd4702")
+        # SoundTouch.cpp / RateTransposer.cpp / AAFilter.cpp are not compiled (TDStretch only).
+        set(SOUNDTOUCH_MSVC_WARN "/wd4702")
         set_source_files_properties(
-            "${SOUNDTOUCH_DIR}/source/SoundTouch/AAFilter.cpp"
             "${SOUNDTOUCH_DIR}/source/SoundTouch/FIFOSampleBuffer.cpp"
             "${SOUNDTOUCH_DIR}/source/SoundTouch/FIRFilter.cpp"
-            "${SOUNDTOUCH_DIR}/source/SoundTouch/InterpolateCubic.cpp"
-            "${SOUNDTOUCH_DIR}/source/SoundTouch/InterpolateLinear.cpp"
-            "${SOUNDTOUCH_DIR}/source/SoundTouch/InterpolateShannon.cpp"
-            "${SOUNDTOUCH_DIR}/source/SoundTouch/RateTransposer.cpp"
-            "${SOUNDTOUCH_DIR}/source/SoundTouch/SoundTouch.cpp"
             "${SOUNDTOUCH_DIR}/source/SoundTouch/TDStretch.cpp"
             "${SOUNDTOUCH_DIR}/source/SoundTouch/cpu_detect_x86.cpp"
             "${SOUNDTOUCH_DIR}/source/SoundTouch/sse_optimized.cpp"
-            "${SOUNDTOUCH_DIR}/source/SoundTouch/mmx_optimized.cpp"
             PROPERTIES
                 COMPILE_OPTIONS "${SOUNDTOUCH_MSVC_WARN}"
         )
@@ -1256,6 +1242,7 @@ foreach(_opentune_target IN LISTS OPENTUNE_SHARED_CODE_TARGETS)
             ${CMAKE_CURRENT_SOURCE_DIR}/Source
             ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/r8brain-free-src-master
             ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/soundtouch-2.3.2/include
+            ${SOUNDTOUCH_DIR}/source/SoundTouch
             ${ONNXRUNTIME_INCLUDE_DIR}
             # JUCE module include paths — required for juce::* namespace resolution
             $<BUILD_INTERFACE:${OPENTUNE_JUCE_DIR}/modules/juce_audio_basics>

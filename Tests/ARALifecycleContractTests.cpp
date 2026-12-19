@@ -64,6 +64,12 @@ struct OpenTunePlaybackRendererTestAccess
         return renderer.planPublication_.claimForBlock();
     }
 
+    static bool sourcesPreparedAtRate(const std::vector<Renderer::PlaybackRegionRenderItem>& items,
+                                      double sampleRate)
+    {
+        return Renderer::sourcesPreparedAtRate(items, sampleRate);
+    }
+
     static bool latestPlanMatches(Renderer& renderer,
                                   double sampleRate,
                                   const std::vector<juce::ARAPlaybackRegion*>& playbackRegions)
@@ -815,6 +821,101 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
            "region_add_did_not_publish_playback_region_topology");
     expectAudible(*firstRenderer, "re_added_region_did_not_render", false);
 
+    // ARA 夹具预置真实 canonical chunk：当前 44100 目标率的下一次准备必须
+    // 从 canonical PCM 分配新的目标率 PCM，预算注入才能让 96000 准备真实失败。
+    {
+        const auto projections = controller->getPlaybackRegionProjectionsFor({playbackRegion});
+        if (!expect(!projections.empty(), "rate_failure_fixture_projection_missing"))
+            return false;
+        const auto contentKey = projections.front().contentKey;
+        const auto contentSnapshot = controller->readContentSnapshot(contentKey);
+        const auto documentService = controller->getContentRenderServiceShared();
+        auto renderCache = std::shared_ptr<OpenTune::RenderCache>{};
+        if (documentService != nullptr)
+            renderCache = documentService->getRenderCache(contentKey);
+        if (!expect(contentSnapshot != nullptr && contentSnapshot->audioBuffer != nullptr
+                        && renderCache != nullptr,
+                    "rate_failure_fixture_missing"))
+            return false;
+
+        documentService->pauseRenderWorker();
+        const int64_t canonicalLength = contentSnapshot->audioBuffer->getNumSamples();
+        const uint64_t contentRevision = contentSnapshot->contentRevision;
+        renderCache->reconcileFullPlanAndRequest(
+            {{0, canonicalLength}}, {{0, canonicalLength}}, contentRevision);
+        const auto jobs = renderCache->getPendingJobs();
+        bool completed = true;
+        for (const auto& job : jobs)
+        {
+            if (!completed)
+                break;
+            completed = renderCache->claimPendingJob(job);
+            if (!completed)
+                break;
+            auto transaction = renderCache->prepareChunkCompletion(
+                job.startSample, job.endSampleExclusive, job.targetRevision,
+                std::vector<float>(
+                    static_cast<size_t>(job.endSampleExclusive - job.startSample), 0.25f));
+            const bool committedChunk = transaction.commit();
+            const auto outcome = transaction.finish();
+            completed = committedChunk
+                && outcome == OpenTune::RenderCache::ChunkRenderResult::Published;
+        }
+        documentService->resumeRenderWorker();
+        if (!expect(completed && renderCache->getChunkStats().idle > 0,
+                    "rate_failure_fixture_chunk_failed"))
+            return false;
+        firstRenderer->refreshRenderPlanFromDocument();
+        expectAudible(*firstRenderer, "rate_failure_fixture_plan_not_audible", false);
+    }
+
+    // 目标率准备失败必须保留已提交旧率/旧计划：host 率已切到 96000，但 CRS 预算
+    // 拒绝新 prepared 分配，计划与可听状态仍停留在 44100。
+    {
+        constexpr double failedSampleRate = 96000.0;
+        const size_t previousLimit =
+            OpenTune::RenderCache::renderCachePcmLimitBytes().load(std::memory_order_acquire);
+        struct LimitRestore {
+            size_t previous;
+            ~LimitRestore() {
+                OpenTune::RenderCache::renderCachePcmLimitBytes().store(
+                    previous, std::memory_order_release);
+            }
+        } restore{previousLimit};
+        OpenTune::RenderCache::renderCachePcmLimitBytes().store(
+            OpenTune::RenderCache::renderCacheCurrentBytes().load(std::memory_order_acquire),
+            std::memory_order_release);
+
+        const auto* planBeforeFailure =
+            OpenTune::OpenTunePlaybackRendererTestAccess::claimPlanForBlock(*firstRenderer);
+        prepare(*firstRenderer, failedSampleRate);
+        expect(OpenTune::OpenTunePlaybackRendererTestAccess::claimPlanForBlock(*firstRenderer)
+                   == planBeforeFailure,
+               "failed_rate_prepare_replaced_plan");
+        expectSilent(*firstRenderer, "failed_rate_prepare_kept_audible_old_rate_plan");
+        expect(RendererAccess::latestPlanMatches(
+                   *firstRenderer, switchedSampleRate, postAddTopology),
+               "failed_rate_prepare_replaced_committed_plan_rate");
+
+        // 拓扑/文档刷新只能使用已提交计划率，不能偷用 hostSampleRate_。
+        firstRenderer->refreshRenderPlanFromDocument();
+        expect(RendererAccess::latestPlanMatches(
+                   *firstRenderer, switchedSampleRate, postAddTopology),
+               "refresh_after_failed_rate_did_not_use_committed_rate");
+        expectSilent(*firstRenderer, "refresh_after_failed_rate_rendered_at_host_rate");
+
+        OpenTune::RenderCache::renderCachePcmLimitBytes().store(
+            previousLimit, std::memory_order_release);
+        prepare(*firstRenderer, failedSampleRate);
+        expect(RendererAccess::latestPlanMatches(
+                   *firstRenderer, failedSampleRate, postAddTopology),
+               "rate_retry_did_not_publish_target_plan");
+        expectAudible(*firstRenderer, "rate_retry_did_not_render_target_rate", false);
+
+        prepare(*firstRenderer, switchedSampleRate);
+        expectAudible(*firstRenderer, "rate_restore_after_retry_did_not_render", false);
+    }
+
     // Gate 1: without a publication the reader claims one version for every
     // block, so consecutive blocks render identical PCM.
     {
@@ -1081,6 +1182,108 @@ bool runUndispatchedCompletionRegression()
     }
     return check(dispatched == 0 && discarded == 1,
                  "undispatched_completion_not_released_once");
+}
+
+// 渲染器就绪检查按 identity/伸缩分支分别验证；不依赖完整 ARA 生命周期。
+bool runRendererSourceViewsPreparedContract()
+{
+    using namespace OpenTune;
+    juce::ScopedJuceInitialiser_GUI juceInitialiser;
+    bool ok = true;
+
+    // identity：仅 preparedDry.buffer + sampleRate 决定就绪。
+    {
+        auto snapshot = std::make_shared<EditableContentSnapshot>();
+        snapshot->contentRevision = 1;
+        snapshot->timeGrid = TimeGridSnapshot::makeIdentity(1.0);
+        OpenTunePlaybackRenderer::PlaybackRegionRenderItem item;
+        item.regionId = 1;
+        item.source.contentKey = ContentKey{DomainKind::StandaloneClip, 9201, 0};
+        item.source.contentSnapshot = snapshot;
+        item.source.preparedDry.sampleRate = 48000.0;
+        item.source.preparedDry.buffer = std::make_shared<juce::AudioBuffer<float>>(1, 64);
+        std::vector<OpenTunePlaybackRenderer::PlaybackRegionRenderItem> items{item};
+        ok = ok && check(OpenTunePlaybackRendererTestAccess::sourcesPreparedAtRate(items, 48000.0),
+                         "identity_prepared_dry_not_ready_at_rate");
+        ok = ok && check(!OpenTunePlaybackRendererTestAccess::sourcesPreparedAtRate(items, 44100.0),
+                         "identity_prepared_dry_ready_at_wrong_rate");
+        items.front().source.preparedDry.buffer =
+            std::make_shared<juce::AudioBuffer<float>>(2, 0);
+        ok = ok && check(!OpenTunePlaybackRendererTestAccess::sourcesPreparedAtRate(items, 48000.0),
+                         "identity_zero_samples_dry_ready");
+        items.front().source.preparedDry.buffer.reset();
+        ok = ok && check(!OpenTunePlaybackRendererTestAccess::sourcesPreparedAtRate(items, 48000.0),
+                         "identity_missing_dry_buffer_ready");
+        items.front().source.preparedDry.buffer =
+            std::make_shared<juce::AudioBuffer<float>>(1, 64);
+        items.front().source.contentSnapshot.reset();
+        ok = ok && check(!OpenTunePlaybackRendererTestAccess::sourcesPreparedAtRate(items, 48000.0),
+                         "identity_null_snapshot_ready");
+        auto nullGrid = std::make_shared<EditableContentSnapshot>();
+        nullGrid->timeGrid.reset();
+        items.front().source.contentSnapshot = std::move(nullGrid);
+        ok = ok && check(!OpenTunePlaybackRendererTestAccess::sourcesPreparedAtRate(items, 48000.0),
+                         "identity_null_timegrid_ready");
+    }
+
+    // 非 identity：TimeStretchCache 同 revision/目标率就绪才算就绪。
+    {
+        TimeHandle gridStart;
+        gridStart.id = 1;
+        gridStart.kind = HandleKind::ClipStart;
+        TimeHandle gridOnset;
+        gridOnset.id = 2;
+        gridOnset.kind = HandleKind::OnsetVoiced;
+        gridOnset.source_seconds = 0.25;
+        gridOnset.output_seconds = 0.5;
+        TimeHandle gridEnd;
+        gridEnd.id = 3;
+        gridEnd.kind = HandleKind::ClipEnd;
+        gridEnd.source_seconds = 1.0;
+        gridEnd.output_seconds = 1.0;
+        auto warpedGrid = TimeGridSnapshot::makeFromHandles({gridStart, gridOnset, gridEnd});
+        const ContentKey key{DomainKind::StandaloneClip, 9202, 0};
+        constexpr uint64_t contentRevision = 7;
+        constexpr uint64_t timeGridRevision = 3;
+        auto snapshot = std::make_shared<EditableContentSnapshot>();
+        snapshot->timeGrid = warpedGrid;
+        snapshot->contentRevision = contentRevision;
+        snapshot->timeGridRevision = timeGridRevision;
+
+        TimeStretchCache cache;
+        const uint32_t generation = cache.beginBuild(key);
+        cache.store(key, std::vector<float>(512, 1.0f), contentRevision, timeGridRevision,
+                    44100.0, generation, 0);
+
+        OpenTunePlaybackRenderer::PlaybackRegionRenderItem item;
+        item.regionId = 2;
+        item.source.contentKey = key;
+        item.source.contentSnapshot = snapshot;
+        item.source.timeStretchCache = &cache;
+        std::vector<OpenTunePlaybackRenderer::PlaybackRegionRenderItem> items{item};
+        ok = ok && check(warpedGrid != nullptr && !warpedGrid->isIdentity(),
+                         "renderer_nonidentity_grid_setup_failed");
+        ok = ok && check(OpenTunePlaybackRendererTestAccess::sourcesPreparedAtRate(items, 44100.0),
+                         "nonidentity_cache_not_ready_at_prepared_rate");
+        ok = ok && check(!OpenTunePlaybackRendererTestAccess::sourcesPreparedAtRate(items, 48000.0),
+                         "nonidentity_cache_ready_at_wrong_rate");
+        auto changedRevision = std::make_shared<EditableContentSnapshot>();
+        changedRevision->timeGrid = warpedGrid;
+        changedRevision->contentRevision = contentRevision + 1;
+        changedRevision->timeGridRevision = timeGridRevision;
+        items.front().source.contentSnapshot = changedRevision;
+        ok = ok && check(!OpenTunePlaybackRendererTestAccess::sourcesPreparedAtRate(items, 44100.0),
+                         "nonidentity_stale_content_revision_ready");
+        items.front().source.contentSnapshot = snapshot;
+        items.front().source.timeStretchCache = nullptr;
+        ok = ok && check(!OpenTunePlaybackRendererTestAccess::sourcesPreparedAtRate(items, 44100.0),
+                         "nonidentity_missing_cache_ready");
+        items.front().source.timeStretchCache = &cache;
+        ok = ok && check(OpenTunePlaybackRendererTestAccess::sourcesPreparedAtRate({}, 44100.0),
+                         "empty_items_ready");
+    }
+
+    return check(ok, "renderer_source_views_prepared_contract");
 }
 
 // 渲染工作态信号的真实完成路径：processDocumentRenderJob 的 chunk 结算在消息
@@ -3294,6 +3497,9 @@ int main(int argc, char** argv)
 {
     if (OpenTuneTest::isLifecycleChildInvocation(argc, argv))
         return runChild(argc, argv);
+
+    if (!runRendererSourceViewsPreparedContract())
+        return 1;
 
     const auto runScenario = [argv](std::string scenario)
     {

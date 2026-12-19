@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 
 #include "TimeCoordinate.h"
 
@@ -26,6 +27,45 @@ inline int64_t projectRenderBoundary(int64_t boundarySample, double fromRate, do
     if (fromRate <= 0.0 || toRate <= 0.0) return 0;
     return TimeCoordinate::roundHalfUpToInt64(
         static_cast<double>(boundarySample) * toRate / fromRate);
+}
+
+/** Checked int64 addition for boundary and length arithmetic. */
+inline bool tryAddInt64(int64_t lhs, int64_t rhs, int64_t& sum) noexcept
+{
+    if ((rhs > 0 && lhs > std::numeric_limits<int64_t>::max() - rhs)
+        || (rhs < 0 && lhs < std::numeric_limits<int64_t>::min() - rhs))
+        return false;
+    sum = lhs + rhs;
+    return true;
+}
+
+/** Checked variant of the same Q(n * toRate / fromRate) projection.
+ *  Returns false when either rate or the projected boundary is not finite or
+ *  not representable by int64. The rounding rule matches projectRenderBoundary. */
+inline bool tryProjectRenderBoundary(int64_t boundarySample,
+                                     double fromRate,
+                                     double toRate,
+                                     int64_t& projected) noexcept
+{
+    if (!(fromRate > 0.0) || !(toRate > 0.0)
+        || !std::isfinite(fromRate) || !std::isfinite(toRate))
+        return false;
+
+    const double exact = static_cast<double>(boundarySample) * toRate / fromRate;
+    if (!std::isfinite(exact)) return false;
+
+    constexpr double kTwoPow63 = 9223372036854775808.0;
+    const double whole = std::floor(exact);
+    if (whole < -kTwoPow63 || whole >= kTwoPow63) return false;
+
+    const int64_t base = static_cast<int64_t>(whole);
+    if (exact - whole >= 0.5) {
+        if (base == std::numeric_limits<int64_t>::max()) return false;
+        projected = base + 1;
+    } else {
+        projected = base;
+    }
+    return true;
 }
 
 /** 把一个网格上的边界样本投影到另一个网格，只用于访问坐标。

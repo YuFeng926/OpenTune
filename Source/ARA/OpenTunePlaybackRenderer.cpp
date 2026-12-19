@@ -49,16 +49,6 @@ bool sameContinuityProvenance(const PlaybackReadSource& lhs,
         && lhsWindow.sourceEndSeconds == rhsWindow.sourceEndSeconds;
 }
 
-bool sourcesPreparedAtRate(const std::vector<OpenTunePlaybackRenderer::PlaybackRegionRenderItem>& items,
-                           double sampleRate) noexcept
-{
-    for (const auto& item : items)
-        if (item.source.contentSnapshot->timeGrid->isIdentity()
-            && item.source.preparedDry.sampleRate != sampleRate)
-            return false;
-    return true;
-}
-
 struct RegionAnchors
 {
     double placementAnchorSeconds{0.0};
@@ -116,11 +106,39 @@ OpenTunePlaybackRenderer::PlanPublication::claimForBlock() noexcept
     return slots_[readerSlot_].get();
 }
 
+bool OpenTunePlaybackRenderer::sourcesPreparedAtRate(
+    const std::vector<PlaybackRegionRenderItem>& items,
+    double sampleRate) noexcept
+{
+    for (const auto& item : items)
+    {
+        const auto& snapshot = item.source.contentSnapshot;
+        if (snapshot == nullptr || snapshot->timeGrid == nullptr)
+            return false;
+
+        if (snapshot->timeGrid->isIdentity())
+        {
+            if (!isPreparedDryAtRate(item.source, sampleRate))
+                return false;
+            continue;
+        }
+
+        if (item.source.timeStretchCache == nullptr
+            || !item.source.timeStretchCache->isPreparedForPlayback(
+                item.source.contentKey,
+                snapshot->contentRevision,
+                snapshot->timeGridRevision,
+                sampleRate))
+            return false;
+    }
+    return true;
+}
+
 void OpenTunePlaybackRenderer::publishRegionTopologyChange()
 {
     requireMessageThread();
     publishRenderPlanFor(getPlaybackRegions(),
-                         hostSampleRate_.load(std::memory_order_acquire));
+                         committedPlanSampleRate_.load(std::memory_order_acquire));
     if (documentController_ != nullptr)
         documentController_->presentationChanges().sendChangeMessage();
 }
@@ -141,7 +159,7 @@ void OpenTunePlaybackRenderer::refreshRenderPlanFromDocument()
 {
     requireMessageThread();
     publishRenderPlanFor(getPlaybackRegions(),
-                         hostSampleRate_.load(std::memory_order_acquire));
+                         committedPlanSampleRate_.load(std::memory_order_acquire));
 }
 
 void OpenTunePlaybackRenderer::applyPendingSampleRateUpdate()
@@ -155,10 +173,12 @@ void OpenTunePlaybackRenderer::applyPendingSampleRateUpdate()
     // Preparing the shared source views and freezing this renderer's plan are
     // one message-thread transaction. Another renderer cannot replace the
     // prepared rate between these two operations.
-    if (contentRenderService_ != nullptr)
-        contentRenderService_->preparePlaybackSampleRate(requestedSampleRate);
+    if (contentRenderService_ != nullptr
+        && !contentRenderService_->preparePlaybackSampleRate(requestedSampleRate))
+        return;
 
     publishRenderPlanFor(getPlaybackRegions(), requestedSampleRate);
+    committedPlanSampleRate_.store(requestedSampleRate, std::memory_order_release);
     documentController_->collectPlaybackSnapshots();
 }
 

@@ -65,6 +65,17 @@ struct PlaybackReadSource
     }
 };
 
+/** Readiness criterion for identity prepared dry at a playback sample rate. */
+inline bool isPreparedDryAtRate(const PlaybackReadSource& source,
+                                double targetSampleRate) noexcept
+{
+    return targetSampleRate > 0.0
+        && source.preparedDry.buffer != nullptr
+        && source.preparedDry.buffer->getNumChannels() > 0
+        && source.preparedDry.buffer->getNumSamples() > 0
+        && source.preparedDry.sampleRate == targetSampleRate;
+}
+
 /**
  * Build the one playback projection shared by Standalone, Capture, ARA and
  * project restore. The snapshot is the only editable input; all other fields

@@ -37,6 +37,16 @@ bool Stage2TimeStretchRebuilder::rebuild(ContentRenderService& crs,
         return false;
     }
 
+    // Stage2 stretch grid is canonical 44.1k only; non-canonical requests must
+    // not be stretched against request.audioSampleRate.
+    if (request.audioSampleRate != TimeCoordinate::kRenderSampleRate) {
+        AppLogger::warn("Stage2: stretch grid requires canonical render rate "
+                        + juce::String(TimeCoordinate::kRenderSampleRate)
+                        + " got " + juce::String(request.audioSampleRate)
+                        + " objectId=" + juce::String(static_cast<juce::int64>(contentKey.objectId)));
+        return false;
+    }
+
     const auto& snapshot = *request.contentSnapshot;
 
     // 同 revision 的合法 republish 会换 snapshot 指针，指针相等不是新鲜度判据。
@@ -61,17 +71,18 @@ bool Stage2TimeStretchRebuilder::rebuild(ContentRenderService& crs,
         return true;
     }
 
-    const double sampleRate = request.audioSampleRate;
+    const double sampleRate = TimeCoordinate::kRenderSampleRate;
     auto stretcher = crs.getStretcher(contentKey, sampleRate, 1);
     if (stretcher == nullptr) return false;
 
     auto schedule = stretcher->buildTempoScheduleFromTimeGrid(*snapshot.timeGrid);
-    stretcher->beginRebuild(schedule);
+    if (!stretcher->beginRebuild(schedule))
+        return false;
 
     const auto stage1RenderCache = crs.getRenderCache(contentKey);
 
     const int totalSamples = request.audioBuffer->getNumSamples();
-    constexpr int kBlock = 4096;
+    constexpr int kBlock = SoundTouchStretcher::kPushBlockFrames;
 
     juce::AudioBuffer<float> readBuf(1, kBlock);
 
@@ -119,13 +130,15 @@ bool Stage2TimeStretchRebuilder::rebuild(ContentRenderService& crs,
     }
     drainAvailable();
 
-    // SoundTouch WSOLA may emit ±N samples of endpoint drift vs. the endpoint-invariant
-    // expected length.  Truncate or zero-pad so the cache entry has the canonical size.
+    // The stretcher retains exactly the endpoint-invariant expected prefix and
+    // flushes to that length. A different drain count is a production error,
+    // not an endpoint-detail correction to hide in the cache entry.
     const size_t expectedSamples = stretcher->expectedOutputSamples();
-    if (output.size() > expectedSamples) {
-        output.resize(expectedSamples);
-    } else if (output.size() < expectedSamples) {
-        output.resize(expectedSamples, 0.0f);
+    if (output.size() != expectedSamples) {
+        AppLogger::warn("Stage2: output length mismatch expected="
+                        + juce::String(static_cast<juce::int64>(expectedSamples))
+                        + " got=" + juce::String(static_cast<juce::int64>(output.size())));
+        return false;
     }
 
     const uint64_t contentRev = snapshot.contentRevision;
@@ -140,13 +153,14 @@ bool Stage2TimeStretchRebuilder::rebuild(ContentRenderService& crs,
     if (!isCurrentPublishedRequest())
         return false;
 
-    crs.getTimeStretchCache().store(contentKey,
-                                    std::move(output),
-                                    contentRev,
-                                    timeGridRev,
-                                    sampleRate,
-                                    buildGen,
-                                    firstCanonicalOutputSample);
+    if (!crs.getTimeStretchCache().store(contentKey,
+                                         std::move(output),
+                                         contentRev,
+                                         timeGridRev,
+                                         sampleRate,
+                                         buildGen,
+                                         firstCanonicalOutputSample))
+        return false;
 
     AppLogger::log("Stage2Worker: rebuilt objectId="
                    + juce::String(static_cast<juce::int64>(contentKey.objectId))
@@ -154,7 +168,7 @@ bool Stage2TimeStretchRebuilder::rebuild(ContentRenderService& crs,
                    + " timeGridRev=" + juce::String(static_cast<juce::int64>(timeGridRev))
                    + " stage1InputSamples=" + juce::String(totalSamples)
                    + " stage2OutputSamples=" + juce::String(static_cast<int>(stretcher->expectedOutputSamples()))
-                   + " (SoundTouch WSOLA, Stage 1 via readCanonicalAudio)");
+                   + " (TDStretch WSOLA, Stage 1 via readCanonicalAudio)");
     return true;
 }
 

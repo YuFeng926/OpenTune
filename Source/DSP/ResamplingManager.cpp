@@ -394,9 +394,17 @@ std::vector<float> ResamplingManager::downsampleForInference(
 
 std::vector<float> ResamplingManager::resampleRange(
     const float* input, size_t inputLength, double inputSR, double targetSR,
-    int64_t firstInputSample, int64_t firstOutputSample, int outputLength)
+    int64_t firstInputSample, int64_t firstOutputSample, int outputLength,
+    const std::atomic<bool>* stopRequested)
 {
     if (outputLength <= 0)
+        return {};
+
+    const auto cancelled = [stopRequested]() {
+        return stopRequested != nullptr
+            && stopRequested->load(std::memory_order_relaxed);
+    };
+    if (cancelled())
         return {};
 
     std::vector<float> output(static_cast<size_t>(outputLength), 0.0f);
@@ -410,6 +418,9 @@ std::vector<float> ResamplingManager::resampleRange(
 
         for (int i = 0; i < outputLength; ++i)
         {
+            if ((i & 4095) == 0 && cancelled())
+                return {};
+
             const int64_t globalOutput = firstOutputSample + i;
 
             if (globalOutput >= 0 && globalOutput >= sourceBegin &&
@@ -451,6 +462,9 @@ std::vector<float> ResamplingManager::resampleRange(
 
     while (producedWritten < producedCount)
     {
+        if (cancelled())
+            return {};
+
         int chunkLength = kProcessBlock;
         std::fill(chunk.begin(), chunk.end(), 0.0);
 
@@ -490,7 +504,11 @@ std::vector<float> ResamplingManager::resampleRange(
     const size_t destination = static_cast<size_t>(outputBegin - firstOutputSample);
 
     for (size_t i = 0; i < count; ++i)
+    {
+        if ((i & 4095) == 0 && cancelled())
+            return {};
         output[destination + i] = static_cast<float>(produced[prefix + i]);
+    }
 
     return output;
 }
@@ -514,7 +532,8 @@ PlaybackSampleGeometry::SampleSpan ResamplingManager::requiredInputRange(
 
 std::vector<float> ResamplingManager::resample(
     const float* input, size_t inputLength,
-    double inputSR, double targetSR
+    double inputSR, double targetSR,
+    const std::atomic<bool>* stopRequested
 ) {
     if (inputLength == 0)
         return {};
@@ -537,7 +556,8 @@ std::vector<float> ResamplingManager::resample(
             outputLength = 1;
     }
 
-    return resampleRange(input, inputLength, inputSR, targetSR, 0, 0, outputLength);
+    return resampleRange(input, inputLength, inputSR, targetSR, 0, 0, outputLength,
+                         stopRequested);
 }
 
 } // namespace OpenTune
