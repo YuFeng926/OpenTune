@@ -6127,7 +6127,6 @@ ContentKey OpenTuneAudioProcessor::cloneContent(ContentKey sourceContentKey,
     }
 
     ContentState payload = contentStateFromSnapshot(*sourceSnap);
-    payload.audioBuffer = std::make_shared<juce::AudioBuffer<float>>(*sourceSnap->audioBuffer);
 
     const ContentKey newKey = createStandaloneClipOwner(*standaloneContentRepository_,
                                                         *contentRenderService_,
