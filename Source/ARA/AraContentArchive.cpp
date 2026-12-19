@@ -77,7 +77,6 @@ void serializeAudioModificationContent(const ContentState& content,
         n->setAttribute("pitchDriftScale", note.pitchDriftScale);
         n->setAttribute("vibratoDepth", note.vibratoDepth);
         n->setAttribute("vibratoRate", note.vibratoRate);
-        n->setAttribute("outputGainDb", note.outputGainDb);
         n->setAttribute("isVoiced", note.isVoiced ? 1 : 0);
         
         // v6: Per-note EQ settings — active + Filter 子节点列表
@@ -103,7 +102,6 @@ void serializeAudioModificationContent(const ContentState& content,
 
     // Volume Envelope（AutomationLane，revision 不落盘）
     auto* env = new juce::XmlElement("VolumeEnvelope");
-    env->setAttribute("pointCount", static_cast<int>(content.volumeEnvelope.points().size()));
     for (const auto& point : content.volumeEnvelope.points())
     {
         auto* p = new juce::XmlElement("Point");
