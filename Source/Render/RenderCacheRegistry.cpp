@@ -123,8 +123,11 @@ bool RenderCacheRegistry::preparePlaybackSampleRate(double targetSr)
             }))
             continue;
         for (const auto& change : changes)
-            change.cache->publishedSnapshot_.ensureFreeSlots(1);
+            if (change.candidate != change.base)
+                change.cache->publishedSnapshot_.ensureFreeSlots(1);
         for (auto& change : changes) {
+            if (change.candidate == change.base)
+                continue;
             auto& snapshot = change.cache->publishedSnapshot_;
             snapshot.publishNoReclaim(std::move(change.candidate));
             snapshot.collect();

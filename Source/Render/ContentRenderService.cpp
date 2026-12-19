@@ -51,7 +51,8 @@ void ContentRenderService::publishPlaybackSource(ContentKey key, PlaybackReadSou
         || source.contentSnapshot->timeGrid->empty())
         return;
     source.renderCache->setCanonicalSource(
-        source.canonicalBuffer, source.firstCanonicalSample, source.nativeSource);
+        source.canonicalBuffer, source.firstCanonicalSample, source.nativeSource,
+        source.contentSnapshot->timeGrid->isIdentity());
     playbackSources_.publish(key, source);
 }
 

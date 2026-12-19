@@ -53,7 +53,8 @@ bool sourcesPreparedAtRate(const std::vector<OpenTunePlaybackRenderer::PlaybackR
                            double sampleRate) noexcept
 {
     for (const auto& item : items)
-        if (item.source.preparedDry.sampleRate != sampleRate)
+        if (item.source.contentSnapshot->timeGrid->isIdentity()
+            && item.source.preparedDry.sampleRate != sampleRate)
             return false;
     return true;
 }

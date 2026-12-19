@@ -136,10 +136,13 @@ public:
     // Installs the immutable canonical/native source context used by prepared
     // range SRC. Chunk start/end stay content-local; firstCanonicalSample maps
     // them onto the global canonical grid. Called by the parent CRS before the
-    // playback source is published.
+    // playback source is published. prepareOutput=false (non-identity content)
+    // keeps canonical PCM but publishes an empty prepared snapshot so no
+    // target-rate output is built.
     void setCanonicalSource(std::shared_ptr<const juce::AudioBuffer<float>> canonicalBuffer,
                             int64_t firstCanonicalSample,
-                            NativePcmSource nativeSource);
+                            NativePcmSource nativeSource,
+                            bool prepareOutput);
 
     // 音频线程直接 copy prepared overlay（无插值）。只能读取已 prepared 的目标率数据。
     // 只复制 sourceRevision == expectedContentRevision 的 chunk：版本不匹配的
@@ -216,10 +219,16 @@ private:
     using CanonicalOwner = std::shared_ptr<const PublishedRenderSnapshot>;
     using PreparedOwner = std::shared_ptr<const PublishedPreparedSnapshot>;
     // One read lease pins both representations and the source for the next build.
+    // prepareOutput gates target-rate prepared output: identity content needs it,
+    // non-identity content reads only Stage2 TimeStretchCache.
     struct PlaybackSnapshot {
         CanonicalOwner canonical;
         PreparedOwner prepared;
         PreparedDependencies source;
+        bool prepareOutput{true};
+        // prepared 对当前 canonical/source/prepareOutput 是有效结果。非 identity
+        // 的空 prepared 有效；构建失败保留旧 prepared 时无效，同率准备必须重试。
+        bool preparedReady{true};
     };
     using SnapshotOwner = std::shared_ptr<const PlaybackSnapshot>;
 
@@ -246,7 +255,8 @@ private:
     PreparedOwner buildPrepared(const CanonicalOwner& canonicalSnapshot,
                                 const PreparedOwner& oldPrepared,
                                 const PreparedDependencies& source,
-                                double targetSr);
+                                double targetSr,
+                                bool prepareOutput);
     bool appendCanonicalContextFromNative(std::vector<float>& context,
                                           const NativePcmSource& nativeSource,
                                           int64_t globalBegin,

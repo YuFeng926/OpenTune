@@ -108,7 +108,8 @@ std::atomic<size_t>& RenderCache::renderCacheCurrentBytes() {
 
 RenderCache::RenderCache() {
     publishedSnapshot_.publish(std::make_shared<PlaybackSnapshot>(PlaybackSnapshot{
-        std::make_shared<PublishedRenderSnapshot>(), std::make_shared<PublishedPreparedSnapshot>(), {}}));
+        std::make_shared<PublishedRenderSnapshot>(), std::make_shared<PublishedPreparedSnapshot>(), {},
+        true, true}));
 }
 
 RenderCache::~RenderCache() = default;
@@ -171,17 +172,24 @@ bool RenderCache::PreparedDependencies::operator==(const PreparedDependencies& o
 void RenderCache::setCanonicalSource(
     std::shared_ptr<const juce::AudioBuffer<float>> canonicalBuffer,
     int64_t firstCanonicalSample,
-    NativePcmSource nativeSource)
+    NativePcmSource nativeSource,
+    bool prepareOutput)
 {
     const PreparedDependencies source{std::move(canonicalBuffer), firstCanonicalSample,
                                       std::move(nativeSource), {}};
     for (;;) {
         const auto base = playbackOwner();
-        auto prepared = buildPrepared(base->canonical, base->prepared, source, base->prepared->sampleRate);
+        if (base->source == source && base->prepareOutput == prepareOutput && base->preparedReady)
+            return;
+        auto prepared = buildPrepared(base->canonical, base->prepared, source,
+                                      base->prepared->sampleRate, prepareOutput);
+        const bool preparedReady = prepared != nullptr;
         // Source installation also applies to future completions when this rebuild
-        // runs out of budget. In that case keep the previous audible pair intact.
+        // runs out of budget. In that case keep the previous audible pair intact
+        // and mark preparedReady=false so same-rate preparation retries the build.
         auto next = std::make_shared<PlaybackSnapshot>(PlaybackSnapshot{
-            base->canonical, prepared ? std::move(prepared) : base->prepared, source});
+            base->canonical, prepared ? std::move(prepared) : base->prepared, source, prepareOutput,
+            preparedReady});
         const std::lock_guard<std::mutex> guard(snapshotTransactionMutex_);
         if (publishedSnapshot_.latestOwner() != base)
             continue;
@@ -297,8 +305,14 @@ std::vector<float> RenderCache::resampleCanonicalRange(
 
 RenderCache::PreparedOwner RenderCache::buildPrepared(
     const CanonicalOwner& canonicalSnapshot, const PreparedOwner& oldPrepared,
-    const PreparedDependencies& source, double targetSr)
+    const PreparedDependencies& source, double targetSr, bool prepareOutput)
 {
+    if (!prepareOutput) {
+        auto preparedSnapshot = std::make_shared<PublishedPreparedSnapshot>();
+        preparedSnapshot->sampleRate = targetSr;
+        return preparedSnapshot;
+    }
+
     // Only a non-alias build can use the resampler. No cache writer lock here.
     const bool aliasCanonical = targetSr == kSampleRate;
     std::unique_lock<std::mutex> buildGuard(preparedBuildMutex_, std::defer_lock);
@@ -411,11 +425,14 @@ RenderCache::PreparedOwner RenderCache::buildPrepared(
 
 RenderCache::SnapshotOwner RenderCache::buildRateCandidate(const SnapshotOwner& base, double targetSr)
 {
-    auto prepared = buildPrepared(base->canonical, base->prepared, base->source, targetSr);
+    if (base->prepared->sampleRate == targetSr && base->preparedReady)
+        return base;
+    auto prepared = buildPrepared(base->canonical, base->prepared, base->source, targetSr,
+                                  base->prepareOutput);
     if (!prepared)
         return {};
     return std::make_shared<PlaybackSnapshot>(PlaybackSnapshot{
-        base->canonical, std::move(prepared), base->source});
+        base->canonical, std::move(prepared), base->source, base->prepareOutput, true});
 }
 
 bool RenderCache::prepareForPlaybackSampleRate(double targetSr) {
@@ -428,7 +445,8 @@ bool RenderCache::prepareForPlaybackSampleRate(double targetSr) {
             continue;
         if (!candidate)
             return false;
-        publishedSnapshot_.publish(std::move(candidate));
+        if (candidate != base)
+            publishedSnapshot_.publish(std::move(candidate));
         return true;
     }
 }
@@ -586,13 +604,13 @@ void RenderCache::overlayCanonicalAudio(juce::AudioBuffer<float>& destination,
 
 void RenderCache::clear() {
     auto prepared = std::make_shared<PublishedPreparedSnapshot>();
-    auto empty = std::make_shared<PlaybackSnapshot>(PlaybackSnapshot{
-        std::make_shared<PublishedRenderSnapshot>(), prepared, {}});
     std::map<int64_t, Chunk> chunksToRelease;
     const std::lock_guard<std::mutex> writer(snapshotTransactionMutex_);
     const auto& base = publishedSnapshot_.latestOwner();
     prepared->sampleRate = base->prepared->sampleRate;
-    empty->source = base->source;
+    auto empty = std::make_shared<PlaybackSnapshot>(PlaybackSnapshot{
+        std::make_shared<PublishedRenderSnapshot>(), prepared, base->source, base->prepareOutput,
+        true});
     publishedSnapshot_.ensureFreeSlots(1);
     {
         const juce::SpinLock::ScopedLockType guard(lock_);
@@ -878,10 +896,11 @@ ChunkCompletionTransaction RenderCache::prepareChunkCompletion(int64_t startSamp
         auto canonical = buildCanonicalSnapshotFor(&projected);
         auto base = publishedSnapshot_.latestOwner();
         tx.writeTransaction_.unlock();
-        auto prepared = buildPrepared(canonical, base->prepared, base->source, base->prepared->sampleRate);
+        auto prepared = buildPrepared(canonical, base->prepared, base->source,
+                                      base->prepared->sampleRate, base->prepareOutput);
         if (prepared)
             tx.candidate_ = std::make_shared<PlaybackSnapshot>(PlaybackSnapshot{
-                std::move(canonical), std::move(prepared), base->source});
+                std::move(canonical), std::move(prepared), base->source, base->prepareOutput, true});
         canonical.reset();
         tx.writeTransaction_.lock();
 

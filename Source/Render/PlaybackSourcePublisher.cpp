@@ -52,6 +52,11 @@ void PlaybackSourcePublisher::clear()
 
 void PlaybackSourcePublisher::prepareSourceDryLocked(PlaybackReadSource& source) const
 {
+    // Non-identity playback reads only Stage2 TimeStretchCache output.
+    if (!source.contentSnapshot->timeGrid->isIdentity()) {
+        source.preparedDry = {};
+        return;
+    }
     const auto matches = [&](const PlaybackPreparedDry& dry) {
         return dry.buffer && dry.sampleRate == playbackSampleRate_
             && dry.nativeSource == source.nativeSource;
