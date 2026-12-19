@@ -36,8 +36,7 @@ struct PlaybackPreparedDry
  * nativeSource retains the original PCM and its actual sampling grid.
  * canonicalBuffer/canonicalSampleRate are derived editing inputs; the first
  * element is firstCanonicalSample on the source's canonical grid.
- * preparedDry represents the active playback sample rate dry buffer; it is only
- * produced for identity content (non-identity reads Stage2 TimeStretchCache).
+ * preparedDry represents the active playback sample rate dry buffer.
  * contentSnapshot carries the only editable truth (pitchCurve/notes/timeGrid/envelope/revisions).
  */
 struct PlaybackReadSource

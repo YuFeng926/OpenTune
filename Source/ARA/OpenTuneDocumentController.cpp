@@ -382,28 +382,18 @@ void OpenTuneDocumentController::setKeyboardAuditionSource(std::shared_ptr<NoteA
         std::memory_order_release);
 }
 
-double OpenTuneDocumentController::getKeyboardAuditionSampleRate() const
+double OpenTuneDocumentController::getKeyboardAuditionSampleRate()
 {
     JUCE_ASSERT_MESSAGE_THREAD
-    // getDocumentController() is a non-const base accessor that only reads the impl pointer.
-    const auto& renderers = const_cast<OpenTuneDocumentController*>(this)
-        ->getDocumentController()->getEditorRenderers<OpenTuneEditorRenderer>();
-    if (auto* mixer = auditionRoute_.keyboardMixer.load(std::memory_order_acquire))
-    {
-        for (auto* renderer : renderers)
-        {
-            if (renderer != mixer)
-                continue;
-            const double rate = renderer->preparedSampleRate_.load(std::memory_order_acquire);
-            return rate > 0.0 ? rate : 0.0;
-        }
-        return 0.0;
-    }
-
+    const auto* mixer = auditionRoute_.keyboardMixer.load(std::memory_order_acquire);
     double rate = 0.0;
-    for (auto* renderer : renderers)
+    for (auto* renderer : getDocumentController()->getEditorRenderers<OpenTuneEditorRenderer>())
     {
         const double prepared = renderer->preparedSampleRate_.load(std::memory_order_acquire);
+        if (renderer == mixer)
+            return prepared > 0.0 ? prepared : 0.0;
+        if (mixer != nullptr)
+            continue;
         if (!(prepared > 0.0))
             continue;
         if (rate > 0.0 && prepared != rate)

@@ -1785,11 +1785,7 @@ double OpenTuneAudioProcessor::getKeyboardAuditionSampleRate() const
 {
 #if JucePlugin_Enable_ARA
     if (isBoundToARA())
-    {
-        if (auto* dc = getDocumentController())
-            return dc->getKeyboardAuditionSampleRate();
-        return 0.0;
-    }
+        return getDocumentController()->getKeyboardAuditionSampleRate();
 #endif
     return getSampleRate();
 }

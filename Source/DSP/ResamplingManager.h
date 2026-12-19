@@ -51,8 +51,7 @@ public:
         const float* input, size_t inputLength, double inputSR, double targetSR,
         int64_t firstInputSample, int64_t firstOutputSample, int outputLength);
 
-    /** Zero-start full-clip resample. Output length follows sampleRateProject and
-     * is at least one sample for non-empty input. */
+    /** Zero-start full-clip resample; non-empty output has at least one sample. */
     std::vector<float> resample(
         const float* input, size_t inputLength,
         double inputSR, double targetSR

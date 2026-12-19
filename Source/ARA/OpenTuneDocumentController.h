@@ -267,11 +267,9 @@ public:
     // realtime editor renderer of the document mixes it instead.
     void setKeyboardAuditionSource(std::shared_ptr<NoteAudition> source);
 
-    /** Message thread: output sample rate the keyboard audition is mixed at.
-     *  A claimed keyboardMixer alone owns it; before any claim, all prepared
-     *  editor renderers must agree on one rate. Returns 0 when no prepared
-     *  renderer exists or the prepared rates differ. */
-    double getKeyboardAuditionSampleRate() const;
+    /** Message thread: keyboard audition output rate. A claimed mixer owns it;
+     *  otherwise all prepared editor renderers must agree. */
+    double getKeyboardAuditionSampleRate();
 
     // Message-thread render work-state notification. The editor consumes every
     // signal as one RenderWork heartbeat mark; Completed/Failed additionally

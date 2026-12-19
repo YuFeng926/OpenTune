@@ -136,9 +136,8 @@ public:
     // Installs the immutable canonical/native source context used by prepared
     // range SRC. Chunk start/end stay content-local; firstCanonicalSample maps
     // them onto the global canonical grid. Called by the parent CRS before the
-    // playback source is published. prepareOutput=false (non-identity content)
-    // keeps canonical PCM but publishes an empty prepared snapshot so no
-    // target-rate output is built.
+    // playback source is published. prepareOutput=false publishes an empty
+    // target-rate prepared snapshot and keeps canonical PCM for Stage2.
     void setCanonicalSource(std::shared_ptr<const juce::AudioBuffer<float>> canonicalBuffer,
                             int64_t firstCanonicalSample,
                             NativePcmSource nativeSource,
@@ -219,15 +218,13 @@ private:
     using CanonicalOwner = std::shared_ptr<const PublishedRenderSnapshot>;
     using PreparedOwner = std::shared_ptr<const PublishedPreparedSnapshot>;
     // One read lease pins both representations and the source for the next build.
-    // prepareOutput gates target-rate prepared output: identity content needs it,
-    // non-identity content reads only Stage2 TimeStretchCache.
+    // prepareOutput: identity builds target-rate output; non-identity reads Stage2 only.
     struct PlaybackSnapshot {
         CanonicalOwner canonical;
         PreparedOwner prepared;
         PreparedDependencies source;
         bool prepareOutput{true};
-        // prepared 对当前 canonical/source/prepareOutput 是有效结果。非 identity
-        // 的空 prepared 有效；构建失败保留旧 prepared 时无效，同率准备必须重试。
+        // prepared 对当前 canonical/source/prepareOutput 有效；失败保留的旧 prepared 无效。
         bool preparedReady{true};
     };
     using SnapshotOwner = std::shared_ptr<const PlaybackSnapshot>;
