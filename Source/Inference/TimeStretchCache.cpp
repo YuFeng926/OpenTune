@@ -123,6 +123,8 @@ void TimeStretchCache::prepareForPlaybackSampleRate(double targetSr)
     if (targetSr <= 0.0) return;
 
     std::lock_guard<std::mutex> lg(mutex_);
+    if (targetSr == targetSampleRate_)
+        return;
     readerMap_.collect();
 
     targetSampleRate_ = targetSr;

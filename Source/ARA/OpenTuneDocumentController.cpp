@@ -1626,24 +1626,12 @@ bool OpenTuneDocumentController::birthContentForModification(AudioModification& 
     content.firstCanonicalSample = firstCanonicalSample;
     content.audioRevision = audioRevision;
 
-    // 4. Channel 0 for async F0 uses the window-local original native span.
-    AraF0Pcm pcm{{}, sourceSampleRate, numChannels};
+    // 4. Channel 0 for async F0 uses the canonical editing window.
+    AraF0Pcm pcm{{}, canonicalRate, numChannels};
     if (!alreadyHasF0)
     {
-        const int64_t f0Start = TimeCoordinate::secondsToSamplesNearest(
-            sourceWindow.sourceStartSeconds, sourceSampleRate) - nativeSource.firstSourceSample;
-        const int64_t f0End = TimeCoordinate::secondsToSamplesNearest(
-            sourceWindow.sourceEndSeconds, sourceSampleRate) - nativeSource.firstSourceSample;
-        const int64_t available = nativeSource.buffer->getNumSamples() - f0Start;
-        const int64_t f0Samples = std::min(f0End - f0Start, available);
-        if (f0Start < 0 || f0Samples <= 0)
-        {
-            return failBirth("ARA native window has no readable samples (startSample="
-                + std::to_string(f0Start) + ", samples="
-                + std::to_string(f0Samples) + ")");
-        }
-
-        const float* ch0Read = nativeSource.buffer->getReadPointer(0) + static_cast<int>(f0Start);
+        const int f0Samples = canonicalBuffer->getNumSamples();
+        const float* ch0Read = canonicalBuffer->getReadPointer(0);
         pcm.channel0.assign(ch0Read, ch0Read + f0Samples);
     }
 

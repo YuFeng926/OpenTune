@@ -1,21 +1,19 @@
 /**
  * 音频源存储（SourceStore）
  *
- * 管理原始音频源的身份与生命周期。每个 Source 代表一段导入的原始音频数据，
- * 包含音频缓冲区、采样率等元信息。Source 不持有任何编辑状态——编辑后的
- * 结果由 content owner 管理。
+ * 管理原始音频源的身份与生命周期。每个 Source 只保存显示名、文件路径与
+ * 采样率等身份/元数据，不持有音频 PCM；编辑后的结果由 content owner 管理。
  *
  * 线程安全：内部使用 ReadWriteLock，读写均可跨线程调用。
  * 生命周期：retire 标记软删除，垃圾回收在确认无引用后物理删除。
  */
 #pragma once
 
-#include <juce_audio_basics/juce_audio_basics.h>
+#include <juce_core/juce_core.h>
 
 #include <atomic>
 #include <cstdint>
 #include <map>
-#include <memory>
 #include <vector>
 
 namespace OpenTune {
@@ -25,7 +23,6 @@ public:
     struct CreateSourceRequest {
         juce::String displayName;
         juce::String sourceFilePath;  // 原始导入文件路径（空字符串表示无文件来源）
-        std::shared_ptr<const juce::AudioBuffer<float>> audioBuffer;
         double sampleRate{0.0};
     };
 
@@ -63,7 +60,6 @@ private:
         uint64_t sourceId{0};
         juce::String displayName;
         juce::String sourceFilePath;  // 原始导入文件路径
-        std::shared_ptr<const juce::AudioBuffer<float>> audioBuffer;
         double sampleRate{0.0};
         bool isRetired_{false};
     };

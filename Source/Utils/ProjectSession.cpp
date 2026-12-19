@@ -433,7 +433,7 @@ Result<ProjectSession::OpenedProjectFacts> ProjectSession::commitPreparedOpen(Pr
     processorRef_.clearContentTransientState();
 
     unloaded_ = {};
-    // 1. 重建 Sources（SourceStore 始终保存原率原始 PCM 与实际采样率）
+    // 1. 重建 Sources（SourceStore 只保存源身份/元数据与实际采样率，不持有 PCM）
     for (auto& preparedSource : preparedOpen.sources) {
         if (!preparedSource.importPrepared)
             continue;
@@ -442,7 +442,6 @@ Result<ProjectSession::OpenedProjectFacts> ProjectSession::commitPreparedOpen(Pr
         SourceStore::CreateSourceRequest req;
         req.displayName = prepared.displayName;
         req.sourceFilePath = prepared.sourceFilePath;
-        req.audioBuffer = prepared.nativeSource.buffer;
         req.sampleRate = prepared.nativeSource.sampleRate;
 
         if (sourceStore->createSource(req, preparedSource.sourceId) == 0) {

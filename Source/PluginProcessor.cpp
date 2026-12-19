@@ -994,16 +994,17 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
         bindings.refreshSegment = [this](ContentKey segmentContentKey) {
             if (auto* captureSession = getCaptureSession()) {
                 auto* segment = captureSession->findSegmentByContentKey(segmentContentKey);
-                if (!segment || !segment->content)
+                if (!segment)
                     return;
                 const double duration = segment->durationSeconds;
                 if (duration <= 0.0)
                     return;
 
-                const auto snap = segment->content->snapshotContent();
-                auto audio = snap->audioBuffer;
-                double sr = snap->audioSampleRate > 0.0
-                    ? snap->audioSampleRate : segment->captureSampleRate;
+                PlaybackReadSource readSource;
+                if (!contentRenderService_->getPlaybackReadSource(segmentContentKey, readSource))
+                    return;
+                auto audio = readSource.canonicalBuffer;
+                const double sr = readSource.canonicalSampleRate;
                 ContentKey segContentKey = segment->contentKey;
                 auto gate = completionGate_;
 
@@ -4106,11 +4107,10 @@ ContentKey OpenTuneAudioProcessor::ensureSourceAndCreateStandaloneClip(PreparedI
 {
     jassert(sourceStore_ != nullptr);
 
-    // SourceStore 始终保存原率原始 PCM 与媒体实际采样率。
+    // SourceStore 只保存源身份与元数据（含媒体实际采样率），不持有 PCM。
     SourceStore::CreateSourceRequest sourceRequest;
     sourceRequest.displayName = prepared.displayName;
     sourceRequest.sourceFilePath = prepared.sourceFilePath;
-    sourceRequest.audioBuffer = prepared.nativeSource.buffer;
     sourceRequest.sampleRate = prepared.nativeSource.sampleRate;
     sourceId = sourceStore_->createSource(std::move(sourceRequest));
     if (sourceId == 0) return {};

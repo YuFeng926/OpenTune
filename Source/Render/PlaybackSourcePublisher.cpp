@@ -13,6 +13,8 @@ void PlaybackSourcePublisher::setPlaybackSampleRate(double sr)
     if (sr <= 0.0) return;
 
     std::lock_guard<std::mutex> lock(mutex_);
+    if (sr == playbackSampleRate_)
+        return;
     playbackSampleRate_ = sr;
     for (auto& entry : entries_)
         prepareSourceDryLocked(entry.second);

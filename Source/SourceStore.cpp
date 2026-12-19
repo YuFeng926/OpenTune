@@ -18,17 +18,10 @@ uint64_t SourceStore::createSource(CreateSourceRequest request, uint64_t forcedS
     if (request.sampleRate <= 0.0)
         return 0;
 
-    if (request.audioBuffer != nullptr)
-    {
-        if (request.audioBuffer->getNumChannels() <= 0 || request.audioBuffer->getNumSamples() <= 0)
-            return 0;
-    }
-
     SourceEntry source;
     source.sourceId = forcedSourceId != 0 ? forcedSourceId : nextSourceId_.fetch_add(1, std::memory_order_relaxed);
     source.displayName = std::move(request.displayName);
     source.sourceFilePath = std::move(request.sourceFilePath);
-    source.audioBuffer = std::move(request.audioBuffer);
     source.sampleRate = request.sampleRate;
     const uint64_t sourceId = source.sourceId;
 
