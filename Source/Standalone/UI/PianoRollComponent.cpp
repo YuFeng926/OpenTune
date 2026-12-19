@@ -6689,7 +6689,12 @@ void PianoRollComponent::handleKeyboardNote(PianoRollToolHandler::KeyboardNoteEv
 
 void PianoRollComponent::auditionNote(const Note& note, const RenderCache* renderCacheToOverlay)
 {
-    if (noteAudition_ == nullptr || audioBuffer_ == nullptr || audioBufferSampleRate_ <= 0.0)
+    if (noteAudition_ == nullptr || processor_ == nullptr
+        || audioBuffer_ == nullptr || audioBufferSampleRate_ <= 0.0)
+        return;
+
+    const double outputSampleRate = processor_->getKeyboardAuditionSampleRate();
+    if (outputSampleRate <= 0.0)
         return;
 
     // Note times are in source audio time, so the buffer index is computed directly.
@@ -6735,7 +6740,7 @@ void PianoRollComponent::auditionNote(const Note& note, const RenderCache* rende
         }
     }
 
-    noteAudition_->play(segment, sampleRate, 0, numSamples);
+    noteAudition_->play(segment, sampleRate, outputSampleRate, 0, numSamples);
 }
 
 // Same names as the tool buttons in the parameter panel (ParameterPanel).

@@ -1,15 +1,17 @@
 #include "NoteAudition.h"
 
+#include "../DSP/ResamplingManager.h"
 #include "TimeCoordinate.h"
 
 namespace OpenTune {
 
 void NoteAudition::play(const juce::AudioBuffer<float>& source, double sourceSampleRate,
-                        int startSample, int numSamples)
+                        double outputSampleRate, int startSample, int numSamples)
 {
     const int sourceLength = source.getNumSamples();
     const int sourceChannels = source.getNumChannels();
-    if (sourceSampleRate <= 0.0 || sourceChannels <= 0 || sourceLength <= 0)
+    if (sourceSampleRate <= 0.0 || outputSampleRate <= 0.0
+        || sourceChannels <= 0 || sourceLength <= 0)
         return;
 
     startSample = juce::jlimit(0, sourceLength, startSample);
@@ -27,18 +29,32 @@ void NoteAudition::play(const juce::AudioBuffer<float>& source, double sourceSam
     auto& slot = slots_[static_cast<size_t>(slotIndex)];
     auto& clip = slot.clip;
 
-    // Prepare the clip up front: mono with 5 ms fades to avoid clicks.
-    clip.sampleRate = sourceSampleRate;
-    clip.mono.setSize(1, numSamples);
-    clip.mono.clear();
+    // Prepare at the output sample rate on the message thread: downmix to mono,
+    // convert the output rate, then apply 5 ms fades at that rate.
+    clip.sampleRate = outputSampleRate;
+    juce::AudioBuffer<float> mono(1, numSamples);
+    mono.clear();
     const float channelGain = 1.0f / static_cast<float>(sourceChannels);
     for (int ch = 0; ch < sourceChannels; ++ch)
-        clip.mono.addFrom(0, 0, source, ch, startSample, numSamples, channelGain);
+        mono.addFrom(0, 0, source, ch, startSample, numSamples, channelGain);
 
-    const int fade = juce::jmin(numSamples / 2, static_cast<int>(TimeCoordinate::secondsToSamples(0.005, sourceSampleRate)));
+    if (sourceSampleRate != outputSampleRate) {
+        ResamplingManager resampler;
+        const auto resampled = resampler.resample(
+            mono.getReadPointer(0), static_cast<size_t>(numSamples),
+            sourceSampleRate, outputSampleRate);
+        clip.mono.setSize(1, static_cast<int>(resampled.size()));
+        clip.mono.copyFrom(0, 0, resampled.data(), static_cast<int>(resampled.size()));
+    } else {
+        clip.mono = std::move(mono);
+    }
+
+    const int clipLength = clip.mono.getNumSamples();
+    const int fade = juce::jmin(
+        clipLength / 2, static_cast<int>(TimeCoordinate::secondsToSamples(0.005, outputSampleRate)));
     if (fade > 0) {
         clip.mono.applyGainRamp(0, 0, fade, 0.0f, 1.0f);
-        clip.mono.applyGainRamp(0, numSamples - fade, fade, 1.0f, 0.0f);
+        clip.mono.applyGainRamp(0, clipLength - fade, fade, 1.0f, 0.0f);
     }
 
     slot.generation = generation;
@@ -133,7 +149,7 @@ void NoteAudition::mixIntoBuffer(juce::AudioBuffer<float>& output, int numSample
         if (playingSlot_ >= 0)
             returnSlot(playingSlot_);
         playingSlot_ = -1;
-        position_ = 0.0;
+        position_ = 0;
         appliedStopGeneration_ = stopGeneration;
     }
 
@@ -170,42 +186,40 @@ void NoteAudition::mixIntoBuffer(juce::AudioBuffer<float>& output, int numSample
         if (playingSlot_ >= 0)
             returnSlot(playingSlot_);
         playingSlot_ = incomingSlot;
-        position_ = 0.0;
+        position_ = 0;
     }
 
-    if (playingSlot_ < 0 || outputSampleRate <= 0.0)
+    if (playingSlot_ < 0)
         return;
 
     const auto& clip = slots_[static_cast<size_t>(playingSlot_)].clip;
-    const int clipLength = clip.mono.getNumSamples();
-    if (position_ >= static_cast<double>(clipLength - 1)) {
+    if (clip.sampleRate != outputSampleRate) {
         returnSlot(playingSlot_);
         playingSlot_ = -1;
-        position_ = 0.0;
+        position_ = 0;
         return;
     }
 
-    const float* src = clip.mono.getReadPointer(0);
-    const double step = clip.sampleRate / outputSampleRate;
-    const int outChannels = output.getNumChannels();
-    numSamples = juce::jmin(numSamples, output.getNumSamples());
-
-    for (int i = 0; i < numSamples; ++i) {
-        const int index = static_cast<int>(position_);
-        if (index >= clipLength - 1)
-            break;
-        // Linear interpolation is good enough for audition when the sample rates differ.
-        const float frac = static_cast<float>(position_ - static_cast<double>(index));
-        const float sample = src[index] + (src[index + 1] - src[index]) * frac;
-        for (int ch = 0; ch < outChannels; ++ch)
-            output.addSample(ch, i, sample);
-        position_ += step;
-    }
-
-    if (position_ >= static_cast<double>(clipLength - 1)) {
+    const int clipLength = clip.mono.getNumSamples();
+    if (position_ >= clipLength) {
         returnSlot(playingSlot_);
         playingSlot_ = -1;
-        position_ = 0.0;
+        position_ = 0;
+        return;
+    }
+
+    const int outChannels = output.getNumChannels();
+    const int samplesToCopy = juce::jmin(numSamples, output.getNumSamples(), clipLength - position_);
+    if (samplesToCopy > 0) {
+        for (int ch = 0; ch < outChannels; ++ch)
+            output.addFrom(ch, 0, clip.mono, 0, position_, samplesToCopy);
+        position_ += samplesToCopy;
+    }
+
+    if (position_ >= clipLength) {
+        returnSlot(playingSlot_);
+        playingSlot_ = -1;
+        position_ = 0;
     }
 }
 

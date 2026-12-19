@@ -218,6 +218,12 @@ struct PluginProcessorARALifecycleTestAccess
     {
         return processor.auditionRoute_.load(std::memory_order_acquire);
     }
+
+    static void mixDocumentAuditions(OpenTuneAudioProcessor& processor,
+                                     juce::AudioBuffer<float>& buffer, double sampleRate)
+    {
+        processor.mixDocumentAuditions(buffer, buffer.getNumSamples(), sampleRate);
+    }
 };
 }
 
@@ -325,6 +331,8 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
         auto processor = std::make_unique<OpenTune::OpenTuneAudioProcessor>();
         processor->setRateAndBufferSizeDetails(rate, samples);
         processor->prepareToPlay(rate, samples);
+        expect(processor->getKeyboardAuditionSampleRate() == rate,
+               "unbound_keyboard_audition_rate_did_not_use_device_rate");
         auto* local = ProcessorAccess::localAudition(*processor);
         if (!expect(local != nullptr, "unbound_processor_missing_local_audition"))
             return false;
@@ -921,6 +929,37 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
         controller->unsubscribeRenderTerminalCallback(dedupSubscription);
     }
 
+    // Keyboard audition output-rate ownership: before any mixer claim all
+    // prepared editor renderers must agree; a claimed mixer alone owns the rate.
+    {
+        auto& route = *controller->getAuditionRoute();
+        expect(route.keyboardMixer.load(std::memory_order_acquire) == nullptr,
+               "keyboard_mixer_claimed_before_any_audio");
+        firstEditor.releaseResources();
+        secondEditor.releaseResources();
+        expect(controller->getKeyboardAuditionSampleRate() == 0.0
+                   && firstProcessor->getKeyboardAuditionSampleRate() == 0.0
+                   && secondProcessor->getKeyboardAuditionSampleRate() == 0.0,
+               "keyboard_rate_without_prepared_editor_was_not_zero");
+
+        prepare(firstEditor, initialSampleRate);
+        expect(controller->getKeyboardAuditionSampleRate() == initialSampleRate
+                   && firstProcessor->getKeyboardAuditionSampleRate() == initialSampleRate
+                   && secondProcessor->getKeyboardAuditionSampleRate() == initialSampleRate,
+               "keyboard_rate_without_mixer_ignored_single_prepared_editor");
+
+        prepare(secondEditor, initialSampleRate);
+        expect(controller->getKeyboardAuditionSampleRate() == initialSampleRate
+                   && firstProcessor->getKeyboardAuditionSampleRate() == initialSampleRate,
+               "keyboard_rate_without_mixer_ignored_agreed_editors");
+
+        prepare(secondEditor, switchedSampleRate);
+        expect(controller->getKeyboardAuditionSampleRate() == 0.0
+                   && firstProcessor->getKeyboardAuditionSampleRate() == 0.0
+                   && secondProcessor->getKeyboardAuditionSampleRate() == 0.0,
+               "keyboard_rate_without_mixer_predicted_conflicting_rates");
+    }
+
     // A view-only instance borrows the keyboard audition route.
     {
         auto viewProcessor = std::make_unique<OpenTune::OpenTuneAudioProcessor>();
@@ -939,6 +978,34 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
                    "view_only_instance_did_not_borrow_the_audition_route");
         expect(viewRoute->keyboardAudition.load(std::memory_order_acquire) != nullptr,
                "view_only_keyboard_source_not_published");
+        expect(viewProcessor->getSampleRate() == 0.0,
+               "view_only_processor_unexpectedly_prepared");
+        expect(viewProcessor->getKeyboardAuditionSampleRate() == 0.0,
+               "view_only_keyboard_rate_predicted_ambiguous_rate");
+
+        // Real audio-thread ownership claim: the second editor renderer claims
+        // keyboardMixer first while both renderers are prepared at different
+        // rates; only then does the view resolve the claimed mixer's rate.
+        {
+            juce::AudioBuffer<float> scratch(1, 64);
+            scratch.clear();
+            OpenTune::PluginProcessorARALifecycleTestAccess::mixDocumentAuditions(
+                *secondProcessor, scratch, switchedSampleRate);
+        }
+        expect(viewRoute->keyboardMixer.load(std::memory_order_acquire)
+                   == static_cast<juce::ARAEditorRenderer*>(&secondEditor),
+               "second_audio_mixer_did_not_claim_keyboard_mix");
+        expect(viewProcessor->getKeyboardAuditionSampleRate() == switchedSampleRate
+                   && controller->getKeyboardAuditionSampleRate() == switchedSampleRate,
+               "view_only_keyboard_rate_ignored_claimed_second_mixer");
+        secondEditor.releaseResources();
+        expect(viewProcessor->getKeyboardAuditionSampleRate() == 0.0
+                   && controller->getKeyboardAuditionSampleRate() == 0.0,
+               "keyboard_rate_fell_back_from_unprepared_mixer");
+        prepare(secondEditor, switchedSampleRate);
+        expect(viewProcessor->getKeyboardAuditionSampleRate() == switchedSampleRate
+                   && controller->getKeyboardAuditionSampleRate() == switchedSampleRate,
+               "keyboard_rate_not_restored_after_mixer_reprepare");
 
         // 渲染工作态订阅：每个信号都置 RenderWork 脏位（不依赖预听 sink），
         // 仅 Completed/Failed 按既有 (key, completed) 契约转发给预听。

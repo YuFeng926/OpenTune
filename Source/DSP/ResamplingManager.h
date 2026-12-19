@@ -51,12 +51,14 @@ public:
         const float* input, size_t inputLength, double inputSR, double targetSR,
         int64_t firstInputSample, int64_t firstOutputSample, int outputLength);
 
-private:
+    /** Zero-start full-clip resample. Output length follows sampleRateProject and
+     * is at least one sample for non-empty input. */
     std::vector<float> resample(
         const float* input, size_t inputLength,
         double inputSR, double targetSR
     );
 
+private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ResamplingManager)
 };
 

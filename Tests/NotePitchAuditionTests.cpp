@@ -1,5 +1,9 @@
 #include "Audio/NotePitchAudition.h"
+#include "DSP/ResamplingManager.h"
+#include "Utils/NoteAudition.h"
+#include "Utils/TimeCoordinate.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -432,8 +436,269 @@ struct AuditionRealtimeTestAccess {
 };
 } // namespace OpenTune
 
+namespace
+{
+void runNoteAuditionTests()
+{
+    using OpenTune::NoteAudition;
+
+    // Same rate: slice + downmix to mono, 5 ms fades at the output rate, additive
+    // into every output channel.
+    {
+        NoteAudition audition;
+        constexpr double rate = 48000.0;
+        juce::AudioBuffer<float> source(2, 1200);
+        for (int i = 0; i < source.getNumSamples(); ++i) {
+            source.setSample(0, i, 0.25f);
+            source.setSample(1, i, 0.75f);
+        }
+        audition.play(source, rate, rate, 100, 1000);
+        juce::AudioBuffer<float> output(2, 512);
+        for (int ch = 0; ch < output.getNumChannels(); ++ch)
+            std::fill_n(output.getWritePointer(ch), output.getNumSamples(), 0.5f);
+        expectNoAllocation([&] { audition.mixIntoBuffer(output, 512, rate); },
+                           "note audition same-rate mix must not allocate");
+        expect(output.getSample(0, 0) == 0.5f && output.getSample(1, 0) == 0.5f,
+               "note audition same-rate fade-in start must be silent");
+        // Mono = (0.25 + 0.75) / 2 = 0.5; 5 ms fade-in at 48 kHz is 240 samples.
+        expect(output.getSample(0, 240) == 1.0f && output.getSample(1, 240) == 1.0f,
+               "note audition same-rate mix must be additive on every channel");
+        expect(output.getSample(0, 511) == 1.0f && output.getSample(1, 511) == 1.0f,
+               "note audition same-rate steady samples changed inside block");
+    }
+
+    // Block partitioning does not change the prepared clip; the last sample plays
+    // and the slot is returned once clipLength is reached.
+    {
+        NoteAudition audition;
+        constexpr double rate = 48000.0;
+        juce::AudioBuffer<float> source(1, 1000);
+        std::fill_n(source.getWritePointer(0), source.getNumSamples(), 0.25f);
+
+        audition.play(source, rate, rate, 0, 1000);
+        juce::AudioBuffer<float> single(1, 1500);
+        single.clear();
+        audition.mixIntoBuffer(single, 1500, rate);
+        expect(std::abs(single.getSample(0, 999) - 0.25f / 240.0f) < 1.0e-6f,
+               "note audition last sample must be mixed");
+        expect(single.getSample(0, 1000) == 0.0f,
+               "note audition mixed past clipLength");
+
+        audition.play(source, rate, rate, 0, 1000);
+        juce::AudioBuffer<float> blocked(1, 1500);
+        blocked.clear();
+        juce::AudioBuffer<float> block(1, 128);
+        for (int offset = 0; offset < 1000; offset += 128) {
+            block.clear();
+            audition.mixIntoBuffer(block, 128, rate);
+            blocked.copyFrom(0, offset, block, 0, 0, std::min(128, 1000 - offset));
+        }
+        expect(std::equal(single.getReadPointer(0), single.getReadPointer(0) + 1000,
+                          blocked.getReadPointer(0)),
+               "note audition block partitioning changed the prepared clip");
+        block.clear();
+        audition.mixIntoBuffer(block, 128, rate);
+        expect(block.getMagnitude(0, 0, 128) == 0.0f,
+               "note audition replayed after completion");
+    }
+
+    // A one-sample clip: no fade fits, the single sample plays and then releases.
+    {
+        NoteAudition audition;
+        constexpr double rate = 48000.0;
+        juce::AudioBuffer<float> source(1, 1);
+        source.setSample(0, 0, 0.25f);
+        audition.play(source, rate, rate, 0, 1);
+        juce::AudioBuffer<float> output(1, 64);
+        std::fill_n(output.getWritePointer(0), 64, 0.5f);
+        audition.mixIntoBuffer(output, 64, rate);
+        expect(output.getSample(0, 0) == 0.75f,
+               "note audition single-sample clip not mixed");
+        expect(output.getSample(0, 1) == 0.5f && output.getSample(0, 63) == 0.5f,
+               "note audition single-sample clip wrote past its length");
+        juce::AudioBuffer<float> after(1, 64);
+        after.clear();
+        audition.mixIntoBuffer(after, 64, rate);
+        expect(after.getMagnitude(0, 0, 64) == 0.0f,
+               "note audition single-sample clip was replayed");
+    }
+
+    // Different rate: prepared at the output rate with output-rate fades; the
+    // clip spans the projected output length and stops after its last sample.
+    {
+        NoteAudition audition;
+        constexpr double sourceRate = 16000.0;
+        constexpr double outputRate = 48000.0;
+        constexpr int sourceSamples = 500;
+        juce::AudioBuffer<float> source(1, sourceSamples);
+        std::fill_n(source.getWritePointer(0), sourceSamples, 0.25f);
+        OpenTune::ResamplingManager resampler;
+        const auto raw = resampler.resample(source.getReadPointer(0),
+                                            static_cast<size_t>(sourceSamples),
+                                            sourceRate, outputRate);
+        const int expectedLength = static_cast<int>(
+            OpenTune::TimeCoordinate::sampleRateProject(sourceSamples, sourceRate, outputRate));
+        expect(expectedLength == 1500 && static_cast<int>(raw.size()) == expectedLength,
+               "note audition resample length contract changed");
+
+        audition.play(source, sourceRate, outputRate, 0, sourceSamples);
+        juce::AudioBuffer<float> output(1, 1500);
+        output.clear();
+        juce::AudioBuffer<float> block(1, 256);
+        for (int offset = 0; offset < expectedLength; offset += 256) {
+            block.clear();
+            audition.mixIntoBuffer(block, 256, outputRate);
+            output.copyFrom(0, offset, block, 0, 0, std::min(256, expectedLength - offset));
+        }
+        expect(output.getSample(0, 0) == 0.0f,
+               "note audition resampled fade-in start must be silent");
+        expect(std::abs(output.getSample(0, 239) - raw[239]) > 1.0e-6f && output.getSample(0, 240) == raw[240],
+               "note audition fade must use the output rate");
+        expect(output.getSample(0, 750) == raw[750],
+               "note audition resampled middle sample does not match prepared output");
+        expect(output.getSample(0, 1259) == raw[1259] && output.getSample(0, 1260) == raw[1260]
+                   && std::abs(output.getSample(0, 1261) - raw[1261]) > 1.0e-6f,
+               "note audition fade-out must use the output rate");
+        expect(output.getSample(0, expectedLength - 1) != 0.0f
+                   && output.getSample(0, expectedLength - 1) != raw[expectedLength - 1],
+               "note audition resampled last sample must be mixed with the fade tail");
+        block.clear();
+        audition.mixIntoBuffer(block, 256, outputRate);
+        expect(block.getMagnitude(0, 0, 256) == 0.0f,
+               "note audition resampled clip was replayed after completion");
+    }
+
+    // Extreme downsampling keeps at least one prepared sample and no more.
+    {
+        NoteAudition audition;
+        juce::AudioBuffer<float> source(1, 1);
+        source.setSample(0, 0, 0.25f);
+        OpenTune::ResamplingManager resampler;
+        const auto raw = resampler.resample(source.getReadPointer(0), size_t{1}, 48000.0, 8000.0);
+        expect(raw.size() == 1,
+               "note audition extreme-downsample resample did not keep one sample");
+        audition.play(source, 48000.0, 8000.0, 0, 1);
+        juce::AudioBuffer<float> output(1, 64);
+        std::fill_n(output.getWritePointer(0), 64, 0.5f);
+        audition.mixIntoBuffer(output, 64, 8000.0);
+        expect(output.getSample(0, 0) == 0.5f + raw[0]
+                   && output.getSample(0, 1) == 0.5f && output.getSample(0, 63) == 0.5f,
+               "note audition extreme-downsample clip did not play exactly one sample");
+        juce::AudioBuffer<float> after(1, 64);
+        after.clear();
+        audition.mixIntoBuffer(after, 64, 8000.0);
+        expect(after.getMagnitude(0, 0, 64) == 0.0f,
+               "note audition extreme-downsample clip was replayed");
+    }
+
+    // Rate mismatch or an invalid output rate stops and releases the clip; a
+    // later block at the prepared rate must not resume it.
+    {
+        NoteAudition audition;
+        constexpr double rate = 48000.0;
+        juce::AudioBuffer<float> source(1, 4000);
+        std::fill_n(source.getWritePointer(0), source.getNumSamples(), 0.25f);
+        juce::AudioBuffer<float> block(1, 128);
+
+        audition.play(source, rate, rate, 0, 4000);
+        block.clear();
+        audition.mixIntoBuffer(block, 128, rate);
+        expect(block.getMagnitude(0, 0, 128) > 0.0f,
+               "note audition prepared clip was not audible");
+        block.clear();
+        audition.mixIntoBuffer(block, 128, 44100.0);
+        expect(block.getMagnitude(0, 0, 128) == 0.0f,
+               "note audition played a clip at a mismatched rate");
+        block.clear();
+        audition.mixIntoBuffer(block, 128, rate);
+        expect(block.getMagnitude(0, 0, 128) == 0.0f,
+               "note audition resumed a clip after a rate mismatch");
+
+        audition.play(source, rate, rate, 0, 4000);
+        block.clear();
+        audition.mixIntoBuffer(block, 128, rate);
+        expect(block.getMagnitude(0, 0, 128) > 0.0f,
+               "note audition restarted clip was not audible");
+        block.clear();
+        audition.mixIntoBuffer(block, 128, 0.0);
+        expect(block.getMagnitude(0, 0, 128) == 0.0f,
+               "note audition played at an invalid output rate");
+        block.clear();
+        audition.mixIntoBuffer(block, 128, rate);
+        expect(block.getMagnitude(0, 0, 128) == 0.0f,
+               "note audition resumed a clip after an invalid rate");
+
+        audition.play(source, rate, rate, 0, 4000);
+        block.clear();
+        audition.mixIntoBuffer(block, 128, 44100.0);
+        expect(block.getMagnitude(0, 0, 128) == 0.0f,
+               "note audition pending clip played at a mismatched rate");
+        block.clear();
+        audition.mixIntoBuffer(block, 128, rate);
+        expect(block.getMagnitude(0, 0, 128) == 0.0f,
+               "note audition pending clip resumed after a rate mismatch");
+    }
+
+    // Stop and replacement requests stay isolated by generation.
+    {
+        NoteAudition audition;
+        constexpr double rate = 48000.0;
+        juce::AudioBuffer<float> first(1, 2000);
+        std::fill_n(first.getWritePointer(0), first.getNumSamples(), 0.25f);
+        juce::AudioBuffer<float> second(1, 2000);
+        std::fill_n(second.getWritePointer(0), second.getNumSamples(), 0.5f);
+        juce::AudioBuffer<float> output(1, 512);
+
+        audition.play(first, rate, rate, 0, 2000);
+        output.clear();
+        audition.mixIntoBuffer(output, 512, rate);
+        expect(output.getSample(0, 300) == 0.25f,
+               "note audition first request was not audible");
+
+        audition.stop();
+        output.clear();
+        audition.mixIntoBuffer(output, 512, rate);
+        expect(output.getMagnitude(0, 0, 512) == 0.0f,
+               "note audition stop left the clip audible");
+
+        audition.play(second, rate, rate, 0, 2000);
+        output.clear();
+        audition.mixIntoBuffer(output, 512, rate);
+        expect(output.getSample(0, 300) == 0.5f,
+               "note audition request after stop was not audible");
+
+        audition.play(first, rate, rate, 0, 2000);
+        output.clear();
+        audition.mixIntoBuffer(output, 300, rate);
+        expect(output.getSample(0, 250) == 0.25f,
+               "note audition replacement setup failed");
+        audition.play(second, rate, rate, 0, 2000);
+        output.clear();
+        audition.mixIntoBuffer(output, 512, rate);
+        expect(output.getSample(0, 250) == 0.5f && output.getSample(0, 300) == 0.5f,
+               "note audition new request did not replace the playing clip");
+
+        audition.play(first, rate, rate, 0, 2000);
+        audition.play(second, rate, rate, 0, 2000);
+        output.clear();
+        audition.mixIntoBuffer(output, 512, rate);
+        expect(output.getSample(0, 300) == 0.5f,
+               "note audition stale pending request was mixed");
+
+        audition.stop();
+        audition.play(first, rate, rate, 0, 2000);
+        output.clear();
+        audition.mixIntoBuffer(output, 512, rate);
+        expect(output.getSample(0, 300) == 0.25f,
+               "note audition request after stop was silenced by the stop generation");
+    }
+}
+} // namespace
+
 int main()
 {
+    runNoteAuditionTests();
+
     auto source = makeSineSource(8000);
 
     // A positive origin shifts frames later. Zero-origin lookup skips frame 9,

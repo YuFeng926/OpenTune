@@ -17,16 +17,24 @@ namespace OpenTune {
  * play/stop are called on the message thread, mixIntoBuffer on the audio thread.
  * PCM moves through three fixed slots; only the message thread constructs or
  * destroys it, while the audio thread transfers slot ownership atomically.
+ *
+ * Output sample-rate conversion happens in play(): the clip is stored as mono PCM
+ * at the prepared output sample rate, with 5 ms fades applied on that rate. The
+ * audio thread only copies whole samples and checks that the prepared rate still
+ * matches the current output rate.
  */
 class NoteAudition {
 public:
     NoteAudition() = default;
 
     /// Play numSamples of source from startSample (replaces whatever is playing).
+    /// sourceSampleRate is the rate of source; outputSampleRate is the rate the
+    /// clip is prepared at and later mixed at.
     void play(const juce::AudioBuffer<float>& source, double sourceSampleRate,
-              int startSample, int numSamples);
+              double outputSampleRate, int startSample, int numSamples);
     void stop();
 
+    /// Mixes the prepared clip when its prepared sample rate equals outputSampleRate.
     void mixIntoBuffer(juce::AudioBuffer<float>& output, int numSamples, double outputSampleRate);
 
     static constexpr double kMaxDurationSeconds = 4.0;
@@ -35,6 +43,7 @@ private:
     enum class SlotState : uint8_t { Free, Building, Pending, Playing, Returned };
 
     struct Clip {
+        /// Mono PCM prepared at sampleRate (the output sample rate).
         juce::AudioBuffer<float> mono;
         double sampleRate = 44100.0;
     };
@@ -57,7 +66,7 @@ private:
 
     // Audio thread only.
     int playingSlot_ = -1;
-    double position_ = 0.0;
+    int position_ = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(NoteAudition)
 };

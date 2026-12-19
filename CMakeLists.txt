@@ -1924,6 +1924,8 @@ if(OPENTUNE_BUILD_TESTS)
         Tests/NotePitchAuditionTests.cpp
         Source/Audio/NotePitchAudition.cpp
         Source/DSP/PhaseVocoderPitchShifter.cpp
+        Source/DSP/ResamplingManager.cpp
+        Source/Utils/NoteAudition.cpp
         Source/Utils/TimeCoordinate.cpp
     )
     target_include_directories(OpenTuneNotePitchAuditionTests PRIVATE

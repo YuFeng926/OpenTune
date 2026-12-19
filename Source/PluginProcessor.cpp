@@ -1781,6 +1781,19 @@ const PlayHeadState& OpenTuneAudioProcessor::getPlayHeadState() const noexcept
 }
 #endif // JucePlugin_Enable_ARA
 
+double OpenTuneAudioProcessor::getKeyboardAuditionSampleRate() const
+{
+#if JucePlugin_Enable_ARA
+    if (isBoundToARA())
+    {
+        if (auto* dc = getDocumentController())
+            return dc->getKeyboardAuditionSampleRate();
+        return 0.0;
+    }
+#endif
+    return getSampleRate();
+}
+
 #if JucePlugin_Enable_ARA
 void OpenTuneAudioProcessor::didBindToARA() noexcept
 {

@@ -263,6 +263,9 @@ public:
 #endif
 
     double getSampleRate() const { return currentSampleRate_.load(std::memory_order_relaxed); }
+    /// Output sample rate the keyboard audition is mixed at: the ARA document's
+    /// mixer/prepared editor rate when ARA-bound, otherwise this processor's rate.
+    double getKeyboardAuditionSampleRate() const;
     
     // 音频以固定 44.1kHz 存储，用于存储音频数据的采样-时间转换
     // 注意：此采样率用于音频数据存储，与设备采样率（currentSampleRate_）可能不同
