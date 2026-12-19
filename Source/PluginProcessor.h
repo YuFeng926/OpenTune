@@ -1020,7 +1020,8 @@ public:
 
 #if JucePlugin_Build_Standalone
     // 三个数据函数不发结构通知：调用方的产品命令在条目入栈后统一发一次。
-    std::optional<SplitOutcome> splitPlacementAtSeconds(int trackId, int placementIndex, double splitSeconds);
+    // frameBoundary 是规划确定的 F0 帧边界（规划与执行共用同一权威边界）。
+    std::optional<SplitOutcome> splitPlacementAtSeconds(int trackId, int placementIndex, int frameBoundary);
     std::optional<MergeOutcome> mergePlacements(int trackId, uint64_t leadingPlacementId, uint64_t trailingPlacementId, int targetPlacementIndex);
     std::optional<DeleteOutcome> deletePlacement(int trackId, int placementIndex);
     bool deleteTrack(int trackId, int visibleTrackCount);

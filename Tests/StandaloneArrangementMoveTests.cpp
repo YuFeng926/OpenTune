@@ -513,10 +513,16 @@ bool testSplitMergeHistorySurvivesBothReplayDirections()
     if (!commitGain(processor, 0, original.placementId, 0.5, "could not commit pre-split gain"))
         return false;
     const auto snapshot = processor.getContentSnapshot(original.contentKey);
+    // 规划确定 F0 帧边界（2.0 s = 1.0 s 偏移 → 帧 100），执行直接使用该边界。
+    const auto splitPlan = OpenTune::planPlacementSplit(original, *snapshot, 2.0);
+    if (!expect(splitPlan.issue == OpenTune::PlacementSplitIssue::None
+                    && splitPlan.frameBoundary == 100
+                    && near(splitPlan.timelineSeconds, 2.0),
+                "split plan must carry the F0 frame boundary"))
+        return false;
     OpenTune::SplitOutcome splitOutcome;
     if (!expect(OpenTune::performPlacementSplit(processor, 0, original.placementId,
-                                                OpenTune::planPlacementSplit(original, *snapshot, 2.0),
-                                                splitOutcome).undoEntryId != 0,
+                                                splitPlan, splitOutcome).undoEntryId != 0,
                 "could not split the original placement"))
         return false;
 

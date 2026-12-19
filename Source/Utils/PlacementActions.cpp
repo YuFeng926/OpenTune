@@ -697,7 +697,7 @@ PlacementSplitPlan planPlacementSplit(const StandaloneArrangement::Placement& pl
     const auto leadingSamples = boundarySample - content.firstCanonicalSample;
     if (leadingSamples <= 0 || leadingSamples >= content.audioBuffer->getNumSamples())
         return {PlacementSplitIssue::BoundaryOutsideAudio, 0.0};
-    return {PlacementSplitIssue::None, placement.timelineStartSeconds + splitOffset};
+    return {PlacementSplitIssue::None, placement.timelineStartSeconds + splitOffset, boundary};
 }
 
 PlacementMergePlan planPlacementMerge(int leadingTrackId, const StandaloneArrangement::Placement& leading,
@@ -948,7 +948,7 @@ PlacementCommandResult performPlacementSplit(OpenTuneAudioProcessor& processor, 
     if (plan.issue != PlacementSplitIssue::None)
         return {};
     const int index = processor.findPlacementIndexById(trackId, placementId);
-    const auto split = processor.splitPlacementAtSeconds(trackId, index, plan.timelineSeconds);
+    const auto split = processor.splitPlacementAtSeconds(trackId, index, plan.frameBoundary);
     if (!split)
         return {};
     outcome = *split;

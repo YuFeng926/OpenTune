@@ -134,6 +134,8 @@ enum class PlacementSplitIssue { None, OutOfRange, ContentUnavailable, TimeGridE
 struct PlacementSplitPlan {
     PlacementSplitIssue issue = PlacementSplitIssue::None;
     double timelineSeconds = 0.0;
+    // 规划确定的 F0 帧边界；执行直接使用该边界，不再就近取整。
+    int frameBoundary = 0;
 };
 
 enum class PlacementMergeIssue { None, SamePlacement, DifferentTracks, NotAdjacent, MetadataMismatch,

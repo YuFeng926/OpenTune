@@ -2685,7 +2685,7 @@ int OpenTuneAudioProcessor::findPlacementIndexById(int trackId, uint64_t placeme
     return standaloneArrangement_->findPlacementIndexById(trackId, placementId);
 }
 
-std::optional<SplitOutcome> OpenTuneAudioProcessor::splitPlacementAtSeconds(int trackId, int placementIndex, double splitSeconds)
+std::optional<SplitOutcome> OpenTuneAudioProcessor::splitPlacementAtSeconds(int trackId, int placementIndex, int frameBoundary)
 {
     jassert(juce::MessageManager::existsAndIsCurrentThread());
     if (trackId < 0 || trackId >= MAX_TRACKS) {
@@ -2700,14 +2700,7 @@ std::optional<SplitOutcome> OpenTuneAudioProcessor::splitPlacementAtSeconds(int 
         return std::nullopt;
     }
     const auto selectionBefore = standaloneArrangement_->getSelectionState();
-
-    const double requestedOffsetSeconds = splitSeconds - originalPlacement.timelineStartSeconds;
     constexpr double minDurationSeconds = 0.1;
-    if (requestedOffsetSeconds <= minDurationSeconds
-        || requestedOffsetSeconds >= originalPlacement.durationSeconds - minDurationSeconds) {
-        AppLogger::log("Split rejected: split point out of valid placement range");
-        return std::nullopt;
-    }
 
     const auto originalSnapshot = getContentSnapshot(originalPlacement.contentKey);
     if (!originalSnapshot
@@ -2738,9 +2731,7 @@ std::optional<SplitOutcome> OpenTuneAudioProcessor::splitPlacementAtSeconds(int 
     const int f0FrameCount = static_cast<int>(f0Curve.getOriginalF0().size());
     const F0Timeline f0Timeline = F0Timeline::forCurve(f0Curve);
 
-    // identity grid：content-local source 秒 == output 秒。
-    const double requestedSourceSeconds = originalPlacement.clipInSeconds + requestedOffsetSeconds;
-    const int frameBoundary = f0Timeline.nearestFrameBoundary(requestedSourceSeconds);
+    // 规划确定唯一 F0 帧边界，执行直接使用；identity grid 下 content-local source 秒 == output 秒。
     if (frameBoundary <= 0 || frameBoundary >= f0FrameCount) {
         AppLogger::log("Split rejected: nearest F0 frame boundary has no frames on both sides");
         return std::nullopt;
