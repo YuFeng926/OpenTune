@@ -4713,7 +4713,6 @@ void PianoRollComponent::setGridStyle(PianoGridStyle gridStyle)
     if (gridStyle_ == gridStyle) return;
     gridStyle_ = gridStyle;
     staticDirty_ = true;
-    contentDirty_ = true;
 
     repaint();
 }
