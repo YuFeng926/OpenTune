@@ -424,51 +424,8 @@ void CaptureSession::tick()
         }
     }
 
-    // 3. Read Processing segments' F0 state directly from content owner.
-    {
-        std::vector<ContentKey> keysToRender;
-
-        {
-            std::lock_guard<std::mutex> lock(mutableMutex_);
-
-            auto it = mutableSegments_.begin();
-            while (it != mutableSegments_.end()) {
-                auto& seg = **it;
-                const auto state = seg.getState();
-                if (state != SegmentState::Processing) {
-                    ++it;
-                    continue;
-                }
-
-                const auto& analysis = seg.content->content().analysis;
-                const OriginalF0State f0State = analysis.originalF0State;
-                // F0 render gate 以 owner 实际数据为准（等价 hasUsableOriginalF0），
-                // 不以 originalF0State 枚举单独放行。
-                const bool hasUsableOriginalF0 = analysis.pitchCurve != nullptr
-                    && analysis.pitchCurve->hasUsableOriginalF0();
-
-                if (hasUsableOriginalF0) {
-                    // F0 可用跃迁（含首次观察即可用）：提交一次全量渲染，
-                    // 等待 onRenderComplete 回调。状态记录+跃迁检测：tick 每轮只观察比对，
-                    // requestFullRender 仅出现在跃迁路径，无"每 tick 触发"残留。
-                    // 重复提交会在渲染窗口内（>33ms）把 Running chunk 取消并重启，
-                    // 30Hz tick 下渲染永远无法完成。
-                    if (seg.lastObservedF0State != OriginalF0State::Ready)
-                        keysToRender.push_back(seg.contentKey);
-                }
-                // 记录本次观察基线：render gate 以可用 F0 数据为准，可用即归一化为 Ready。
-                seg.lastObservedF0State = hasUsableOriginalF0 ? OriginalF0State::Ready : f0State;
-
-                ++it;
-            }
-        }
-
-        if (bindings_.requestFullRender) {
-            for (const auto& key : keysToRender)
-                bindings_.requestFullRender(key);
-        }
-
-    }
+    // Pending captures that became Processing on the F0 completion event are rendered
+    // by requestFullContentRender there; render completion calls onRenderComplete.
 
     if (anyChange)
         publishSegmentsView();
@@ -1215,10 +1172,8 @@ void CaptureSession::trimOverlappedSegments(const std::vector<std::pair<int64_t,
 
                 TrimPiece piece;
                 piece.hasCurve = newSeg->content->content().analysis.pitchCurve != nullptr;
-                // A Processing piece with a sliced curve is submitted by the callback
-                // below; record the baseline so tick() does not submit it a second time.
-                if (state == SegmentState::Processing && piece.hasCurve)
-                    newSeg->lastObservedF0State = OriginalF0State::Ready;
+                // A Processing piece with a sliced curve is submitted once by the
+                // requestFullRender callback below.
                 piece.segment = std::move(newSeg);
                 action.pieces.push_back(std::move(piece));
             }

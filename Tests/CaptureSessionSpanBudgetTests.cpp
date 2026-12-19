@@ -1012,6 +1012,7 @@ bool testProcessingWithCurveCallbacksDiscardOldKey()
         return false;
 
     // 新 key 正常完成 F0 提交后 tick 推进。
+    const int fullRenderAfterTrim = counters.fullRender;
     auto committed = std::make_shared<OpenTune::PitchCurve>();
     committed->setHopSize(64);
     committed->setSampleRate(48000.0);
@@ -1020,7 +1021,8 @@ bool testProcessingWithCurveCallbacksDiscardOldKey()
         return false;
     session.tick();
 
-    return counters.fullRender > 0 && kept->getState() != SegmentState::Failed;
+    return fullRenderAfterTrim > 0 && counters.fullRender == fullRenderAfterTrim
+        && kept->getState() != SegmentState::Failed;
 }
 
 bool testProcessingWithoutCurveRefreshesNewKey()
