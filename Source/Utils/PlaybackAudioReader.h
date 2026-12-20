@@ -105,9 +105,9 @@ inline int readPlaybackAudio(const PlaybackReadRequest& request,
             request.source.contentKey, snapshot->contentRevision, snapshot->timeGridRevision,
             request.readStartSample, destination, destinationStartSample, count, request.targetSampleRate);
     } else {
-        if (!isPreparedDryAtRate(request.source, request.targetSampleRate))
-            return 0;
         const auto& dry = request.source.preparedDry;
+        if (!dry.buffer || dry.sampleRate != request.targetSampleRate)
+            return 0;
         wrote = PlaybackReaderDetail::copyPcm(*dry.buffer, dry.firstPreparedSample,
             request.readStartSample, count, destination, destinationStartSample);
         if (wrote > 0 && request.source.renderCache)

@@ -15,7 +15,7 @@
 #include <mutex>
 #include <utility>
 
-#include "../DSP/ResamplingManager.h"
+#include "CDSPResampler.h"
 #include "../DSP/PhaseVocoderPitchShifter.h"
 #include "../Utils/TimeCoordinate.h"
 
@@ -25,6 +25,79 @@ namespace {
 constexpr float kPreviewGain = 0.7f;
 constexpr double kMinPreviewSeconds = 0.3;
 constexpr double kFadeSeconds = 0.01;
+constexpr int kResampleInputBlockSamples = 4096;
+
+std::vector<float> resampleMono(const float* input, size_t inputLength,
+                                int inputSR, int targetSR,
+                                const std::atomic<bool>* stopRequested)
+{
+    if (input == nullptr || inputLength == 0 || inputSR <= 0 || targetSR <= 0)
+        return {};
+    const auto cancelled = [stopRequested]() {
+        return stopRequested != nullptr
+            && stopRequested->load(std::memory_order_relaxed);
+    };
+    if (cancelled())
+        return {};
+    if (inputSR == targetSR)
+        return {input, input + inputLength};
+
+    int outputLength = static_cast<int>(std::min<int64_t>(
+        TimeCoordinate::sampleRateProject(static_cast<int64_t>(inputLength),
+                                          static_cast<double>(inputSR),
+                                          static_cast<double>(targetSR)),
+        static_cast<int64_t>(std::numeric_limits<int>::max())));
+    if (outputLength <= 0)
+        outputLength = 1;
+
+    r8b::CDSPResampler24 resampler(
+        static_cast<double>(inputSR), static_cast<double>(targetSR),
+        kResampleInputBlockSamples);
+    std::vector<double> inputBlock(static_cast<size_t>(kResampleInputBlockSamples));
+    std::vector<float> output(static_cast<size_t>(outputLength));
+    size_t inputOffset = 0;
+    int outputOffset = 0;
+
+    while (outputOffset < outputLength)
+    {
+        if (cancelled())
+            return {};
+
+        const int inputCount = inputOffset < inputLength
+            ? static_cast<int>(std::min<size_t>(
+                inputBlock.size(), inputLength - inputOffset))
+            : kResampleInputBlockSamples;
+        if (inputOffset < inputLength)
+        {
+            for (int i = 0; i < inputCount; ++i)
+                inputBlock[static_cast<size_t>(i)] =
+                    static_cast<double>(input[inputOffset + static_cast<size_t>(i)]);
+            inputOffset += static_cast<size_t>(inputCount);
+        }
+        else
+        {
+            std::fill(inputBlock.begin(), inputBlock.end(), 0.0);
+        }
+
+        double* resampled = nullptr;
+        const int resampledCount = resampler.process(
+            inputBlock.data(), inputCount, resampled);
+        if (cancelled())
+            return {};
+
+        const int copyCount = std::min(outputLength - outputOffset, resampledCount);
+        for (int i = 0; i < copyCount; ++i)
+        {
+            if ((i & 0xFFF) == 0 && cancelled())
+                return {};
+            output[static_cast<size_t>(outputOffset + i)] =
+                static_cast<float>(resampled[i]);
+        }
+        outputOffset += copyCount;
+    }
+
+    return output;
+}
 
 } // namespace
 
@@ -151,17 +224,11 @@ NotePitchPreview renderNotePitchPreview(
         return preview;
 
     // Resample only the returned preview to the output rate.
-    std::vector<float> output;
-    if (outputSampleRate == sourceSampleRate)
-    {
-        output = std::move(shifted);
-    }
-    else
-    {
-        ResamplingManager resampler;
-        output = resampler.resample(shifted.data(), shifted.size(),
-                                    sourceSampleRate, outputSampleRate, stopRequested);
-    }
+    std::vector<float> output = (outputSampleRate == sourceSampleRate)
+        ? std::move(shifted)
+        : resampleMono(shifted.data(), shifted.size(),
+            static_cast<int>(sourceSampleRate),
+            static_cast<int>(outputSampleRate), stopRequested);
     if (output.empty() || cancelled())
         return preview;
 

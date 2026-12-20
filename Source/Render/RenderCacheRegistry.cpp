@@ -1,6 +1,5 @@
 #include "RenderCacheRegistry.h"
 #include <algorithm>
-#include <cmath>
 
 namespace OpenTune {
 
@@ -86,7 +85,7 @@ bool RenderCacheRegistry::collectPlaybackSnapshots()
 
 bool RenderCacheRegistry::preparePlaybackSampleRate(double targetSr)
 {
-    if (!(targetSr > 0.0) || !std::isfinite(targetSr)) return false;
+    if (!(targetSr > 0.0)) return false;
 
     const std::lock_guard<std::mutex> prepareGuard(prepareMutex_);
     struct PreparedChange {

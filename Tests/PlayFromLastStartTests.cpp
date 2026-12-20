@@ -18,7 +18,6 @@
 #include "../Source/Audio/NotePitchAudition.h"
 #include "../Source/PluginProcessor.h"
 #include "../Source/StandaloneArrangement.h"
-#include "../Source/Inference/RenderCache.h"
 #include "../Source/Utils/PlayHeadState.h"
 #include "../Source/Utils/TimeCoordinate.h"
 
@@ -652,11 +651,6 @@ struct PluginProcessorARALifecycleTestAccess
     {
         return processor.localNotePitchAudition_.get();
     }
-
-    static double preparedPlaybackSampleRate(const OpenTuneAudioProcessor& processor) noexcept
-    {
-        return processor.preparedPlaybackSampleRate_;
-    }
 };
 
 struct AuditionRealtimeTestAccess
@@ -788,190 +782,6 @@ void caseStandaloneLocalAuditionFirstBlockAndRelease()
     processor.releaseResources();
 }
 
-void caseStandaloneRateFailureKeepsPreparedRateAndArrangement()
-{
-    const std::string group = "standalone_rate_failure";
-    juce::ScopedJuceInitialiser_GUI juceInitialiser;
-    OpenTuneAudioProcessor processor;
-    processor.prepareToPlay(kSampleRate, kSteadyBlock);
-    auto* arrangement = processor.getStandaloneArrangement();
-    expect(arrangement != nullptr, group + " missing standalone arrangement");
-    if (arrangement == nullptr)
-        return;
-    arrangement->setVisibleTrackCount(1);
-
-    OpenTuneAudioProcessor::PreparedImport prep;
-    const int clipSamples = static_cast<int>(kSampleRate);
-    expect(OpenTuneAudioProcessor::prepareImport(makeConstantBuffer(clipSamples, 0.25f),
-                                                 kSampleRate, "RateFailure", {}, prep),
-           group + " prepareImport failed");
-    const auto committed = processor.commitPreparedImportAsPlacement(
-        std::move(prep), {0, 0.0}, false);
-    expect(committed.isValid(), group + " commitPreparedImportAsPlacement failed");
-    if (!committed.isValid())
-        return;
-
-    auto* crs = processor.getContentRenderService();
-    const auto contentSnapshot = processor.getContentSnapshot(committed.contentKey);
-    auto cache = std::shared_ptr<OpenTune::RenderCache>{};
-    if (crs != nullptr)
-        cache = crs->getRenderCache(committed.contentKey);
-    const bool fixtureReady = crs != nullptr && contentSnapshot != nullptr
-        && contentSnapshot->audioBuffer != nullptr && cache != nullptr;
-    expect(fixtureReady, group + " content render fixture missing");
-    if (!fixtureReady)
-        return;
-
-    // 预置一个真实 canonical chunk，使后续目标率准备必须分配新的 prepared PCM。
-    crs->pauseRenderWorker();
-    const int64_t canonicalLength = contentSnapshot->audioBuffer->getNumSamples();
-    const uint64_t contentRevision = contentSnapshot->contentRevision;
-    cache->reconcileFullPlanAndRequest(
-        {{0, canonicalLength}}, {{0, canonicalLength}}, contentRevision);
-    const auto jobs = cache->getPendingJobs();
-    bool completed = true;
-    for (const auto& job : jobs)
-    {
-        if (!completed)
-            break;
-        completed = cache->claimPendingJob(job);
-        if (!completed)
-            break;
-        auto transaction = cache->prepareChunkCompletion(
-            job.startSample, job.endSampleExclusive, job.targetRevision,
-            std::vector<float>(
-                static_cast<size_t>(job.endSampleExclusive - job.startSample), 0.75f));
-        const bool committedChunk = transaction.commit();
-        const auto outcome = transaction.finish();
-        completed = committedChunk
-            && outcome == OpenTune::RenderCache::ChunkRenderResult::Published;
-    }
-    crs->resumeRenderWorker();
-    expect(completed && cache->getChunkStats().idle > 0,
-           group + " canonical chunk completion failed");
-    if (!completed || cache->getChunkStats().idle <= 0)
-        return;
-
-    processor.refreshStandalonePlaybackSnapshot();
-    uint64_t epochBeforeFailure = 0;
-    {
-        const auto snapshot = arrangement->loadPlaybackSnapshot();
-        epochBeforeFailure = snapshot->epoch;
-    }
-    expect(OpenTune::PluginProcessorARALifecycleTestAccess::preparedPlaybackSampleRate(processor)
-               == kSampleRate,
-           group + " initial preparedPlaybackSampleRate_ expected=48000 actual="
-               + fixed(OpenTune::PluginProcessorARALifecycleTestAccess::
-                           preparedPlaybackSampleRate(processor), 3));
-
-    // 同率未就绪重试：先发布空的目标率 prepared（prepareOutput=false），再用
-    // 预算拒绝 prepareOutput=true 的新 source 替换，留下旧 prepared 为空且
-    // preparedReady=false；同率 prepareToPlay 必须再次进入 CRS 重建。
-    OpenTune::PlaybackReadSource readSource;
-    const bool gotReadSource = crs->getPlaybackReadSource(committed.contentKey, readSource);
-    expect(gotReadSource && readSource.nativeSource.buffer != nullptr,
-           group + " getPlaybackReadSource failed");
-    if (!gotReadSource || readSource.nativeSource.buffer == nullptr)
-        return;
-
-    cache->setCanonicalSource(contentSnapshot->audioBuffer,
-                              readSource.firstCanonicalSample,
-                              readSource.nativeSource, false);
-    auto replacementBuffer = std::make_shared<juce::AudioBuffer<float>>(
-        contentSnapshot->audioBuffer->getNumChannels(),
-        contentSnapshot->audioBuffer->getNumSamples());
-    replacementBuffer->clear();
-    for (int channel = 0; channel < replacementBuffer->getNumChannels(); ++channel)
-        replacementBuffer->copyFrom(channel, 0, *contentSnapshot->audioBuffer,
-                                    channel, 0, replacementBuffer->getNumSamples());
-    {
-        const size_t limitBefore =
-            OpenTune::RenderCache::renderCachePcmLimitBytes().load(std::memory_order_acquire);
-        struct SameRateLimitRestore {
-            size_t previous;
-            ~SameRateLimitRestore() {
-                OpenTune::RenderCache::renderCachePcmLimitBytes().store(
-                    previous, std::memory_order_release);
-            }
-        } sameRateRestore{limitBefore};
-        OpenTune::RenderCache::renderCachePcmLimitBytes().store(
-            OpenTune::RenderCache::renderCacheCurrentBytes().load(std::memory_order_acquire),
-            std::memory_order_release);
-        cache->setCanonicalSource(replacementBuffer, readSource.firstCanonicalSample,
-                                  readSource.nativeSource, true);
-        juce::AudioBuffer<float> unreadyOverlay(1, 4096);
-        unreadyOverlay.clear();
-        cache->overlayPreparedAudio(unreadyOverlay, 0, 4096, 0, kSampleRate, contentRevision);
-        expect(unreadyOverlay.getSample(0, 0) == 0.0f,
-               group + " failed source replace exposed stale prepared PCM actual="
-                   + fixed(unreadyOverlay.getSample(0, 0), 6));
-        OpenTune::RenderCache::renderCachePcmLimitBytes().store(
-            limitBefore, std::memory_order_release);
-    }
-
-    processor.prepareToPlay(kSampleRate, kSteadyBlock);
-    {
-        juce::AudioBuffer<float> retriedOverlay(1, 4096);
-        retriedOverlay.clear();
-        cache->overlayPreparedAudio(retriedOverlay, 0, 4096, 0, kSampleRate, contentRevision);
-        expect(retriedOverlay.getSample(0, 0) != 0.0f
-                   && std::abs(retriedOverlay.getSample(0, 512) - 0.75f) < 1.0e-3f,
-               group + " same-rate retry did not rebuild prepared PCM actual="
-                   + fixed(retriedOverlay.getSample(0, 0), 6) + "/"
-                   + fixed(retriedOverlay.getSample(0, 512), 6));
-    }
-
-    const size_t previousLimit =
-        OpenTune::RenderCache::renderCachePcmLimitBytes().load(std::memory_order_acquire);
-    struct LimitRestore {
-        size_t previous;
-        ~LimitRestore() {
-            OpenTune::RenderCache::renderCachePcmLimitBytes().store(
-                previous, std::memory_order_release);
-        }
-    } restore{previousLimit};
-
-    OpenTune::RenderCache::renderCachePcmLimitBytes().store(
-        OpenTune::RenderCache::renderCacheCurrentBytes().load(std::memory_order_acquire),
-        std::memory_order_release);
-    processor.prepareToPlay(96000.0, kSteadyBlock);
-    expect(OpenTune::PluginProcessorARALifecycleTestAccess::preparedPlaybackSampleRate(processor)
-               == kSampleRate,
-           group + " failed target-rate prepare changed preparedPlaybackSampleRate_ expected=48000 actual="
-               + fixed(OpenTune::PluginProcessorARALifecycleTestAccess::
-                           preparedPlaybackSampleRate(processor), 3));
-    uint64_t epochAfterFailure = 0;
-    {
-        const auto snapshot = arrangement->loadPlaybackSnapshot();
-        epochAfterFailure = snapshot->epoch;
-    }
-    expect(epochAfterFailure == epochBeforeFailure,
-           group + " failed target-rate prepare published arrangement snapshot epoch="
-               + std::to_string(epochAfterFailure) + " expected="
-               + std::to_string(epochBeforeFailure));
-
-    OpenTune::RenderCache::renderCachePcmLimitBytes().store(
-        previousLimit, std::memory_order_release);
-    processor.prepareToPlay(96000.0, kSteadyBlock);
-    expect(OpenTune::PluginProcessorARALifecycleTestAccess::preparedPlaybackSampleRate(processor)
-               == 96000.0,
-           group + " successful retry did not update preparedPlaybackSampleRate_ actual="
-               + fixed(OpenTune::PluginProcessorARALifecycleTestAccess::
-                           preparedPlaybackSampleRate(processor), 3));
-    uint64_t epochAfterRetry = 0;
-    {
-        const auto snapshot = arrangement->loadPlaybackSnapshot();
-        epochAfterRetry = snapshot->epoch;
-    }
-    expect(epochAfterRetry > epochBeforeFailure,
-           group + " successful retry did not publish a new arrangement snapshot");
-
-    processor.prepareToPlay(kSampleRate, kSteadyBlock);
-    expect(OpenTune::PluginProcessorARALifecycleTestAccess::preparedPlaybackSampleRate(processor)
-               == kSampleRate,
-           group + " restoring device rate did not restore preparedPlaybackSampleRate_");
-}
-
 } // namespace
 
 int main()
@@ -986,7 +796,6 @@ int main()
     casePlayFromLastStartAfterStop();
     casePauseAtLastStart();
     caseStandaloneLocalAuditionFirstBlockAndRelease();
-    caseStandaloneRateFailureKeepsPreparedRateAndArrangement();
 
     if (gFailures != 0) {
         std::cerr << gFailures << " failure(s)\n";

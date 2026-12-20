@@ -91,7 +91,7 @@ public:
     TimeStretchCache& getTimeStretchCache() noexcept { return timeStretchCache_; }
 
     void clearAll();
-    bool preparePlaybackSampleRate(double targetSr);
+    void preparePlaybackSampleRate(double targetSr);
     // True if a cache still has retired snapshots after collection.
     bool collectPlaybackSnapshots();
 

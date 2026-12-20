@@ -1591,17 +1591,16 @@ void OpenTuneAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBloc
     // Set phase from saved entry: Stopped stays Stopped; Playing/Paused becomes Paused
     phase_ = (entryPhase == RuntimePhase::Stopped) ? RuntimePhase::Stopped : RuntimePhase::Paused;
 
-    // CRS owns same-rate reuse and retries any unready prepared cache.
-    if (contentRenderService_) {
-        if (contentRenderService_->preparePlaybackSampleRate(sampleRate))
-            preparedPlaybackSampleRate_ = sampleRate;
+    // CRS playback rate: call on first prepare or real sample rate change
+    if ((firstPrepare || realRateChange) && contentRenderService_) {
+        contentRenderService_->preparePlaybackSampleRate(sampleRate);
+        preparedPlaybackSampleRate_ = sampleRate;
     }
 
 #if JucePlugin_Build_Standalone
     // Bind the arrangement's playback snapshot to the prepared CRS and device
     // rate. The snapshot freezes source views and fixed geometry per placement.
-    if (standaloneArrangement_ != nullptr
-        && preparedPlaybackSampleRate_ == sampleRate) {
+    if (standaloneArrangement_ != nullptr) {
         standaloneArrangement_->configurePlaybackSources(contentRenderService_.get(), sampleRate);
     }
 #endif

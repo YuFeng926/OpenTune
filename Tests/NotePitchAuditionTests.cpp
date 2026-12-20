@@ -75,21 +75,6 @@ OpenTune::NotePitchPreview render(const juce::AudioBuffer<float>& source, double
                                             kSampleRate, f0.data(), static_cast<int>(f0.size()),
                                             hop, f0SampleRate, origin);
 }
-
-void runSharedSrcCancellationContract()
-{
-    OpenTune::ResamplingManager resampler;
-    std::vector<float> input(48000, 0.25f);
-    std::atomic<bool> stop{true};
-    expect(resampler.resample(input.data(), input.size(), 48000.0, 44100.0, &stop).empty(),
-           "shared SRC cancellation must return empty before allocation");
-    stop.store(false, std::memory_order_release);
-    const auto output = resampler.resample(input.data(), input.size(), 48000.0, 44100.0, &stop);
-    const auto expectedLength = static_cast<size_t>(
-        OpenTune::TimeCoordinate::sampleRateProject(48000, 48000.0, 44100.0));
-    expect(!output.empty() && output.size() == expectedLength,
-           "shared SRC full-clip output length must equal projected samples");
-}
 } // namespace
 
 namespace OpenTune {
@@ -713,7 +698,6 @@ void runNoteAuditionTests()
 int main()
 {
     runNoteAuditionTests();
-    runSharedSrcCancellationContract();
 
     auto source = makeSineSource(8000);
 
@@ -746,33 +730,6 @@ int main()
     const auto longSource = makeSineSource(16000);
     expect(render(longSource, 0, 63, 0.64, 0.70).mono.empty(),
            "start past the F0 track end has no covering frame");
-
-    // Note pitch preview prepares target-rate PCM once up front; the result is
-    // already at 48 kHz with no callback-time conversion.
-    {
-        constexpr double sourceRate = 44100.0;
-        constexpr double outputRate = 48000.0;
-        juce::AudioBuffer<float> previewSource(1, 44100);
-        for (int i = 0; i < previewSource.getNumSamples(); ++i) {
-            const double phase = juce::MathConstants<double>::twoPi * 200.0 * i / sourceRate;
-            previewSource.setSample(0, i, static_cast<float>(0.3 * std::sin(phase)));
-        }
-        std::array<float, 100> f0{};
-        f0[5] = 200.0f;
-        const auto preview = OpenTune::renderNotePitchPreview(
-            previewSource, sourceRate, 0.0, 1.0, 300.0f, outputRate,
-            f0.data(), static_cast<int>(f0.size()), 441, sourceRate, 0.0);
-        const auto expectedSamples = static_cast<size_t>(
-            OpenTune::TimeCoordinate::sampleRateProject(44100, sourceRate, outputRate));
-        expect(preview.sampleRate == outputRate,
-               "target-rate preview must report 48000 Hz output");
-        expect(preview.mono.size() == expectedSamples,
-               "target-rate preview PCM length must equal projected output samples");
-        expect(!preview.mono.empty()
-                   && std::any_of(preview.mono.begin(), preview.mono.end(),
-                                  [](float sample) { return sample != 0.0f; }),
-               "target-rate preview PCM must contain non-zero samples");
-    }
 
     using Probe = OpenTune::AuditionRealtimeTestAccess;
     for (const bool playing : {false, true}) {

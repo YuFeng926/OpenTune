@@ -29,73 +29,33 @@ std::shared_ptr<const std::vector<float>> makeTrackedPcm(std::vector<float>&& au
 TimeStretchCache::TimeStretchCache() = default;
 TimeStretchCache::~TimeStretchCache() { clear(); }
 
-// Computes the target-grid length represented by one immutable entry.
-// Returns false only when the geometry is invalid or not representable.
-// Empty coverage (zero output samples) is a valid unready result.
-static bool projectPreparedOutputLength(const TimeStretchCache::Entry& entry,
-                                 double targetSr,
-                                 int64_t& preparedBegin,
-                                 int64_t& outputLength)
-{
-    if (!entry.canonicalAudio) return false;
-    if (entry.canonicalAudio->size()
-        > static_cast<size_t>(std::numeric_limits<int64_t>::max()))
-        return false;
-
-    const int64_t canonicalLength = static_cast<int64_t>(entry.canonicalAudio->size());
-    const int64_t canonicalStart = entry.firstCanonicalOutputSample;
-    if (canonicalStart > 0
-        && canonicalLength > std::numeric_limits<int64_t>::max() - canonicalStart)
-        return false;
-    const int64_t canonicalEnd = canonicalStart + canonicalLength;
-
-    // Same-rate preparation is the canonical PCM itself. Keep the integer
-    // endpoint as the output address; only a rate change needs the binary64
-    // boundary projection, which cannot represent every int64 endpoint.
-    if (entry.sampleRate == targetSr) {
-        preparedBegin = canonicalStart;
-        outputLength = canonicalLength;
-        return true;
-    }
-
-    int64_t preparedEnd = 0;
-    if (!PlaybackSampleGeometry::tryProjectRenderBoundary(
-            canonicalStart, entry.sampleRate, targetSr, preparedBegin)
-        || !PlaybackSampleGeometry::tryProjectRenderBoundary(
-            canonicalEnd, entry.sampleRate, targetSr, preparedEnd)
-        || preparedEnd < preparedBegin)
-        return false;
-
-    const uint64_t projectedSpan =
-        static_cast<uint64_t>(preparedEnd) - static_cast<uint64_t>(preparedBegin);
-    if (projectedSpan > static_cast<uint64_t>(std::numeric_limits<int>::max()))
-        return false;
-    outputLength = static_cast<int64_t>(projectedSpan);
-    return true;
-}
-
 // Rebuilds one entry's prepared PCM from the complete Stage2 output with the
 // shared range SRC contract and the explicit output-domain origin.
-bool TimeStretchCache::prepareEntry(Entry& entry, double targetSr)
+void TimeStretchCache::prepareEntry(Entry& entry, double targetSr)
 {
     entry.preparedAudio.reset();
     entry.preparedSampleRate = 0.0;
     entry.firstPreparedOutputSample = entry.firstCanonicalOutputSample;
-    if (!(targetSr > 0.0) || !std::isfinite(targetSr))
-        return false;
-
-    int64_t preparedBegin = 0;
-    int64_t outputLength = 0;
-    if (!projectPreparedOutputLength(entry, targetSr, preparedBegin, outputLength))
-        return false;
+    if (!entry.canonicalAudio || entry.canonicalAudio->empty()
+        || entry.sampleRate <= 0.0 || targetSr <= 0.0)
+        return;
 
     if (targetSr == entry.sampleRate) {
         entry.preparedAudio = entry.canonicalAudio;
         entry.preparedSampleRate = targetSr;
-        return true;
+        return;
     }
-    if (outputLength == 0)
-        return true;
+
+    const int64_t canonicalLength = static_cast<int64_t>(entry.canonicalAudio->size());
+    const int64_t canonicalEnd = entry.firstCanonicalOutputSample + canonicalLength;
+    const int64_t preparedBegin = PlaybackSampleGeometry::projectRenderBoundary(
+        entry.firstCanonicalOutputSample, entry.sampleRate, targetSr);
+    const int64_t preparedEnd =
+        PlaybackSampleGeometry::projectRenderBoundary(canonicalEnd, entry.sampleRate, targetSr);
+    const int64_t outputLength = preparedEnd - preparedBegin;
+    if (outputLength <= 0
+        || outputLength > static_cast<int64_t>(std::numeric_limits<int>::max()))
+        return;
 
     entry.preparedAudio = makeTrackedPcm(preparedResampler_.resampleRange(
         entry.canonicalAudio->data(), entry.canonicalAudio->size(),
@@ -104,7 +64,6 @@ bool TimeStretchCache::prepareEntry(Entry& entry, double targetSr)
         static_cast<int>(outputLength)));
     entry.preparedSampleRate = targetSr;
     entry.firstPreparedOutputSample = preparedBegin;
-    return true;
 }
 
 uint32_t TimeStretchCache::beginBuild(ContentKey key)
@@ -118,7 +77,7 @@ uint32_t TimeStretchCache::beginBuild(ContentKey key)
     return generation;
 }
 
-bool TimeStretchCache::store(ContentKey key,
+void TimeStretchCache::store(ContentKey key,
                               std::vector<float> audio,
                               uint64_t contentRevision,
                               uint64_t timeGridRevision,
@@ -126,15 +85,15 @@ bool TimeStretchCache::store(ContentKey key,
                               uint32_t buildGeneration,
                               int64_t firstCanonicalOutputSample)
 {
-    if (!key.isValid() || !(sampleRate > 0.0) || !std::isfinite(sampleRate))
-        return false;
+    if (!key.isValid() || sampleRate <= 0.0) return;
 
     std::lock_guard<std::mutex> lg(mutex_);
     readerMap_.collect();
 
     auto genIt = buildGenerationByKey_.find(key);
-    if (genIt == buildGenerationByKey_.end() || genIt->second != buildGeneration)
-        return false;
+    if (genIt == buildGenerationByKey_.end() || genIt->second != buildGeneration) {
+        return;
+    }
 
     auto entry = std::make_shared<Entry>();
     entry->canonicalAudio = makeTrackedPcm(std::move(audio));
@@ -143,12 +102,10 @@ bool TimeStretchCache::store(ContentKey key,
     entry->sampleRate = sampleRate;
     entry->firstCanonicalOutputSample = firstCanonicalOutputSample;
     entry->published = true;
-    if (!prepareEntry(*entry, targetSampleRate_))
-        return false;
+    prepareEntry(*entry, targetSampleRate_);
 
     entries_[key] = std::move(entry);
     publishReaderMapLocked();
-    return true;
 }
 
 void TimeStretchCache::publishReaderMapLocked()
@@ -158,90 +115,37 @@ void TimeStretchCache::publishReaderMapLocked()
 }
 
 // ============================================================================
-// Playback rate preparation — Stage2 writes stay out until commit or discard
+// prepareForPlaybackSampleRate — writer mutex 内完成
 // ============================================================================
 
-TimeStretchCache::PlaybackRateTransaction::PlaybackRateTransaction(
-    TimeStretchCache* owner,
-    double targetSr,
-    std::unique_lock<std::mutex>&& lock,
-    std::map<ContentKey, std::shared_ptr<const Entry>>&& nextEntries,
-    std::shared_ptr<const std::map<ContentKey, std::shared_ptr<const Entry>>>&&
-        nextReaderMap)
-    : owner_(owner),
-      targetSr_(targetSr),
-      lock_(std::move(lock)),
-      nextEntries_(std::move(nextEntries)),
-      nextReaderMap_(std::move(nextReaderMap))
+void TimeStretchCache::prepareForPlaybackSampleRate(double targetSr)
 {
-}
+    if (targetSr <= 0.0) return;
 
-TimeStretchCache::PlaybackRateTransaction TimeStretchCache::beginPlaybackSampleRatePrepare(
-    double targetSr)
-{
-    if (!(targetSr > 0.0) || !std::isfinite(targetSr))
-        return {};
-
-    std::unique_lock<std::mutex> lock(mutex_);
-    const bool targetChanged = targetSr != targetSampleRate_;
-    std::vector<std::pair<ContentKey, std::shared_ptr<const Entry>>> replacements;
-
-    for (const auto& [key, entry] : entries_) {
-        if (!entry || !entry->published || !entry->canonicalAudio
-            || entry->canonicalAudio->empty() || entry->sampleRate <= 0.0)
-            continue;
-
-        if (!targetChanged && entry->preparedSampleRate == targetSr
-            && entry->preparedAudio && !entry->preparedAudio->empty())
-            continue;
-
-        auto candidate = std::make_shared<Entry>();
-        candidate->canonicalAudio = entry->canonicalAudio;
-        candidate->contentRevision = entry->contentRevision;
-        candidate->timeGridRevision = entry->timeGridRevision;
-        candidate->sampleRate = entry->sampleRate;
-        candidate->firstCanonicalOutputSample = entry->firstCanonicalOutputSample;
-        candidate->published = true;
-        if (!prepareEntry(*candidate, targetSr))
-            return {};
-
-        if (!targetChanged && (!candidate->preparedAudio
-                               || candidate->preparedAudio->empty()))
-            continue;
-
-        replacements.emplace_back(key, std::move(candidate));
-    }
-
-    if (replacements.empty())
-        return PlaybackRateTransaction(this, targetSr, std::move(lock), {}, {});
-
-    std::map<ContentKey, std::shared_ptr<const Entry>> nextEntries = entries_;
-    for (auto& [key, entry] : replacements)
-        nextEntries[key] = std::move(entry);
-    auto nextReaderMap = std::make_shared<
-        const std::map<ContentKey, std::shared_ptr<const Entry>>>(
-        nextEntries);
-    readerMap_.ensureFreeSlots(1);
-
-    return PlaybackRateTransaction(this, targetSr, std::move(lock),
-                                   std::move(nextEntries),
-                                   std::move(nextReaderMap));
-}
-
-void TimeStretchCache::PlaybackRateTransaction::commit() noexcept
-{
-    if (owner_ == nullptr)
+    std::lock_guard<std::mutex> lg(mutex_);
+    if (targetSr == targetSampleRate_)
         return;
+    readerMap_.collect();
 
-    owner_->targetSampleRate_ = targetSr_;
-    if (nextReaderMap_) {
-        owner_->entries_.swap(nextEntries_);
-        owner_->readerMap_.publishNoReclaim(std::move(nextReaderMap_));
-        owner_->readerMap_.collect();
+    targetSampleRate_ = targetSr;
+
+    for (auto& [key, entry] : entries_) {
+        juce::ignoreUnused(key);
+        if (!entry || !entry->published || !entry->canonicalAudio || entry->canonicalAudio->empty()) continue;
+        if (entry->sampleRate <= 0.0) continue;
+
+        auto newEntry = std::make_shared<Entry>();
+        newEntry->canonicalAudio = entry->canonicalAudio;
+        newEntry->contentRevision = entry->contentRevision;
+        newEntry->timeGridRevision = entry->timeGridRevision;
+        newEntry->sampleRate = entry->sampleRate;
+        newEntry->firstCanonicalOutputSample = entry->firstCanonicalOutputSample;
+        newEntry->published = true;
+        prepareEntry(*newEntry, targetSr);
+        entry = std::move(newEntry);
     }
 
-    owner_ = nullptr;
-    lock_.unlock();
+    publishReaderMapLocked();
 }
 
 // ============================================================================
@@ -270,11 +174,17 @@ int TimeStretchCache::sliceForOutputRange(ContentKey key,
 
     auto snap = readerMap_.read();
     if (!snap) return 0;
-    const Entry* preparedEntry = findPreparedEntry(
-        *snap, key, contentRevision, timeGridRevision, targetSampleRate);
-    if (preparedEntry == nullptr) return 0;
+    auto it = snap->find(key);
+    if (it == snap->end() || !it->second || !it->second->published) return 0;
 
-    const auto& e = *preparedEntry;
+    const auto& e = *it->second;
+    if (!e.preparedAudio || e.preparedAudio->empty()) return 0;
+
+    if (e.contentRevision != contentRevision
+        || e.timeGridRevision != timeGridRevision)
+        return 0;
+
+    if (e.preparedSampleRate != targetSampleRate) return 0;
 
     // Integer intersection on the explicit playback grid: a negative read start
     // keeps its valid suffix, and the leading clipped offset places the copied
@@ -357,44 +267,6 @@ int TimeStretchCache::sliceCanonicalForOutputRange(ContentKey key,
 
     // Returned extent includes the clipped leading zero prefix.
     return leading + copied;
-}
-
-const TimeStretchCache::Entry* TimeStretchCache::findPreparedEntry(
-    const ReaderMap& entries,
-    ContentKey key,
-    uint64_t contentRevision,
-    uint64_t timeGridRevision,
-    double targetSampleRate) noexcept
-{
-    if (!(targetSampleRate > 0.0))
-        return nullptr;
-
-    const auto it = entries.find(key);
-    if (it == entries.end() || !it->second || !it->second->published)
-        return nullptr;
-
-    const Entry& entry = *it->second;
-    if (!entry.preparedAudio || entry.preparedAudio->empty())
-        return nullptr;
-    if (entry.contentRevision != contentRevision
-        || entry.timeGridRevision != timeGridRevision)
-        return nullptr;
-    if (entry.preparedSampleRate != targetSampleRate)
-        return nullptr;
-
-    return &entry;
-}
-
-bool TimeStretchCache::isPreparedForPlayback(ContentKey key,
-                                              uint64_t contentRevision,
-                                              uint64_t timeGridRevision,
-                                              double targetSampleRate) const noexcept
-{
-    const auto snap = readerMap_.read();
-    if (!snap)
-        return false;
-    return findPreparedEntry(*snap, key, contentRevision, timeGridRevision, targetSampleRate)
-        != nullptr;
 }
 
 void TimeStretchCache::invalidate(ContentKey key)

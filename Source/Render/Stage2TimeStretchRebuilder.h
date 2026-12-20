@@ -14,7 +14,7 @@ class ContentRenderService;
  *
  * Consumes request.contentSnapshot (timeGrid + revisions) and request.audioBuffer
  * (Stage1 canonical PCM). Reads Stage1 via source-domain readCanonicalAudio,
- * applies TimeGrid-based time stretch via TDStretch, writes the result into the
+ * applies TimeGrid-based time stretch via SoundTouch, writes the result into the
  * CRS TimeStretchCache. Never queries the content owner for snapshot or playback
  * source — those are fixed when the Stage2 request is enqueued.
  */

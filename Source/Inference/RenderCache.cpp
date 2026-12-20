@@ -4,7 +4,6 @@
 #include "Utils/PlaybackSampleGeometry.h"
 #include <algorithm>
 #include <atomic>
-#include <cmath>
 #include <limits>
 #include <memory>
 
@@ -337,29 +336,18 @@ RenderCache::PreparedOwner RenderCache::buildPrepared(
 
             // Canonical chunk indices stay content-local; the global canonical
             // origin maps them onto the playback grid with one fixed phase.
-            int64_t globalBegin = 0;
-            int64_t globalEnd = 0;
-            if (!PlaybackSampleGeometry::tryAddInt64(
-                    source.firstCanonicalSample, chunk.startSample, globalBegin)
-                || !PlaybackSampleGeometry::tryAddInt64(
-                    source.firstCanonicalSample,
-                    chunk.endSampleExclusive, globalEnd))
-                return {};
+            const int64_t globalBegin = source.firstCanonicalSample + chunk.startSample;
+            const int64_t globalEnd = source.firstCanonicalSample + chunk.endSampleExclusive;
 
             PublishedPreparedChunk pc;
             if (aliasCanonical) {
                 pc.startSample = globalBegin;
                 pc.endSampleExclusive = globalEnd;
             } else {
-                if (!PlaybackSampleGeometry::tryProjectRenderBoundary(
-                        globalBegin, kSampleRate, targetSr, pc.startSample)
-                    || !PlaybackSampleGeometry::tryProjectRenderBoundary(
-                        globalEnd, kSampleRate, targetSr, pc.endSampleExclusive))
-                    return {};
+                pc.startSample = PlaybackSampleGeometry::projectRenderBoundary(globalBegin, kSampleRate, targetSr);
+                pc.endSampleExclusive = PlaybackSampleGeometry::projectRenderBoundary(globalEnd, kSampleRate, targetSr);
             }
-            if (pc.endSampleExclusive < pc.startSample)
-                return {};
-            if (pc.endSampleExclusive == pc.startSample)
+            if (pc.endSampleExclusive <= pc.startSample)
                 continue;
 
             if (aliasCanonical) {
@@ -369,11 +357,9 @@ RenderCache::PreparedOwner RenderCache::buildPrepared(
                 continue;
             }
 
-            const uint64_t outputLength64 =
-                static_cast<uint64_t>(pc.endSampleExclusive)
-                - static_cast<uint64_t>(pc.startSample);
-            if (outputLength64 > static_cast<uint64_t>(std::numeric_limits<int>::max()))
-                return {};
+            const int64_t outputLength64 = pc.endSampleExclusive - pc.startSample;
+            if (outputLength64 > static_cast<int64_t>(std::numeric_limits<int>::max()))
+                continue;
             const int outputLength = static_cast<int>(outputLength64);
 
             // Real FIR support of the continuous canonical signal for this
@@ -439,8 +425,6 @@ RenderCache::PreparedOwner RenderCache::buildPrepared(
 
 RenderCache::SnapshotOwner RenderCache::buildRateCandidate(const SnapshotOwner& base, double targetSr)
 {
-    if (!(targetSr > 0.0) || !std::isfinite(targetSr))
-        return {};
     if (base->prepared->sampleRate == targetSr && base->preparedReady)
         return base;
     auto prepared = buildPrepared(base->canonical, base->prepared, base->source, targetSr,

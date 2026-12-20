@@ -156,7 +156,6 @@ private:
 
     std::atomic<double> hostSampleRate_{0.0};
     std::atomic<double> pendingRenderPlanSampleRate_{0.0};
-    std::atomic<double> committedPlanSampleRate_{0.0};
     juce::AudioBuffer<float> playbackScratch_;
 
     OpenTuneDocumentController* documentController_ = nullptr;
@@ -176,8 +175,6 @@ private:
     void publishRenderPlanFor(std::vector<juce::ARAPlaybackRegion*> playbackRegions,
                               double targetSampleRate);
     void publishRegionTopologyChange();
-    static bool sourcesPreparedAtRate(const std::vector<PlaybackRegionRenderItem>& items,
-                                      double sampleRate) noexcept;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(OpenTunePlaybackRenderer)
 };

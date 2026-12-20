@@ -1,8 +1,6 @@
 #include "ContentRenderService.h"
 
 #include "RenderChunkPlanner.h"
-#include <new>
-#include <stdexcept>
 #include "../Inference/SoundTouchStretcher.h"
 #include "../Runtime/ProcessRenderRuntime.h"
 #include "../Utils/TimeCoordinate.h"
@@ -303,29 +301,13 @@ void ContentRenderService::clearAll()
     collectPlaybackSnapshots();
 }
 
-bool ContentRenderService::preparePlaybackSampleRate(double targetSr)
+void ContentRenderService::preparePlaybackSampleRate(double targetSr)
 {
-    // Stage2 keeps its writer admission until the registry commits, so no
-    // canonical Stage2 store can prepare against an intermediate target rate.
-    // Every candidate and reader table is built before commit; only allocation
-    // failures from candidate preparation reach this boundary.
-    try {
-        auto stage2 = timeStretchCache_.beginPlaybackSampleRatePrepare(targetSr);
-        if (!stage2)
-            return false;
-        auto sources = playbackSources_.beginPlaybackSampleRatePrepare(targetSr);
-        if (!sources)
-            return false;
-        if (!renderCaches_.preparePlaybackSampleRate(targetSr))
-            return false;
-        sources.commit();
-        stage2.commit();
-    } catch (const std::bad_alloc&) {
-        return false;
-    } catch (const std::length_error&) {
-        return false;
-    }
-    return true;
+    if (!renderCaches_.preparePlaybackSampleRate(targetSr))
+        return;
+    playbackSources_.setPlaybackSampleRate(targetSr);
+    timeStretchCache_.prepareForPlaybackSampleRate(targetSr);
+    collectPlaybackSnapshots();
 }
 
 } // namespace OpenTune

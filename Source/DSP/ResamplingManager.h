@@ -11,7 +11,6 @@
 
 #include <juce_core/juce_core.h>
 #include "../Utils/PlaybackSampleGeometry.h"
-#include <atomic>
 #include <vector>
 
 namespace OpenTune {
@@ -47,19 +46,15 @@ public:
     /** Convert the requested global output interval. input[0] is at
      * firstInputSample; only this immutable source extent contains real PCM.
      * Samples outside that extent use zero extension. Work is bounded by the
-     * requested output and the actual filter support, independent of position.
-     * Cancellation via stopRequested returns an empty vector (no partial PCM). */
+     * requested output and the actual filter support, independent of position. */
     std::vector<float> resampleRange(
         const float* input, size_t inputLength, double inputSR, double targetSR,
-        int64_t firstInputSample, int64_t firstOutputSample, int outputLength,
-        const std::atomic<bool>* stopRequested = nullptr);
+        int64_t firstInputSample, int64_t firstOutputSample, int outputLength);
 
-    /** Zero-start full-clip resample; non-empty output has at least one sample.
-     * Cancellation via stopRequested returns an empty vector. */
+    /** Zero-start full-clip resample; non-empty output has at least one sample. */
     std::vector<float> resample(
         const float* input, size_t inputLength,
-        double inputSR, double targetSR,
-        const std::atomic<bool>* stopRequested = nullptr
+        double inputSR, double targetSR
     );
 
 private:
