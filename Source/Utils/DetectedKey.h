@@ -53,4 +53,12 @@ struct DetectedKey {
     }
 };
 
+/** Whether two keys are the same key: same root, scale and origin, and confidence within 1e-6. */
+inline bool sameDetectedKey(const DetectedKey& lhs, const DetectedKey& rhs) noexcept
+{
+    // Written so that a NaN confidence never compares equal.
+    return lhs.root == rhs.root && lhs.scale == rhs.scale && lhs.origin == rhs.origin
+        && lhs.confidence - rhs.confidence <= 1.0e-6f && rhs.confidence - lhs.confidence <= 1.0e-6f;
+}
+
 } // namespace OpenTune

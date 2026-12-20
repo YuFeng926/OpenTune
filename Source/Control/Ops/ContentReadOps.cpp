@@ -4,8 +4,9 @@
 #include "OpsSupport.h"
 
 #include "Content/EditableContentSnapshot.h"
+#include "Content/StandaloneClipContent.h"
+#include "Content/StandaloneContentRepository.h"
 #include "PluginProcessor.h"
-#include "Utils/NoteGenerator.h"
 #include "Utils/PitchControlConfig.h"
 #include "Utils/PitchUtils.h"
 #include "Utils/TimeCoordinate.h"
@@ -197,32 +198,30 @@ Result<JsonValue> runGetNotes(ControlOpContext& context, const NotesParams& para
     if (params.cursor && params.cursor->tokensHash != state.tokensHash)
         return cursorStale();
 
-    // Index order: the notes ordered by start time, as write results reference them (controlNoteIndexOrder).
-    const auto order = controlNoteIndexOrder(snapshot.notes);
-    std::vector<std::size_t> selected; // positions in order
-    for (std::size_t position = 0; position < order.size(); ++position) {
-        const auto& note = snapshot.notes[order[position]];
-        if (params.range) {
-            double start = params.range->start;
-            double end = params.range->end;
-            if (params.range->clock == ControlTimeRange::Clock::Timeline) {
-                start = controlTimelineToContent(*placement, snapshot, start);
-                end = controlTimelineToContent(*placement, snapshot, end);
-            }
-            if (!(note.endTime > start && note.startTime < end))
-                continue;
+    // Index order: the notes ordered by start time, as write results reference them (NoteIndex).
+    const auto& index = *snapshot.noteIndex;
+    std::vector<std::size_t> rangePositions;
+    if (params.range) {
+        double start = params.range->start;
+        double end = params.range->end;
+        if (params.range->clock == ControlTimeRange::Clock::Timeline) {
+            start = controlTimelineToContent(*placement, snapshot, start);
+            end = controlTimelineToContent(*placement, snapshot, end);
         }
-        selected.push_back(position);
+        index.queryRange(start, end, rangePositions);
     }
 
-    const auto total = static_cast<std::uint64_t>(selected.size());
+    const auto total =
+        static_cast<std::uint64_t>(params.range ? rangePositions.size() : index.size());
     const auto offset = std::min<std::uint64_t>(params.cursor ? params.cursor->offset : 0, total);
     const auto end = std::min<std::uint64_t>(total, offset + static_cast<std::uint64_t>(params.limit));
     const float tuningHz = TuningConfig::currentTuningHz();
     auto notes = JsonValue::array();
     for (auto i = offset; i < end; ++i) {
-        const auto position = selected[static_cast<std::size_t>(i)];
-        notes.append(noteJson(position, snapshot.notes[order[position]], snapshot, placement, tuningHz));
+        const auto position = params.range ? rangePositions[static_cast<std::size_t>(i)] : i;
+        notes.append(noteJson(static_cast<std::size_t>(position),
+                              snapshot.notes[index.storageAt(static_cast<std::size_t>(position))], snapshot,
+                              placement, tuningHz));
     }
 
     auto result = JsonValue::object();
@@ -331,27 +330,23 @@ Result<JsonValue> runGetPitchCurve(ControlOpContext& context, const CurveParams&
     auto original = JsonValue::array();
     auto corrected = JsonValue::array();
     if (count > 0) {
-        const auto spanEnd = startFrame + (count - 1) * step + 1;
-        // EditableContentSnapshot::forEachEffectiveF0Span(): the pitch OpenTune renders, the correction
-        // where one exists and the original (with the clip pitch shift) elsewhere.
-        std::vector<float> effective(static_cast<std::size_t>(spanEnd - startFrame), 0.0f);
-        snapshot.forEachEffectiveF0Span(static_cast<int>(startFrame), static_cast<int>(spanEnd),
-                                        [&](int spanStart, const float* values, int length, float gain) {
-                                            for (int i = 0; i < length; ++i) {
-                                                const auto at = static_cast<std::size_t>(spanStart - startFrame + i);
-                                                if (at < effective.size())
-                                                    effective[at] = values[i] * gain;
-                                            }
-                                        });
         const auto& f0 = snapshot.pitchCurve->getOriginalF0();
         for (std::int64_t i = 0; i < count; ++i) {
             const auto frame = startFrame + i * step;
             original.append(midiOrNull(f0[static_cast<std::size_t>(frame)], tuningHz));
-            // An unvoiced frame has no pitch on either curve.
-            const bool voiced = f0[static_cast<std::size_t>(frame)] > 0.0f;
-            corrected.append(voiced ? midiOrNull(effective[static_cast<std::size_t>(frame - startFrame)], tuningHz)
-                                    : JsonValue());
         }
+        // EditableContentSnapshot::forEachEffectiveF0Span(): the pitch OpenTune renders, the
+        // correction where one exists and the original (with the clip pitch shift) elsewhere.
+        // One span traversal covers the requested page; sample points are emitted directly by step.
+        snapshot.forEachEffectiveF0Sample(static_cast<int>(startFrame), static_cast<int>(step),
+                                          static_cast<int>(count),
+                                          [&](int, int frame, float value) {
+                                              // An unvoiced frame has no pitch on either curve.
+                                              const bool voiced =
+                                                  f0[static_cast<std::size_t>(frame)] > 0.0f;
+                                              corrected.append(voiced ? midiOrNull(value, tuningHz)
+                                                                      : JsonValue());
+                                          });
     }
 
     auto result = JsonValue::object();
@@ -424,25 +419,21 @@ Result<JsonValue> runSegmentNotes(ControlOpContext& context, const SegmentParams
 
     auto segments = JsonValue::array();
     if (snapshot.hasUsableOriginalF0()) {
-        const auto& curve = *snapshot.pitchCurve;
-        const auto& f0 = curve.getOriginalF0();
-        NoteGeneratorParams generator;
-        generator.policy.transitionThresholdCents = static_cast<float>(params.noteSplitCents);
-        // NoteGenerator::generate() over the whole original F0: the same segmentation
-        // OpenTune makes for AUTO and for initial note generation.
-        const auto notes = NoteGenerator::generate(
-            curve, 0, static_cast<int>(f0.size()), generator);
-        for (const auto& note : notes) {
-            if (params.range && !(note.endTime > params.range->start && note.startTime < params.range->end))
-                continue;
-            const float detected = note.originalPitch > 0.0f ? note.originalPitch : note.pitch;
-            if (!(detected > 0.0f))
-                continue;
-            auto segment = JsonValue::object();
-            segment.appendMember("startContentSec", controlJsonSeconds(std::max(0.0, note.startTime)));
-            segment.appendMember("endContentSec", controlJsonSeconds(std::max(0.0, note.endTime)));
-            segment.appendMember("detectedMidi", controlJsonPitch(midiOf(detected, tuningHz)));
-            segments.append(std::move(segment));
+        const auto clip = context.processor().getStandaloneContentRepository()->findClip(content.key);
+        if (clip != nullptr) {
+            const auto& notes = *clip->segmentNotes(static_cast<float>(params.noteSplitCents));
+            for (const auto& note : notes) {
+                if (params.range && !(note.endTime > params.range->start && note.startTime < params.range->end))
+                    continue;
+                const float detected = note.originalPitch > 0.0f ? note.originalPitch : note.pitch;
+                if (!(detected > 0.0f))
+                    continue;
+                auto segment = JsonValue::object();
+                segment.appendMember("startContentSec", controlJsonSeconds(std::max(0.0, note.startTime)));
+                segment.appendMember("endContentSec", controlJsonSeconds(std::max(0.0, note.endTime)));
+                segment.appendMember("detectedMidi", controlJsonPitch(midiOf(detected, tuningHz)));
+                segments.append(std::move(segment));
+            }
         }
     }
 

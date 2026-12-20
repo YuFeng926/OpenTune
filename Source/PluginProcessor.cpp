@@ -677,34 +677,34 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
             return result;
         }
 
-        bool generateNotesOnly(ContentKey key, const NoteGeneratorParams& params) override
+        ContentCommitSnapshot generateNotesOnly(ContentKey key, const NoteGeneratorParams& params) override
         {
 #if JucePlugin_Enable_ARA
             if (key.domainKind == DomainKind::ARAAudioModification) {
                 auto* dc = proc_.getDocumentController();
                 if (dc == nullptr || !dc->generateNotesOnly(key, params))
-                    return false;
+                    return {};
                 proc_.getUndoManager().clearRedo();
-                return true;
+                return proc_.getContentSnapshot(key);
             }
 #endif
             const auto snapshot = proc_.getContentSnapshot(key);
             if (snapshot == nullptr)
-                return false;
+                return {};
             auto patch = planGenerateNotesOnly(*snapshot, params);
-            return patch && commitGeneratedNotesOnly(key, std::move(*patch));
+            return patch ? commitGeneratedNotesOnly(key, std::move(*patch)) : ContentCommitSnapshot{};
         }
 
-        bool commitGeneratedNotesOnly(ContentKey key, ContentNoteRangePatch patch) override
+        ContentCommitSnapshot commitGeneratedNotesOnly(ContentKey key, ContentNoteRangePatch patch) override
         {
             const auto snapshot = proc_.getContentSnapshot(key);
             if (snapshot == nullptr || !proc_.replaceContentNotesForFullMutation(
                     key, mergeNotesRange(snapshot->notes, patch.affectedRange, patch.afterNotesInRange)))
-                return false;
+                return {};
             proc_.onContentFullMutationCompleted(key);
             proc_.getUndoManager().clearRedo();
             proc_.notifyContentEditCompleted(key);
-            return true;
+            return proc_.getContentSnapshot(key);
         }
 
         bool ensureTimeToolAnchorSeed(ContentKey key) override
@@ -775,9 +775,13 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
             if (action == nullptr)
                 return {};
             auto* actionPtr = action.get();
+            ContentEditCommitResult result;
+            result.noteChanges = ContentEditCommands::contentNoteChanges(before->notes, committed->notes, noteRanges);
+            result.snapshot = std::move(committed);
+            result.undoAction = actionPtr;
             proc_.getUndoManager().addAction(std::move(action));
             proc_.notifyContentEditCompleted(key);
-            return {std::move(committed), actionPtr};
+            return result;
         }
 
         std::unique_ptr<PianoRollEditAction> createPianoRollEditAction(

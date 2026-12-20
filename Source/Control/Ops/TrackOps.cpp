@@ -305,6 +305,7 @@ Result<JsonValue> runSet(ControlOpContext& context, const SetParams& params)
     if (bridge == nullptr)
         return controlOpError("UNSUPPORTED", "no_editor_window", "track commands run through the editor");
     ControlWriteEnvelope envelope(context);
+    envelope.watchTrackState(controlTrackStateVersion(context));
     const int visible = shownTracks(context);
     const auto before = controlCaptureTracks(context, visible);
 
@@ -380,6 +381,7 @@ Result<JsonValue> runAdd(ControlOpContext& context, const AddParams& params)
     if (!visible.ok())
         return visible.error();
     ControlWriteEnvelope envelope(context);
+    envelope.watchTrackState(controlTrackStateVersion(context));
     const auto before = controlCaptureTracks(context, visible.value());
     auto* bridge = context.bridge();
     const auto command = bridge->addTracks(params.count);
@@ -437,6 +439,8 @@ Result<JsonValue> runDuplicate(ControlOpContext& context, const DuplicateParams&
     const auto sources = controlPlacementsOnTrack(context, params.trackId);
 
     ControlWriteEnvelope envelope(context);
+    envelope.watchArrangement(controlArrangementRevision(context));
+    envelope.watchTrackState(controlTrackStateVersion(context));
     const auto before = controlCaptureTracks(context, visible.value());
 
     const auto command = bridge->duplicateTrack(params.trackId, params.share);
@@ -472,7 +476,8 @@ Result<JsonValue> runDuplicate(ControlOpContext& context, const DuplicateParams&
             const auto contentId = controlContentId(context, placement.placement.contentKey);
             envelope.addCreated("content", contentRef(contentId),
                                 JsonValue::string("Content of " + placementLabel(placement)));
-            envelope.touchContent(contentId);
+            if (const auto content = controlLiveSnapshot(context, placement.placement.contentKey))
+                envelope.contentChanged(std::nullopt, controlContentVersions(contentId, *content), true);
         }
     }
 
@@ -547,11 +552,20 @@ Result<JsonValue> runDelete(ControlOpContext& context, const DeleteParams& param
     auto* bridge = context.bridge();
 
     ControlWriteEnvelope envelope(context);
+    envelope.watchArrangement(params.expectedArrangementRevision);
+    envelope.watchTrackState(controlTrackStateVersion(context));
     const auto clipsBefore = controlLivePlacements(context);
     std::vector<ControlPlacementRef> removed;
+    std::vector<std::pair<ContentKey, ControlContentVersions>> removedVersions;
     for (const auto& ref : clipsBefore)
-        if (ref.trackId == params.trackId)
+        if (ref.trackId == params.trackId) {
             removed.push_back(ref);
+            const auto key = ref.placement.contentKey;
+            if (std::none_of(removedVersions.begin(), removedVersions.end(),
+                             [&key](const auto& entry) { return entry.first == key; }))
+                if (const auto content = controlLiveSnapshot(context, key))
+                    removedVersions.emplace_back(key, controlContentVersions(controlContentId(context, key), *content));
+        }
 
     const auto command = bridge->deleteTrack(params.trackId);
     if (command != ControlTrackCommandResult::Applied)
@@ -578,6 +592,10 @@ Result<JsonValue> runDelete(ControlOpContext& context, const DeleteParams& param
         });
         envelope.addRemoved("content", contentRef(controlContentId(context, key)),
                             JsonValue::string("Content of " + placementLabel(*found)));
+        if (const auto before = std::find_if(removedVersions.begin(), removedVersions.end(),
+                                            [&key](const auto& entry) { return entry.first == key; });
+            before != removedVersions.end())
+            envelope.contentChanged(before->second, std::nullopt, false);
     }
     // Changed: every clip that moved to another track.
     for (const auto& now : clipsAfter) {

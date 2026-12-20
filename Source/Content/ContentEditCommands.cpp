@@ -173,6 +173,54 @@ ContentNoteValueEditPlan ContentEditCommands::planNoteValueEdit(
     return plan;
 }
 
+std::vector<ContentNoteChange> ContentEditCommands::contentNoteChanges(
+    const std::vector<Note>& before,
+    const std::vector<Note>& after,
+    const std::vector<NoteRangeSeconds>& noteRanges)
+{
+    std::vector<ContentNoteChange> changes;
+    if (noteRanges.empty())
+        return changes;
+    // 与提交 owner 同一判定：音符与提交区间按秒严格相交才算被替换。
+    const auto overlaps = [&noteRanges](const Note& note) {
+        return std::any_of(noteRanges.begin(), noteRanges.end(), [&note](const NoteRangeSeconds& range) {
+            return note.endTime > range.startSeconds && note.startTime < range.endSeconds;
+        });
+    };
+    std::vector<std::size_t> removed;
+    std::vector<std::size_t> created;
+    for (std::size_t i = 0; i < before.size(); ++i)
+        if (overlaps(before[i]))
+            removed.push_back(i);
+    for (std::size_t i = 0; i < after.size(); ++i)
+        if (overlaps(after[i]))
+            created.push_back(i);
+    if (removed.empty() && created.empty())
+        return changes;
+
+    const auto byStartTime = [](const std::vector<Note>& notes, std::vector<std::size_t> positions) {
+        std::stable_sort(positions.begin(), positions.end(), [&notes](std::size_t a, std::size_t b) {
+            return notes[a].startTime < notes[b].startTime
+                || (notes[a].startTime == notes[b].startTime && notes[a].endTime < notes[b].endTime);
+        });
+        return positions;
+    };
+    if (removed.size() == created.size()) {
+        // 同数量替换（逐值编辑）：两侧按起止时间排序后一一配对。
+        const auto was = byStartTime(before, std::move(removed));
+        const auto now = byStartTime(after, std::move(created));
+        for (std::size_t i = 0; i < was.size(); ++i)
+            changes.push_back({was[i], now[i]});
+        return changes;
+    }
+    // 不同数量（整段重新生成）：被替换与被新建各自成条。
+    for (const auto position : removed)
+        changes.push_back({position, std::nullopt});
+    for (const auto position : created)
+        changes.push_back({std::nullopt, position});
+    return changes;
+}
+
 std::vector<F0FrameRange> ContentEditCommands::noteFrameRanges(
     const PitchCurveSnapshot& curve,
     const std::vector<Note>& notes,

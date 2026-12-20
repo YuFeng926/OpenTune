@@ -4,6 +4,7 @@
 #include "../Content/ContentKey.h"
 #include "../Content/ContentState.h"
 #include "../Content/EditableContentSnapshot.h"
+#include "../Content/NoteIndex.h"
 #include "../Content/OriginalF0InputStamp.h"
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <cstdint>
@@ -45,6 +46,8 @@ struct AudioModification
     void attachSource(const AudioSource& source);
     void revokeAnalysisReception() noexcept;
     void clearOriginalAnalysis();
+    /** Restores archived content in place (content replacement): drops caches keyed on the old content. */
+    void adoptRestoredContent(ContentState restored);
     void registerNoteTopologyInitialization(bool notesPrimary) noexcept;
     bool hasReadyOriginalF0() const;
     bool isRenderable() const noexcept;
@@ -68,6 +71,8 @@ public:
     void submitSilentGaps(std::vector<SilentGap> gaps);
     void applyOriginalF0State(OriginalF0State state);
     void applyOriginalF0FailureReason(std::string reason);
+
+    mutable NoteIndexCache noteIndexCache_;
 };
 
 } // namespace OpenTune

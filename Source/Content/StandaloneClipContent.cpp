@@ -1,5 +1,6 @@
 #include "StandaloneClipContent.h"
 #include "ContentSnapshotProjection.h"
+#include "../Utils/NoteGenerator.h"
 #include <algorithm>
 #include <utility>
 
@@ -27,10 +28,42 @@ std::shared_ptr<const EditableContentSnapshot> StandaloneClipContent::snapshotCo
     if (cachedSnapshot_ != nullptr && cachedSnapshotToken_ == snapshotToken_)
         return cachedSnapshot_;
 
-    auto snapshot = std::make_shared<const EditableContentSnapshot>(makeContentSnapshot(content_));
+    auto snapshot = std::make_shared<EditableContentSnapshot>(makeContentSnapshot(content_));
+    snapshot->noteIndex = noteIndexCache_.indexFor(content_.notesRevision, content_.notes);
     cachedSnapshotToken_ = snapshotToken_;
     cachedSnapshot_ = std::move(snapshot);
     return cachedSnapshot_;
+}
+
+std::shared_ptr<const std::vector<Note>> StandaloneClipContent::segmentNotes(float noteSplitCents) const
+{
+    if (segmentCacheValid_ && segmentCachePitchRevision_ == content_.pitchRevision
+        && segmentCacheThresholdCents_ == noteSplitCents && segmentCache_ != nullptr)
+        return segmentCache_;
+    const auto& curve = content_.analysis.pitchCurve;
+    std::shared_ptr<const std::vector<Note>> segments;
+    if (curve != nullptr && curve->hasUsableOriginalF0()) {
+        const auto curveSnapshot = curve->getSnapshot();
+        NoteGeneratorParams generator;
+        generator.policy.transitionThresholdCents = noteSplitCents;
+        segments = std::make_shared<const std::vector<Note>>(
+            NoteGenerator::generate(*curveSnapshot, 0, static_cast<int>(curveSnapshot->getOriginalF0().size()), generator));
+    } else {
+        segments = std::make_shared<const std::vector<Note>>();
+    }
+    segmentCachePitchRevision_ = content_.pitchRevision;
+    segmentCacheThresholdCents_ = noteSplitCents;
+    segmentCache_ = segments;
+    segmentCacheValid_ = true;
+    return segments;
+}
+
+void StandaloneClipContent::resetNotesCaches()
+{
+    noteIndexCache_.reset();
+    segmentCacheValid_ = false;
+    segmentCachePitchRevision_ = 0;
+    segmentCache_ = nullptr;
 }
 
 // ── Lifecycle ───────────────────────────────────────────────
@@ -46,6 +79,7 @@ void StandaloneClipContent::retireContent(ContentKey key)
     lifecycle_ = ContentLifecycle::Retired;
 
     // 重置当前 content 为空状态
+    resetNotesCaches();
     content_ = ContentState{};
 
     retired_.push_back(std::move(record));
@@ -59,6 +93,7 @@ void StandaloneClipContent::reviveContent(ContentKey key)
 
     for (auto it = retired_.begin(); it != retired_.end(); ++it) {
         if (it->key == key) {
+            resetNotesCaches();
             content_ = std::move(it->content);
             lifecycle_ = ContentLifecycle::Ready;
             ++content_.contentRevision;
@@ -103,6 +138,7 @@ void StandaloneClipContent::initializeContent(ContentState payload)
 {
     // TimeGrid 由各 owner 入口（import/split/merge/copy/restore）按权威
     // source window duration 显式初始化；这里只提交完整 payload，不再补造或改写。
+    resetNotesCaches();
     content_ = std::move(payload);
     bumpSnapshotToken();
 }
@@ -202,6 +238,8 @@ bool StandaloneClipContent::applyPitchShiftState(const PitchShiftEditState& stat
     next->replaceCorrectionSegments(state.segments);
     content_.notes = state.notes;
     content_.analysis.pitchCurve = std::move(next);
+    if (content_.pitchShiftSettings != state.settings)
+        ++content_.pitchShiftRevision;
     content_.pitchShiftSettings = state.settings;
     ++content_.notesRevision;
     ++content_.pitchRevision;
@@ -212,7 +250,10 @@ bool StandaloneClipContent::applyPitchShiftState(const PitchShiftEditState& stat
 
 void StandaloneClipContent::applyDetectedKey(const DetectedKey& key)
 {
+    if (sameDetectedKey(content_.analysis.detectedKey, key))
+        return;
     content_.analysis.detectedKey = key;
+    ++content_.keyRevision;
     bumpSnapshotToken();
 }
 
@@ -230,24 +271,34 @@ void StandaloneClipContent::applyOriginalF0State(OriginalF0State state)
         && !content_.analysis.originalF0FailureReason.empty();
     if (!content_.analysis.setOriginalF0State(state) && !reasonCleared)
         return;
+    ++content_.analysis.analysisRevision;
     bumpSnapshotToken();
 }
 
 void StandaloneClipContent::applyOriginalF0FailureReason(std::string reason)
 {
+    if (content_.analysis.originalF0FailureReason == reason)
+        return;
     content_.analysis.originalF0FailureReason = std::move(reason);
+    ++content_.analysis.analysisRevision;
     bumpSnapshotToken();
 }
 
 void StandaloneClipContent::applyPitchShiftSettings(PitchShiftSettings settings)
 {
+    if (content_.pitchShiftSettings == settings)
+        return;
     content_.pitchShiftSettings = std::move(settings);
+    ++content_.pitchShiftRevision;
     bumpSnapshotToken();
 }
 
 void StandaloneClipContent::applySilentGaps(std::vector<SilentGap> gaps)
 {
+    if (content_.analysis.silentGaps == gaps)
+        return;
     content_.analysis.silentGaps = std::move(gaps);
+    ++content_.analysis.analysisRevision;
     bumpSnapshotToken();
 }
 

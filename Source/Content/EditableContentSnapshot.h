@@ -10,6 +10,7 @@
 #include "../Utils/SilentGapDetector.h"
 #include "../Utils/DetectedKey.h"
 #include "../DSP/ReferenceFeatures.h"
+#include "NoteIndex.h"
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <memory>
 #include <string>
@@ -38,6 +39,9 @@ struct EditableContentSnapshot
     int64_t firstCanonicalSample{0};
 
     std::vector<Note> notes;
+    // 快照所属内容的不可变读索引（由 owner 在发布快照时填入同一缓存指针）；投影本身不构建索引。
+    // Control 读取的快照必须携带该索引（当前只解析 StandaloneClip 内容）。
+    std::shared_ptr<const NoteIndex> noteIndex;
     std::shared_ptr<const PitchCurveSnapshot> pitchCurve;
     // Snapshot identity follows ContentState: an empty/new snapshot still has
     // a non-null identity grid rather than using nullptr as a sentinel.
@@ -55,6 +59,9 @@ struct EditableContentSnapshot
     bool noteTopologyInitialized{false};  // 内容是否经历过至少一次音符拓扑提交（含合法空结果）
     uint64_t pitchRevision{0};
     uint64_t timeGridRevision{0};
+    uint64_t analysisRevision{0};
+    uint64_t keyRevision{0};
+    uint64_t pitchShiftRevision{0};
     // 与 ContentState 对齐：手工构造的可发布 snapshot 也是新内容身份，从 1 开始。
     uint64_t contentRevision{1};
 
@@ -92,6 +99,39 @@ struct EditableContentSnapshot
                      count,
                      isCorrection ? 1.0f : gapGain);
             });
+    }
+
+    // 分页采样：对请求区间 [startFrame, startFrame + (count - 1) * step + 1) 调用一次
+    // forEachEffectiveF0Span，按采样点升序回调 sink(sample, frame, value)。修正段回调
+    // 修正值，修正缺口回调 原始 F0 × pitch-shift 增益，曲线尾端之外或无曲线回调 0；
+    // 等价于旧实现把请求区间零初始化成帧数组后由 span 覆盖，但不分配帧数组。
+    template <typename Sink>
+    void forEachEffectiveF0Sample(int startFrame, int step, int count, Sink&& sink) const
+    {
+        if (count <= 0 || step <= 0)
+            return;
+        const auto frameAt = [&](int sample) { return startFrame + sample * step; };
+        int nextSample = 0;
+        if (pitchCurve != nullptr) {
+            const int spanEnd = frameAt(count - 1) + 1;
+            forEachEffectiveF0Span(startFrame, spanEnd,
+                                   [&](int spanStartFrame, const float* values, int length, float gain)
+                                   {
+                                       while (nextSample < count && frameAt(nextSample) < spanStartFrame) {
+                                           const int sample = nextSample++;
+                                           sink(sample, frameAt(sample), 0.0f);
+                                       }
+                                       while (nextSample < count && frameAt(nextSample) < spanStartFrame + length) {
+                                           const int sample = nextSample++;
+                                           const int frame = frameAt(sample);
+                                           sink(sample, frame, values[frame - spanStartFrame] * gain);
+                                       }
+                                   });
+        }
+        while (nextSample < count) {
+            const int sample = nextSample++;
+            sink(sample, frameAt(sample), 0.0f);
+        }
     }
 };
 

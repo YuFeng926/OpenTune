@@ -43,6 +43,12 @@ struct SilentGap {
     bool isValid() const { return endSampleExclusive > startSample; }
 
     int64_t midpointSample() const { return startSample + sampleCount() / 2; }
+
+    bool operator==(const SilentGap& other) const noexcept
+    {
+        return startSample == other.startSample && endSampleExclusive == other.endSampleExclusive
+            && minLevel_dB == other.minLevel_dB;
+    }
 };
 
 /**

@@ -22,11 +22,14 @@ ContentKey CaptureSegmentContent::contentKey() const
 
 std::shared_ptr<const EditableContentSnapshot> CaptureSegmentContent::snapshotContent() const
 {
-    return std::make_shared<const EditableContentSnapshot>(makeContentSnapshot(content_));
+    auto snapshot = std::make_shared<EditableContentSnapshot>(makeContentSnapshot(content_));
+    snapshot->noteIndex = noteIndexCache_.indexFor(content_.notesRevision, content_.notes);
+    return snapshot;
 }
 
 void CaptureSegmentContent::applyContentState(ContentState state)
 {
+    noteIndexCache_.reset();
     content_ = std::move(state);
     content_.contentRevision = 1;
     content_.audioRevision = content_.audioBuffer ? 1 : 0;
@@ -34,6 +37,8 @@ void CaptureSegmentContent::applyContentState(ContentState state)
     content_.pitchRevision = content_.analysis.pitchCurve ? 1 : 0;
     content_.timeGridRevision = 1;
     content_.analysis.analysisRevision = content_.analysis.pitchCurve ? 1 : 0;
+    content_.keyRevision = 0;
+    content_.pitchShiftRevision = 0;
 
     // 内容状态携带原率描述时保留；仅有 local PCM 时以该 PCM 建立 native 描述。
     if (content_.nativeSource.buffer == nullptr && content_.audioBuffer != nullptr) {
@@ -102,26 +107,33 @@ void CaptureSegmentContent::applyAudioBuffer(std::shared_ptr<const juce::AudioBu
 
 void CaptureSegmentContent::applyOriginalF0State(OriginalF0State state)
 {
-    content_.analysis.setOriginalF0State(state);
+    const bool reasonCleared = state != OriginalF0State::Failed
+        && !content_.analysis.originalF0FailureReason.empty();
+    if (!content_.analysis.setOriginalF0State(state) && !reasonCleared)
+        return;
+    ++content_.analysis.analysisRevision;
 }
 
 void CaptureSegmentContent::applyOriginalF0FailureReason(std::string reason)
 {
+    if (content_.analysis.originalF0FailureReason == reason)
+        return;
     content_.analysis.originalF0FailureReason = std::move(reason);
+    ++content_.analysis.analysisRevision;
 }
 
 void CaptureSegmentContent::applyDetectedKey(const DetectedKey& key)
 {
-    if (content_.analysis.detectedKey.root == key.root
-        && content_.analysis.detectedKey.scale == key.scale
-        && content_.analysis.detectedKey.origin == key.origin
-        && std::abs(content_.analysis.detectedKey.confidence - key.confidence) <= 1.0e-6f)
+    if (sameDetectedKey(content_.analysis.detectedKey, key))
         return;
     content_.analysis.detectedKey = key;
+    ++content_.keyRevision;
 }
 
 void CaptureSegmentContent::applySilentGaps(std::vector<SilentGap> silentGaps)
 {
+    if (content_.analysis.silentGaps == silentGaps)
+        return;
     content_.analysis.silentGaps = std::move(silentGaps);
     ++content_.analysis.analysisRevision;
 }
@@ -203,6 +215,8 @@ bool CaptureSegmentContent::applyPitchShiftState(const PitchShiftEditState& stat
     next->replaceCorrectionSegments(state.segments);
     content_.notes = state.notes;
     content_.analysis.pitchCurve = std::move(next);
+    if (content_.pitchShiftSettings != state.settings)
+        ++content_.pitchShiftRevision;
     content_.pitchShiftSettings = state.settings;
     ++content_.notesRevision;
     ++content_.pitchRevision;

@@ -51,36 +51,30 @@ JsonValue controlRevertRecipe(std::string method, JsonValue params, bool require
  */
 JsonValue controlUiSnapshot(ControlOpContext& context, std::string& nullReason);
 
-/**
- * revisionDiff of two captures of the world revision vector: arrangement and trackState as
- * {before, after} or null, and one entry per content with each changed component (before null for a new
- * content, after null for a removed one). With onlyContents, other contents are left out.
- */
-JsonValue controlRevisionDiff(const ControlWorldVersions& before, const ControlWorldVersions& after,
-                              const std::vector<std::string>* onlyContents = nullptr);
-
 // ---- The write envelope ----------------------------------------------------------------------------
 
 /**
- * Builds the result of one write, whatever the method: the operation creates it on the
- * message thread immediately before its change, which captures the world revision vector and the dirty
- * flag; records what it changed, created and removed, the undo descriptor, side effects and warnings while
- * it works; and ends with exactly one of committed(), predicted() or handedToJob(), which capture the
- * vector again where the state requires it and return the envelope with every member in one of four states.
+ * Builds the result of one write, whatever the method. The operation creates it on the message thread
+ * before its change, records the facts the change produced (the affected objects, the world components
+ * it watched) together with the undo descriptor, side effects and warnings, and ends with exactly one of
+ * committed(), predicted() or handedToJob(). revisionDiff and tokens come from the recorded facts: the
+ * envelope never captures or compares the world revision vector on a write path.
  *
- * - committed(): applied. noOp when nothing was recorded (changes, created, removed, idMap or side effects)
- *   and revisionDiff is empty; the undo descriptor is then the one the method set, or {undoable: false,
- *   reason: no_op, revert: null} when it set none; a step of edit.undo that changes nothing keeps its own
- *   descriptor. A change that is neither undoable nor revertible gets the warning IRREVERSIBLE, unless its
- *   reason is not_persisted_state (view state) or no_op (the method itself changed nothing).
- * - predicted(): dryRun; revisionDiff empty, tokens current, dirty unchanged, undo null.
+ * - committed(): applied. noOp when nothing was recorded (changes, created, removed, idMap or side
+ *   effects), no fact differs and the write was not marked effective; the undo descriptor is then the one
+ *   the method set, or {undoable: false, reason: no_op, revert: null} when it set none; a step of
+ *   edit.undo that changes nothing keeps its own descriptor. A change that is neither undoable nor
+ *   revertible gets the warning IRREVERSIBLE, unless its reason is not_persisted_state (view state) or
+ *   no_op (the method itself changed nothing).
+ * - predicted(): dryRun; revisionDiff empty, tokens from the recorded facts (their after side is the
+ *   current state), dirty unchanged, undo null.
  * - handedToJob(): the work was handed to a job; the job's result carries the envelope of what it commits.
- *   changes, created, removed, idMap and sideEffects are empty in this state, so the
- *   method must not change any state before it hands its work over: nothing would explain a non-empty
- *   revisionDiff. Debug builds assert that it is empty.
+ *   changes, created, removed, idMap and sideEffects are empty in this state, so the method records only
+ *   facts that do not differ. Debug builds assert that revisionDiff is empty.
  *
- * The result says what the server observed: tokens are read back after the commit,
- * dirty after is the editor's flag after the call, ui is the snapshot after the call.
+ * The result says what the server observed: tokens are read after the commit (the arrangement revision from
+ * the arrangement's own revision, touched placements from the live arrangement), dirty after is the editor's
+ * flag after the call, ui is the snapshot after the call.
  *
  * Threading: message thread; the instance may outlive one request (a job keeps it across its steps), so
  * every call takes the context of the current step.
@@ -88,7 +82,7 @@ JsonValue controlRevisionDiff(const ControlWorldVersions& before, const ControlW
 class ControlWriteEnvelope
 {
 public:
-    /** Captures the world revision vector and the dirty flag before the write. */
+    /** Captures the dirty flag before the write. */
     explicit ControlWriteEnvelope(ControlOpContext& context);
 
     /** A changed entity: entity name, entityRef, label (string or null) and fields, a map of
@@ -105,15 +99,22 @@ public:
     void addSideEffect(std::string name, JsonValue effect);
 
     /** The write had an effect that none of the records above describes (a project save wrote a file): the result is
-        no no-op even when nothing else was recorded and nothing changed in the world revision vector. */
+        no no-op even when nothing else was recorded and none of the recorded facts differ. */
     void markEffective() noexcept { effective_ = true; }
 
-    /** A content or placement the write touched: its tokens are reported after the write. */
-    void touchContent(const std::string& contentId);
+    /** The arrangement revision the write started from; revisionDiff reports the pair when the revision
+        after the write differs. Call before the change, with the revision read there. */
+    void watchArrangement(std::string beforeRevision);
+    /** The trackState version the write started from, as watchArrangement. */
+    void watchTrackState(std::string beforeRevision);
+
+    /** A content the write changed, or whose token it reports: the content's versions before and after
+        the write, either side empty for a created or removed content. Equal sides report only the token.
+        reportToken false leaves the token out of tokens.contents for a write that does not list it. */
+    void contentChanged(std::optional<ControlContentVersions> before, std::optional<ControlContentVersions> after,
+                        bool reportToken = true);
+    /** A placement whose geometry token is reported after the write. */
     void touchPlacement(std::uint64_t placementId);
-    /** Reports in revisionDiff only the contents the write touched, for writes that run as a job, while
-        the user may change other contents. */
-    void limitDiffToTouchedContents() noexcept { limitDiff_ = true; }
 
     /** The change is one entry of OpenTune's undo history. */
     void setUndoable(std::string undoId, std::string description, std::vector<std::string> innerActions);
@@ -135,10 +136,20 @@ private:
         HandedToJob
     };
 
-    JsonValue build(ControlOpContext& context, State state, JsonValue jobRef);
-    JsonValue tokensJson(ControlOpContext& context, const ControlWorldVersions& after) const;
+    struct ContentFact
+    {
+        std::string contentId;
+        std::optional<ControlContentVersions> before;
+        std::optional<ControlContentVersions> after;
+        bool reportToken = true;
+    };
 
-    ControlWorldVersions before_;
+    JsonValue build(ControlOpContext& context, State state, JsonValue jobRef);
+
+    std::optional<std::string> arrangementBefore_;
+    std::optional<std::string> trackStateBefore_;
+    std::vector<ContentFact> contentFacts_;
+    std::vector<std::uint64_t> touchedPlacements_;
     bool dirtyBefore_ = false;
     JsonValue changes_ = JsonValue::array();
     JsonValue created_ = JsonValue::array();
@@ -146,9 +157,6 @@ private:
     JsonValue idMap_ = JsonValue::array();
     JsonValue warnings_ = JsonValue::array();
     JsonValue sideEffects_ = JsonValue::object();
-    std::vector<std::string> touchedContents_;
-    std::vector<std::uint64_t> touchedPlacements_;
-    bool limitDiff_ = false;
     bool effective_ = false;
     JsonValue undo_;
     /** setUndoable() or setNotUndoable() was called. */

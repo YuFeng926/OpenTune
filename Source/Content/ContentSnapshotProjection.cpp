@@ -28,6 +28,9 @@ EditableContentSnapshot makeContentSnapshot(const ContentState& state)
     snap.noteTopologyInitialized = state.noteTopologyInitialized;
     snap.pitchRevision = state.pitchRevision;
     snap.timeGridRevision = state.timeGridRevision;
+    snap.analysisRevision = state.analysis.analysisRevision;
+    snap.keyRevision = state.keyRevision;
+    snap.pitchShiftRevision = state.pitchShiftRevision;
     snap.contentRevision = state.contentRevision;
     return snap;
 }
@@ -48,11 +51,14 @@ ContentState contentStateFromSnapshot(const EditableContentSnapshot& snapshot)
     state.noteTopologyInitialized = snapshot.noteTopologyInitialized;
     state.pitchRevision = snapshot.pitchRevision;
     state.timeGridRevision = snapshot.timeGridRevision;
+    state.keyRevision = snapshot.keyRevision;
+    state.pitchShiftRevision = snapshot.pitchShiftRevision;
     // contentRevision 不随投影复制：反向投影构造的是新 ContentState（新内容身份），
     // 运行时 revision 从默认 1 开始，这不是运行时 revision restore。
     state.audioRevision = snapshot.audioRevision;
     state.analysis.pitchCurve = PitchCurve::fromSnapshot(snapshot.pitchCurve);
     state.analysis.setOriginalF0State(snapshot.originalF0State);
+    state.analysis.analysisRevision = snapshot.analysisRevision;
     state.analysis.originalF0FailureReason = snapshot.originalF0FailureReason;
     state.analysis.detectedKey = snapshot.detectedKey;
     state.analysis.silentGaps = snapshot.silentGaps;

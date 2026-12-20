@@ -39,8 +39,8 @@ public:
     ContentAutoTuneRangesCommitResult commitAutoTuneRangesUndoable(
         ContentKey, const std::vector<F0FrameRange>&, const NoteGeneratorParams&,
         const std::optional<ScaleSnapConfig>&, const juce::String&) override { return {}; }
-    bool generateNotesOnly(ContentKey, const NoteGeneratorParams&) override { return false; }
-    bool commitGeneratedNotesOnly(ContentKey, ContentNoteRangePatch) override { return false; }
+    ContentCommitSnapshot generateNotesOnly(ContentKey, const NoteGeneratorParams&) override { return {}; }
+    ContentCommitSnapshot commitGeneratedNotesOnly(ContentKey, ContentNoteRangePatch) override { return {}; }
     bool ensureTimeToolAnchorSeed(ContentKey) override { return false; }
     ContentCommitSnapshot commitVolumeEnvelope(ContentKey, AutomationLane) override { return {}; }
 };

@@ -47,6 +47,9 @@ struct ContentState
     // 运行时 cache identity：新 owner/content 从 1 开始，0 只表示"读取不到内容"。
     uint64_t contentRevision{1};
     uint64_t audioRevision{0};
+    // key 与 pitchShift 的内容根版本：只在值实际变化时递增（幂等写入不推进）。
+    uint64_t keyRevision{0};
+    uint64_t pitchShiftRevision{0};
 };
 
 } // namespace OpenTune

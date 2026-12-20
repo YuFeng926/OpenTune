@@ -36,7 +36,8 @@ struct AnalysisState
     }
 
     // The correction layer and a manually chosen key are user edits.
-    void clearOriginalAnalysis()
+    // Returns whether the detected key was actually cleared (it is the keyRevision bump).
+    bool clearOriginalAnalysis()
     {
         if (pitchCurve)
         {
@@ -45,10 +46,15 @@ struct AnalysisState
             pitchCurve = std::move(next);
         }
         setOriginalF0State(OriginalF0State::NotRequested);
-        if (detectedKey.origin != Origin::Manual)
-            detectedKey = {};
+        bool keyCleared = false;
+        if (detectedKey.origin != Origin::Manual) {
+            const DetectedKey cleared{};
+            keyCleared = !sameDetectedKey(detectedKey, cleared);
+            detectedKey = cleared;
+        }
         silentGaps.clear();
         referenceFeatures = {};
+        return keyCleared;
     }
 };
 

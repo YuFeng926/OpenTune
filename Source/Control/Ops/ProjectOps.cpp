@@ -606,6 +606,9 @@ struct ListedEntity
     std::uint64_t placementId = 0;
     std::string handle;
     std::string label;
+    /** A content's versions, captured with the list. */
+    bool hasContent = false;
+    ControlContentVersions versions;
 };
 
 /** The placements, then the contents that exist now, with their handles of the current epoch. */
@@ -624,6 +627,10 @@ std::vector<ListedEntity> listWorld(ControlOpContext& context)
         ListedEntity entity;
         entity.handle = controlContentId(context, key);
         entity.label = "Content";
+        if (const auto snapshot = controlLiveSnapshot(context, key)) {
+            entity.versions = controlContentVersions(entity.handle, *snapshot);
+            entity.hasContent = true;
+        }
         out.push_back(std::move(entity));
     }
     return out;
@@ -718,6 +725,8 @@ private:
     {
         // The envelope starts immediately before the project is replaced.
         ControlWriteEnvelope envelope(context);
+        envelope.watchArrangement(controlArrangementRevision(context));
+        envelope.watchTrackState(controlTrackStateVersion(context));
         auto& processor = context.processor();
         const bool hadPath = session.hasProjectPath();
         const auto previousPath = hadPath ? utf8PathOf(session.getCurrentProjectFile()) : std::string();
@@ -767,7 +776,6 @@ private:
         reportEntities(envelope, removed, false);
         const auto omittedCreated = reportEntities(envelope, created, true);
         const auto omittedRemoved = removed.size() > kMaxListedEntries ? removed.size() - kMaxListedEntries : 0;
-        envelope.limitDiffToTouchedContents();
         if (!revealed.empty()) {
             // The tracks the opened project adds to the view have no revert recipe or IRREVERSIBLE warning of their
             // own; the open as a whole carries its revert recipe or IRREVERSIBLE warning below.
@@ -847,8 +855,8 @@ private:
         step.succeed(std::move(result));
     }
 
-    /** Lists at most kMaxListedEntries entities in the created or removed list of the result, and touches the contents
-        among them (the revisionDiff lists only those). Returns how many were left out. */
+    /** Lists at most kMaxListedEntries entities in the created or removed list of the result and records the
+        contents among them as facts (the revisionDiff lists only those). Returns how many were left out. */
     static std::size_t reportEntities(ControlWriteEnvelope& envelope, const std::vector<ListedEntity>& entities,
                                       bool created)
     {
@@ -862,10 +870,14 @@ private:
                 envelope.addCreated(entity.placement ? "placement" : "content", std::move(ref), std::move(label));
             else
                 envelope.addRemoved(entity.placement ? "placement" : "content", std::move(ref), std::move(label));
-            if (!entity.placement)
-                envelope.touchContent(entity.handle);
-            else if (created)
-                envelope.touchPlacement(entity.placementId);
+            if (entity.placement) {
+                if (created)
+                    envelope.touchPlacement(entity.placementId);
+            } else if (entity.hasContent) {
+                envelope.contentChanged(created ? std::nullopt : std::optional<ControlContentVersions>(entity.versions),
+                                        created ? std::optional<ControlContentVersions>(entity.versions) : std::nullopt,
+                                        true);
+            }
         }
         return entities.size() - listed;
     }

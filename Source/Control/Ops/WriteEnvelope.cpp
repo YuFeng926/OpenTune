@@ -31,32 +31,6 @@ const std::pair<const char*, std::string ControlContentVersions::*> kContentComp
 };
 // clang-format on
 
-const ControlContentVersions* findVersions(const ControlWorldVersions& world, const std::string& contentId)
-{
-    for (const auto& versions : world.contents)
-        if (versions.contentId == contentId)
-            return &versions;
-    return nullptr;
-}
-
-bool isEmptyDiff(const JsonValue& diff)
-{
-    const JsonValue* arrangement = diff.find("arrangement");
-    const JsonValue* trackState = diff.find("trackState");
-    const JsonValue* contents = diff.find("contents");
-    return arrangement != nullptr && arrangement->isNull() && trackState != nullptr && trackState->isNull()
-           && contents != nullptr && contents->size() == 0;
-}
-
-JsonValue emptyDiff()
-{
-    auto diff = JsonValue::object();
-    diff.appendMember("arrangement", JsonValue());
-    diff.appendMember("trackState", JsonValue());
-    diff.appendMember("contents", JsonValue::array());
-    return diff;
-}
-
 bool hasWarning(const JsonValue& warnings, const char* code)
 {
     for (std::size_t i = 0; i < warnings.size(); ++i)
@@ -155,52 +129,10 @@ JsonValue controlUiSnapshot(ControlOpContext& context, std::string& nullReason)
     return json;
 }
 
-JsonValue controlRevisionDiff(const ControlWorldVersions& before, const ControlWorldVersions& after,
-                              const std::vector<std::string>* onlyContents)
-{
-    auto diff = JsonValue::object();
-    diff.appendMember("arrangement", before.arrangement != after.arrangement
-                                         ? revisionPair(&before.arrangement, &after.arrangement)
-                                         : JsonValue());
-    diff.appendMember("trackState", before.trackState != after.trackState
-                                        ? revisionPair(&before.trackState, &after.trackState)
-                                        : JsonValue());
-    // Contents of both captures, in the order of the capture before, then the new ones.
-    std::vector<std::string> ids;
-    for (const auto& versions : before.contents)
-        ids.push_back(versions.contentId);
-    for (const auto& versions : after.contents)
-        if (std::find(ids.begin(), ids.end(), versions.contentId) == ids.end())
-            ids.push_back(versions.contentId);
-    auto contents = JsonValue::array();
-    for (const auto& id : ids) {
-        if (onlyContents != nullptr && std::find(onlyContents->begin(), onlyContents->end(), id) == onlyContents->end())
-            continue;
-        const auto* was = findVersions(before, id);
-        const auto* now = findVersions(after, id);
-        auto changed = JsonValue::object();
-        for (const auto& [name, member] : kContentComponents) {
-            const std::string* wasValue = was != nullptr ? &(was->*member) : nullptr;
-            const std::string* nowValue = now != nullptr ? &(now->*member) : nullptr;
-            if (wasValue == nullptr || nowValue == nullptr || *wasValue != *nowValue)
-                changed.appendMember(name, revisionPair(wasValue, nowValue));
-        }
-        if (changed.size() == 0)
-            continue;
-        auto entry = JsonValue::object();
-        entry.appendMember("contentId", JsonValue::string(id));
-        entry.appendMember("changed", std::move(changed));
-        contents.append(std::move(entry));
-    }
-    diff.appendMember("contents", std::move(contents));
-    return diff;
-}
-
 // ---- The write envelope ----------------------------------------------------------------------------
 
 ControlWriteEnvelope::ControlWriteEnvelope(ControlOpContext& context)
-    : before_(controlCaptureWorldVersions(context))
-    , dirtyBefore_(controlProjectDirty(context))
+    : dirtyBefore_(controlProjectDirty(context))
 {}
 
 void ControlWriteEnvelope::addChange(std::string entity, JsonValue ref, JsonValue label, JsonValue fields)
@@ -254,10 +186,38 @@ void ControlWriteEnvelope::addSideEffect(std::string name, JsonValue effect)
     sideEffects_.set(std::move(name), std::move(effect));
 }
 
-void ControlWriteEnvelope::touchContent(const std::string& contentId)
+void ControlWriteEnvelope::watchArrangement(std::string beforeRevision)
 {
-    if (std::find(touchedContents_.begin(), touchedContents_.end(), contentId) == touchedContents_.end())
-        touchedContents_.push_back(contentId);
+    if (!arrangementBefore_)
+        arrangementBefore_ = std::move(beforeRevision);
+}
+
+void ControlWriteEnvelope::watchTrackState(std::string beforeRevision)
+{
+    if (!trackStateBefore_)
+        trackStateBefore_ = std::move(beforeRevision);
+}
+
+void ControlWriteEnvelope::contentChanged(std::optional<ControlContentVersions> before,
+                                          std::optional<ControlContentVersions> after, bool reportToken)
+{
+    if (!before && !after)
+        return;
+    jassert(!before || !after || before->contentId == after->contentId);
+    const std::string contentId = before ? before->contentId : after->contentId;
+    for (auto& fact : contentFacts_) {
+        if (fact.contentId != contentId)
+            continue;
+        if (after)
+            fact.after = std::move(after);
+        else if (before && fact.after)
+            fact.after.reset();
+        if (before && !fact.before)
+            fact.before = std::move(before);
+        fact.reportToken = fact.reportToken || reportToken;
+        return;
+    }
+    contentFacts_.push_back({contentId, std::move(before), std::move(after), reportToken});
 }
 
 void ControlWriteEnvelope::touchPlacement(std::uint64_t placementId)
@@ -296,44 +256,58 @@ void ControlWriteEnvelope::setNotUndoable(std::string reason, JsonValue revert)
     undo_.appendMember("revert", std::move(revert));
 }
 
-JsonValue ControlWriteEnvelope::tokensJson(ControlOpContext& context, const ControlWorldVersions& after) const
-{
-    auto tokens = JsonValue::object();
-    tokens.appendMember("arrangementRevision", JsonValue::string(after.arrangement));
-    auto contents = JsonValue::array();
-    for (const auto& id : touchedContents_)
-        if (const auto* versions = findVersions(after, id))
-            contents.append(versions->tokensJson());
-    tokens.appendMember("contents", std::move(contents));
-    auto placements = JsonValue::array();
-    if (!touchedPlacements_.empty()) {
-        for (const auto& placement : controlLivePlacements(context)) {
-            if (std::find(touchedPlacements_.begin(), touchedPlacements_.end(), placement.placement.placementId)
-                == touchedPlacements_.end())
-                continue;
-            auto entry = JsonValue::object();
-            entry.appendMember("placementId", JsonValue::string(placement.placementId));
-            entry.appendMember("geometryHash", JsonValue::string(controlGeometryHash(placement)));
-            placements.append(std::move(entry));
-        }
-    }
-    tokens.appendMember("placements", std::move(placements));
-    return tokens;
-}
-
 JsonValue ControlWriteEnvelope::build(ControlOpContext& context, State state, JsonValue jobRef)
 {
-    // The state after the call, read back from the instance.
-    const auto after = controlCaptureWorldVersions(context);
+    // The state after the call, as far as the recorded facts need it. The arrangement revision is the
+    // object's own revision; the live placement scan is only for the touched placement tokens, in live order.
+    const auto placements = touchedPlacements_.empty() ? std::vector<ControlPlacementRef>{}
+                                                       : controlLivePlacements(context);
+    const std::string arrangementAfter = controlArrangementRevision(context);
+    const std::optional<std::string> trackStateAfter = trackStateBefore_
+        ? std::optional<std::string>(controlTrackStateVersion(context))
+        : std::nullopt;
+
+    JsonValue diff = JsonValue::object();
+    bool anyDiff = false;
+    JsonValue arrangementDiff;
+    if (state != State::Predicted && arrangementBefore_ && *arrangementBefore_ != arrangementAfter) {
+        arrangementDiff = revisionPair(&*arrangementBefore_, &arrangementAfter);
+        anyDiff = true;
+    }
+    diff.appendMember("arrangement", std::move(arrangementDiff));
+    JsonValue trackStateDiff;
+    if (state != State::Predicted && trackStateBefore_ && trackStateAfter && *trackStateBefore_ != *trackStateAfter) {
+        trackStateDiff = revisionPair(&*trackStateBefore_, &*trackStateAfter);
+        anyDiff = true;
+    }
+    diff.appendMember("trackState", std::move(trackStateDiff));
+    auto diffContents = JsonValue::array();
+    for (const auto& fact : contentFacts_) {
+        if (state == State::Predicted)
+            break;
+        auto changed = JsonValue::object();
+        for (const auto& [name, member] : kContentComponents) {
+            const std::string* was = fact.before ? &((*fact.before).*member) : nullptr;
+            const std::string* now = fact.after ? &((*fact.after).*member) : nullptr;
+            if (was == nullptr || now == nullptr || *was != *now)
+                changed.appendMember(name, revisionPair(was, now));
+        }
+        if (changed.size() == 0)
+            continue;
+        anyDiff = true;
+        auto entry = JsonValue::object();
+        entry.appendMember("contentId", JsonValue::string(fact.contentId));
+        entry.appendMember("changed", std::move(changed));
+        diffContents.append(std::move(entry));
+    }
+    diff.appendMember("contents", std::move(diffContents));
+
     // A side effect is a change as well: a write that only had side effects is no no-op.
     const bool recorded = changes_.size() != 0 || created_.size() != 0 || removed_.size() != 0 || idMap_.size() != 0
                           || sideEffects_.size() != 0 || effective_;
-    JsonValue diff = state == State::Predicted
-                         ? emptyDiff()
-                         : controlRevisionDiff(before_, after, limitDiff_ ? &touchedContents_ : nullptr);
-    // A method hands its work to a job before it changes anything.
-    jassert(state != State::HandedToJob || isEmptyDiff(diff));
-    const bool noOp = state == State::Committed && !recorded && isEmptyDiff(diff);
+    // A method hands its work to a job before it changes anything: recorded facts never differ yet.
+    jassert(state != State::HandedToJob || !anyDiff);
+    const bool noOp = state == State::Committed && !recorded && !anyDiff;
 
     JsonValue undo;
     if (state == State::Committed) {
@@ -356,6 +330,25 @@ JsonValue ControlWriteEnvelope::build(ControlOpContext& context, State state, Js
         }
     }
 
+    auto tokens = JsonValue::object();
+    tokens.appendMember("arrangementRevision", JsonValue::string(arrangementAfter));
+    auto tokenContents = JsonValue::array();
+    for (const auto& fact : contentFacts_)
+        if (fact.reportToken && fact.after)
+            tokenContents.append(fact.after->tokensJson());
+    tokens.appendMember("contents", std::move(tokenContents));
+    auto tokenPlacements = JsonValue::array();
+    for (const auto& placement : placements) {
+        if (std::find(touchedPlacements_.begin(), touchedPlacements_.end(), placement.placement.placementId)
+            == touchedPlacements_.end())
+            continue;
+        auto entry = JsonValue::object();
+        entry.appendMember("placementId", JsonValue::string(placement.placementId));
+        entry.appendMember("geometryHash", JsonValue::string(controlGeometryHash(placement)));
+        tokenPlacements.append(std::move(entry));
+    }
+    tokens.appendMember("placements", std::move(tokenPlacements));
+
     const bool dirtyAfter = state == State::Predicted ? dirtyBefore_ : controlProjectDirty(context);
     std::string uiNullReason;
     auto ui = controlUiSnapshot(context, uiNullReason);
@@ -370,7 +363,7 @@ JsonValue ControlWriteEnvelope::build(ControlOpContext& context, State state, Js
     envelope.appendMember("removed", listsChanges ? removed_ : JsonValue::array());
     envelope.appendMember("idMap", listsChanges ? idMap_ : JsonValue::array());
     envelope.appendMember("revisionDiff", std::move(diff));
-    envelope.appendMember("tokens", tokensJson(context, after));
+    envelope.appendMember("tokens", std::move(tokens));
     envelope.appendMember("undo", std::move(undo));
     auto dirty = JsonValue::object();
     dirty.appendMember("before", JsonValue::boolean(dirtyBefore_));

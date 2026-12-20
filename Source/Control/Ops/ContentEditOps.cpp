@@ -253,30 +253,34 @@ juce::String descriptionOf(const NoteOp& op)
     return LOC_RAW("Edit note");
 }
 
-/** The positions of the selected notes in storage, at the notes of expectedRevision. order maps a note index
-    (start-time order, as content.getNotes counts) to its position. An index beyond the notes gives
-    NOT_FOUND(unknown_handle). */
-Result<std::vector<std::size_t>> resolveSelection(const NoteSelection& select, const std::vector<Note>& notes,
-                                                  const std::vector<std::size_t>& order)
+/** The positions of the selected notes in storage. index maps the protocol note index (content.getNotes order)
+    to storage. An index beyond the notes gives NOT_FOUND(unknown_handle). */
+Result<std::vector<std::size_t>> resolveSelection(const NoteSelection& select, const NoteIndex& index)
 {
     std::vector<std::size_t> positions;
     switch (select.kind) {
         case NoteSelection::Kind::Indices:
-            for (const auto index : select.indices) {
-                if (index >= order.size())
+            for (const auto noteIndex : select.indices) {
+                if (noteIndex >= index.size())
                     return controlOpError("NOT_FOUND", "unknown_handle",
                                           "a note index is outside the notes at expectedRevision");
-                positions.push_back(order[index]);
+                positions.push_back(index.storageAt(noteIndex));
             }
             break;
-        case NoteSelection::Kind::Range:
-            // The notes that overlap the range, as content.getNotes selects them.
-            for (const auto position : order)
-                if (notes[position].endTime > select.startSec && notes[position].startTime < select.endSec)
-                    positions.push_back(position);
+        case NoteSelection::Kind::Range: {
+            // The notes that overlap the range, as content.getNotes selects them; the protocol
+            // positions queryRange returns become storage indexes for planning.notes.
+            std::vector<std::size_t> hits;
+            index.queryRange(select.startSec, select.endSec, hits);
+            positions.reserve(hits.size());
+            for (const auto hit : hits)
+                positions.push_back(index.storageAt(hit));
             break;
+        }
         case NoteSelection::Kind::All:
-            positions = order;
+            positions.reserve(index.size());
+            for (std::size_t position = 0; position < index.size(); ++position)
+                positions.push_back(index.storageAt(position));
             break;
     }
     return positions;
@@ -303,13 +307,14 @@ Result<JsonValue> runEditNotes(ControlOpContext& context, const EditNotesParams&
         return controlOpError("INVALID_ARGUMENT", "content_key_unset",
                               "key clipKey names the content's own key, but the content has no key; give the key "
                               "explicitly");
-    // Note indexes count in start-time order, as content.getNotes counts them (controlNoteIndexOrder).
+    // Note indexes count in start-time order, as content.getNotes counts them (NoteIndex).
     const auto& before = snapshot.notes;
+    const auto& beforeIndex = *snapshot.noteIndex;
     EditableContentSnapshot planning = snapshot;
-    const auto order = controlNoteIndexOrder(before);
+    planning.noteIndex.reset(); // planning 会改写 notes，不携带旧索引
     std::vector<std::vector<std::size_t>> selections;
     for (const auto& op : params.ops) {
-        auto positions = resolveSelection(op.select, before, order);
+        auto positions = resolveSelection(op.select, beforeIndex);
         if (!positions.ok())
             return positions.error();
         selections.push_back(std::move(positions).value());
@@ -317,9 +322,7 @@ Result<JsonValue> runEditNotes(ControlOpContext& context, const EditNotesParams&
 
     auto& processor = context.processor();
     auto commands = processor.getContentCommands();
-    const auto beforeWorld = controlCaptureWorldVersions(context);
     ControlWriteEnvelope envelope(context);
-    envelope.touchContent(ref.contentId);
     std::unordered_map<std::size_t, Note> pending;
     juce::String description;
     std::size_t plannedOps = 0;
@@ -423,40 +426,55 @@ Result<JsonValue> runEditNotes(ControlOpContext& context, const EditNotesParams&
                 segments.push_back(segment);
     }
     std::string revisionAfter = versions.revision();
-    if (plannedOps != 0) {
-        if (!params.dryRun) {
-            // The commit's entries are the API's, not the user's.
-            UndoOriginScope originScope(processor.getUndoManager(), UndoOrigin::Control);
-            auto edit = commands->commitNotesAndSegmentsUndoableInRanges(
-                ref.key, after, segments, affectedRanges, noteRanges, description);
-            if (edit.snapshot == nullptr || edit.undoAction == nullptr)
-                return controlOpError("INTERNAL", "", "OpenTune did not commit the note edit");
+    std::optional<ControlContentVersions> committedVersions;
+    std::shared_ptr<const EditableContentSnapshot> afterSnapshot;
+    std::vector<ContentNoteChange> noteChanges;
+    NoteIndex dryRunAfterIndex;
+    const NoteIndex* afterIndex = nullptr;
+    if (plannedOps == 0) {
+        // No planned op: notes are unchanged; reuse the before index.
+        afterIndex = &beforeIndex;
+    } else if (!params.dryRun) {
+        // The commit's entries are the API's, not the user's.
+        UndoOriginScope originScope(processor.getUndoManager(), UndoOrigin::Control);
+        auto edit = commands->commitNotesAndSegmentsUndoableInRanges(
+            ref.key, after, segments, affectedRanges, noteRanges, description);
+        if (edit.snapshot == nullptr || edit.undoAction == nullptr)
+            return controlOpError("INTERNAL", "", "OpenTune did not commit the note edit");
 
-            const auto undoId = controlUndoId(
-                context.instanceShort(), processor.getUndoManager().entryIdOf(edit.undoAction));
-            const std::vector<std::string> names{undoActionName(*edit.undoAction)};
-            envelope.setUndoable(undoId, description.toStdString(), names);
-        }
+        afterSnapshot = edit.snapshot;
+        after = afterSnapshot->notes;
+        committedVersions = controlContentVersions(ref.contentId, *afterSnapshot);
+        revisionAfter = committedVersions->revision();
+        noteChanges = edit.noteChanges;
+        afterIndex = afterSnapshot->noteIndex.get();
+        const auto undoId = controlUndoId(
+            context.instanceShort(), processor.getUndoManager().entryIdOf(edit.undoAction));
+        const std::vector<std::string> names{undoActionName(*edit.undoAction)};
+        envelope.setUndoable(undoId, description.toStdString(), names);
+    } else {
+        noteChanges = ContentEditCommands::contentNoteChanges(before, after, noteRanges);
+        dryRunAfterIndex = NoteIndex::build(after);
+        afterIndex = &dryRunAfterIndex;
     }
-    if (!params.dryRun && plannedOps != 0) {
-        // Read the state committed by the shared content command.
-        auto committed = controlReadCommittedNotes(context, ref, before.size());
-        if (!committed.ok())
-            return committed.error();
-        auto read = std::move(committed).value();
-        after = std::move(read.notes);
-        revisionAfter = std::move(read.revision);
-    }
-    const auto omitted = controlListNoteChanges(envelope, ref.contentId, before, after, revisionAfter, kMaxListedNotes);
+    const auto omitted = controlListNoteChanges(envelope, ref.contentId, before, beforeIndex, after, *afterIndex,
+                                                noteChanges, versions.revision(), revisionAfter, kMaxListedNotes);
     JsonValue result;
     if (params.dryRun) {
+        envelope.contentChanged(versions, versions, true);
         // A commit of the predicted changes advances the notes revision, so it would report the content in
         // reRenderQueued: the prediction lists the commit's side effects.
         if (plannedOps != 0)
-            controlAddPredictedReRenderQueued(envelope, ref.contentId);
+            controlAddReRenderQueued(envelope, {ref.contentId});
         result = envelope.predicted(context);
     } else {
-        controlAddReRenderQueued(envelope, beforeWorld, controlCaptureWorldVersions(context));
+        if (committedVersions) {
+            envelope.contentChanged(versions, *committedVersions, true);
+            if (controlRenderInputChanged(versions, *committedVersions))
+                controlAddReRenderQueued(envelope, {ref.contentId});
+        } else {
+            envelope.contentChanged(versions, versions, true);
+        }
         result = envelope.committed(context);
     }
     result.appendMember("omittedChangeCount", JsonValue::integer(static_cast<std::int64_t>(omitted)));
@@ -511,20 +529,31 @@ Result<JsonValue> runSetPitchShift(ControlOpContext& context, const SetPitchShif
 
     auto& processor = context.processor();
     ControlWriteEnvelope envelope(context);
-    envelope.touchContent(ref.contentId);
-    const auto before = controlCaptureEditState(context);
+    const auto versions = controlContentVersions(ref.contentId, *ref.snapshot);
     // The shared command applies the shift and pushes its action; its non-owning result identifies that history entry.
     auto commands = processor.getContentCommands();
     UndoOriginScope originScope(processor.getUndoManager(), UndoOrigin::Control);
     auto* shift = commands->commitPitchShiftEdit(ref.key, params.shift);
-    if (shift == nullptr)
+    if (shift == nullptr) {
+        envelope.contentChanged(versions, versions, true);
         return envelope.committed(context);
+    }
+    const auto after = controlLiveSnapshot(context, ref.key);
+    if (after == nullptr) {
+        envelope.contentChanged(versions, versions, true);
+        return envelope.committed(context);
+    }
+    const auto afterVersions = controlContentVersions(ref.contentId, *after);
     const auto description = shift->getDescription();
     const auto undoId = controlUndoId(context.instanceShort(), processor.getUndoManager().entryIdOf(shift));
     const std::vector<std::string> names{undoActionName(*shift)};
 
     // Pitch-shift-only edits keep the content revision; the pitchShift token reflects the change.
-    controlDescribeEffect(context, before, controlCaptureEditState(context), envelope);
+    envelope.contentChanged(versions, afterVersions, true);
+    controlDescribePitchShiftChange(envelope, ref.contentId, ref.snapshot->pitchShiftSettings,
+                                    after->pitchShiftSettings);
+    if (controlRenderInputChanged(versions, afterVersions))
+        controlAddReRenderQueued(envelope, {ref.contentId});
     envelope.addWarning("KEY_NOT_TRANSPOSED", contentRef(ref.contentId));
     envelope.setUndoable(undoId, description.toStdString(), names);
     return envelope.committed(context);

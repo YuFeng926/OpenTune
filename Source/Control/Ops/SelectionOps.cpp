@@ -258,7 +258,11 @@ bool record(ControlOpContext& context, ControlWriteEnvelope& envelope, const Tar
         effect.appendMember("revert", JsonValue());
         envelope.addSideEffect("notesGenerated", std::move(effect));
         envelope.addWarning("IRREVERSIBLE", contentSubject(target.contentId));
-        envelope.touchContent(target.contentId);
+        if (before.snapshot != nullptr) {
+            const auto was = controlContentVersions(target.contentId, *before.snapshot);
+            const auto live = controlLiveSnapshot(context, target.key);
+            envelope.contentChanged(was, live != nullptr ? controlContentVersions(target.contentId, *live) : was, true);
+        }
         recorded = true;
     }
     if (before.scale && after.scale && !sameScale(before.scale, after.scale)) {

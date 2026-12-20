@@ -55,18 +55,12 @@ inline JsonValue controlJsonPitch(double value)
     Note::getAdjustedPitch() at tuningHz (MIDI 0 for a note without a base pitch). */
 double controlNoteTargetMidi(const Note& note, float tuningHz);
 /** The one place that rounds a note's target for the wire: content.getNotes and the targetMidi change of a write
-    result both call it, so the two never round the same note differently. (That the "after" of a write result
-    equals the value read back also needs the same note: controlListNoteChanges() takes it from the notes read back
-    after the commit, at the index content.getNotes gives it.) */
+    result both call it, so the two never round the same note differently. (The "after" of a write result is the
+    note of the commit's snapshot, at the index content.getNotes gives it.) */
 JsonValue controlNoteTargetMidiJson(const Note& note, float tuningHz);
 /** A note's cent offset (Note::pitchOffset in semitones, times 100), rounded as controlJsonPitch(); the one place
     for content.getNotes and write results. */
 JsonValue controlNoteOffsetCentsJson(const Note& note);
-/** The order in which content.getNotes counts the notes of a content and write results reference them: the
-    positions in notes sorted by start time, notes that start together in stored order. OpenTune's own edits store
-    the notes in this order (normalizeStoredNotes()), but not every store sorts them: a project is opened with its
-    notes applied as the file holds them (StandaloneClipContent::applyNotes()). Pure. */
-std::vector<std::size_t> controlNoteIndexOrder(const std::vector<Note>& notes);
 /** A JSON string from UTF-8 text, at most maxCodePoints code points. Project text is returned as data only. */
 JsonValue controlJsonText(const std::string& utf8, std::size_t maxCodePoints);
 /** Gain in dB of a linear factor; nullopt for 0 (minus infinity dB). */
@@ -209,10 +203,10 @@ int controlVisibleTrackCount(ControlOpContext& context, bool& derived);
  * tokens read from the content's current snapshot:
  * - notes: the notes and their parameters (the owner's notes revision);
  * - pitch: the corrected pitch curve (the owner's pitch revision);
- * - content: the audio and the analysis data (audio and analysis revisions and the pitch-analysis state);
+ * - content: the audio and the analysis data (audio revision and analysis revision);
  * - grid: the time grid (time-grid revision);
- * - key: the key (root, scale, origin and confidence);
- * - pitchShift: the clip pitch shift (semitones and cents).
+ * - key: the key (the owner's key revision);
+ * - pitchShift: the clip pitch shift (the owner's pitch-shift revision).
  */
 struct ControlContentVersions
 {
@@ -240,14 +234,15 @@ struct ControlWorldVersions
 
 /** The versions of one content from the owner's current snapshot, including pitch-shift edits. */
 ControlContentVersions controlContentVersions(const std::string& contentId, const EditableContentSnapshot& snapshot);
-/** The arrangementRevision token: every live placement with all its properties, and the content epoch. */
+/** The arrangementRevision token: the arrangement's structure revision (all placement fields). */
 std::string controlArrangementRevision(ControlOpContext& context);
-/** The trackState component: mute, solo, volume, colour and visibility of every track slot. */
+/** The trackState component: mute, solo, volume and colour (the track-state revision) plus the visible
+    track count (from the bridge when an editor exists, otherwise derived from the live placements). */
 std::string controlTrackStateVersion(ControlOpContext& context);
-/** The geometryHash of a placement: its track, timeline start, length and source window. */
+/** The geometryHash of a placement: its placement geometry revision (track, timeline start, length, source window). */
 std::string controlGeometryHash(const ControlPlacementRef& placement);
-/** Captures the whole world revision vector, on the message thread, from one consistent state. Shared
-    by the reads (asOf) and the write envelopes (revisionDiff). */
+/** Captures the whole world revision vector, on the message thread, from one consistent state. Used by
+    the undo/redo effect capture; writes register their affected facts as they change. */
 ControlWorldVersions controlCaptureWorldVersions(ControlOpContext& context);
 
 /** The asOf member of a read result. */

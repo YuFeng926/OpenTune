@@ -128,9 +128,8 @@ Result<JsonValue> applyPlan(ControlOpContext& context, const ControlContentRef& 
                             bool dryRun)
 {
     auto& processor = context.processor();
-    const auto beforeWorld = controlCaptureWorldVersions(context);
+    const auto versions = controlContentVersions(ref.contentId, *ref.snapshot);
     ControlWriteEnvelope envelope(context);
-    envelope.touchContent(ref.contentId);
     auto clamped = JsonValue::array();
     for (const auto& handle : plan.handles) {
         if (plan.after != nullptr && handle.moved()) {
@@ -155,9 +154,10 @@ Result<JsonValue> applyPlan(ControlOpContext& context, const ControlContentRef& 
 
     JsonValue result;
     if (dryRun) {
+        envelope.contentChanged(versions, versions, true);
         // What a commit reports: setContentTimeGrid() advances the grid revision, an input of the render.
         if (plan.after != nullptr)
-            controlAddPredictedReRenderQueued(envelope, ref.contentId);
+            controlAddReRenderQueued(envelope, {ref.contentId});
         result = envelope.predicted(context);
     } else if (plan.after != nullptr) {
         const auto description = TimeGridOps::moveDescription();
@@ -171,9 +171,13 @@ Result<JsonValue> applyPlan(ControlOpContext& context, const ControlContentRef& 
         envelope.setUndoable(undoId, description.toStdString(), names);
         if (auto* bridge = context.bridge())
             bridge->onTimeGridChanged();
-        controlAddReRenderQueued(envelope, beforeWorld, controlCaptureWorldVersions(context));
+        const auto after = controlLiveSnapshot(context, ref.key);
+        envelope.contentChanged(versions, after != nullptr ? controlContentVersions(ref.contentId, *after) : versions,
+                                true);
+        controlAddReRenderQueued(envelope, {ref.contentId});
         result = envelope.committed(context);
     } else {
+        envelope.contentChanged(versions, versions, true);
         result = envelope.committed(context);
     }
     result.appendMember("clamped", std::move(clamped));
@@ -401,7 +405,8 @@ public:
         if (TimeGridOps::isSeeded(ref.snapshot->timeGrid.get())) {
             // OpenTune seeds a grid only while it has no handles; this one has some by now.
             ControlWriteEnvelope envelope(context);
-            envelope.touchContent(contentId_);
+            const auto versions = controlContentVersions(contentId_, *ref.snapshot);
+            envelope.contentChanged(versions, versions, true);
             finish(step, envelope.committed(context));
             return;
         }
@@ -445,9 +450,8 @@ private:
         auto& processor = context.processor();
         auto commands = processor.getContentCommands();
         const auto gridBefore = ref.snapshot->timeGridRevision;
+        const auto versions = controlContentVersions(contentId_, *ref.snapshot);
         ControlWriteEnvelope envelope(context);
-        envelope.touchContent(contentId_);
-        envelope.limitDiffToTouchedContents();
         // OpenTuneAudioProcessor::ensureTimeToolAnchorSeed(): what PianoRollComponent::setCurrentTool() calls when
         // the time tool is picked. With the analysis ready it places the handles at once (setContentTimeGrid).
         const bool seeded = commands->ensureTimeToolAnchorSeed(key_);
@@ -458,6 +462,7 @@ private:
                        "OpenTune placed no handle in the content's time grid", changed});
             return;
         }
+        envelope.contentChanged(versions, controlContentVersions(contentId_, *after), true);
         if (after->timeGridRevision == gridBefore) {
             finish(step, envelope.committed(context));
             return;
@@ -501,7 +506,8 @@ Result<JsonValue> runSeed(ControlOpContext& context, const EditGridParams& param
     if (auto notReady = controlCheckContentReady(context, ref))
         return *notReady;
     ControlWriteEnvelope envelope(context);
-    envelope.touchContent(ref.contentId);
+    const auto versions = controlContentVersions(ref.contentId, *ref.snapshot);
+    envelope.contentChanged(versions, versions, true);
     auto job = std::make_shared<SeedJob>(context.environment(), ref.key, ref.contentId);
     const auto started = jobs->start("timeGridSeed", true, [job](ControlJobStep& step) { job->step(step); });
     if (started.jobId.empty())

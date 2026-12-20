@@ -1916,11 +1916,227 @@ bool testImportErrorMessages()
     return true;
 }
 
+bool testArrangementRevisionOwnership()
+{
+    bool ok = true;
+    StandaloneArrangement arrangement;
+    const auto structure0 = arrangement.getStructureRevision();
+    const auto trackState0 = arrangement.getTrackStateRevision();
+
+    // Insert bumps structure only and assigns a geometry revision.
+    auto first = makePlacement(1, 1.0);
+    auto second = makePlacement(2, 3.0);
+    ok = check(arrangement.insertPlacement(0, first), "insert first") && ok;
+    ok = check(arrangement.getStructureRevision() == structure0 + 1, "insert bumps structureRevision") && ok;
+    ok = check(arrangement.getTrackStateRevision() == trackState0, "insert leaves trackStateRevision") && ok;
+    ok = check(first.placementId != 0 && first.geometryRevision != 0, "insert assigns geometryRevision") && ok;
+    ok = check(arrangement.insertPlacement(0, second), "insert second") && ok;
+    ok = check(arrangement.getStructureRevision() == structure0 + 2, "second insert bumps structureRevision") && ok;
+    ok = check(second.geometryRevision != first.geometryRevision, "each inserted placement gets a new geometryRevision") && ok;
+
+    // Bulk insert bumps once and assigns each placement.
+    auto bulkA = makePlacement(3, 5.0);
+    auto bulkB = makePlacement(4, 6.0);
+    const auto beforeBulk = arrangement.getStructureRevision();
+    std::vector<StandaloneArrangement::Placement> bulk{bulkA, bulkB};
+    ok = check(arrangement.insertPlacements(1, bulk), "bulk insert") && ok;
+    ok = check(arrangement.getStructureRevision() == beforeBulk + 1, "bulk insert bumps structureRevision once") && ok;
+    ok = check(bulk[0].geometryRevision != 0 && bulk[1].geometryRevision != 0
+                   && bulk[0].geometryRevision != bulk[1].geometryRevision,
+               "bulk insert assigns geometry revisions") && ok;
+
+    // Track writes: no-op does not bump; change bumps trackState only.
+    const auto trackState1 = arrangement.getTrackStateRevision();
+    ok = check(arrangement.setTrackMuted(0, false), "mute no-op succeeds") && ok;
+    ok = check(arrangement.getTrackStateRevision() == trackState1, "no-op mute leaves revision") && ok;
+    ok = check(arrangement.setTrackMuted(0, true), "mute change") && ok;
+    ok = check(arrangement.getTrackStateRevision() == trackState1 + 1, "mute bumps trackStateRevision") && ok;
+    ok = check(arrangement.setTrackMuted(0, true), "mute same value") && ok;
+    ok = check(arrangement.getTrackStateRevision() == trackState1 + 1, "repeated mute does not bump") && ok;
+    ok = check(arrangement.setTrackSolo(0, true), "solo change") && ok;
+    ok = check(arrangement.setTrackSolo(0, true), "solo same value") && ok;
+    ok = check(arrangement.getTrackStateRevision() == trackState1 + 2, "solo bumps once") && ok;
+    ok = check(arrangement.setTrackVolume(0, 0.5), "volume change") && ok;
+    ok = check(arrangement.setTrackVolume(0, 0.5), "volume same value") && ok;
+    ok = check(arrangement.getTrackStateRevision() == trackState1 + 3, "volume clamps compare") && ok;
+    ok = check(arrangement.setTrackVolume(0, -1.0), "volume clamps to zero") && ok;
+    ok = check(arrangement.getTrackStateRevision() == trackState1 + 4, "clamped volume change bumps") && ok;
+    ok = check(arrangement.setTrackVolume(0, -5.0), "volume clamp no-op") && ok;
+    ok = check(arrangement.getTrackStateRevision() == trackState1 + 4, "same clamped volume does not bump") && ok;
+    ok = check(arrangement.setTrackColour(0, juce::Colour(0xff112233)), "colour change") && ok;
+    ok = check(arrangement.setTrackColour(0, juce::Colour(0xff112233)), "colour same value") && ok;
+    ok = check(arrangement.getTrackStateRevision() == trackState1 + 5, "colour bumps once") && ok;
+    const auto structureAfterTracks = arrangement.getStructureRevision();
+    const auto visibleBefore = arrangement.getVisibleTrackCount();
+    arrangement.setVisibleTrackCount(visibleBefore + 1);
+    ok = check(arrangement.getTrackStateRevision() == trackState1 + 6, "visible count change bumps trackState") && ok;
+    arrangement.setVisibleTrackCount(visibleBefore + 1);
+    ok = check(arrangement.getTrackStateRevision() == trackState1 + 6, "same visible count does not bump") && ok;
+    arrangement.setVisibleTrackCount(visibleBefore);
+    ok = check(arrangement.getTrackStateRevision() == trackState1 + 7, "visible count restore bumps") && ok;
+    ok = check(arrangement.getStructureRevision() == structureAfterTracks, "visible count leaves structureRevision") && ok;
+
+    // Delete bumps structure; rejected delete does not.
+    const auto structureBeforeDelete = arrangement.getStructureRevision();
+    ok = check(!arrangement.deletePlacementById(0, 999999), "unknown delete fails") && ok;
+    ok = check(arrangement.getStructureRevision() == structureBeforeDelete, "failed delete does not bump") && ok;
+    const auto secondId = second.placementId;
+    ok = check(arrangement.deletePlacementById(0, secondId), "delete second") && ok;
+    ok = check(arrangement.getStructureRevision() == structureBeforeDelete + 1, "delete bumps structureRevision") && ok;
+
+    // Moves: Unchanged does not bump; Applied bumps structure and reassigns geometry for moved placements only.
+    StandaloneArrangement::Placement firstBefore;
+    StandaloneArrangement::Placement bulkBefore;
+    ok = check(arrangement.getPlacementById(0, first.placementId, firstBefore), "read first") && ok;
+    ok = check(arrangement.getPlacementById(1, bulk[0].placementId, bulkBefore), "read bulk") && ok;
+    const auto structureBeforeMove = arrangement.getStructureRevision();
+    ok = check(arrangement.applyPlacementMoves({{0, 0, first.placementId, firstBefore.timelineStartSeconds}})
+                   == StandaloneArrangement::PlacementMoveResult::Unchanged,
+               "same position move is Unchanged") && ok;
+    ok = check(arrangement.getStructureRevision() == structureBeforeMove, "Unchanged move does not bump") && ok;
+    ok = check(arrangement.applyPlacementMoves({{0, 0, first.placementId, 4.0}})
+                   == StandaloneArrangement::PlacementMoveResult::Applied,
+               "move applies") && ok;
+    StandaloneArrangement::Placement firstMoved;
+    StandaloneArrangement::Placement bulkAfterMove;
+    ok = check(arrangement.getPlacementById(0, first.placementId, firstMoved), "read moved") && ok;
+    ok = check(arrangement.getPlacementById(1, bulk[0].placementId, bulkAfterMove), "read untouched") && ok;
+    ok = check(arrangement.getStructureRevision() == structureBeforeMove + 1, "move bumps structureRevision") && ok;
+    ok = check(firstMoved.geometryRevision != firstBefore.geometryRevision, "move reassigns geometryRevision") && ok;
+    ok = check(bulkAfterMove.geometryRevision == bulkBefore.geometryRevision, "move leaves untouched geometryRevision") && ok;
+
+    // Gain: structure only, clamped compare.
+    const auto structureBeforeGain = arrangement.getStructureRevision();
+    ok = check(arrangement.setPlacementGain(0, first.placementId, 1.0f), "gain same value") && ok;
+    ok = check(arrangement.getStructureRevision() == structureBeforeGain, "same gain does not bump") && ok;
+    ok = check(arrangement.setPlacementGain(0, first.placementId, 0.5f), "gain change") && ok;
+    StandaloneArrangement::Placement firstAfterGain;
+    ok = check(arrangement.getPlacementById(0, first.placementId, firstAfterGain), "read gain") && ok;
+    ok = check(arrangement.getStructureRevision() == structureBeforeGain + 1, "gain bumps structureRevision") && ok;
+    ok = check(firstAfterGain.geometryRevision == firstMoved.geometryRevision, "gain leaves geometryRevision") && ok;
+    ok = check(arrangement.setPlacementGain(0, first.placementId, 0.5f), "gain no-op") && ok;
+    ok = check(arrangement.getStructureRevision() == structureBeforeGain + 1, "no-op gain does not bump") && ok;
+
+    // Fade: structure only, idempotent no-op.
+    const auto structureBeforeFade = arrangement.getStructureRevision();
+    ok = check(arrangement.setPlacementFade(0, first.placementId, 0.1, 0.2), "fade change") && ok;
+    ok = check(arrangement.getStructureRevision() == structureBeforeFade + 1, "fade bumps structureRevision") && ok;
+    ok = check(arrangement.setPlacementFade(0, first.placementId, 0.1, 0.2), "fade no-op") && ok;
+    ok = check(arrangement.getStructureRevision() == structureBeforeFade + 1, "no-op fade does not bump") && ok;
+    StandaloneArrangement::Placement firstAfterFade;
+    ok = check(arrangement.getPlacementById(0, first.placementId, firstAfterFade), "read fade") && ok;
+    ok = check(firstAfterFade.geometryRevision == firstMoved.geometryRevision, "fade leaves geometryRevision") && ok;
+
+    // Trim: geometry change reassigns geometryRevision and bumps structure; no-op does not.
+    const auto structureBeforeTrim = arrangement.getStructureRevision();
+    ok = check(arrangement.setPlacementTrim(0, first.placementId, firstAfterFade.clipInSeconds,
+                                            firstAfterFade.durationSeconds),
+               "trim no-op") && ok;
+    ok = check(arrangement.getStructureRevision() == structureBeforeTrim, "no-op trim does not bump") && ok;
+    ok = check(arrangement.setPlacementTrim(0, first.placementId, 0.2, 1.5), "trim change") && ok;
+    StandaloneArrangement::Placement firstAfterTrim;
+    ok = check(arrangement.getPlacementById(0, first.placementId, firstAfterTrim), "read trim") && ok;
+    ok = check(arrangement.getStructureRevision() == structureBeforeTrim + 1, "trim bumps structureRevision") && ok;
+    ok = check(firstAfterTrim.geometryRevision != firstAfterFade.geometryRevision,
+               "trim reassigns geometryRevision") && ok;
+    ok = check(arrangement.setPlacementTrim(0, first.placementId, 0.2, 1.5), "trim same values") && ok;
+    ok = check(arrangement.getStructureRevision() == structureBeforeTrim + 1, "same trim does not bump") && ok;
+
+    // TrimAndTimelineStart: no-op does not bump; geometry change reassigns geometryRevision.
+    const auto structureBeforeTrimStart = arrangement.getStructureRevision();
+    ok = check(arrangement.setPlacementTrimAndTimelineStart(0, first.placementId, 0.2, 1.5,
+                                                            firstAfterTrim.timelineStartSeconds),
+               "trim+start no-op") && ok;
+    ok = check(arrangement.getStructureRevision() == structureBeforeTrimStart, "no-op trim+start does not bump") && ok;
+    ok = check(arrangement.setPlacementTrimAndTimelineStart(0, first.placementId, 0.2, 1.5,
+                                                            firstAfterTrim.timelineStartSeconds + 1.0),
+               "trim+start change") && ok;
+    StandaloneArrangement::Placement firstAfterStart;
+    ok = check(arrangement.getPlacementById(0, first.placementId, firstAfterStart), "read trim+start") && ok;
+    ok = check(arrangement.getStructureRevision() == structureBeforeTrimStart + 1,
+               "trim+start bumps structureRevision") && ok;
+    ok = check(firstAfterStart.geometryRevision != firstAfterTrim.geometryRevision,
+               "trim+start reassigns geometryRevision") && ok;
+
+    // TrimState: fade-only change bumps structure but keeps geometry; geometry change reassigns geometry.
+    const auto structureBeforeState = arrangement.getStructureRevision();
+    ok = check(arrangement.setPlacementTrimState(0, first.placementId, firstAfterStart.clipInSeconds,
+                                                 firstAfterStart.durationSeconds,
+                                                 firstAfterStart.timelineStartSeconds,
+                                                 firstAfterStart.fadeInDuration,
+                                                 firstAfterStart.fadeOutDuration),
+               "trimState no-op") && ok;
+    ok = check(arrangement.getStructureRevision() == structureBeforeState, "no-op trimState does not bump") && ok;
+    ok = check(arrangement.setPlacementTrimState(0, first.placementId, firstAfterStart.clipInSeconds,
+                                                 firstAfterStart.durationSeconds,
+                                                 firstAfterStart.timelineStartSeconds,
+                                                 firstAfterStart.fadeInDuration + 0.05,
+                                                 firstAfterStart.fadeOutDuration),
+               "trimState fade change") && ok;
+    StandaloneArrangement::Placement firstAfterFadeState;
+    ok = check(arrangement.getPlacementById(0, first.placementId, firstAfterFadeState), "read fadeState") && ok;
+    ok = check(arrangement.getStructureRevision() == structureBeforeState + 1,
+               "fade-only trimState bumps structureRevision") && ok;
+    ok = check(firstAfterFadeState.geometryRevision == firstAfterStart.geometryRevision,
+               "fade-only trimState keeps geometryRevision") && ok;
+    ok = check(arrangement.setPlacementTrimState(0, first.placementId, firstAfterFadeState.clipInSeconds + 0.1,
+                                                 firstAfterFadeState.durationSeconds,
+                                                 firstAfterFadeState.timelineStartSeconds,
+                                                 firstAfterFadeState.fadeInDuration,
+                                                 firstAfterFadeState.fadeOutDuration),
+               "trimState geometry change") && ok;
+    StandaloneArrangement::Placement firstAfterGeometryState;
+    ok = check(arrangement.getPlacementById(0, first.placementId, firstAfterGeometryState),
+               "read geometryState") && ok;
+    ok = check(arrangement.getStructureRevision() == structureBeforeState + 2,
+               "geometry trimState bumps structureRevision") && ok;
+    ok = check(firstAfterGeometryState.geometryRevision != firstAfterFadeState.geometryRevision,
+               "geometry trimState reassigns geometryRevision") && ok;
+
+    // Retire/revive bump structure and keep geometryRevision.
+    const auto structureBeforeRetire = arrangement.getStructureRevision();
+    ok = check(arrangement.retirePlacement(0, first.placementId), "retire") && ok;
+    ok = check(!arrangement.retirePlacement(0, first.placementId), "repeated retire rejected") && ok;
+    ok = check(arrangement.getStructureRevision() == structureBeforeRetire + 1, "retire bumps structureRevision") && ok;
+    ok = check(arrangement.revivePlacement(0, first.placementId), "revive") && ok;
+    ok = check(arrangement.getStructureRevision() == structureBeforeRetire + 2, "revive bumps structureRevision") && ok;
+    StandaloneArrangement::Placement revived;
+    ok = check(arrangement.getPlacementById(0, first.placementId, revived), "read revived") && ok;
+    ok = check(revived.geometryRevision == firstAfterGeometryState.geometryRevision,
+               "retire/revive keep geometryRevision") && ok;
+
+    // Remove track and shift bumps structure and trackState and reassigns geometry of shifted placements.
+    StandaloneArrangement nested;
+    auto a = makePlacement(7, 1.0);
+    auto b = makePlacement(8, 2.0);
+    ok = check(nested.insertPlacement(0, a) && nested.insertPlacement(1, b), "nested inserts") && ok;
+    StandaloneArrangement::Placement bBefore;
+    ok = check(nested.getPlacementById(1, b.placementId, bBefore), "read b") && ok;
+    const auto nestedStructure = nested.getStructureRevision();
+    const auto nestedTrackState = nested.getTrackStateRevision();
+    ok = check(!nested.removeTrackAndShift(1, 1), "invalid visibleCount rejected") && ok;
+    ok = check(nested.removeTrackAndShift(0, 2), "remove track and shift") && ok;
+    StandaloneArrangement::Placement bShifted;
+    ok = check(nested.getPlacementById(0, b.placementId, bShifted), "b shifted to track 0") && ok;
+    ok = check(nested.getStructureRevision() == nestedStructure + 1, "removeTrackAndShift bumps structureRevision") && ok;
+    ok = check(nested.getTrackStateRevision() == nestedTrackState + 1, "removeTrackAndShift bumps trackStateRevision") && ok;
+    ok = check(bShifted.geometryRevision != bBefore.geometryRevision, "shift reassigns geometryRevision") && ok;
+
+    // Clear bumps both revisions unconditionally.
+    const auto clearStructure = nested.getStructureRevision();
+    const auto clearTrackState = nested.getTrackStateRevision();
+    nested.clear();
+    ok = check(nested.getStructureRevision() == clearStructure + 1, "clear bumps structureRevision") && ok;
+    ok = check(nested.getTrackStateRevision() == clearTrackState + 1, "clear bumps trackStateRevision") && ok;
+    return ok;
+}
+
 } // namespace
 
 int main()
 {
     bool passed = testImportErrorMessages()
+        && testArrangementRevisionOwnership()
         && testMissingMediaRoundTrip()
         && testImmutableProjectMedia()
         && testImportFileErrors()

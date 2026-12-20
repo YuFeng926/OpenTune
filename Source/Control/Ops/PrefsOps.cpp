@@ -310,6 +310,8 @@ struct NotesWatch
     ContentKey key;
     std::string contentId;
     bool topologyInitialized = false;
+    /** The content's versions before the preference change. */
+    ControlContentVersions versions;
 };
 
 NotesWatch captureNotesWatch(ControlOpContext& context)
@@ -337,6 +339,7 @@ NotesWatch captureNotesWatch(ControlOpContext& context)
     watch.key = placement.value().placement.contentKey;
     watch.contentId = controlContentId(context, watch.key);
     watch.topologyInitialized = snapshot->noteTopologyInitialized;
+    watch.versions = controlContentVersions(watch.contentId, *snapshot);
     return watch;
 }
 
@@ -366,7 +369,7 @@ bool recordGeneratedNotes(ControlOpContext& context, ControlWriteEnvelope& envel
         subject.appendMember("contentId", JsonValue::string(watch.contentId));
         envelope.addWarning(code, std::move(subject));
     }
-    envelope.touchContent(watch.contentId);
+    envelope.contentChanged(watch.versions, controlContentVersions(watch.contentId, *snapshot), true);
     return true;
 }
 
@@ -432,7 +435,6 @@ private:
         const auto completion = runtimeCompletion_->value;
         recordDelta(context, *envelope_, before_, after_, actualDelta, completion);
         const bool notesGenerated = recordGeneratedNotes(context, *envelope_, watch_);
-        envelope_->limitDiffToTouchedContents();
         auto result = envelope_->committed(context);
         if (completion.failed) {
             jobStep.fail(ControlJobError{

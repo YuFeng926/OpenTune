@@ -947,7 +947,7 @@ bool OpenTuneDocumentController::doRestoreObjectsFromStream(juce::ARAInputStream
             + "revoke_reception reason=RestoreReplacement");
         revokeF0Reception(target);
         removeCRSArtifactsForModification(target);
-        target.content = std::move(entry.restored.content);
+        target.adoptRestoredContent(std::move(entry.restored.content));
         target.birthState = AudioModificationBirthState::WaitingForSource;
         target.analysisContinuationPending = entry.restored.analysisContinuationPending;
         target.registerNoteTopologyInitialization(notesPrimary);

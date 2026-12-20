@@ -13,6 +13,7 @@
 #include "../Utils/DetectedKey.h"
 #include "../DSP/ReferenceFeatures.h"
 #include <juce_audio_basics/juce_audio_basics.h>
+#include <cstddef>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -30,6 +31,15 @@ using ContentCommitSnapshot = std::shared_ptr<const EditableContentSnapshot>;
 struct ContentNoteRangePatch {
     NoteRangeSeconds affectedRange;
     std::vector<Note> afterNotesInRange;
+};
+
+/** One note a commit of note seconds ranges replaced: the note before at its storage position and the note
+    that took its place after, either side empty when a range holds a different number of notes on the two
+    sides. Positions index the before and after note arrays; a same-sized replacement pairs the k-th note of
+    each side in start-time order, notes that start together in end-time order. */
+struct ContentNoteChange {
+    std::optional<std::size_t> before;
+    std::optional<std::size_t> after;
 };
 
 struct ContentNoteValueEdit {
@@ -75,6 +85,8 @@ struct ContentEditCommitResult {
     ContentCommitSnapshot snapshot;
     // Non-owning: the content owner has already pushed this action into UndoManager.
     PianoRollEditAction* undoAction = nullptr;
+    // The notes the commit replaced: every note overlapping the commit's note seconds ranges.
+    std::vector<ContentNoteChange> noteChanges;
 };
 
 // 帧选区参数烘焙的完整操作结果：规划、比较与提交都在产品命令内完成。
@@ -233,8 +245,17 @@ public:
 
     // Whole-content notes-only command. The content owner submits the topology and
     // handles render, dirty and redo. Generating notes leaves corrections untouched.
-    virtual bool generateNotesOnly(ContentKey key, const NoteGeneratorParams& params) = 0;
-    virtual bool commitGeneratedNotesOnly(ContentKey key, ContentNoteRangePatch patch) = 0;
+    // The result is the content snapshot after the command; null when it changed nothing.
+    virtual ContentCommitSnapshot generateNotesOnly(ContentKey key, const NoteGeneratorParams& params) = 0;
+    virtual ContentCommitSnapshot commitGeneratedNotesOnly(ContentKey key, ContentNoteRangePatch patch) = 0;
+
+    // The notes a commit of noteSecondsRanges replaces: before and after notes strictly overlapping any
+    // range, paired as ContentNoteChange describes. This is the single rule for the notes of a committed
+    // range replacement, shared by commits, dryRun predictions and Control's note listing.
+    static std::vector<ContentNoteChange> contentNoteChanges(
+        const std::vector<Note>& before,
+        const std::vector<Note>& after,
+        const std::vector<NoteRangeSeconds>& noteRanges);
 
     // Shared note-field rules used by editor tools and Control API operation planning.
     ContentNoteValueEditPlan planNoteValueEdit(

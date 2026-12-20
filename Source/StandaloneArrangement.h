@@ -51,6 +51,9 @@ public:
         double clipInSeconds{0.0};          // Trim start offset in source content (0 = start from beginning)
         juce::String name;
         bool isRetired{false};
+        // 排列写入（插入、移动、trim 几何变化、removeTrackAndShift 移位）时由 arrangement 重新赋值；
+        // gain、fade、retire/revive 不改变它。Control 的 placement 几何 token 只编码该值。
+        uint64_t geometryRevision{0};
 
 
         bool isValid() const noexcept
@@ -195,6 +198,12 @@ public:
     // 当前会话里用户可见的轨道头数量。播放不消费该值，只用于工程恢复。
     void setVisibleTrackCount(int count);
     int getVisibleTrackCount() const;
+
+    // 排列世界版本：arrangement 是唯一所有者（编辑器、项目加载都经它写入）。
+    // structureRevision 覆盖每个 placement 的全部排列字段与 retire/revive；
+    // trackStateRevision 覆盖轨道 mute/solo/volume/colour/可见轨道数。
+    uint64_t getStructureRevision() const;
+    uint64_t getTrackStateRevision() const;
     float getTrackRmsDb(int trackId) const;
     bool setTrackRmsDb(int trackId, float rmsDb);
 
@@ -263,6 +272,8 @@ private:
     int findPlacementIndexUnlocked(int trackId, uint64_t placementId) const;
     void refreshSelectedPlacementUnlocked(int trackId, int preferredIndex);
     void publishPlaybackSnapshotLocked();
+    void bumpTrackStateLocked() noexcept { ++trackStateRevision_; }
+    uint64_t assignGeometryRevisionLocked() noexcept { return nextGeometryRevision_++; }
 
     mutable juce::ReadWriteLock stateLock_;
     std::array<Track, kTrackCount> tracks_;
@@ -273,6 +284,9 @@ private:
     uint64_t nextPlaybackEpoch_{1};
     uint64_t nextPlacementId_{1};
     TrackIdentity nextTrackIdentity_{1};
+    uint64_t structureRevision_{0};
+    uint64_t trackStateRevision_{0};
+    uint64_t nextGeometryRevision_{1};
 
     RealtimeSnapshot<PlaybackSnapshot> playbackSnapshot_;
 

@@ -107,15 +107,6 @@ JsonValue controlNoteOffsetCentsJson(const Note& note)
     return controlJsonPitch(static_cast<double>(note.pitchOffset) * 100.0);
 }
 
-std::vector<std::size_t> controlNoteIndexOrder(const std::vector<Note>& notes)
-{
-    std::vector<std::size_t> order(notes.size());
-    std::iota(order.begin(), order.end(), std::size_t{0});
-    std::stable_sort(order.begin(), order.end(),
-                     [&notes](std::size_t a, std::size_t b) { return notes[a].startTime < notes[b].startTime; });
-    return order;
-}
-
 JsonValue controlJsonText(const std::string& utf8, std::size_t maxCodePoints)
 {
     if (!isValidUtf8(utf8))
@@ -444,47 +435,18 @@ ControlContentVersions controlContentVersions(const std::string& contentId, cons
     versions.contentId = contentId;
     versions.notes = ControlTokenHasher('n').add(snapshot.notesRevision).token();
     versions.pitch = ControlTokenHasher('p').add(snapshot.pitchRevision).token();
-    const auto& curve = snapshot.pitchCurve;
-    versions.content = ControlTokenHasher('c')
-                           .add(snapshot.audioRevision)
-                           .add(static_cast<int>(snapshot.originalF0State))
-                           .add(static_cast<std::uint64_t>(curve != nullptr ? curve->size() : 0))
-                           .add(curve != nullptr ? curve->getHopSize() : 0)
-                           .add(curve != nullptr ? curve->getSampleRate() : 0.0)
-                           .add(static_cast<std::uint64_t>(snapshot.silentGaps.size()))
-                           .token();
+    versions.content = ControlTokenHasher('c').add(snapshot.audioRevision).add(snapshot.analysisRevision).token();
     versions.grid = ControlTokenHasher('g').add(snapshot.timeGridRevision).token();
-    const auto& key = snapshot.detectedKey;
-    versions.key = ControlTokenHasher('k')
-                       .add(static_cast<int>(key.root))
-                       .add(static_cast<int>(key.scale))
-                       .add(static_cast<int>(key.origin))
-                       .add(static_cast<double>(key.confidence))
-                       .token();
-    versions.pitchShift = ControlTokenHasher('s')
-                              .add(snapshot.pitchShiftSettings.semitone)
-                              .add(snapshot.pitchShiftSettings.cents)
-                              .token();
+    versions.key = ControlTokenHasher('k').add(snapshot.keyRevision).token();
+    versions.pitchShift = ControlTokenHasher('s').add(snapshot.pitchShiftRevision).token();
     return versions;
 }
 
 std::string controlArrangementRevision(ControlOpContext& context)
 {
     ControlTokenHasher hasher('a');
-    hasher.add(controlContentEpoch(context));
-    for (const auto& ref : controlLivePlacements(context)) {
-        const auto& p = ref.placement;
-        hasher.add(ref.trackId)
-            .add(p.placementId)
-            .add(p.contentKey.objectId)
-            .add(p.timelineStartSeconds)
-            .add(p.durationSeconds)
-            .add(p.clipInSeconds)
-            .add(static_cast<double>(p.gain))
-            .add(p.fadeInDuration)
-            .add(p.fadeOutDuration)
-            .add(std::string_view(p.name.toRawUTF8()));
-    }
+    const auto* arrangement = context.processor().getStandaloneArrangement();
+    hasher.add(arrangement != nullptr ? arrangement->getStructureRevision() : std::uint64_t{0});
     return hasher.token();
 }
 
@@ -492,28 +454,16 @@ std::string controlTrackStateVersion(ControlOpContext& context)
 {
     ControlTokenHasher hasher('t');
     const auto* arrangement = context.processor().getStandaloneArrangement();
-    if (arrangement == nullptr)
-        return hasher.token();
     bool derived = false;
-    const int visible = controlVisibleTrackCount(context, derived);
-    for (int trackId = 0; trackId < arrangement->getNumTracks(); ++trackId)
-        hasher.add(arrangement->isTrackMuted(trackId))
-            .add(arrangement->isTrackSolo(trackId))
-            .add(static_cast<double>(arrangement->getTrackVolume(trackId)))
-            .add(static_cast<std::uint64_t>(arrangement->getTrackColour(trackId).getARGB()))
-            .add(trackId < visible);
+    const int visibleCount = controlVisibleTrackCount(context, derived);
+    hasher.add(arrangement != nullptr ? arrangement->getTrackStateRevision() : std::uint64_t{0})
+        .add(static_cast<std::uint64_t>(visibleCount));
     return hasher.token();
 }
 
 std::string controlGeometryHash(const ControlPlacementRef& placement)
 {
-    const auto& p = placement.placement;
-    return ControlTokenHasher('h')
-        .add(placement.trackId)
-        .add(p.timelineStartSeconds)
-        .add(p.durationSeconds)
-        .add(p.clipInSeconds)
-        .token();
+    return ControlTokenHasher('h').add(placement.placement.geometryRevision).token();
 }
 
 ControlWorldVersions controlCaptureWorldVersions(ControlOpContext& context)

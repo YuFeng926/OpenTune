@@ -288,7 +288,8 @@ private:
             contentRef.appendMember("contentId", JsonValue::string(contentId));
             envelope_->addCreated("content", std::move(contentRef), JsonValue::string("Content of " + label));
             envelope_->touchPlacement(item.placementId);
-            envelope_->touchContent(contentId);
+            if (const auto content = controlLiveSnapshot(context, item.contentKey))
+                envelope_->contentChanged(std::nullopt, controlContentVersions(contentId, *content), true);
         }
         for (const int trackId : revealed) {
             auto subject = JsonValue::object();
@@ -311,7 +312,6 @@ private:
             data.appendMember("accepted", JsonValue::integer(requested - trimmed));
             envelope_->addWarning("ITEMS_TRIMMED", JsonValue(), std::move(data));
         }
-        envelope_->limitDiffToTouchedContents();
         // R9：与 UI 一致，导入不产生撤销条目；没有提交任何 clip 时导入没有改变任何东西。
         if (imported > 0)
             envelope_->setNotUndoable("ui_parity");
@@ -388,6 +388,8 @@ Result<JsonValue> runImportStart(ControlOpContext& context, const ImportParams& 
 
     // The envelope of the job's result starts here: its revisionDiff and dirty flag cover the whole job.
     auto jobEnvelope = std::make_unique<ControlWriteEnvelope>(context);
+    jobEnvelope->watchArrangement(controlArrangementRevision(context));
+    jobEnvelope->watchTrackState(controlTrackStateVersion(context));
     auto job = std::make_shared<ImportJob>(context.environment(), std::move(request), params.paths,
                                            std::move(jobEnvelope), jobs->wakeCallback());
     const auto started =

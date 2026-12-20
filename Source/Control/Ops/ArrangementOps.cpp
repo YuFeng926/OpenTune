@@ -539,6 +539,9 @@ Result<JsonValue> runSplit(ControlOpContext& context, const EditParams& params, 
         return envelope.predicted(context);
     }
 
+    envelope.watchArrangement(params.expectedArrangementRevision);
+    const auto originalContentId = controlContentId(context, clip.placement.contentKey);
+    const auto originalVersions = controlContentVersions(originalContentId, *snapshot);
     SplitOutcome outcome;
     UndoOriginScope originScope(processor.getUndoManager(), UndoOrigin::Control);
     const auto split = performPlacementSplit(processor, clip.trackId, clip.placement.placementId, plan, outcome);
@@ -546,6 +549,13 @@ Result<JsonValue> runSplit(ControlOpContext& context, const EditParams& params, 
         return controlOpError("UNSUPPORTED", "upstream_absent", "OpenTune did not split the clip at this position");
 
     const auto after = controlLivePlacements(context);
+    // The split retires the source content when no clip shows it any more, and makes two new contents.
+    if (controlLiveSnapshot(context, clip.placement.contentKey) == nullptr)
+        envelope.contentChanged(originalVersions, std::nullopt, false);
+    for (const auto& key : {outcome.leadingContentKey, outcome.trailingContentKey})
+        if (const auto content = controlLiveSnapshot(context, key))
+            envelope.contentChanged(std::nullopt,
+                                    controlContentVersions(controlContentId(context, key), *content), false);
     envelope.addRemoved("placement", placementRef(clip.placementId), JsonValue::string(label));
     addCreatedClip(envelope, after, outcome.leadingPlacementId);
     addCreatedClip(envelope, after, outcome.trailingPlacementId);
@@ -583,6 +593,11 @@ Result<JsonValue> runMerge(ControlOpContext& context, const EditParams& params, 
         return envelope.predicted(context);
     }
 
+    envelope.watchArrangement(params.expectedArrangementRevision);
+    const auto leadingContentId = controlContentId(context, leading.placement.contentKey);
+    const auto trailingContentId = controlContentId(context, trailing.placement.contentKey);
+    const auto leadingVersions = controlContentVersions(leadingContentId, *first);
+    const auto trailingVersions = controlContentVersions(trailingContentId, *second);
     MergeOutcome outcome;
     UndoOriginScope originScope(processor.getUndoManager(), UndoOrigin::Control);
     const auto merge = performPlacementMerge(processor, plan, outcome);
@@ -591,6 +606,15 @@ Result<JsonValue> runMerge(ControlOpContext& context, const EditParams& params, 
                               "OpenTune did not merge the clips: their keys or their pitch analyses do not join");
 
     const auto after = controlLivePlacements(context);
+    // The merge retires the source contents that no clip shows any more, and makes one merged content.
+    if (controlLiveSnapshot(context, leading.placement.contentKey) == nullptr)
+        envelope.contentChanged(leadingVersions, std::nullopt, false);
+    if (controlLiveSnapshot(context, trailing.placement.contentKey) == nullptr)
+        envelope.contentChanged(trailingVersions, std::nullopt, false);
+    if (const auto merged = controlLiveSnapshot(context, outcome.mergedContentKey))
+        envelope.contentChanged(std::nullopt,
+                                controlContentVersions(controlContentId(context, outcome.mergedContentKey), *merged),
+                                false);
     addRemoved();
     addCreatedClip(envelope, after, outcome.mergedPlacementId);
     const auto merged = controlPlacementId(context, outcome.mergedPlacementId);
@@ -608,6 +632,28 @@ Result<JsonValue> runDelete(ControlOpContext& context, const EditParams& params,
     auto& processor = context.processor();
 
     ControlWriteEnvelope envelope(context);
+    envelope.watchArrangement(params.expectedArrangementRevision);
+    // Deleting the clips of a track can hide it (derived or editor visible tracks), which is trackState.
+    envelope.watchTrackState(controlTrackStateVersion(context));
+    // The versions of every content a deleted clip shows, before the command retires them.
+    struct ContentBefore
+    {
+        ContentKey key;
+        std::string contentId;
+        ControlContentVersions versions;
+    };
+    std::vector<ContentBefore> contentsBefore;
+    for (const auto& clip : item.clips) {
+        const auto key = clip.placement.contentKey;
+        if (std::any_of(contentsBefore.begin(), contentsBefore.end(),
+                        [&key](const ContentBefore& entry) { return entry.key == key; }))
+            continue;
+        const auto snapshot = controlLiveSnapshot(context, key);
+        if (snapshot == nullptr)
+            continue;
+        const auto contentId = controlContentId(context, key);
+        contentsBefore.push_back({key, contentId, controlContentVersions(contentId, *snapshot)});
+    }
     PlacementCommandResult deletion;
     if (!params.dryRun) {
         std::vector<PlacementKey> keys;
@@ -640,6 +686,11 @@ Result<JsonValue> runDelete(ControlOpContext& context, const EditParams& params,
         });
         envelope.addRemoved("content", contentRef(controlContentId(context, key)),
                             JsonValue::string("Content of " + placementLabel(*clip)));
+        if (!params.dryRun)
+            if (const auto before = std::find_if(contentsBefore.begin(), contentsBefore.end(),
+                                                [&key](const ContentBefore& entry) { return entry.key == key; });
+                before != contentsBefore.end())
+                envelope.contentChanged(before->versions, std::nullopt, false);
     }
     if (params.dryRun)
         return envelope.predicted(context);
@@ -740,6 +791,9 @@ Result<JsonValue> runInPlace(ControlOpContext& context, const EditParams& params
         return envelope.predicted(context);
     }
 
+    envelope.watchArrangement(params.expectedArrangementRevision);
+    // revealTargetTracks() can show a hidden track that receives a clip.
+    envelope.watchTrackState(controlTrackStateVersion(context));
     UndoOriginScope originScope(processor.getUndoManager(), UndoOrigin::Control);
     const auto applied = performPlacementEdit(processor, plan);
     const bool changed = applied.undoEntryId != 0;
@@ -884,6 +938,8 @@ Result<JsonValue> runCopy(ControlOpContext& context, const CopyParams& params)
         return controlOpError("INTERNAL", "", "the arrangement is not available");
 
     ControlWriteEnvelope envelope(context);
+    envelope.watchArrangement(params.expectedArrangementRevision);
+    envelope.watchTrackState(controlTrackStateVersion(context));
     double earliest = std::numeric_limits<double>::max();
     for (const auto& source : sources)
         earliest = std::min(earliest, source.placement.timelineStartSeconds);
@@ -919,7 +975,8 @@ Result<JsonValue> runCopy(ControlOpContext& context, const CopyParams& params)
     for (std::size_t i = 0; i < contents.size(); ++i) {
         const auto contentId = controlContentId(context, contents[i]);
         envelope.addCreated("content", contentRef(contentId), JsonValue::string("Content of " + labels[i]));
-        envelope.touchContent(contentId);
+        if (const auto content = controlLiveSnapshot(context, contents[i]))
+            envelope.contentChanged(std::nullopt, controlContentVersions(contentId, *content), true);
     }
     addIdMapEntry(envelope, "copy", from, to);
     for (std::size_t i = 0; i < made.size(); ++i)

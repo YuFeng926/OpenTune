@@ -1,6 +1,7 @@
 #pragma once
 #include "DomainContentOwner.h"
 #include "ContentState.h"
+#include "NoteIndex.h"
 #include "StandaloneRetiredContentRecord.h"
 #include <memory>
 #include <mutex>
@@ -71,10 +72,16 @@ public:
     // ── Content accessors ───────────────────────────────────
     const ContentState& content() const { return content_; }
 
+    /// 该内容的音符分段结果（content.segmentNotes 的分段计算与缓存）：按 pitchRevision + noteSplitCents
+    /// 缓存，覆盖无可用 F0 时的空结果；内容替换或 revision 重置时清空。
+    std::shared_ptr<const std::vector<Note>> segmentNotes(float noteSplitCents) const;
+
 private:
     /// 快照复用令牌：每个变更入口在与内容变更同一语句域内推进；
     /// 令牌不变时 snapshotContent 复用同一不可变快照对象（指针稳定）。
     void bumpSnapshotToken() noexcept { ++snapshotToken_; }
+    /// notes 内容被替换（或 owner 入口重置内容身份）：索引缓存与分段缓存一并失效。
+    void resetNotesCaches();
 
     StandaloneClipId clipId_;
     ContentState content_;
@@ -87,6 +94,12 @@ private:
     mutable std::mutex snapshotMutex_;
     mutable std::shared_ptr<const EditableContentSnapshot> cachedSnapshot_;
     mutable uint64_t cachedSnapshotToken_{0};
+    mutable NoteIndexCache noteIndexCache_;
+    // 分段缓存只由消息线程读写（Control 读与 owner 提交同线程），不加锁。
+    mutable bool segmentCacheValid_{false};
+    mutable uint64_t segmentCachePitchRevision_{0};
+    mutable float segmentCacheThresholdCents_{0.0f};
+    mutable std::shared_ptr<const std::vector<Note>> segmentCache_;
 };
 
 } // namespace OpenTune

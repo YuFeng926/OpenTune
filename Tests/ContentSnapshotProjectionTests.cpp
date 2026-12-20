@@ -181,6 +181,10 @@ bool testCommonFieldsRoundTrip()
     source.contentRevision = 7;
     source.audioRevision = 8;
 
+    source.analysis.analysisRevision = 5;
+    source.keyRevision = 6;
+    source.pitchShiftRevision = 9;
+
     // 默认/空 ContentState 必须携带非空 identity grid（identity 不用 nullptr 表达）。
     if (!source.timeGrid || !source.timeGrid->isIdentity())
         return false;
@@ -208,6 +212,12 @@ bool testCommonFieldsRoundTrip()
         && snapshot.timeGridRevision == 4
         && snapshot.contentRevision == 7
         && snapshot.audioRevision == 8
+        && snapshot.analysisRevision == 5
+        && snapshot.keyRevision == 6
+        && snapshot.pitchShiftRevision == 9
+        && restored.analysis.analysisRevision == 5
+        && restored.keyRevision == 6
+        && restored.pitchShiftRevision == 9
         && snapshot.timeGrid == source.timeGrid
         && restored.timeGrid == snapshot.timeGrid
         && restored.sourceWindow.sourceId == source.sourceWindow.sourceId
@@ -1772,8 +1782,331 @@ bool testAutoTuneWithScaleQuantizesIntoScalePitchClasses()
 
 } // namespace
 
+bool testRevisionProjectionRoundTrip()
+{
+    OpenTune::ContentState source;
+    source.analysis.analysisRevision = 11;
+    source.keyRevision = 12;
+    source.pitchShiftRevision = 13;
+    source.analysis.originalF0State = OpenTune::OriginalF0State::Failed;
+    source.analysis.originalF0FailureReason = "failed";
+
+    const auto snapshot = OpenTune::makeContentSnapshot(source);
+    if (snapshot.analysisRevision != 11 || snapshot.keyRevision != 12 || snapshot.pitchShiftRevision != 13
+        || snapshot.originalF0State != OpenTune::OriginalF0State::Failed
+        || snapshot.originalF0FailureReason != "failed")
+        return false;
+
+    const auto restored = OpenTune::contentStateFromSnapshot(snapshot);
+    return restored.analysis.analysisRevision == 11
+        && restored.keyRevision == 12
+        && restored.pitchShiftRevision == 13
+        && restored.analysis.originalF0State == OpenTune::OriginalF0State::Failed
+        && restored.analysis.originalF0FailureReason == "failed";
+}
+
+bool testStandaloneClipContentRevisionOwnership()
+{
+    OpenTune::StandaloneClipContent clip(61);
+    clip.initializeContent(makePopulatedState());
+    auto expectBumps = [&](auto&& mutate, uint64_t analysis, uint64_t key, uint64_t pitchShift)
+    {
+        const auto before = clip.content();
+        mutate();
+        const auto& after = clip.content();
+        return after.analysis.analysisRevision == before.analysis.analysisRevision + analysis
+            && after.keyRevision == before.keyRevision + key
+            && after.pitchShiftRevision == before.pitchShiftRevision + pitchShift;
+    };
+
+    // Key: changed value bumps once, equal value (incl. confidence within tolerance) does not.
+    OpenTune::DetectedKey key;
+    key.root = OpenTune::Key::A;
+    key.scale = OpenTune::Scale::Minor;
+    key.confidence = 0.5f;
+    key.origin = OpenTune::Origin::Automatic;
+    if (!expectBumps([&] { clip.applyDetectedKey(key); }, 0, 1, 0))
+        return false;
+    if (!expectBumps([&] { clip.applyDetectedKey(key); }, 0, 0, 0))
+        return false;
+
+    // Original F0 state/failure reason: only actual changes bump analysisRevision.
+    if (!expectBumps([&] { clip.applyOriginalF0State(OpenTune::OriginalF0State::Extracting); }, 1, 0, 0))
+        return false;
+    if (!expectBumps([&] { clip.applyOriginalF0State(OpenTune::OriginalF0State::Extracting); }, 0, 0, 0))
+        return false;
+    if (!expectBumps([&] { clip.applyOriginalF0FailureReason("reason"); }, 1, 0, 0))
+        return false;
+    if (!expectBumps([&] { clip.applyOriginalF0FailureReason("reason"); }, 0, 0, 0))
+        return false;
+
+    // Silent gaps: equal vector does not bump.
+    if (!expectBumps([&] { clip.applySilentGaps({{1, 2, -30.0f}}); }, 1, 0, 0))
+        return false;
+    if (!expectBumps([&] { clip.applySilentGaps({{1, 2, -30.0f}}); }, 0, 0, 0))
+        return false;
+
+    // Pitch shift settings: equal value does not bump.
+    if (!expectBumps([&] { clip.applyPitchShiftSettings(OpenTune::PitchShiftSettings{3, 10}); }, 0, 0, 1))
+        return false;
+    if (!expectBumps([&] { clip.applyPitchShiftSettings(OpenTune::PitchShiftSettings{3, 10}); }, 0, 0, 0))
+        return false;
+
+    // Pitch shift state: settings change bumps pitchShiftRevision; same settings does not.
+    OpenTune::PitchShiftEditState edit;
+    edit.settings = OpenTune::PitchShiftSettings{4, -20};
+    edit.notes = clip.content().notes;
+    if (!clip.applyPitchShiftState(edit))
+        return false;
+    if (!expectBumps([&] { clip.applyPitchShiftState(edit); }, 0, 0, 0))
+        return false;
+
+    // Retire/revive retain the content's revisions; initializeContent resets the identity to payload revisions.
+    const auto beforeRetire = clip.content();
+    clip.retireContent(clip.contentKey());
+    clip.reviveContent(clip.contentKey());
+    const auto& afterRevive = clip.content();
+    if (afterRevive.analysis.analysisRevision != beforeRetire.analysis.analysisRevision
+        || afterRevive.keyRevision != beforeRetire.keyRevision
+        || afterRevive.pitchShiftRevision != beforeRetire.pitchShiftRevision)
+        return false;
+
+    OpenTune::ContentState payload;
+    payload.notesRevision = 2;
+    payload.keyRevision = 7;
+    payload.pitchShiftRevision = 8;
+    payload.analysis.analysisRevision = 9;
+    clip.initializeContent(payload);
+    return clip.content().keyRevision == 7
+        && clip.content().pitchShiftRevision == 8
+        && clip.content().analysis.analysisRevision == 9;
+}
+
+bool testStandaloneNoteIndexAndSegmentCache()
+{
+    OpenTune::StandaloneClipContent clip(62);
+    clip.initializeContent(makePopulatedState());
+
+    // Published index is shared across identical snapshots and rebuilt after a notes change.
+    const auto snapA = clip.snapshotContent();
+    const auto snapB = clip.snapshotContent();
+    if (snapA->noteIndex == nullptr || snapA->noteIndex.get() != snapB->noteIndex.get())
+        return false;
+    if (snapA->noteIndex->size() != 1 || snapA->noteIndex->storageAt(0) != 0)
+        return false;
+
+    // Segment cache: same pitch revision + threshold returns the same object.
+    const auto first = clip.segmentNotes(100.0f);
+    const auto second = clip.segmentNotes(100.0f);
+    if (first == nullptr || first.get() != second.get())
+        return false;
+    // Changing the threshold changes the key.
+    const auto other = clip.segmentNotes(200.0f);
+    if (other == nullptr || other.get() == first.get())
+        return false;
+    // Pitch revision change invalidates the segment cache and the snapshotted note index.
+    clip.applyPitchCurve(makeUsableOriginalF0Curve());
+    const auto snapC = clip.snapshotContent();
+    if (snapC->noteIndex == nullptr)
+        return false;
+    const auto third = clip.segmentNotes(100.0f);
+    if (third == nullptr || third.get() == first.get())
+        return false;
+
+    // No usable F0: empty segment result is still cached, and lifecycle reset clears caches.
+    OpenTune::StandaloneClipContent bare(63);
+    OpenTune::ContentState emptyState;
+    bare.initializeContent(emptyState);
+    const auto emptyA = bare.segmentNotes(50.0f);
+    const auto emptyB = bare.segmentNotes(50.0f);
+    if (emptyA == nullptr || !emptyA->empty() || emptyA.get() != emptyB.get())
+        return false;
+
+    const auto indexBeforeRetire = bare.snapshotContent()->noteIndex;
+    bare.retireContent(bare.contentKey());
+    bare.reviveContent(bare.contentKey());
+    const auto indexAfterRevive = bare.snapshotContent()->noteIndex;
+    if (indexBeforeRetire == nullptr || indexAfterRevive == nullptr || indexAfterRevive->size() != 0)
+        return false;
+    // Revive keeps the content's notesRevision, so the cleared cache rebuilds a fresh index object.
+    return indexAfterRevive.get() != indexBeforeRetire.get();
+}
+
+bool testEffectiveF0SampleMatchesArrayTraversal()
+{
+    using namespace OpenTune;
+    EditableContentSnapshot snapshot;
+    auto curve = std::make_shared<PitchCurve>();
+    curve->setHopSize(160);
+    curve->setSampleRate(16000.0);
+    curve->setOriginalF0({440.0f, 441.0f, 0.0f, 442.0f, 443.0f, 444.0f, 445.0f, 446.0f, 447.0f, 448.0f});
+    // Short segment (one frame of data) plus a longer one; loaded curves are normalized on construction.
+    PitchCorrectionSegment shortSegment(5, 8, {600.0f});
+    PitchCorrectionSegment full(1, 4, {500.0f, 501.0f, 502.0f});
+    curve->replaceCorrectionSegments({full, shortSegment});
+    snapshot.pitchCurve = curve->getSnapshot();
+    if (!snapshot.hasUsableOriginalF0())
+        return false;
+    snapshot.pitchShiftSettings = PitchShiftSettings{2, -50};  // gap gain != 1
+
+    const auto& original = snapshot.pitchCurve->getOriginalF0();
+    const int frameCount = static_cast<int>(original.size());
+
+    // Reference: the old full-span array algorithm (zero-initialized frames overwritten by spans).
+    auto checkCase = [&](int startFrame, int step, int count)
+    {
+        const int spanEnd = startFrame + (count - 1) * step + 1;
+        std::vector<float> effective(static_cast<std::size_t>(spanEnd - startFrame), 0.0f);
+        snapshot.forEachEffectiveF0Span(startFrame, spanEnd,
+                                       [&](int spanStart, const float* values, int length, float gain)
+                                       {
+                                           for (int i = 0; i < length; ++i) {
+                                               const auto at = static_cast<std::size_t>(spanStart - startFrame + i);
+                                               if (at < effective.size())
+                                                   effective[at] = values[i] * gain;
+                                           }
+                                       });
+        std::vector<float> got(static_cast<std::size_t>(count), -123.0f);
+        int emitted = 0;
+        bool ordered = true;
+        snapshot.forEachEffectiveF0Sample(startFrame, step, count,
+                                          [&](int sample, int frame, float value)
+                                          {
+                                              if (sample != emitted || frame != startFrame + sample * step)
+                                                  ordered = false;
+                                              if (sample >= 0 && sample < count)
+                                                  got[static_cast<std::size_t>(sample)] = value;
+                                              ++emitted;
+                                          });
+        if (!ordered || emitted != count)
+            return false;
+        for (int i = 0; i < count; ++i) {
+            const float expected =
+                effective[static_cast<std::size_t>(i * step)];
+            if (!nearlyEqual(got[static_cast<std::size_t>(i)], expected))
+                return false;
+        }
+        return true;
+    };
+
+    if (!checkCase(0, 1, frameCount))                    // full curve, step 1
+        return false;
+    if (!checkCase(2, 1, 4))                             // sub-page inside correction/gap
+        return false;
+    if (!checkCase(0, 2, 5))                             // step 2 across spans
+        return false;
+    if (!checkCase(1, 3, 3))                             // step 3 crossing short segment
+        return false;
+    if (!checkCase(5, 1, 1))                             // single point inside short segment
+        return false;
+    if (!checkCase(frameCount - 1, 2, 3))                // page runs past curve end
+        return false;
+
+    // No curve: every sample point is emitted as 0 in ascending order.
+    EditableContentSnapshot noCurve;
+    int emitted = 0;
+    bool allZero = true;
+    noCurve.forEachEffectiveF0Sample(0, 2, 3,
+                                     [&](int sample, int frame, float value)
+                                     {
+                                         if (sample != emitted || frame != sample * 2 || value != 0.0f)
+                                             allZero = false;
+                                         ++emitted;
+                                     });
+    return allZero && emitted == 3;
+}
+
+bool testCaptureSegmentRevisionAndIndexPublication()
+{
+    OpenTune::CaptureSegmentContent segment(71);
+    segment.applyContentState(makePopulatedState());
+    const auto initial = segment.content();
+    if (initial.keyRevision != 0 || initial.pitchShiftRevision != 0 || initial.analysis.analysisRevision != 1)
+        return false;
+
+    const auto snapshotA = segment.snapshotContent();
+    const auto snapshotB = segment.snapshotContent();
+    if (snapshotA->noteIndex == nullptr || snapshotA->noteIndex.get() != snapshotB->noteIndex.get())
+        return false;
+    if (snapshotA->noteIndex->size() != 1)
+        return false;
+
+    OpenTune::DetectedKey key;
+    key.root = OpenTune::Key::D;
+    key.scale = OpenTune::Scale::Major;
+    key.confidence = 0.4f;
+    key.origin = OpenTune::Origin::Automatic;
+    segment.applyDetectedKey(key);
+    if (segment.content().keyRevision != 1 || segment.content().analysis.analysisRevision != 1)
+        return false;
+    segment.applyDetectedKey(key);
+    if (segment.content().keyRevision != 1)
+        return false;
+
+    segment.applySilentGaps({{5, 6, -40.0f}});
+    if (segment.content().analysis.analysisRevision != 2)
+        return false;
+    segment.applySilentGaps({{5, 6, -40.0f}});
+    if (segment.content().analysis.analysisRevision != 2)
+        return false;
+
+    OpenTune::PitchShiftEditState edit;
+    edit.settings = OpenTune::PitchShiftSettings{1, 5};
+    edit.notes = segment.content().notes;
+    if (!segment.applyPitchShiftState(edit) || segment.content().pitchShiftRevision != 1)
+        return false;
+    if (!segment.applyPitchShiftState(edit) || segment.content().pitchShiftRevision != 1)
+        return false;
+
+    segment.applyOriginalF0State(OpenTune::OriginalF0State::Extracting);
+    if (segment.content().analysis.analysisRevision != 3)
+        return false;
+    segment.applyOriginalF0State(OpenTune::OriginalF0State::Extracting);
+    if (segment.content().analysis.analysisRevision != 3)
+        return false;
+
+    // Replacing the content state resets the cache and identity revisions.
+    segment.applyContentState(makePopulatedState());
+    if (segment.content().keyRevision != 0 || segment.content().pitchShiftRevision != 0
+        || segment.content().analysis.analysisRevision != 1)
+        return false;
+    const auto snapshotC = segment.snapshotContent();
+    if (snapshotC->noteIndex == nullptr || snapshotC->noteIndex->size() != 1)
+        return false;
+    return true;
+}
+
 int main()
 {
+    if (!testRevisionProjectionRoundTrip())
+    {
+        std::fputs("FAIL: revision fields projection round-trip\n", stderr);
+        return 1;
+    }
+
+    if (!testStandaloneClipContentRevisionOwnership())
+    {
+        std::fputs("FAIL: StandaloneClipContent revision ownership\n", stderr);
+        return 1;
+    }
+
+    if (!testStandaloneNoteIndexAndSegmentCache())
+    {
+        std::fputs("FAIL: StandaloneClipContent NoteIndex/segment cache publication\n", stderr);
+        return 1;
+    }
+
+    if (!testEffectiveF0SampleMatchesArrayTraversal())
+    {
+        std::fputs("FAIL: forEachEffectiveF0Sample matches full-span array traversal\n", stderr);
+        return 1;
+    }
+
+    if (!testCaptureSegmentRevisionAndIndexPublication())
+    {
+        std::fputs("FAIL: CaptureSegmentContent revision/index publication\n", stderr);
+        return 1;
+    }
     if (!testStandaloneCommitDoesNotRetainCallerHandle())
     {
         std::fputs("FAIL: caller-retained curve handle does not fork owner snapshot\n", stderr);

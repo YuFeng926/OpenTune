@@ -990,6 +990,8 @@ set(OPENTUNE_COMMON_SOURCES
         Source/Content/ContentSnapshotProjection.h
         Source/Content/ContentSnapshotProjection.cpp
         Source/Content/EditableContentSnapshot.h
+        Source/Content/NoteIndex.h
+        Source/Content/NoteIndex.cpp
         Source/Content/ContentPatchGeometry.h
 
         # Render Layer
@@ -2298,6 +2300,14 @@ if(OPENTUNE_BUILD_TESTS)
     )
     add_test(NAME ContentSnapshotProjectionTests COMMAND OpenTuneContentSnapshotProjectionTests)
 
+    add_executable(OpenTuneNoteIndexTests
+        Tests/NoteIndexTests.cpp
+        Source/Content/NoteIndex.cpp
+    )
+    target_include_directories(OpenTuneNoteIndexTests
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
+    add_test(NAME NoteIndexTests COMMAND OpenTuneNoteIndexTests)
+
     add_executable(OpenTuneStandaloneArrangementMoveTests
         Tests/StandaloneArrangementMoveTests.cpp
         Tests/HeadlessEditorFactory.cpp
@@ -2511,7 +2521,9 @@ if(OPENTUNE_BUILD_TESTS)
     if(OPENTUNE_ENABLE_CONTROL_API)
         foreach(control_test IN ITEMS
                 ControlDispatchTests
-                ControlMethodRegistryTests)
+                ControlMethodRegistryTests
+                ContentEditOpsTests
+                ContentReadOpsTests)
             add_executable(OpenTune${control_test}
                 Tests/${control_test}.cpp
                 Tests/HeadlessEditorFactory.cpp)
