@@ -853,7 +853,8 @@ void CaptureSession::publishSegmentsView()
             SegmentsView::Replacement replacement;
             replacement.contentKey = seg->contentKey;
             if (!bindings_.getPlaybackReadSource
-                || !bindings_.getPlaybackReadSource(seg->contentKey, replacement.source)
+                || !bindings_.getPlaybackReadSource(seg->contentKey, currentSampleRate_,
+                                                    replacement.source)
                 || replacement.source.contentSnapshot == nullptr)
                 continue;
 

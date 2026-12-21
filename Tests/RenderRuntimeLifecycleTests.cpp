@@ -9,6 +9,7 @@
 #include "../Source/Utils/PlaybackSampleGeometry.h"
 #include <juce_events/juce_events.h>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -220,6 +221,174 @@ bool runTimeStretchCacheInvalidationContract()
                 == baseline,
         "invalidated_time_stretch_build_was_published");
 }
+
+bool runTimeStretchCacheMultiRateContract()
+{
+    using namespace OpenTune;
+    const auto baseline = RenderCache::globalCacheCurrentBytes().load(std::memory_order_acquire);
+    const ContentKey key{DomainKind::StandaloneClip, 925, 0};
+    std::vector<float> audio(512);
+    for (size_t i = 0; i < audio.size(); ++i)
+        audio[i] = 0.1f + 0.25f * std::sin(0.1f * static_cast<float>(i));
+    const auto slice = [&](TimeStretchCache& cache, double rate, int count,
+                           std::vector<float>& out) {
+        juce::AudioBuffer<float> destination(1, count);
+        destination.clear();
+        const int got = cache.sliceForOutputRange(key, 5, 7, 0, destination, 0, count, rate);
+        out.assign(destination.getReadPointer(0), destination.getReadPointer(0) + count);
+        return got;
+    };
+    bool ok = false;
+    {
+        TimeStretchCache multi;
+        const uint32_t generation = multi.beginBuild(key);
+        multi.store(key, audio, 5, 7, 44100.0, generation);
+        multi.prepareForPlaybackSampleRate(48000.0);
+        multi.prepareForPlaybackSampleRate(44100.0);
+        multi.prepareForPlaybackSampleRate(48000.0);
+
+        TimeStretchCache reference48;
+        reference48.prepareForPlaybackSampleRate(48000.0);
+        const uint32_t referenceGeneration = reference48.beginBuild(key);
+        reference48.store(key, audio, 5, 7, 44100.0, referenceGeneration);
+
+        const int samples48 = static_cast<int>(TimeCoordinate::roundHalfUpToInt64(
+            static_cast<double>(audio.size()) * 48000.0 / 44100.0));
+        std::vector<float> multi48, referenceOut48, multi44;
+        const int gotMulti48 = slice(multi, 48000.0, samples48, multi48);
+        const int gotReference48 = slice(reference48, 48000.0, samples48, referenceOut48);
+        const int gotMulti44 = slice(multi, 44100.0, static_cast<int>(audio.size()), multi44);
+        ok = gotMulti48 == samples48 && gotReference48 == samples48
+            && gotMulti44 == static_cast<int>(audio.size())
+            && multi48 == referenceOut48 && multi44 == audio;
+    }
+    return checkRenderContract(
+        ok && RenderCache::globalCacheCurrentBytes().load(std::memory_order_acquire) == baseline,
+        "time_stretch_cache_multi_rate_contract");
+}
+
+bool runPublisherPreparedDryRateContract()
+{
+    using namespace OpenTune;
+    const auto baseline = RenderCache::globalCacheCurrentBytes().load(std::memory_order_acquire);
+    auto pcm = std::make_shared<juce::AudioBuffer<float>>(1, 512);
+    pcm->clear();
+    const NativePcmSource native{pcm, 44100.0, 0, 1};
+    ContentRenderService service;
+    const ContentKey firstKey{DomainKind::StandaloneClip, 951, 0};
+    const ContentKey secondKey{DomainKind::StandaloneClip, 952, 0};
+    auto snapshot = std::make_shared<EditableContentSnapshot>();
+    snapshot->contentRevision = 1;
+    snapshot->timeGrid = TimeGridSnapshot::makeIdentity(1.0);
+    const auto publish = [&](ContentKey key) {
+        PlaybackReadSource source;
+        source.contentSnapshot = snapshot;
+        source.renderCache = service.getOrCreateRenderCache(key);
+        source.nativeSource = native;
+        source.canonicalBuffer = pcm;
+        source.canonicalSampleRate = 44100.0;
+        source.firstCanonicalSample = 0;
+        service.publishPlaybackSource(key, source);
+    };
+    publish(firstKey);
+    publish(secondKey);
+
+    bool ok = false;
+    size_t sharedBytes = baseline;
+    {
+        PlaybackReadSource raw;
+        PlaybackReadSource first48, second48, first441;
+        ok = service.getPlaybackReadSource(firstKey, raw)
+            && !raw.preparedDry.buffer && raw.preparedDry.sampleRate == 0.0
+            && service.getPlaybackReadSourceForRate(firstKey, 48000.0, first48)
+            && service.getPlaybackReadSourceForRate(secondKey, 48000.0, second48)
+            && service.getPlaybackReadSourceForRate(firstKey, 44100.0, first441)
+            && first48.preparedDry.buffer != nullptr
+            && first48.preparedDry.sampleRate == 48000.0
+            && first48.preparedDry.buffer == second48.preparedDry.buffer
+            && first441.preparedDry.buffer == native.buffer
+            && first441.preparedDry.buffer != first48.preparedDry.buffer;
+        sharedBytes = RenderCache::globalCacheCurrentBytes().load(std::memory_order_acquire);
+        ok = ok && sharedBytes > baseline;
+        service.removePlaybackSource(firstKey);
+        ok = ok && RenderCache::globalCacheCurrentBytes().load(std::memory_order_acquire)
+                == sharedBytes;
+        service.removePlaybackSource(secondKey);
+        ok = ok && RenderCache::globalCacheCurrentBytes().load(std::memory_order_acquire)
+                == sharedBytes;
+    }
+    ok = ok && RenderCache::globalCacheCurrentBytes().load(std::memory_order_acquire) == baseline;
+    return checkRenderContract(ok, "publisher_rate_dry_share_and_release_contract");
+}
+
+bool runMultiRateRenderCacheContract()
+{
+    using namespace OpenTune;
+    using Access = RenderCacheLifecycleTestAccess;
+    using Result = RenderCache::ChunkRenderResult;
+    const auto baseline = RenderCache::renderCacheCurrentBytes().load(std::memory_order_acquire);
+    auto pcm = std::make_shared<juce::AudioBuffer<float>>(1, 512);
+    for (int i = 0; i < pcm->getNumSamples(); ++i)
+        pcm->setSample(0, i, 0.125f + 0.001f * static_cast<float>(i));
+    const NativePcmSource native{pcm, RenderCache::kSampleRate, 0, 1};
+    const std::vector<RenderCache::PlannedChunk> plan{{0, 256}, {256, 512}};
+    const auto build = [&](std::initializer_list<double> rates) {
+        auto cache = std::make_shared<RenderCache>();
+        cache->setCanonicalSource(pcm, 0, native, true);
+        cache->reconcileFullPlanAndRequest(plan, {{0, 512}}, 1);
+        const auto jobs = cache->getPendingJobs();
+        bool prepared = jobs.size() == 2;
+        for (size_t i = 0; prepared && i < jobs.size(); ++i) {
+            prepared = cache->claimPendingJob(jobs[i])
+                && runChunkCompletion(*cache, jobs[i].startSample, jobs[i].endSampleExclusive,
+                                      std::vector<float>(256, i == 0 ? 1.0f : 2.0f),
+                                      jobs[i].targetRevision) == Result::Published;
+        }
+        for (double rate : rates)
+            prepared = prepared && cache->prepareForPlaybackSampleRate(rate);
+        return prepared ? cache : nullptr;
+    };
+    bool ok = false;
+    {
+        auto multi = build({48000.0, RenderCache::kSampleRate});
+        auto only48 = build({48000.0});
+        auto only44 = build({RenderCache::kSampleRate});
+        ok = multi != nullptr && only48 != nullptr && only44 != nullptr;
+        if (ok) {
+            const auto multiPlayback = Access::readPlayback(*multi);
+            const auto ref48 = Access::readPlayback(*only48);
+            const auto ref44 = Access::readPlayback(*only44);
+            const auto multi48 = multiPlayback->prepared.find(48000.0);
+            const auto multi44 = multiPlayback->prepared.find(RenderCache::kSampleRate);
+            const auto r48 = ref48->prepared.find(48000.0);
+            const auto r44 = ref44->prepared.find(RenderCache::kSampleRate);
+            ok = multiPlayback->prepared.size() == 2
+                && multi48 != multiPlayback->prepared.end() && multi48->second.ready
+                && multi44 != multiPlayback->prepared.end() && multi44->second.ready
+                && r48 != ref48->prepared.end() && r48->second.ready
+                && r44 != ref44->prepared.end() && r44->second.ready
+                && multi48->second.prepared->chunks.size() == 2
+                && multi44->second.prepared->chunks.size() == 2
+                && r48->second.prepared->chunks.size() == 2
+                && r44->second.prepared->chunks.size() == 2;
+            for (size_t i = 0; ok && i < 2; ++i) {
+                ok = *multi48->second.prepared->chunks[i].audio
+                        == *r48->second.prepared->chunks[i].audio
+                    && *multi44->second.prepared->chunks[i].audio
+                        == *r44->second.prepared->chunks[i].audio;
+            }
+            const auto* held = multiPlayback.get();
+            ok = ok && multi->prepareForPlaybackSampleRate(48000.0)
+                && multi->prepareForPlaybackSampleRate(RenderCache::kSampleRate)
+                && Access::readPlayback(*multi).get() == held
+                && multi->isPreparedRateReady(48000.0)
+                && multi->isPreparedRateReady(RenderCache::kSampleRate);
+        }
+    }
+    return checkRenderContract(
+        ok && RenderCache::renderCacheCurrentBytes().load(std::memory_order_acquire) == baseline,
+        "multi_rate_prepared_views_contract");
+}
 }
 
 bool runRenderCacheCapacityContract()
@@ -256,8 +425,7 @@ bool runRenderCacheCapacityContract()
     // 之前把 canonical 源挂到 cache（PluginProcessor 与 ARA DocumentController 均
     // 先 republish 再入队）。prepare+settle 组合依赖该前置：无源时结算触发的
     // prepared rebuild 缺少 native PCM 而失败回滚。下面的 prepare 块按生产契约
-    // 建立真实源；不走 prepare 的裸 cache 块保持现状（结算走 preparedSampleRate_
-    // == 0 的别名路径）。
+    // 建立真实源；不走 prepare 的裸 cache 块保持现状（无 rate 视图，结算走别名路径）。
     auto canonicalPcm = std::make_shared<juce::AudioBuffer<float>>(1, 4096);
     for (int i = 0; i < canonicalPcm->getNumSamples(); ++i)
         canonicalPcm->setSample(0, i, 0.5f);
@@ -360,14 +528,13 @@ bool runRenderCacheCapacityContract()
             passed = passed && rebuiltJob.size() == 1 && cache.claimPendingJob(rebuiltJob.front());
             if (passed)
             {
+                // canonical 结算不被 prepared 预算拒绝阻止；该 rate 视图保留旧 PCM 并标未就绪。
                 std::vector<float> rebuiltAudio(256, 2.0f);
                 passed = passed && runChunkCompletion(
                                          cache, 0, 256, std::move(rebuiltAudio),
                                          rebuiltJob.front().targetRevision)
-                    == OpenTune::RenderCache::ChunkRenderResult::MemoryLimitExceeded;
-                // 恢复字段：claim 回到 Running（原 revision 可精确结算一次），
-                // 旧 canonical 与旧 prepared 保持可听输出（prepared 全范围逐样本不变）。
-                const auto rejectedStats = cache.getChunkStats();
+                    == OpenTune::RenderCache::ChunkRenderResult::Published;
+                const auto settledStats = cache.getChunkStats();
                 juce::AudioBuffer<float> canonical(1, 256);
                 canonical.clear();
                 cache.overlayCanonicalAudio(canonical, 0, 256, 0);
@@ -378,15 +545,34 @@ bool runRenderCacheCapacityContract()
                 for (int i = 0; i < preparedSamples; ++i)
                     preparedUnchanged = preparedUnchanged
                         && preparedOverlay.getSample(0, i) == previousPrepared.getSample(0, i);
-                passed = passed && rejectedStats.running == 1 && rejectedStats.idle == 0
-                    && rejectedStats.blank == 0
-                    && canonical.getSample(0, 0) == 1.0f
+                passed = passed && settledStats.running == 0 && settledStats.idle == 1
+                    && canonical.getSample(0, 0) == 2.0f
                     && preparedUnchanged
-                    && cache.completeChunkRenderFailure(0, rebuiltJob.front().targetRevision)
-                    && !cache.completeChunkRenderFailure(0, rebuiltJob.front().targetRevision)
-                    && cache.getChunkStats().failed == 1
+                    && !cache.isPreparedRateReady(48000.0)
+                    // 旧 prepared 视图的 dependencies 仍持有旧 canonical chunk（1024B），
+                    // 加上新 canonical chunk（1024B）：preparedBytes + 1024。
+                    && OpenTune::RenderCache::renderCacheCurrentBytes().load(std::memory_order_acquire)
+                        == preparedBytes + 1024;
+                // 预算仍不足时同率 prepare 重试失败且不换 root；恢复预算后重建成功。
+                const auto beforeRetry =
+                    OpenTune::RenderCacheLifecycleTestAccess::readPlayback(cache).get();
+                passed = passed && !cache.prepareForPlaybackSampleRate(48000.0)
+                    && OpenTune::RenderCacheLifecycleTestAccess::readPlayback(cache).get()
+                        == beforeRetry
+                    && !cache.isPreparedRateReady(48000.0);
+                limit.store(oldLimit, std::memory_order_release);
+                passed = passed && cache.prepareForPlaybackSampleRate(48000.0)
                     && OpenTune::RenderCache::renderCacheCurrentBytes().load(std::memory_order_acquire)
                         == preparedBytes;
+                {
+                    const auto playback =
+                        OpenTune::RenderCacheLifecycleTestAccess::readPlayback(cache);
+                    const auto viewIt = playback->prepared.find(48000.0);
+                    passed = passed && viewIt != playback->prepared.end()
+                        && viewIt->second.ready
+                        && viewIt->second.prepared->chunks.size() == 1
+                        && viewIt->second.prepared->chunks.front().sourceRevision == 2;
+                }
             }
         }
     }
@@ -395,7 +581,8 @@ bool runRenderCacheCapacityContract()
         && OpenTune::RenderCache::renderCacheCurrentBytes().load(std::memory_order_acquire) == baseline;
 
     // Blank 完成的 prepared 预算拒绝：先用 Audio 完成建立旧 canonical 与旧 prepared，
-    // 再把同一 chunk 重新 claim 为 Blank 并让 prepared 重建预算失败，验证回滚。
+    // 再把同一 chunk 重新 claim 为 Blank；prepared 重建失败不阻止 canonical 结算，
+    // 旧 prepared 视图保留并标未就绪（静音新代际而非只播干声）。
     {
         limit.store(baseline + 65536, std::memory_order_release);
         OpenTune::RenderCache cache;
@@ -462,7 +649,7 @@ bool runRenderCacheCapacityContract()
         passed = passed && runChunkCompletion(cache, blankJob.startSample,
                                               blankJob.endSampleExclusive, std::nullopt,
                                               blankJob.targetRevision)
-            == OpenTune::RenderCache::ChunkRenderResult::MemoryLimitExceeded;
+            == OpenTune::RenderCache::ChunkRenderResult::Published;
 
         juce::AudioBuffer<float> canonical(1, 512);
         canonical.clear();
@@ -474,19 +661,25 @@ bool runRenderCacheCapacityContract()
         for (int i = 0; i < preparedSamples; ++i)
             preparedUnchanged = preparedUnchanged
                 && preparedOverlay.getSample(0, i) == previousPrepared.getSample(0, i);
-        const auto rejectedStats = cache.getChunkStats();
-        passed = passed && rejectedStats.running == 1 && rejectedStats.idle == 1
-            && rejectedStats.blank == 0
-            && canonical.getSample(0, 0) == 1.0f
-            && canonical.getSample(0, 256) == 2.0f
+        const auto settledStats = cache.getChunkStats();
+        passed = passed && settledStats.running == 0 && settledStats.blank == 1
+            && settledStats.idle == 1
+            && canonical.getSample(0, 0) == 0.0f
+            && canonical.getSample(0, 256) == 3.0f
             && preparedUnchanged
-            && OpenTune::RenderCache::renderCacheCurrentBytes().load(std::memory_order_acquire)
-                == beforeBlankBytes;
-        // 恢复后的 claim 只能被精确结算一次。
-        passed = passed && cache.completeChunkRenderFailure(blankJob.startSample,
-                                                            blankJob.targetRevision)
-            && !cache.completeChunkRenderFailure(blankJob.startSample, blankJob.targetRevision)
-            && cache.getChunkStats().failed == 1;
+            && !cache.isPreparedRateReady(48000.0);
+
+        // 预算恢复后同率 prepare 按新 canonical 重建，仅保留有效 chunk。
+        limit.store(oldLimit, std::memory_order_release);
+        passed = passed && cache.prepareForPlaybackSampleRate(48000.0);
+        {
+            const auto playback =
+                OpenTune::RenderCacheLifecycleTestAccess::readPlayback(cache);
+            const auto viewIt = playback->prepared.find(48000.0);
+            passed = passed && viewIt != playback->prepared.end() && viewIt->second.ready
+                && viewIt->second.prepared->chunks.size() == 1
+                && viewIt->second.prepared->chunks.front().sourceRevision == 2;
+        }
     }
 
     passed = passed
@@ -1022,7 +1215,8 @@ bool runVocoderCommitInterleavings(CompletionCounts& accepted, CompletionCounts&
         {
             const auto playback = RenderCacheLifecycleTestAccess::readPlayback(*cache);
             probe.oldCanonicalPcm = playback->canonical->chunks.front().audio->data();
-            probe.oldPreparedPcm = playback->prepared->chunks.front().audio->data();
+            probe.oldPreparedPcm =
+                playback->prepared.at(48000.0).prepared->chunks.front().audio->data();
         }
         cache->reconcileFullPlanAndRequest({{0, 512}}, {{0, 512}}, 2);
         jobs = cache->getPendingJobs();
@@ -1077,9 +1271,11 @@ bool runVocoderCommitInterleavings(CompletionCounts& accepted, CompletionCounts&
                 && probe.committed == (order == commitFirst) && stats.running == 0
                 && (probe.committed ? stats.idle == 1 : stats.failed == 1), "wrong_commit_interleaving")
             || !checkRenderContract(probe.srcCalls == 1 && playback->canonical->chunks.size() == 1
-                                    && playback->prepared->chunks.size() == 1
+                                    && playback->prepared.count(48000.0) == 1
+                                    && playback->prepared.at(48000.0).ready
+                                    && playback->prepared.at(48000.0).prepared->chunks.size() == 1
                                     && playback->canonical->chunks.front().contentRevision == (probe.committed ? 2 : 1)
-                                    && playback->prepared->chunks.front().sourceRevision == (probe.committed ? 2 : 1)
+                                    && playback->prepared.at(48000.0).prepared->chunks.front().sourceRevision == (probe.committed ? 2 : 1)
                                     && (probe.committed
                                         ? (probe.releasedOldPrepared == 1 && probe.releasedOldCanonical == 1
                                            && probe.releasedCandidate == 0)
@@ -1123,17 +1319,25 @@ bool runPlaybackSnapshotRetirementContract()
             return false;
         for (double rate : {48000.0, 44100.0, 48000.0, 44100.0, 96000.0})
             service.preparePlaybackSampleRate(rate);
-        if (!checkRenderContract(Access::readPlayback(*cache)->prepared->sampleRate == 96000.0
-                                  && held->prepared->sampleRate == OpenTune::RenderCache::kSampleRate,
-                                 "active_reader_blocked_latest_snapshot"))
-            return false;
+        {
+            const auto latest = Access::readPlayback(*cache);
+            if (!checkRenderContract(latest->prepared.size() == 3
+                                         && latest->prepared.count(48000.0) == 1
+                                         && latest->prepared.count(44100.0) == 1
+                                         && latest->prepared.at(96000.0).ready
+                                         && held->prepared.empty(),
+                                     "active_reader_blocked_latest_snapshot"))
+                return false;
+        }
         const bool first = service.collectPlaybackSnapshots();
         const bool retry = service.collectPlaybackSnapshots();
         if (!checkRenderContract(first && retry, "pinned_snapshot_not_retained_across_both_sweeps"))
             return false;
     }
-    return checkRenderContract(Access::readPlayback(*cache)->prepared->sampleRate == 96000.0
-                               && !service.collectPlaybackSnapshots(),
+    const auto latest = Access::readPlayback(*cache);
+    return checkRenderContract(latest->prepared.size() == 3
+                                   && latest->prepared.at(96000.0).ready
+                                   && !service.collectPlaybackSnapshots(),
                                "latest_snapshot_required_another_sweep");
 }
 
@@ -1199,58 +1403,80 @@ bool runPlaybackBuildInterleavings()
         }
         pause.resume.signal();
         worker.join();
+        const auto& heldRateView = held->prepared.at(48000.0);
         ok = ok && cache.getChunkStats().running == 0 && held->canonical->chunks.size() == 2
-            && held->prepared->chunks.size() == 2 && held->canonical->chunks.front().contentRevision == 1
-            && held->prepared->chunks.front().sourceRevision == 1 && held->prepared->sampleRate == 48000.0;
+            && heldRateView.ready && heldRateView.prepared->chunks.size() == 2
+            && held->canonical->chunks.front().contentRevision == 1
+            && heldRateView.prepared->chunks.front().sourceRevision == 1;
         if (change == replaceClaim || change == clearCache) {
             const auto now = Access::readPlayback(cache);
             ok = ok && result == Result::Stale && RenderCache::renderCacheCurrentBytes().load() == before
-                && (change == replaceClaim ? (cache.getChunkStats().pending == 1 && now.get() == held.get())
-                                           : (cache.getChunkStats().total() == 0 && now->canonical->chunks.empty()
-                                              && now->prepared->chunks.empty()));
+                && (change == replaceClaim
+                        ? (cache.getChunkStats().pending == 1 && now.get() == held.get())
+                        : (cache.getChunkStats().total() == 0 && now->canonical->chunks.empty()
+                           && now->prepared.count(48000.0) == 1
+                           && now->prepared.at(48000.0).prepared->chunks.empty()));
         } else if (change == shrinkPlan) {
             const auto now = Access::readPlayback(cache);
-            ok = ok && result == Result::Published && cache.isCanonicalSettled() && cache.getChunkStats().idle == 1
-                && now->canonical->chunks.size() == 1 && now->prepared->chunks.size() == 1
-                && now->canonical->chunks.front().startSample == 256
-                && now->prepared->chunks.front().startSample == held->prepared->chunks.back().startSample
-                && now->prepared->chunks.front().sourceRevision == 2;
+            const auto viewIt = now->prepared.find(48000.0);
+            ok = ok && result == Result::Published && cache.isCanonicalSettled()
+                && cache.getChunkStats().idle == 1
+                && now->prepared.size() == 1 && viewIt != now->prepared.end();
+            if (ok) {
+                const auto& view = viewIt->second;
+                ok = view.ready
+                    && now->canonical->chunks.size() == 1 && view.prepared->chunks.size() == 1
+                    && now->canonical->chunks.front().startSample == 256
+                    && view.prepared->chunks.front().startSample
+                        == heldRateView.prepared->chunks.back().startSample
+                    && view.prepared->chunks.front().sourceRevision == 2;
+            }
         } else {
             if (change == editNeighbor)
                 ok = ok && Access::readPlayback(cache).get() == held.get() && cache.getChunkStats().idle == 1
                     && complete(cache, jobs.front(), 3.0f);
             const auto now = Access::readPlayback(cache);
+            const double expectedRate = change == switchRate ? RenderCache::kSampleRate : 48000.0;
+            const auto viewIt = now->prepared.find(expectedRate);
             const uint64_t revision = change == switchRate ? 2 : 3;
             ok = ok && result == Result::Published && cache.isCanonicalSettled()
-                && now->canonical->chunks.size() == 2 && now->prepared->chunks.size() == 2
-                && now->prepared->sampleRate == (change == switchRate ? RenderCache::kSampleRate : 48000.0)
+                && now->canonical->chunks.size() == 2
+                && now->prepared.size() == (change == switchRate ? 2 : 1)
+                && viewIt != now->prepared.end()
                 && now->canonical->chunks.front().audio->front() == 2.0f
                 && now->canonical->chunks.back().audio->front() == (change == switchRate ? 1.0f : 3.0f);
-            for (size_t i = 0; ok && i < 2; ++i)
-                ok = now->canonical->chunks[i].contentRevision == revision
-                    && now->prepared->chunks[i].sourceRevision == revision;
-            if (ok && change != switchRate) {
-                // A serial render of the final plan must match every prepared sample,
-                // including the FIR support across the boundary between the edits.
-                RenderCache reference;
-                reference.setCanonicalSource(pcm, 0, native, true);
-                reference.reconcileFullPlanAndRequest(plan, {{0, 512}}, 3);
-                const auto expectedJobs = reference.getPendingJobs();
-                ok = expectedJobs.size() == 2 && complete(reference, expectedJobs.front(), 2.0f)
-                    && complete(reference, expectedJobs.back(), 3.0f)
-                    && reference.prepareForPlaybackSampleRate(48000.0);
-                const auto expected = Access::readPlayback(reference);
-                ok = ok && expected->prepared->chunks.size() == 2;
+            if (ok) {
+                const auto& view = viewIt->second;
+                ok = view.ready && view.prepared->chunks.size() == 2;
                 for (size_t i = 0; ok && i < 2; ++i)
-                    ok = *now->prepared->chunks[i].audio == *expected->prepared->chunks[i].audio;
+                    ok = now->canonical->chunks[i].contentRevision == revision
+                        && view.prepared->chunks[i].sourceRevision == revision;
+                if (ok && change != switchRate) {
+                    // A serial render of the final plan must match every prepared sample,
+                    // including the FIR support across the boundary between the edits.
+                    RenderCache reference;
+                    reference.setCanonicalSource(pcm, 0, native, true);
+                    reference.reconcileFullPlanAndRequest(plan, {{0, 512}}, 3);
+                    const auto expectedJobs = reference.getPendingJobs();
+                    ok = expectedJobs.size() == 2 && complete(reference, expectedJobs.front(), 2.0f)
+                        && complete(reference, expectedJobs.back(), 3.0f)
+                        && reference.prepareForPlaybackSampleRate(48000.0);
+                    const auto expected = Access::readPlayback(reference);
+                    const auto expectedIt = expected->prepared.find(48000.0);
+                    ok = ok && expectedIt != expected->prepared.end()
+                        && expectedIt->second.ready
+                        && expectedIt->second.prepared->chunks.size() == 2;
+                    for (size_t i = 0; ok && i < 2; ++i)
+                        ok = *view.prepared->chunks[i].audio
+                            == *expectedIt->second.prepared->chunks[i].audio;
+                }
             }
         }
         if (!checkRenderContract(ok, "src_race_mixed_generation_or_lost_claim"))
             return false;
     }
 
-    // The second cache has no native halo, so a non-alias rate build must fail
-    // without ever replacing the first cache's published root.
+    // 多 rate 视图并存；某 cache 新 rate 构建失败不影响其他 cache/rate。
     {
         RenderCacheRegistry registry;
         auto first = registry.getOrCreate({DomainKind::StandaloneClip, 931, 0});
@@ -1259,37 +1485,52 @@ bool runPlaybackBuildInterleavings()
         for (const auto& cache : {first, second}) {
             cache->reconcileFullPlanAndRequest({{0, 256}}, {{0, 256}}, 1);
             const auto jobs = cache->getPendingJobs();
-            if (!checkRenderContract(jobs.size() == 1 && complete(*cache, jobs.front(), 1.0f), "registry_src_setup"))
+            if (!checkRenderContract(jobs.size() == 1 && complete(*cache, jobs.front(), 1.0f),
+                                     "registry_src_setup"))
                 return false;
         }
-        const auto held = Access::readPlayback(*first);
-        const auto before = RenderCache::renderCacheCurrentBytes().load();
-        if (!checkRenderContract(!registry.preparePlaybackSampleRate(48000.0)
-                                 && Access::readPlayback(*first).get() == held.get()
-                                 && Access::readPlayback(*second)->prepared->sampleRate == RenderCache::kSampleRate
-                                 && RenderCache::renderCacheCurrentBytes().load() == before,
-                                 "registry_published_before_all_candidates_ready"))
+        if (!checkRenderContract(first->prepareForPlaybackSampleRate(48000.0),
+                                 "registry_first_rate_setup"))
+            return false;
+        const auto first48000 = Access::readPlayback(*first);
+        const auto beforeFailedRate = RenderCache::renderCacheCurrentBytes().load();
+        // second 缺少 native 源：48000 构建失败且不发布；first 的 48000 视图不受影响。
+        if (!checkRenderContract(!second->prepareForPlaybackSampleRate(48000.0)
+                                 && Access::readPlayback(*second)->prepared.empty()
+                                 && Access::readPlayback(*first).get() == first48000.get()
+                                 && RenderCache::renderCacheCurrentBytes().load() == beforeFailedRate
+                                 && first->isPreparedRateReady(48000.0)
+                                 && !second->isPreparedRateReady(48000.0),
+                                 "rate_failure_leaked_across_caches"))
             return false;
 
-        // First reuses its prepared PCM, so the SRC hook fires on the second cache.
         second->setCanonicalSource(pcm, 0, native, true);
-        if (!checkRenderContract(first->prepareForPlaybackSampleRate(48000.0), "registry_first_rate_setup"))
+        if (!checkRenderContract(second->prepareForPlaybackSampleRate(48000.0)
+                                 && first->prepareForPlaybackSampleRate(RenderCache::kSampleRate)
+                                 && second->prepareForPlaybackSampleRate(RenderCache::kSampleRate),
+                                 "multi_rate_prepare_failed"))
             return false;
-        const auto original = Access::readPlayback(*first);
-        RenderCommitProbe pause;
-        bool switched = false;
-        std::thread writer([&] {
-            pauseAtSrc = &pause;
-            switched = registry.preparePlaybackSampleRate(48000.0);
-        });
-        pause.candidateReady.wait();
-        const bool unchanged = Access::readPlayback(*first).get() == original.get()
-            && Access::readPlayback(*second)->prepared->sampleRate == RenderCache::kSampleRate;
-        pause.resume.signal();
-        writer.join();
-        if (!checkRenderContract(unchanged && switched
-                                 && Access::readPlayback(*second)->prepared->sampleRate == 48000.0,
-                                 "registry_first_root_changed_during_second_src"))
+        const auto firstLatest = Access::readPlayback(*first);
+        const auto secondLatest = Access::readPlayback(*second);
+        const auto first48 = firstLatest->prepared.find(48000.0);
+        const auto first44 = firstLatest->prepared.find(RenderCache::kSampleRate);
+        const auto second48 = secondLatest->prepared.find(48000.0);
+        const auto second44 = secondLatest->prepared.find(RenderCache::kSampleRate);
+        const bool coexist = firstLatest->prepared.size() == 2
+            && secondLatest->prepared.size() == 2
+            && first48 != firstLatest->prepared.end() && first48->second.ready
+            && first44 != firstLatest->prepared.end() && first44->second.ready
+            && first48->second.prepared->chunks.size() == 1
+            && first44->second.prepared->chunks.size() == 1
+            && second48 != secondLatest->prepared.end() && second48->second.ready
+            && second44 != secondLatest->prepared.end() && second44->second.ready;
+        if (!checkRenderContract(coexist, "multi_rate_views_overwrote_each_other"))
+            return false;
+        const auto bytesAfterMultiRate = RenderCache::renderCacheCurrentBytes().load();
+        if (!checkRenderContract(first->prepareForPlaybackSampleRate(48000.0)
+                                 && Access::readPlayback(*first).get() == firstLatest.get()
+                                 && RenderCache::renderCacheCurrentBytes().load() == bytesAfterMultiRate,
+                                 "same_rate_prepare_republished"))
             return false;
     }
     return checkRenderContract(RenderCache::renderCacheCurrentBytes().load() == baseline,
@@ -1353,8 +1594,7 @@ bool runNonIdentityPreparedOutputContract()
             const auto playback = Access::readPlayback(cache);
             ok = ok && playback->canonical->chunks.size() == 2
                 && !playback->prepareOutput
-                && playback->preparedReady
-                && playback->prepared->chunks.empty();
+                && playback->prepared.empty();
         }
         const auto canonicalBytes =
             RenderCache::renderCacheCurrentBytes().load(std::memory_order_acquire);
@@ -1363,8 +1603,9 @@ bool runNonIdentityPreparedOutputContract()
             && cache.prepareForPlaybackSampleRate(48000.0);
         {
             const auto playback = Access::readPlayback(cache);
-            ok = ok && playback->prepared->sampleRate == 48000.0
-                && playback->prepared->chunks.empty()
+            const auto it = playback->prepared.find(48000.0);
+            ok = ok && playback->prepared.size() == 1 && it != playback->prepared.end()
+                && it->second.ready && it->second.prepared->chunks.empty()
                 && RenderCache::renderCacheCurrentBytes().load(std::memory_order_acquire)
                     == canonicalBytes;
         }
@@ -1384,10 +1625,10 @@ bool runNonIdentityPreparedOutputContract()
         cache.setCanonicalSource(pcm, 0, native, true);
         {
             const auto playback = Access::readPlayback(cache);
+            const auto it = playback->prepared.find(48000.0);
             ok = ok && playback->prepareOutput
-                && playback->preparedReady
-                && playback->prepared->sampleRate == 48000.0
-                && playback->prepared->chunks.size() == 2;
+                && playback->prepared.size() == 1 && it != playback->prepared.end()
+                && it->second.ready && it->second.prepared->chunks.size() == 2;
         }
         const auto preparedBytes =
             RenderCache::renderCacheCurrentBytes().load(std::memory_order_acquire);
@@ -1397,10 +1638,10 @@ bool runNonIdentityPreparedOutputContract()
         cache.collectPlaybackSnapshots();
         {
             const auto playback = Access::readPlayback(cache);
+            const auto it = playback->prepared.find(48000.0);
             ok = ok && !playback->prepareOutput
-                && playback->preparedReady
-                && playback->prepared->sampleRate == 48000.0
-                && playback->prepared->chunks.empty()
+                && it != playback->prepared.end() && it->second.ready
+                && it->second.prepared->chunks.empty()
                 && playback->canonical->chunks.size() == 2;
         }
         cache.collectPlaybackSnapshots();
@@ -1421,19 +1662,20 @@ bool runNonIdentityPreparedOutputContract()
             cache->reconcileFullPlanAndRequest({{0, 256}}, {{0, 256}}, 1);
             const auto jobs = cache->getPendingJobs();
             ok = jobs.size() == 1 && completeAll(*cache, jobs)
-                && registry.preparePlaybackSampleRate(48000.0);
+                && cache->prepareForPlaybackSampleRate(48000.0);
             {
                 const auto playback = Access::readPlayback(*cache);
-                ok = ok && playback->prepared->sampleRate == 48000.0
-                    && playback->prepared->chunks.size() == 1;
+                const auto it = playback->prepared.find(48000.0);
+                ok = ok && it != playback->prepared.end() && it->second.ready
+                    && it->second.prepared->chunks.size() == 1;
             }
             const auto held = Access::readPlayback(*cache).get();
             const auto bytes =
                 RenderCache::renderCacheCurrentBytes().load(std::memory_order_acquire);
-            ok = ok && registry.preparePlaybackSampleRate(48000.0)
+            ok = ok && cache->prepareForPlaybackSampleRate(48000.0)
                 && Access::readPlayback(*cache).get() == held
                 && RenderCache::renderCacheCurrentBytes().load(std::memory_order_acquire) == bytes;
-            if (!checkRenderContract(ok, "registry_same_rate_republished"))
+            if (!checkRenderContract(ok, "same_rate_prepare_republished"))
                 return false;
             registry.remove(key);
         }
@@ -1458,11 +1700,24 @@ bool runNonIdentityPreparedOutputContract()
         warpedSnapshot->timeGrid = warpedGrid;
         publish(warpedKey, std::move(warpedSnapshot));
 
+        PlaybackReadSource rawIdentity;
+        PlaybackReadSource rawWarped;
+        const bool gotRaw = service.getPlaybackReadSource(identityKey, rawIdentity)
+            && service.getPlaybackReadSource(warpedKey, rawWarped);
+        bool ok = checkRenderContract(
+            gotRaw && !rawIdentity.preparedDry.buffer && rawIdentity.preparedDry.sampleRate == 0.0
+                && !rawWarped.preparedDry.buffer && rawWarped.preparedDry.sampleRate == 0.0,
+            "publisher_raw_source_filled_prepared_dry");
+        if (!ok)
+            return false;
+
         PlaybackReadSource identityOut;
         PlaybackReadSource warpedOut;
-        const bool got = service.getPlaybackReadSource(identityKey, identityOut)
-            && service.getPlaybackReadSource(warpedKey, warpedOut);
-        bool ok = checkRenderContract(
+        const bool got = service.getPlaybackReadSourceForRate(
+                              identityKey, TimeCoordinate::kRenderSampleRate, identityOut)
+            && service.getPlaybackReadSourceForRate(
+                              warpedKey, TimeCoordinate::kRenderSampleRate, warpedOut);
+        ok = checkRenderContract(
             got && identityOut.preparedDry.buffer != nullptr
                 && identityOut.preparedDry.sampleRate == TimeCoordinate::kRenderSampleRate
                 && !warpedOut.preparedDry.buffer
@@ -1473,10 +1728,10 @@ bool runNonIdentityPreparedOutputContract()
             return false;
         const auto identityPlayback = Access::readPlayback(*identityOut.renderCache);
         const auto warpedPlayback = Access::readPlayback(*warpedOut.renderCache);
+        const auto identityRate = identityPlayback->prepared.find(TimeCoordinate::kRenderSampleRate);
         ok = identityPlayback->prepareOutput && !warpedPlayback->prepareOutput
-            && identityPlayback->preparedReady && warpedPlayback->preparedReady
-            && identityPlayback->prepared->sampleRate == TimeCoordinate::kRenderSampleRate
-            && warpedPlayback->prepared->chunks.empty();
+            && identityRate != identityPlayback->prepared.end() && identityRate->second.ready
+            && warpedPlayback->prepared.empty();
         if (!checkRenderContract(ok, "publisher_cache_prepare_output_not_propagated"))
             return false;
     }
@@ -1486,7 +1741,7 @@ bool runNonIdentityPreparedOutputContract()
         "non_identity_pcm_not_reclaimed");
 }
 
-// prepared 构建失败后保留旧 prepared 时必须标记 preparedReady=false，同率准备
+// prepared 构建失败后保留旧 prepared 时必须标记该 rate 视图 ready=false，同率准备
 // 必须重试而不是把失败状态当作成功；相同 source/模式的重复发布不换 root。
 bool runPreparedFailureRetryContract()
 {
@@ -1529,9 +1784,10 @@ bool runPreparedFailureRetryContract()
             && cache.prepareForPlaybackSampleRate(48000.0);
         {
             const auto playback = Access::readPlayback(cache);
-            ok = ok && !playback->prepareOutput && playback->preparedReady
-                && playback->prepared->sampleRate == 48000.0
-                && playback->prepared->chunks.empty();
+            const auto it = playback->prepared.find(48000.0);
+            ok = ok && !playback->prepareOutput
+                && it != playback->prepared.end() && it->second.ready
+                && it->second.prepared->chunks.empty();
         }
 
         // 编辑 chunk0：canonical 更新，非 identity 仍不需要 prepared 输出。
@@ -1539,11 +1795,13 @@ bool runPreparedFailureRetryContract()
         ok = ok && completeAt(cache, 0, 256, 3.0f);
         {
             const auto playback = Access::readPlayback(cache);
-            ok = ok && !playback->prepareOutput && playback->preparedReady
+            const auto it = playback->prepared.find(48000.0);
+            ok = ok && !playback->prepareOutput
+                && it != playback->prepared.end() && it->second.ready
                 && playback->canonical->chunks.size() == 2
                 && playback->canonical->chunks.front().audio->front() == 3.0f
                 && playback->canonical->chunks.back().audio->front() == 2.0f
-                && playback->prepared->chunks.empty();
+                && it->second.prepared->chunks.empty();
         }
 
         // 同率切到 identity 但 PCM 预算不足：保留旧 prepared，标记未就绪。
@@ -1553,17 +1811,19 @@ bool runPreparedFailureRetryContract()
         cache.setCanonicalSource(pcm, 0, native, true);
         {
             const auto playback = Access::readPlayback(cache);
-            ok = ok && playback->prepareOutput && !playback->preparedReady
-                && playback->prepared->sampleRate == 48000.0
-                && playback->prepared->chunks.empty()
+            const auto it = playback->prepared.find(48000.0);
+            ok = ok && playback->prepareOutput
+                && it != playback->prepared.end() && !it->second.ready
+                && it->second.prepared->chunks.empty()
                 && playback->canonical->chunks.size() == 2;
         }
 
         // 预算仍不足时同率 prepare 必须返回失败且不得假装成功。
         {
             const auto before = Access::readPlayback(cache);
+            const auto it = before->prepared.find(48000.0);
             ok = ok && !cache.prepareForPlaybackSampleRate(48000.0)
-                && !before->preparedReady
+                && it != before->prepared.end() && !it->second.ready
                 && Access::readPlayback(cache).get() == before.get();
         }
 
@@ -1572,9 +1832,9 @@ bool runPreparedFailureRetryContract()
         ok = ok && cache.prepareForPlaybackSampleRate(48000.0);
         {
             const auto playback = Access::readPlayback(cache);
-            ok = ok && playback->preparedReady
-                && playback->prepared->sampleRate == 48000.0
-                && playback->prepared->chunks.size() == 2;
+            const auto it = playback->prepared.find(48000.0);
+            ok = ok && it != playback->prepared.end() && it->second.ready
+                && it->second.prepared->chunks.size() == 2;
         }
         const int preparedSamples = static_cast<int>(TimeCoordinate::roundHalfUpToInt64(
             static_cast<double>(512) * 48000.0 / RenderCache::kSampleRate));
@@ -1614,6 +1874,12 @@ int runChild(int argc, char** argv)
         return 1;
     }
     if (!runTimeStretchCacheInvalidationContract())
+        return 1;
+    if (!runTimeStretchCacheMultiRateContract())
+        return 1;
+    if (!runMultiRateRenderCacheContract())
+        return 1;
+    if (!runPublisherPreparedDryRateContract())
         return 1;
     if (!runChunkCompletionTransactionContract() || !runPlaybackBuildInterleavings())
         return 1;

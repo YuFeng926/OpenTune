@@ -13,10 +13,12 @@
 #include <deque>
 #include <functional>
 #include <string>
+#include <unordered_map>
 #include <utility>
 
 #include "AudioModification.h"
 #include "AudioSource.h"
+#include "AraSourceWorker.h"
 #include "AraContentArchive.h"
 #include "../Audio/NotePitchAudition.h"
 #include "../Render/ContentRenderService.h"
@@ -32,7 +34,6 @@
 
 namespace OpenTune {
 
-class ResamplingManager;
 class OpenTuneEditorRenderer;
 class NoteAudition;
 struct RenderJob;
@@ -113,8 +114,11 @@ public:
 
     std::vector<PlaybackRegionProjection> getPlaybackRegionProjectionsFor(
         const std::vector<juce::ARAPlaybackRegion*>& playbackRegions) const;
+    // 内容键 → 该键的全部 region 投影（O(1) 索引）；renderer 增量刷新按 key 取用。
+    std::vector<PlaybackRegionProjection> getPlaybackRegionProjectionsForContentKey(
+        const ContentKey& key) const;
     // 用户 Read 入口：只读取当前内容范围内的首个 PlaybackRegion。
-    // archive 恢复且已有有效 F0 的内容由 readRestoredAudio 自动读取，无需此入口。
+    // archive 恢复且已有有效 F0 的内容由 resumePendingSourceReads 自动读取，无需此入口。
     int requestReadAudioForPlaybackRegion(juce::ARAPlaybackRegion* playbackRegion);
     void collectPlaybackSnapshots();
 
@@ -126,6 +130,8 @@ public:
     void didUpdateAudioModificationProperties(juce::ARAAudioModification* audioModification) override;
     void willDeactivateAudioModificationForUndoHistory(juce::ARAAudioModification* audioModification,
                                                        bool deactivate) override;
+    void didDeactivateAudioModificationForUndoHistory(juce::ARAAudioModification* audioModification,
+                                                      bool deactivate) override;
     void willDestroyAudioModification(juce::ARAAudioModification* audioModification) override;
 
     void didUpdatePlaybackRegionProperties(juce::ARAPlaybackRegion* playbackRegion) override;
@@ -196,13 +202,17 @@ private:
     bool editingTransaction_{false};
     std::vector<AudioSource> audioSources_;
     std::list<AudioModification> audioModifications_;
-    std::vector<PlaybackRegion> playbackRegions_;
+    std::unordered_map<juce::ARAAudioModification*, AudioModification*> audioModificationsByHandle_;
+    std::unordered_map<juce::String, AudioModification*> audioModificationsByPersistentId_;
+    std::unordered_map<ContentKey, AudioModification*> audioModificationsByContentKey_;
+    std::unordered_map<juce::ARAPlaybackRegion*, PlaybackRegion> playbackRegions_;
+    std::unordered_map<uint64_t, juce::ARAPlaybackRegion*> playbackRegionsById_;
+    std::unordered_map<ContentKey, std::vector<juce::ARAPlaybackRegion*>> playbackRegionsByContentKey_;
     uint64_t nextPlaybackRegionId_{1};
     std::map<uint64_t, juce::String> araPersistentIdsByObjectId_;
     std::map<juce::String, uint64_t> araObjectIdsByPersistentId_;
 
     std::shared_ptr<ContentRenderService> contentRenderService_;
-    std::shared_ptr<ResamplingManager> resamplingManager_;
 
     // True when the host is Logic and document-shared transport reports playing.
     bool logicHostIsPlaying() const noexcept;
@@ -223,6 +233,16 @@ private:
 
     AraF0DocumentFlights f0Flights_;
     std::deque<OriginalF0FailureEvent> pendingF0FailureEvents_;
+    struct SourceReadTicket
+    {
+        uint64_t jobId{0};
+        std::vector<ContentKey> taskKeys;
+        std::vector<ContentKey> analysisOnlyKeys;
+    };
+    std::shared_ptr<AraSourceReadMailbox> sourceReadMailbox_;
+    std::unique_ptr<AraSourceWorker> sourceWorker_;
+    std::unordered_map<juce::ARAAudioSource*, SourceReadTicket> sourceReadJobs_;
+    uint64_t nextSourceReadJobId_{1};
     // Only the message thread dereferences the controller. Revoke it at
     // document teardown, before a queued settlement can touch the controller.
     struct DocumentReception
@@ -244,6 +264,15 @@ private:
     AudioModification* findAudioModification(const juce::String& persistentId);
     AudioModification* findAudioModification(juce::ARAAudioModification* audioModification);
     const AudioModification* findAudioModification(juce::ARAAudioModification* audioModification) const;
+    void indexAudioModification(AudioModification& modification);
+    void unindexAudioModification(AudioModification& modification);
+    void rebindAudioModificationIndex(AudioModification& modification,
+                                      const juce::String& previousPersistentId,
+                                      const ContentKey& previousContentKey);
+    void indexPlaybackRegionForContent(juce::ARAPlaybackRegion* playbackRegion, const ContentKey& key);
+    void unindexPlaybackRegionForContent(juce::ARAPlaybackRegion* playbackRegion, const ContentKey& key);
+    std::vector<juce::ARAPlaybackRegion*> takePlaybackRegionsForContentKey(
+        const AudioModification& modification, const ContentKey& key);
     // Mints the content identity once per wrapper and afterwards only moves the
     // alias bookkeeping: a host may rewrite a live object's persistentId, and
     // every keyed artifact stays with the object.
@@ -317,19 +346,29 @@ private:
     PlaybackRegion& ensurePlaybackRegion(juce::ARAPlaybackRegion* playbackRegion);
     PlaybackRegionProjection makeProjection(const PlaybackRegion& region) const;
     // Host-binding half of the archive restore; the archive module owns format.
-    static std::optional<SourceWindow> readSourceWindowFromArchive(
-        const juce::XmlElement& element,
+    // Maps the archived source alias to the live parent and validates the
+    // readable span against its shape. Shared by the XML and binary paths.
+    static std::optional<SourceWindow> resolveArchivedSourceWindow(
+        const AraContentArchive::ArchivedSourceWindow& archivedWindow,
         const juce::ARAAudioSource& parentSource,
-        const ARA::ARARestoreObjectsFilter* hostFilter,
-        int archiveVersion);
-    // Single message-thread fan-out after a model change: broadcast the
-    // presentation change, refresh every playback renderer's plan through the
-    // SDK's role list, then drop the consumed CRS snapshots. Inside an editing
-    // transaction the call returns early; didEndEditing publishes once.
-    // refreshRenderPlans is false when the frozen plan remains valid (analysis
-    // results and region-sequence properties); the rest of the fan-out is
-    // unconditional.
-    void publishDocumentChanges(bool refreshRenderPlans = true);
+        const AudioSource& source,
+        const ARA::ARARestoreObjectsFilter* hostFilter);
+    // Single message-thread fan-out entries after a model change. All three
+    // return early inside an editing transaction; didEndEditing publishes once.
+    // Layout/topology changes: presentation broadcast, full render plan rebuild
+    // for every playback renderer, then snapshot collection.
+    void publishLayoutChange();
+    // Content-only change of one key: presentation broadcast, incremental
+    // render plan refresh of that key's items on every playback renderer, then
+    // snapshot collection.
+    void publishContentChange(ContentKey key);
+    // One content publication covering several keys (source-level changes).
+    void publishContentChanges(const std::vector<ContentKey>& keys);
+    // Content publication for every modification attached to one audio source.
+    void publishContentChangeForSource(juce::ARAAudioSource* audioSource);
+    // Presentation/analysis-only change: broadcast and snapshot collection,
+    // the frozen render plans stay untouched.
+    void publishPresentationChange();
     bool publishPlaybackReadSourceForModification(
         AudioModification& modification,
         NativePcmSource nativeSource,
@@ -345,17 +384,39 @@ private:
                            const NoteGeneratorParams& params,
                            juce::ARAContentUpdateScopes additionalScopes =
                                juce::ARAContentUpdateScopes::nothingIsAffected());
-    void readRestoredAudio(const AudioSource* enabledSource);
-    bool birthContentForModification(AudioModification& modification, const AudioSource& source,
-                                      const OriginalF0InputStamp& currentStamp);
-    // Reuses a full native PCM already published for the same source object and
-    // sample content generation. Returns null when a fresh read is required.
-    std::shared_ptr<const juce::AudioBuffer<float>> findReusableNativePcm(
-        const AudioModification& modification,
-        const AudioSource& source) const;
+    // Single source-read chain, all message-thread except the worker execution:
+    // resume prepares and submits jobs, the mailbox drains results back into the
+    // model on the message thread, cancel fences the worker before any lease or
+    // content change.
+    bool resumePendingSourceReads(const AudioSource* onlySource,
+                                  std::vector<ContentKey>* changed = nullptr);
+    std::optional<AraSourceReadTask> prepareBirthTask(
+        AudioModification& modification,
+        const AudioSource& source,
+        const OriginalF0InputStamp& currentStamp,
+        bool readNeeded,
+        std::vector<ContentKey>* changed);
+    void prepareF0ResumeTask(AudioModification& modification,
+                             const OriginalF0InputStamp& currentStamp,
+                             AraSourceReadTask& task);
+    void drainSourceReadResults();
+    void applySourceReadResult(AraSourceReadJobResult result, std::vector<ContentKey>& changed);
+    void cancelSourceReads(const AudioSource& source);
+    void cancelAllSourceReads();
+    void abandonSourceReadJob(juce::ARAAudioSource* sourceObject,
+                              const SourceReadTicket& ticket);
+    static void enqueueSourceReadResult(const std::shared_ptr<AraSourceReadMailbox>& mailbox,
+                                        AraSourceReadJobResult result);
+    bool failBirth(AudioModification& modification, std::string reason);
+    // Content invalidation common to a real PCM update and an actual source shape
+    // change: caller fences reads first. Advances the content version, cancels
+    // analysis flights and clears every modification's original analysis.
+    void invalidateAudioSourceContent(AudioSource& source);
     void abortSourceF0(const AudioSource& source, AraF0Abort reason);
     void revokeDocumentF0();
     void revokeF0Reception(AudioModification& modification);
+    void suspendF0Reception(AudioModification& modification);
+    void revokeF0Receiver(AudioModification& modification);
     void removeCRSArtifactsForModification(const AudioModification& modification);
     void scheduleAsyncF0Extraction(AudioModification& modification, AraF0Pcm pcm,
                                    const OriginalF0InputStamp& stamp);

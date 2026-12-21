@@ -1098,11 +1098,12 @@ void StandaloneArrangement::publishPlaybackSnapshotLocked()
             projected.fadeInDuration = p.fadeInDuration;
             projected.fadeOutDuration = p.fadeOutDuration;
 
-            // Freeze the immutable source view. Geometry is assigned below at
-            // the current playback rate by the shared segment builder.
+            // Freeze the immutable source view for the current playback rate.
+            // Geometry is assigned below at that rate by the shared segment builder.
             if (playbackSourceService_ != nullptr) {
                 PlaybackReadSource view;
-                if (playbackSourceService_->getPlaybackReadSource(p.contentKey, view)
+                if (playbackSourceService_->getPlaybackReadSourceForRate(
+                        p.contentKey, playbackSampleRate_, view)
                     && view.hasAudio()
                     && view.contentSnapshot != nullptr
                     && view.contentSnapshot->timeGrid != nullptr) {

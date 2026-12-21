@@ -12,7 +12,8 @@
 namespace OpenTune {
 namespace AraContentArchive {
 
-constexpr int kVersion = 10;
+constexpr int kVersion = 11;
+constexpr int kVersionMin = 3;
 constexpr int kVersionExplicitSourceEnd = 9;
 constexpr int kVersionF0Continuation = 10;
 
@@ -29,7 +30,8 @@ struct ArchivedSourceWindow
 struct ArchivedF0InputStamp
 {
     juce::String sourcePersistentId;
-    uint64_t sourceSampleGeneration{0};
+    // v3-v10 的 XML 属性名仍是 sourceSampleGeneration，映射到该内容版本字段。
+    uint64_t sourceContentVersion{0};
     double sourceStartSeconds{0.0};
     double sourceEndSeconds{0.0};
     double sourceSampleRate{0.0};
@@ -39,7 +41,7 @@ struct ArchivedF0InputStamp
     bool operator==(const ArchivedF0InputStamp& rhs) const noexcept
     {
         return sourcePersistentId == rhs.sourcePersistentId
-            && sourceSampleGeneration == rhs.sourceSampleGeneration
+            && sourceContentVersion == rhs.sourceContentVersion
             && std::abs(sourceStartSeconds - rhs.sourceStartSeconds) < 1e-9
             && std::abs(sourceEndSeconds - rhs.sourceEndSeconds) < 1e-9
             && std::abs(sourceSampleRate - rhs.sourceSampleRate) < 1e-9
@@ -55,19 +57,32 @@ struct RestoredModificationContent
     std::optional<ArchivedF0InputStamp> originalF0InputStamp;
 };
 
-void writeSourceWindowToArchive(const SourceWindow& window, juce::XmlElement& element);
+// V11 二进制载荷：源窗口保持归档别名，由 DC 映射/校验后再写入 content.sourceWindow。
+struct RestoredPayload
+{
+    ArchivedSourceWindow window;
+    ContentState content;
+    bool analysisContinuationPending{false};
+    std::optional<ArchivedF0InputStamp> originalF0InputStamp;
+};
 
 // R7 的纯解析半：只读 XML 与版本号，不访问宿主对象。
 std::optional<ArchivedSourceWindow> readArchivedSourceWindow(const juce::XmlElement& element,
                                                              int archiveVersion);
 
-void serializeAudioModificationContent(const ContentState& content,
-                                       bool analysisContinuationPending,
-                                       const std::optional<ArchivedF0InputStamp>& originalF0InputStamp,
-                                       juce::XmlElement& element);
-
+// V3-V10 旧 XML 读路径，保留版本门控与迁移。
 std::optional<RestoredModificationContent> restoreAudioModificationContent(
     const juce::XmlElement& element, SourceWindow sourceWindow, int archiveVersion);
+
+// V11 canonical 二进制载荷写/读。
+bool serializeAudioModificationContentBinary(
+    const ContentState& content,
+    bool analysisContinuationPending,
+    const std::optional<ArchivedF0InputStamp>& originalF0InputStamp,
+    juce::MemoryBlock& payload);
+
+std::optional<RestoredPayload> restoreAudioModificationContentBinary(
+    const juce::MemoryBlock& payload);
 
 } // namespace AraContentArchive
 } // namespace OpenTune

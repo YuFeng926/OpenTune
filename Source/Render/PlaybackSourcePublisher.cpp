@@ -8,25 +8,35 @@
 
 namespace OpenTune {
 
-void PlaybackSourcePublisher::setPlaybackSampleRate(double sr)
+void PlaybackSourcePublisher::retainNativeLocked(const NativePcmSource& native)
 {
-    if (sr <= 0.0) return;
+    ++nativeSlots_.try_emplace(native).first->second.sourceRefs;
+}
 
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (sr == playbackSampleRate_)
-        return;
-    playbackSampleRate_ = sr;
-    for (auto& entry : entries_)
-        prepareSourceDryLocked(entry.second);
+void PlaybackSourcePublisher::releaseNativeLocked(const NativePcmSource& native)
+{
+    const auto it = nativeSlots_.find(native);
+    if (it == nativeSlots_.end()) return;
+    if (--it->second.sourceRefs == 0)
+        nativeSlots_.erase(it);
 }
 
 void PlaybackSourcePublisher::publish(ContentKey key, PlaybackReadSource source)
 {
     source.contentKey = key;
+    source.preparedDry = {};
     std::lock_guard<std::mutex> lock(mutex_);
-    if (playbackSampleRate_ > 0.0)
-        prepareSourceDryLocked(source);
-    entries_.insert_or_assign(key, std::move(source));
+    const auto it = entries_.find(key);
+    if (it != entries_.end()) {
+        if (!(it->second.nativeSource == source.nativeSource)) {
+            releaseNativeLocked(it->second.nativeSource);
+            retainNativeLocked(source.nativeSource);
+        }
+        it->second = std::move(source);
+        return;
+    }
+    retainNativeLocked(source.nativeSource);
+    entries_.emplace(key, std::move(source));
 }
 
 bool PlaybackSourcePublisher::get(ContentKey key, PlaybackReadSource& out) const noexcept
@@ -38,38 +48,50 @@ bool PlaybackSourcePublisher::get(ContentKey key, PlaybackReadSource& out) const
     return true;
 }
 
+bool PlaybackSourcePublisher::getForRate(ContentKey key, double targetSampleRate,
+                                         PlaybackReadSource& out) const
+{
+    if (!(targetSampleRate > 0.0)) return false;
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = entries_.find(key);
+    if (it == entries_.end()) return false;
+
+    PlaybackReadSource source = it->second;
+    // Non-identity playback reads only Stage2 TimeStretchCache output.
+    if (!source.contentSnapshot->timeGrid->isIdentity()) {
+        source.preparedDry = {};
+        out = std::move(source);
+        return true;
+    }
+    const auto slotIt = nativeSlots_.find(source.nativeSource);
+    jassert(slotIt != nativeSlots_.end());
+    if (slotIt == nativeSlots_.end())
+        return false;
+    auto& byRate = slotIt->second.byRate;
+    auto dryIt = byRate.find(targetSampleRate);
+    if (dryIt == byRate.end())
+        dryIt = byRate.emplace(targetSampleRate,
+                               prepareDry(source.nativeSource, targetSampleRate)).first;
+    source.preparedDry = dryIt->second;
+    out = std::move(source);
+    return true;
+}
+
 void PlaybackSourcePublisher::remove(ContentKey key)
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    entries_.erase(key);
+    const auto it = entries_.find(key);
+    if (it == entries_.end()) return;
+    releaseNativeLocked(it->second.nativeSource);
+    entries_.erase(it);
 }
 
 void PlaybackSourcePublisher::clear()
 {
     std::lock_guard<std::mutex> lock(mutex_);
     entries_.clear();
-}
-
-void PlaybackSourcePublisher::prepareSourceDryLocked(PlaybackReadSource& source) const
-{
-    // Non-identity playback reads only Stage2 TimeStretchCache output.
-    if (!source.contentSnapshot->timeGrid->isIdentity()) {
-        source.preparedDry = {};
-        return;
-    }
-    const auto matches = [&](const PlaybackPreparedDry& dry) {
-        return dry.buffer && dry.sampleRate == playbackSampleRate_
-            && dry.nativeSource == source.nativeSource;
-    };
-    for (const auto& entry : entries_) {
-        const auto& dry = entry.second.preparedDry;
-        if (matches(dry)) {
-            source.preparedDry = dry;
-            return;
-        }
-    }
-    if (!matches(source.preparedDry))
-        source.preparedDry = prepareDry(source.nativeSource, playbackSampleRate_);
+    nativeSlots_.clear();
 }
 
 PlaybackPreparedDry PlaybackSourcePublisher::prepareDry(const NativePcmSource& native, double targetSr)
@@ -77,7 +99,6 @@ PlaybackPreparedDry PlaybackSourcePublisher::prepareDry(const NativePcmSource& n
     jassert(native.buffer != nullptr && native.sampleRate > 0.0 && targetSr > 0.0);
     PlaybackPreparedDry dry;
     dry.sampleRate = targetSr;
-    dry.nativeSource = native;
     if (targetSr == native.sampleRate) {
         dry.buffer = native.buffer;
         dry.firstPreparedSample = native.firstSourceSample;

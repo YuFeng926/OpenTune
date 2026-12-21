@@ -13,16 +13,6 @@ namespace AraContentArchive {
 
 namespace {
 
-juce::String archiveSeconds(double seconds)
-{
-    return juce::String(seconds, std::numeric_limits<double>::max_digits10 - 1, true);
-}
-
-juce::String encodeArchiveFloats(const std::vector<float>& values)
-{
-    return juce::MemoryBlock(values.data(), values.size() * sizeof(float)).toBase64Encoding();
-}
-
 bool decodeArchiveFloats(const juce::String& encoded, std::vector<float>& values)
 {
     const int dot = encoded.indexOfChar('.');
@@ -50,193 +40,384 @@ bool decodeArchiveFloats(const juce::String& encoded, std::vector<float>& values
     return std::all_of(values.begin(), values.end(), [](float value) { return std::isfinite(value); });
 }
 
+// V11 payload writer/reader: little-endian scalars, int32-length UTF8 strings and
+// int32-count arrays. Reads validate counts against the remaining bytes before
+// any allocation and require the cursor to land exactly on the payload end.
+class BinaryWriter
+{
+public:
+    bool ok() const noexcept { return ok_; }
+
+    void flag(bool value) { int32(value ? 1 : 0); }
+
+    void int32(int32_t value)
+    {
+        if (ok_)
+            ok_ = stream_.writeInt(value);
+    }
+
+    void int64(int64_t value)
+    {
+        if (ok_)
+            ok_ = stream_.writeInt64(value);
+    }
+
+    void uint64(uint64_t value) { int64(static_cast<int64_t>(value)); }
+
+    void float32(float value)
+    {
+        if (ok_)
+            ok_ = stream_.writeFloat(value);
+    }
+
+    void float64(double value)
+    {
+        if (ok_)
+            ok_ = stream_.writeDouble(value);
+    }
+
+    void count(size_t value)
+    {
+        if (!ok_)
+            return;
+        if (value > static_cast<size_t>(std::numeric_limits<int32_t>::max()))
+        {
+            ok_ = false;
+            return;
+        }
+        int32(static_cast<int32_t>(value));
+    }
+
+    void string(const juce::String& value)
+    {
+        if (!ok_)
+            return;
+        const auto bytes = value.getNumBytesAsUTF8();
+        if (bytes > static_cast<size_t>(std::numeric_limits<int32_t>::max()))
+        {
+            ok_ = false;
+            return;
+        }
+        int32(static_cast<int32_t>(bytes));
+        if (ok_ && bytes > 0)
+            ok_ = stream_.write(value.toRawUTF8(), bytes);
+    }
+
+    void floats(const std::vector<float>& values)
+    {
+        count(values.size());
+        for (const auto value : values)
+            float32(value);
+    }
+
+    void doubles(const std::vector<double>& values)
+    {
+        count(values.size());
+        for (const auto value : values)
+            float64(value);
+    }
+
+    juce::MemoryBlock take() const
+    {
+        return stream_.getMemoryBlock();
+    }
+
+private:
+    juce::MemoryOutputStream stream_;
+    bool ok_{true};
+};
+
+class BinaryReader
+{
+public:
+    BinaryReader(const void* data, size_t size)
+        : data_(static_cast<const uint8_t*>(data)), size_(size) {}
+
+    size_t remaining() const noexcept { return size_ - pos_; }
+    bool done() const noexcept { return pos_ == size_; }
+
+    bool readBytes(void* destination, size_t count)
+    {
+        if (count > remaining())
+            return false;
+        if (count > 0)
+            std::memcpy(destination, data_ + pos_, count);
+        pos_ += count;
+        return true;
+    }
+
+    bool skip(size_t count)
+    {
+        if (count > remaining())
+            return false;
+        pos_ += count;
+        return true;
+    }
+
+    bool flag(bool& value)
+    {
+        int32_t raw = 0;
+        if (!int32(raw) || (raw != 0 && raw != 1))
+            return false;
+        value = raw == 1;
+        return true;
+    }
+
+    bool int32(int32_t& value)
+    {
+        uint8_t bytes[4];
+        if (!readBytes(bytes, sizeof(bytes)))
+            return false;
+        value = static_cast<int32_t>(static_cast<uint32_t>(bytes[0])
+            | (static_cast<uint32_t>(bytes[1]) << 8)
+            | (static_cast<uint32_t>(bytes[2]) << 16)
+            | (static_cast<uint32_t>(bytes[3]) << 24));
+        return true;
+    }
+
+    bool uint32(uint32_t& value)
+    {
+        int32_t raw = 0;
+        if (!int32(raw))
+            return false;
+        value = static_cast<uint32_t>(raw);
+        return true;
+    }
+
+    bool int64(int64_t& value)
+    {
+        uint32_t low = 0;
+        uint32_t high = 0;
+        if (!uint32(low) || !uint32(high))
+            return false;
+        value = static_cast<int64_t>(static_cast<uint64_t>(low)
+            | (static_cast<uint64_t>(high) << 32));
+        return true;
+    }
+
+    bool uint64(uint64_t& value)
+    {
+        int64_t raw = 0;
+        if (!int64(raw))
+            return false;
+        value = static_cast<uint64_t>(raw);
+        return true;
+    }
+
+    bool float32(float& value)
+    {
+        uint32_t bits = 0;
+        if (!uint32(bits))
+            return false;
+        std::memcpy(&value, &bits, sizeof(value));
+        return true;
+    }
+
+    bool float64(double& value)
+    {
+        uint64_t bits = 0;
+        if (!uint64(bits))
+            return false;
+        std::memcpy(&value, &bits, sizeof(value));
+        return true;
+    }
+
+    bool count(int32_t& value, size_t minimumElementBytes)
+    {
+        if (!int32(value) || value < 0)
+            return false;
+        if (minimumElementBytes > 0
+            && static_cast<size_t>(value) > remaining() / minimumElementBytes)
+            return false;
+        return true;
+    }
+
+    bool string(juce::String& value)
+    {
+        int32_t length = 0;
+        if (!int32(length) || length < 0
+            || static_cast<size_t>(length) > remaining())
+            return false;
+        value = length > 0
+            ? juce::String::fromUTF8(reinterpret_cast<const char*>(data_ + pos_), length)
+            : juce::String();
+        pos_ += static_cast<size_t>(length);
+        return true;
+    }
+
+    bool floats(std::vector<float>& values)
+    {
+        int32_t length = 0;
+        if (!count(length, sizeof(float)))
+            return false;
+        values.resize(static_cast<size_t>(length));
+        for (auto& value : values)
+            if (!float32(value) || !std::isfinite(value))
+                return false;
+        return true;
+    }
+
+private:
+    const uint8_t* data_{nullptr};
+    size_t size_{0};
+    size_t pos_{0};
+};
+
 } // namespace
 
-void serializeAudioModificationContent(const ContentState& content,
-                                       bool analysisContinuationPending,
-                                       const std::optional<ArchivedF0InputStamp>& originalF0InputStamp,
-                                       juce::XmlElement& el)
+bool serializeAudioModificationContentBinary(
+    const ContentState& content,
+    bool analysisContinuationPending,
+    const std::optional<ArchivedF0InputStamp>& originalF0InputStamp,
+    juce::MemoryBlock& payload)
 {
-    writeSourceWindowToArchive(content.sourceWindow, el);
+    payload.reset();
+    BinaryWriter out;
 
-    auto* editable = new juce::XmlElement("EditableContent");
-    editable->setAttribute("notesRevision", juce::String(static_cast<juce::int64>(content.notesRevision)));
-    editable->setAttribute("pitchRevision", juce::String(static_cast<juce::int64>(content.pitchRevision)));
-    editable->setAttribute("timeGridRevision", juce::String(static_cast<juce::int64>(content.timeGridRevision)));
-    editable->setAttribute("noteTopologyInitialized", content.noteTopologyInitialized ? 1 : 0);
+    out.string(content.sourceWindow.sourcePersistentId);
+    out.float64(content.sourceWindow.sourceStartSeconds);
+    out.float64(content.sourceWindow.sourceEndSeconds);
 
+    out.uint64(content.notesRevision);
+    out.uint64(content.pitchRevision);
+    out.uint64(content.timeGridRevision);
+    out.flag(content.noteTopologyInitialized);
+
+    out.count(content.notes.size());
     for (const auto& note : content.notes)
     {
-        auto* n = new juce::XmlElement("Note");
-        n->setAttribute("start", archiveSeconds(note.startTime));
-        n->setAttribute("end", archiveSeconds(note.endTime));
-        n->setAttribute("pitch", note.pitch);
-        n->setAttribute("originalPitch", note.originalPitch);
-        n->setAttribute("pitchOffset", note.pitchOffset);
-        n->setAttribute("retuneSpeed", note.retuneSpeed);
-        n->setAttribute("pitchDriftScale", note.pitchDriftScale);
-        n->setAttribute("vibratoDepth", note.vibratoDepth);
-        n->setAttribute("vibratoRate", note.vibratoRate);
-        n->setAttribute("isVoiced", note.isVoiced ? 1 : 0);
-        
-        // v6: Per-note EQ settings — active + Filter 子节点列表
-        if (note.eq.has_value()) {
-            auto* eqEl = new juce::XmlElement("EqSettings");
-            eqEl->setAttribute("active", note.eq->active ? 1 : 0);
-            for (const auto& f : note.eq->filters) {
-                auto* fEl = new juce::XmlElement("Filter");
-                fEl->setAttribute("type", static_cast<int>(f.type));
-                fEl->setAttribute("frequencyHz", f.frequencyHz);
-                fEl->setAttribute("gainDb", f.gainDb);
-                fEl->setAttribute("q", f.q);
-                fEl->setAttribute("slot", f.paletteSlot);
-                if (f.bypassed)
-                    fEl->setAttribute("bypassed", 1);
-                eqEl->addChildElement(fEl);
+        out.float64(note.startTime);
+        out.float64(note.endTime);
+        out.float32(note.pitch);
+        out.float32(note.originalPitch);
+        out.float32(note.pitchOffset);
+        out.float32(note.retuneSpeed);
+        out.float32(note.pitchDriftScale);
+        out.float32(note.vibratoDepth);
+        out.float32(note.vibratoRate);
+        out.flag(note.isVoiced);
+        out.flag(note.eq.has_value());
+        if (note.eq.has_value())
+        {
+            out.flag(note.eq->active);
+            out.count(note.eq->filters.size());
+            for (const auto& filter : note.eq->filters)
+            {
+                out.int32(static_cast<int32_t>(filter.type));
+                out.float32(filter.frequencyHz);
+                out.float32(filter.gainDb);
+                out.float32(filter.q);
+                out.int32(filter.paletteSlot);
+                out.flag(filter.bypassed);
             }
-            n->addChildElement(eqEl);
         }
-        
-        editable->addChildElement(n);
     }
 
-    // Volume Envelope（AutomationLane，revision 不落盘）
-    auto* env = new juce::XmlElement("VolumeEnvelope");
+    out.count(content.volumeEnvelope.points().size());
     for (const auto& point : content.volumeEnvelope.points())
     {
-        auto* p = new juce::XmlElement("Point");
-        p->setAttribute("time", archiveSeconds(point.timeSeconds));
-        p->setAttribute("gainDb", point.gainDb);
-        env->addChildElement(p);
+        out.float64(point.timeSeconds);
+        out.float32(point.gainDb);
     }
-    editable->addChildElement(env);
 
+    std::shared_ptr<const PitchCurveSnapshot> curveSnapshot;
     if (content.analysis.pitchCurve != nullptr)
+        curveSnapshot = content.analysis.pitchCurve->getSnapshot();
+
+    out.count(curveSnapshot != nullptr ? curveSnapshot->getCorrectionSegments().size() : 0);
+    if (curveSnapshot != nullptr)
     {
-        const auto pitchSnapshot = content.analysis.pitchCurve->getSnapshot();
-        for (const auto& seg : pitchSnapshot->getCorrectionSegments())
+        for (const auto& segment : curveSnapshot->getCorrectionSegments())
         {
-            auto* s = new juce::XmlElement("PitchCorrectionSegment");
-            s->setAttribute("startFrame", seg.startFrame);
-            s->setAttribute("endFrame", seg.endFrame);
-            s->setAttribute("source", static_cast<int>(seg.source));
-            s->setAttribute("f0Base64", encodeArchiveFloats(seg.f0Data));
-            if (!seg.baseF0Data.empty())
-                s->setAttribute("baseF0Base64", encodeArchiveFloats(seg.baseF0Data));
-            s->setAttribute("retuneSpeed", seg.parameterSnapshot.retuneSpeed);
-            s->setAttribute("vibratoDepth", seg.parameterSnapshot.vibratoDepth);
-            s->setAttribute("vibratoRate", seg.parameterSnapshot.vibratoRate);
-            s->setAttribute("pitchDriftScale", seg.parameterSnapshot.pitchDriftScale);
-            s->setAttribute("parametersAuthored", seg.parameterSnapshot.parametersAuthored);
-            editable->addChildElement(s);
+            out.int32(segment.startFrame);
+            out.int32(segment.endFrame);
+            out.int32(static_cast<int32_t>(segment.source));
+            out.floats(segment.f0Data);
+            out.floats(segment.baseF0Data);
+            out.float32(segment.parameterSnapshot.retuneSpeed);
+            out.float32(segment.parameterSnapshot.vibratoDepth);
+            out.float32(segment.parameterSnapshot.vibratoRate);
+            out.float32(segment.parameterSnapshot.pitchDriftScale);
+            out.flag(segment.parameterSnapshot.parametersAuthored);
         }
     }
 
-    auto* ps = new juce::XmlElement("PitchShiftSettings");
-    ps->setAttribute("semitone", content.pitchShiftSettings.semitone);
-    ps->setAttribute("cents", content.pitchShiftSettings.cents);
-    editable->addChildElement(ps);
+    out.int32(content.pitchShiftSettings.semitone);
+    out.int32(content.pitchShiftSettings.cents);
 
-    // TimeGrid: owner invariant 保证完整 content 的 timeGrid 非空，无条件写出
+    const auto& handles = content.timeGrid->handles();
+    out.count(handles.size());
+    for (const auto& handle : handles)
     {
-        auto* tg = new juce::XmlElement("TimeGrid");
-        for (const auto& h : content.timeGrid->handles())
-        {
-            auto* he = new juce::XmlElement("Handle");
-            he->setAttribute("id", juce::String(static_cast<juce::int64>(h.id)));
-            he->setAttribute("sourceSeconds", archiveSeconds(h.source_seconds));
-            he->setAttribute("outputSeconds", archiveSeconds(h.output_seconds));
-            he->setAttribute("kind", static_cast<int>(h.kind));
-            // confidence：同步 Confidence 枚举（0=default, 1=high）
-            he->setAttribute("confidence", static_cast<int>(h.confidence));
-            tg->addChildElement(he);
-        }
-        editable->addChildElement(tg);
+        out.uint64(handle.id);
+        out.float64(handle.source_seconds);
+        out.float64(handle.output_seconds);
+        out.int32(static_cast<int32_t>(handle.kind));
+        out.int32(static_cast<int32_t>(handle.confidence));
     }
-    el.addChildElement(editable);
 
-    auto* analysis = new juce::XmlElement("AnalysisState");
-    analysis->setAttribute("analysisRevision", juce::String(static_cast<juce::int64>(content.analysis.analysisRevision)));
-    const auto originalF0State = content.analysis.originalF0State;
+    out.uint64(content.analysis.analysisRevision);
+    const OriginalF0State originalF0State = content.analysis.originalF0State;
     const bool pending = analysisContinuationPending || originalF0State == OriginalF0State::Extracting;
-    analysis->setAttribute("originalF0State", static_cast<int>(pending
-        ? OriginalF0State::NotRequested : originalF0State));
-    analysis->setAttribute("analysisContinuationPending", pending ? 1 : 0);
-    if (const auto& stamp = originalF0InputStamp;
-        originalF0State == OriginalF0State::Ready && !pending && stamp)
+    out.int32(static_cast<int32_t>(pending ? OriginalF0State::NotRequested : originalF0State));
+    out.flag(pending);
+    const auto& stamp = originalF0InputStamp;
+    const bool writeStamp = originalF0State == OriginalF0State::Ready && !pending && stamp.has_value();
+    out.flag(writeStamp);
+    if (writeStamp)
     {
-        analysis->setAttribute("sourcePersistentId", stamp->sourcePersistentId);
-        analysis->setAttribute("sourceSampleGeneration", juce::String(static_cast<juce::int64>(stamp->sourceSampleGeneration)));
-        analysis->setAttribute("sourceSampleRate", archiveSeconds(stamp->sourceSampleRate));
-        analysis->setAttribute("numSamples", juce::String(static_cast<juce::int64>(stamp->numSamples)));
-        analysis->setAttribute("numChannels", stamp->numChannels);
+        out.string(stamp->sourcePersistentId);
+        out.uint64(stamp->sourceContentVersion);
+        out.float64(stamp->sourceSampleRate);
+        out.int64(stamp->numSamples);
+        out.int32(stamp->numChannels);
     }
-    
-    // DetectedKey
-    auto* dk = new juce::XmlElement("DetectedKey");
-    dk->setAttribute("root", static_cast<int>(content.analysis.detectedKey.root));
-    dk->setAttribute("scale", static_cast<int>(content.analysis.detectedKey.scale));
-    dk->setAttribute("confidence", content.analysis.detectedKey.confidence);
-    dk->setAttribute("origin", static_cast<int>(content.analysis.detectedKey.origin));
-    analysis->addChildElement(dk);
-    
-    // SilentGaps
+
+    out.int32(static_cast<int32_t>(content.analysis.detectedKey.root));
+    out.int32(static_cast<int32_t>(content.analysis.detectedKey.scale));
+    out.float32(content.analysis.detectedKey.confidence);
+    out.int32(static_cast<int32_t>(content.analysis.detectedKey.origin));
+
+    out.count(content.analysis.silentGaps.size());
     for (const auto& gap : content.analysis.silentGaps)
     {
-        auto* sg = new juce::XmlElement("SilentGap");
-        sg->setAttribute("startSample", juce::String(static_cast<juce::int64>(gap.startSample)));
-        sg->setAttribute("endSampleExclusive", juce::String(static_cast<juce::int64>(gap.endSampleExclusive)));
-        sg->setAttribute("minLevel_dB", gap.minLevel_dB);
-        analysis->addChildElement(sg);
+        out.int64(gap.startSample);
+        out.int64(gap.endSampleExclusive);
+        out.float32(gap.minLevel_dB);
     }
-    
-    // ReferenceFeatures：只有 Ready/Failed 落盘，NotRequested 与在途态 Extracting 不写
-    const auto rfStatus = content.analysis.referenceFeatures.status;
-    if (rfStatus == ReferenceFeatureStatus::Ready || rfStatus == ReferenceFeatureStatus::Failed)
+
+    const auto& referenceFeatures = content.analysis.referenceFeatures;
+    const bool writeReferenceFeatures = referenceFeatures.status == ReferenceFeatureStatus::Ready
+        || referenceFeatures.status == ReferenceFeatureStatus::Failed;
+    out.flag(writeReferenceFeatures);
+    if (writeReferenceFeatures)
     {
-        auto* rf = new juce::XmlElement("ReferenceFeatures");
-        rf->setAttribute("status", static_cast<int>(rfStatus));
-        rf->setAttribute("producer", static_cast<int>(ReferenceFeatureProducer::StandardAuto));
-        rf->setAttribute("inputFingerprint", juce::String(static_cast<juce::int64>(content.analysis.referenceFeatures.inputFingerprint)));
-
-        if (!content.analysis.referenceFeatures.onsetSeconds.empty())
-        {
-            auto* anchors = new juce::XmlElement("TimingAnchors");
-            for (const double onsetSeconds : content.analysis.referenceFeatures.onsetSeconds)
-            {
-                auto* a = new juce::XmlElement("TimingAnchor");
-                a->setAttribute("sourceSeconds", archiveSeconds(onsetSeconds));
-                anchors->addChildElement(a);
-            }
-            rf->addChildElement(anchors);
-        }
-
-        analysis->addChildElement(rf);
+        out.int32(static_cast<int32_t>(ReferenceFeatureProducer::StandardAuto));
+        out.int32(static_cast<int32_t>(referenceFeatures.status));
+        out.int64(referenceFeatures.inputFingerprint);
+        out.doubles(referenceFeatures.onsetSeconds);
     }
-    
-    if (content.analysis.pitchCurve)
+
+    out.flag(curveSnapshot != nullptr);
+    if (curveSnapshot != nullptr)
     {
-        auto snap = content.analysis.pitchCurve->getSnapshot();
-        if (snap)
+        out.int32(curveSnapshot->getHopSize());
+        out.float64(curveSnapshot->getSampleRate());
+        out.floats(curveSnapshot->getOriginalF0());
+        out.floats(curveSnapshot->getOriginalEnergy());
+        const auto& erasedRanges = curveSnapshot->getErasedRanges();
+        out.count(erasedRanges.size());
+        for (const auto& range : erasedRanges)
         {
-            auto* pc = new juce::XmlElement("PitchCurve");
-            pc->setAttribute("hopSize", snap->getHopSize());
-            pc->setAttribute("sampleRate", snap->getSampleRate());
-            pc->setAttribute("f0Base64", encodeArchiveFloats(snap->getOriginalF0()));
-            const auto& energy = snap->getOriginalEnergy();
-            if (!energy.empty())
-                pc->setAttribute("energyBase64", encodeArchiveFloats(energy));
-            for (const auto& range : snap->getErasedRanges())
-            {
-                auto* erased = new juce::XmlElement("ErasedRange");
-                erased->setAttribute("startFrame", range.startFrame);
-                erased->setAttribute("endFrameExclusive", range.endFrameExclusive);
-                pc->addChildElement(erased);
-            }
-            analysis->addChildElement(pc);
+            out.int32(range.startFrame);
+            out.int32(range.endFrameExclusive);
         }
     }
-    el.addChildElement(analysis);
+
+    if (!out.ok())
+        return false;
+    payload = out.take();
+    return true;
 }
 
 std::optional<RestoredModificationContent> restoreAudioModificationContent(
@@ -579,7 +760,7 @@ std::optional<RestoredModificationContent> restoreAudioModificationContent(
         {
             ArchivedF0InputStamp stamp;
             stamp.sourcePersistentId = analysis->getStringAttribute("sourcePersistentId");
-            stamp.sourceSampleGeneration = static_cast<uint64_t>(
+            stamp.sourceContentVersion = static_cast<uint64_t>(
                 analysis->getStringAttribute("sourceSampleGeneration").getLargeIntValue());
             stamp.sourceSampleRate = analysis->getDoubleAttribute("sourceSampleRate");
             stamp.numSamples = analysis->getStringAttribute("numSamples").getLargeIntValue();
@@ -733,19 +914,6 @@ std::optional<RestoredModificationContent> restoreAudioModificationContent(
     return restored;
 }
 
-void writeSourceWindowToArchive(const SourceWindow& window,
-                                juce::XmlElement& element)
-{
-    auto* sourceWindow = new juce::XmlElement("SourceWindow");
-    sourceWindow->setAttribute("sourcePersistentId", window.sourcePersistentId);
-    // Note: numeric sourceId is NOT serialized in ARA domain (it's for Capture/Standalone only)
-    // ARA domain uses AudioSource persistentID only
-    // Both authoritative endpoints retain all binary64 significant digits.
-    sourceWindow->setAttribute("startSeconds", archiveSeconds(window.sourceStartSeconds));
-    sourceWindow->setAttribute("endSeconds", archiveSeconds(window.sourceEndSeconds));
-    element.addChildElement(sourceWindow);
-}
-
 std::optional<ArchivedSourceWindow> readArchivedSourceWindow(const juce::XmlElement& element,
                                                              int archiveVersion)
 {
@@ -781,6 +949,348 @@ std::optional<ArchivedSourceWindow> readArchivedSourceWindow(const juce::XmlElem
         return std::nullopt;
 
     return ArchivedSourceWindow{archivedSourceId, startSeconds, endSeconds};
+}
+
+std::optional<RestoredPayload> restoreAudioModificationContentBinary(
+    const juce::MemoryBlock& payload)
+{
+    constexpr size_t kNoteMinBytes = 52;
+    constexpr size_t kEqFilterMinBytes = 24;
+    constexpr size_t kAutomationPointMinBytes = 12;
+    constexpr size_t kCorrectionSegmentMinBytes = 40;
+    constexpr size_t kTimeHandleMinBytes = 32;
+    constexpr size_t kSilentGapMinBytes = 20;
+
+    BinaryReader in(payload.getData(), payload.getSize());
+    RestoredPayload restored;
+    auto& content = restored.content;
+
+    if (!in.string(restored.window.sourcePersistentId)
+        || restored.window.sourcePersistentId.isEmpty()
+        || !in.float64(restored.window.startSeconds)
+        || !in.float64(restored.window.endSeconds)
+        || !std::isfinite(restored.window.startSeconds)
+        || !std::isfinite(restored.window.endSeconds)
+        || restored.window.endSeconds <= restored.window.startSeconds)
+        return std::nullopt;
+    const double windowDuration = restored.window.endSeconds - restored.window.startSeconds;
+
+    if (!in.uint64(content.notesRevision)
+        || !in.uint64(content.pitchRevision)
+        || !in.uint64(content.timeGridRevision)
+        || !in.flag(content.noteTopologyInitialized))
+        return std::nullopt;
+
+    int32_t noteCount = 0;
+    if (!in.count(noteCount, kNoteMinBytes))
+        return std::nullopt;
+    content.notes.reserve(static_cast<size_t>(noteCount));
+    for (int32_t index = 0; index < noteCount; ++index)
+    {
+        Note note;
+        if (!in.float64(note.startTime) || !in.float64(note.endTime)
+            || !std::isfinite(note.startTime) || !std::isfinite(note.endTime)
+            || note.endTime <= note.startTime)
+            return std::nullopt;
+        if (!in.float32(note.pitch) || !in.float32(note.originalPitch)
+            || !in.float32(note.pitchOffset) || !in.float32(note.retuneSpeed)
+            || !in.float32(note.pitchDriftScale) || !in.float32(note.vibratoDepth)
+            || !in.float32(note.vibratoRate) || !in.flag(note.isVoiced))
+            return std::nullopt;
+        if (!std::isfinite(note.pitch) || !std::isfinite(note.originalPitch)
+            || !std::isfinite(note.pitchOffset) || !std::isfinite(note.retuneSpeed)
+            || !std::isfinite(note.vibratoDepth) || !std::isfinite(note.vibratoRate)
+            || !std::isfinite(note.pitchDriftScale))
+            return std::nullopt;
+
+        bool hasEq = false;
+        if (!in.flag(hasEq))
+            return std::nullopt;
+        if (hasEq)
+        {
+            int32_t filterCount = 0;
+            EqSettings eq;
+            if (!in.flag(eq.active) || !in.count(filterCount, kEqFilterMinBytes))
+                return std::nullopt;
+            eq.filters.clear();
+            eq.filters.reserve(static_cast<size_t>(filterCount));
+            for (int32_t filterIndex = 0; filterIndex < filterCount; ++filterIndex)
+            {
+                int32_t typeInt = 0;
+                EqFilter filter;
+                if (!in.int32(typeInt)
+                    || typeInt < 0
+                    || typeInt > static_cast<int32_t>(EqFilterType::HighCut))
+                    return std::nullopt;
+                filter.type = static_cast<EqFilterType>(typeInt);
+                if (!in.float32(filter.frequencyHz) || !in.float32(filter.gainDb)
+                    || !in.float32(filter.q) || !in.int32(filter.paletteSlot)
+                    || !in.flag(filter.bypassed))
+                    return std::nullopt;
+                eq.filters.push_back(filter);
+            }
+            if (filterCount <= 0 || filterCount > EqSettings::kMaxFilters || !eq.isValid())
+                return std::nullopt;
+            note.eq = eq;
+        }
+        content.notes.push_back(note);
+    }
+
+    int32_t pointCount = 0;
+    if (!in.count(pointCount, kAutomationPointMinBytes))
+        return std::nullopt;
+    std::vector<AutomationPoint> envelopePoints;
+    envelopePoints.reserve(static_cast<size_t>(pointCount));
+    for (int32_t index = 0; index < pointCount; ++index)
+    {
+        AutomationPoint point;
+        if (!in.float64(point.timeSeconds) || !in.float32(point.gainDb)
+            || !std::isfinite(point.timeSeconds) || !std::isfinite(point.gainDb))
+            return std::nullopt;
+        envelopePoints.push_back(point);
+    }
+    content.volumeEnvelope = AutomationLane::fromSnapshot(envelopePoints);
+    for (auto& note : content.notes)
+        note.outputGainDb = content.volumeEnvelope.evalAt(note.startTime);
+
+    int32_t segmentCount = 0;
+    if (!in.count(segmentCount, kCorrectionSegmentMinBytes))
+        return std::nullopt;
+    std::vector<PitchCorrectionSegment> restoredCorrectionSegments;
+    restoredCorrectionSegments.reserve(static_cast<size_t>(segmentCount));
+    for (int32_t index = 0; index < segmentCount; ++index)
+    {
+        PitchCorrectionSegment segment;
+        int32_t sourceInt = 0;
+        if (!in.int32(segment.startFrame) || !in.int32(segment.endFrame)
+            || !in.int32(sourceInt))
+            return std::nullopt;
+        if (segment.startFrame < 0 || segment.endFrame <= segment.startFrame)
+            return std::nullopt;
+        if (sourceInt < static_cast<int32_t>(PitchCorrectionSegment::Source::None)
+            || sourceInt > static_cast<int32_t>(PitchCorrectionSegment::Source::LineAnchor))
+            return std::nullopt;
+        segment.source = static_cast<PitchCorrectionSegment::Source>(sourceInt);
+        const auto frameCount = static_cast<size_t>(segment.endFrame - segment.startFrame);
+        if (!in.floats(segment.f0Data) || segment.f0Data.size() != frameCount)
+            return std::nullopt;
+        if (!in.floats(segment.baseF0Data)
+            || (!segment.baseF0Data.empty() && segment.baseF0Data.size() != frameCount))
+            return std::nullopt;
+        if (!in.float32(segment.parameterSnapshot.retuneSpeed)
+            || !in.float32(segment.parameterSnapshot.vibratoDepth)
+            || !in.float32(segment.parameterSnapshot.vibratoRate)
+            || !in.float32(segment.parameterSnapshot.pitchDriftScale)
+            || !in.flag(segment.parameterSnapshot.parametersAuthored))
+            return std::nullopt;
+        restoredCorrectionSegments.push_back(std::move(segment));
+    }
+
+    int32_t semitone = 0;
+    int32_t cents = 0;
+    if (!in.int32(semitone) || !in.int32(cents))
+        return std::nullopt;
+    if (semitone < -24 || semitone > 24 || cents < -99 || cents > 99)
+        return std::nullopt;
+    content.pitchShiftSettings.semitone = semitone;
+    content.pitchShiftSettings.cents = cents;
+
+    int32_t handleCount = 0;
+    if (!in.count(handleCount, kTimeHandleMinBytes))
+        return std::nullopt;
+    std::vector<TimeHandle> handles;
+    handles.reserve(static_cast<size_t>(handleCount));
+    for (int32_t index = 0; index < handleCount; ++index)
+    {
+        TimeHandle handle;
+        int32_t kind = 0;
+        int32_t confidence = 0;
+        if (!in.uint64(handle.id) || handle.id == 0
+            || !in.float64(handle.source_seconds) || !in.float64(handle.output_seconds)
+            || !std::isfinite(handle.source_seconds) || !std::isfinite(handle.output_seconds)
+            || !in.int32(kind)
+            || kind < static_cast<int32_t>(HandleKind::ClipStart)
+            || kind > static_cast<int32_t>(HandleKind::UserAdded)
+            || !in.int32(confidence)
+            || confidence < static_cast<int32_t>(Confidence::Default)
+            || confidence > static_cast<int32_t>(Confidence::High))
+            return std::nullopt;
+        handle.kind = static_cast<HandleKind>(kind);
+        handle.confidence = static_cast<Confidence>(confidence);
+        handles.push_back(handle);
+    }
+    auto timeGrid = TimeGridSnapshot::makeFromHandles(std::move(handles));
+    if (timeGrid == nullptr || !timeGrid->isIdentity())
+        return std::nullopt;
+    if (std::abs(timeGrid->totalDurationSeconds() - windowDuration) > 1e-6)
+        return std::nullopt;
+    content.timeGrid = std::move(timeGrid);
+
+    if (!in.uint64(content.analysis.analysisRevision))
+        return std::nullopt;
+    int32_t originalF0State = 0;
+    bool continuation = false;
+    if (!in.int32(originalF0State))
+        return std::nullopt;
+    if (originalF0State < static_cast<int32_t>(OriginalF0State::NotRequested)
+        || originalF0State > static_cast<int32_t>(OriginalF0State::Failed)
+        || originalF0State == static_cast<int32_t>(OriginalF0State::Extracting))
+        return std::nullopt;
+    if (!in.flag(continuation))
+        return std::nullopt;
+    if (continuation
+        && originalF0State != static_cast<int32_t>(OriginalF0State::NotRequested))
+        return std::nullopt;
+    content.analysis.originalF0State = static_cast<OriginalF0State>(originalF0State);
+    restored.analysisContinuationPending = continuation;
+
+    bool hasStamp = false;
+    if (!in.flag(hasStamp))
+        return std::nullopt;
+    if (hasStamp)
+    {
+        if (content.analysis.originalF0State != OriginalF0State::Ready || continuation)
+            return std::nullopt;
+        ArchivedF0InputStamp stamp;
+        if (!in.string(stamp.sourcePersistentId)
+            || !in.uint64(stamp.sourceContentVersion)
+            || !in.float64(stamp.sourceSampleRate)
+            || !in.int64(stamp.numSamples)
+            || !in.int32(stamp.numChannels))
+            return std::nullopt;
+        stamp.sourceStartSeconds = restored.window.startSeconds;
+        stamp.sourceEndSeconds = restored.window.endSeconds;
+        restored.originalF0InputStamp = std::move(stamp);
+    }
+
+    int32_t detectedRoot = 0;
+    int32_t detectedScale = 0;
+    int32_t detectedOrigin = 0;
+    float detectedConfidence = 0.0f;
+    if (!in.int32(detectedRoot) || !in.int32(detectedScale)
+        || !in.float32(detectedConfidence) || !in.int32(detectedOrigin))
+        return std::nullopt;
+    if (detectedRoot < 0 || detectedRoot > 11 || detectedScale < 0 || detectedScale > 7
+        || !std::isfinite(detectedConfidence)
+        || detectedOrigin < static_cast<int32_t>(Origin::Unset)
+        || detectedOrigin > static_cast<int32_t>(Origin::Manual))
+        return std::nullopt;
+    content.analysis.detectedKey.root = static_cast<Key>(detectedRoot);
+    content.analysis.detectedKey.scale = static_cast<Scale>(detectedScale);
+    content.analysis.detectedKey.confidence = detectedConfidence;
+    content.analysis.detectedKey.origin = static_cast<Origin>(detectedOrigin);
+
+    int32_t gapCount = 0;
+    if (!in.count(gapCount, kSilentGapMinBytes))
+        return std::nullopt;
+    content.analysis.silentGaps.reserve(static_cast<size_t>(gapCount));
+    for (int32_t index = 0; index < gapCount; ++index)
+    {
+        SilentGap gap;
+        if (!in.int64(gap.startSample) || !in.int64(gap.endSampleExclusive)
+            || !in.float32(gap.minLevel_dB))
+            return std::nullopt;
+        if (gap.startSample < 0 || gap.endSampleExclusive <= gap.startSample
+            || !std::isfinite(gap.minLevel_dB))
+            return std::nullopt;
+        content.analysis.silentGaps.push_back(gap);
+    }
+
+    bool hasReferenceFeatures = false;
+    if (!in.flag(hasReferenceFeatures))
+        return std::nullopt;
+    if (hasReferenceFeatures)
+    {
+        int32_t producer = 0;
+        if (!in.int32(producer))
+            return std::nullopt;
+        if (producer != static_cast<int32_t>(ReferenceFeatureProducer::StandardAuto))
+            return std::nullopt;
+        int32_t rfStatus = 0;
+        int64_t inputFingerprint = 0;
+        if (!in.int32(rfStatus))
+            return std::nullopt;
+        if (rfStatus < static_cast<int32_t>(ReferenceFeatureStatus::NotRequested)
+            || rfStatus > static_cast<int32_t>(ReferenceFeatureStatus::Failed))
+            return std::nullopt;
+        if (!in.int64(inputFingerprint))
+            return std::nullopt;
+        content.analysis.referenceFeatures.status =
+            rfStatus == static_cast<int32_t>(ReferenceFeatureStatus::Extracting)
+                ? ReferenceFeatureStatus::NotRequested
+                : static_cast<ReferenceFeatureStatus>(rfStatus);
+        content.analysis.referenceFeatures.inputFingerprint = inputFingerprint;
+
+        int32_t anchorCount = 0;
+        if (!in.count(anchorCount, sizeof(double)))
+            return std::nullopt;
+        content.analysis.referenceFeatures.onsetSeconds.reserve(
+            static_cast<size_t>(anchorCount));
+        for (int32_t index = 0; index < anchorCount; ++index)
+        {
+            double onset = 0.0;
+            if (!in.float64(onset) || !std::isfinite(onset)
+                || onset < 0.0 || onset > windowDuration)
+                return std::nullopt;
+            content.analysis.referenceFeatures.onsetSeconds.push_back(onset);
+        }
+    }
+
+    bool hasPitchCurve = false;
+    if (!in.flag(hasPitchCurve))
+        return std::nullopt;
+    if (hasPitchCurve)
+    {
+        int32_t hopSize = 0;
+        double sampleRate = 0.0;
+        if (!in.int32(hopSize) || !in.float64(sampleRate))
+            return std::nullopt;
+        if (hopSize <= 0 || !std::isfinite(sampleRate) || sampleRate <= 0.0)
+            return std::nullopt;
+
+        std::vector<float> f0;
+        std::vector<float> energy;
+        if (!in.floats(f0) || !in.floats(energy))
+            return std::nullopt;
+
+        int32_t erasedCount = 0;
+        if (!in.count(erasedCount, 2 * sizeof(int32_t)))
+            return std::nullopt;
+        std::vector<F0FrameRange> erasedRanges;
+        erasedRanges.reserve(static_cast<size_t>(erasedCount));
+        int erasedEnd = 0;
+        for (int32_t index = 0; index < erasedCount; ++index)
+        {
+            int32_t startFrame = 0;
+            int32_t endFrameExclusive = 0;
+            if (!in.int32(startFrame) || !in.int32(endFrameExclusive))
+                return std::nullopt;
+            if (startFrame < 0 || endFrameExclusive <= startFrame)
+                return std::nullopt;
+            erasedRanges.push_back({startFrame, endFrameExclusive});
+            erasedEnd = std::max(erasedEnd, endFrameExclusive);
+        }
+
+        auto fresh = std::make_shared<PitchCurve>();
+        fresh->replaceOriginalAnalysis(std::move(f0), std::move(energy), hopSize, sampleRate);
+        if (!erasedRanges.empty())
+            fresh->replaceErasedRangesInRange(0, erasedEnd, erasedRanges);
+        content.analysis.pitchCurve = std::move(fresh);
+    }
+
+    if (!restoredCorrectionSegments.empty())
+    {
+        if (content.analysis.pitchCurve == nullptr)
+            return std::nullopt;
+        normalizeLoadedCorrectionSegmentLengths(restoredCorrectionSegments);
+        auto next = content.analysis.pitchCurve->deriveCopy();
+        next->replaceCorrectionSegments(restoredCorrectionSegments);
+        content.analysis.pitchCurve = std::move(next);
+    }
+
+    if (!in.done())
+        return std::nullopt;
+    return restored;
 }
 
 } // namespace AraContentArchive

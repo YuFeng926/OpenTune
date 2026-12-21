@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <exception>
+#include <iterator>
+#include <unordered_set>
 
 namespace OpenTune {
 
@@ -52,11 +54,29 @@ bool sameContinuityProvenance(const PlaybackReadSource& lhs,
 bool sourcesPreparedAtRate(const std::vector<OpenTunePlaybackRenderer::PlaybackRegionRenderItem>& items,
                            double sampleRate) noexcept
 {
-    for (const auto& item : items)
-        if (item.source.contentSnapshot->timeGrid->isIdentity()
-            && item.source.preparedDry.sampleRate != sampleRate)
+    for (const auto& item : items) {
+        if (!item.source.contentSnapshot->timeGrid->isIdentity())
+            continue;
+        if (item.source.preparedDry.sampleRate != sampleRate
+            || item.source.renderCache == nullptr
+            || !item.source.renderCache->isPreparedRateReady(sampleRate))
             return false;
+    }
     return true;
+}
+
+bool renderItemBefore(const OpenTunePlaybackRenderer::PlaybackRegionRenderItem& lhs,
+                      const OpenTunePlaybackRenderer::PlaybackRegionRenderItem& rhs) noexcept
+{
+    if (lhs.startInPlaybackTime != rhs.startInPlaybackTime)
+        return lhs.startInPlaybackTime < rhs.startInPlaybackTime;
+    if (lhs.endInPlaybackTime != rhs.endInPlaybackTime)
+        return lhs.endInPlaybackTime < rhs.endInPlaybackTime;
+    if (lhs.startInModificationTime != rhs.startInModificationTime)
+        return lhs.startInModificationTime < rhs.startInModificationTime;
+    if (lhs.endInModificationTime != rhs.endInModificationTime)
+        return lhs.endInModificationTime < rhs.endInModificationTime;
+    return lhs.regionId < rhs.regionId;
 }
 
 struct RegionAnchors
@@ -144,6 +164,89 @@ void OpenTunePlaybackRenderer::refreshRenderPlanFromDocument()
                          hostSampleRate_.load(std::memory_order_acquire));
 }
 
+void OpenTunePlaybackRenderer::refreshRenderPlanForContent(const ContentKey& key)
+{
+    refreshRenderPlanForContent(std::vector<ContentKey>{key});
+}
+
+void OpenTunePlaybackRenderer::refreshRenderPlanForContent(const std::vector<ContentKey>& keys)
+{
+    requireMessageThread();
+    if (documentController_ == nullptr)
+        return;
+
+    const double targetSampleRate = currentPlan_ != nullptr
+        ? currentPlan_->targetSampleRate
+        : hostSampleRate_.load(std::memory_order_acquire);
+    const auto isAffectedKey = [&keys](const ContentKey& key)
+    {
+        return key.isValid()
+            && std::find(keys.begin(), keys.end(), key) != keys.end();
+    };
+
+    bool hadAffectedItems = false;
+    std::vector<PlaybackRegionRenderItem> keptItems;
+    if (currentPlan_ != nullptr)
+    {
+        keptItems.reserve(currentPlan_->items.size());
+        for (const auto& item : currentPlan_->items)
+        {
+            if (isAffectedKey(item.source.contentKey))
+                hadAffectedItems = true;
+            else
+                keptItems.push_back(item);
+        }
+    }
+
+    std::vector<PlaybackRegionRenderItem> refreshedItems;
+    const auto ownRegions = getPlaybackRegions();
+    if (!ownRegions.empty())
+    {
+        const std::unordered_set<juce::ARAPlaybackRegion*> ownRegionSet(
+            ownRegions.begin(), ownRegions.end());
+        for (size_t index = 0; index < keys.size(); ++index)
+        {
+            const auto& key = keys[index];
+            if (!key.isValid()
+                || std::find(keys.begin(), keys.begin() + static_cast<std::ptrdiff_t>(index), key)
+                    != keys.begin() + static_cast<std::ptrdiff_t>(index))
+                continue;
+
+            const auto projections =
+                documentController_->getPlaybackRegionProjectionsForContentKey(key);
+            for (const auto& projection : projections)
+            {
+                if (!projection.isPlaybackRenderable()
+                    || ownRegionSet.find(projection.playbackRegion) == ownRegionSet.end())
+                    continue;
+                PlaybackRegionRenderItem item;
+                if (makeRenderItem(projection, targetSampleRate, item))
+                    refreshedItems.push_back(std::move(item));
+            }
+        }
+    }
+
+    if (!hadAffectedItems && refreshedItems.empty())
+        return;
+
+    std::sort(refreshedItems.begin(), refreshedItems.end(), renderItemBefore);
+    std::vector<PlaybackRegionRenderItem> items;
+    items.reserve(keptItems.size() + refreshedItems.size());
+    std::merge(keptItems.begin(), keptItems.end(),
+               refreshedItems.begin(), refreshedItems.end(),
+               std::back_inserter(items), renderItemBefore);
+
+    auto next = std::make_shared<RenderPlan>();
+    next->targetSampleRate = targetSampleRate;
+    next->items = std::move(items);
+    assignPlacementsInOrder(next->items, targetSampleRate);
+    next->sourceViewsPrepared = targetSampleRate <= 0.0
+        || sourcesPreparedAtRate(next->items, targetSampleRate);
+
+    currentPlan_ = next;
+    planPublication_.publish(std::move(next));
+}
+
 void OpenTunePlaybackRenderer::applyPendingSampleRateUpdate()
 {
     requireMessageThread();
@@ -152,9 +255,8 @@ void OpenTunePlaybackRenderer::applyPendingSampleRateUpdate()
     if (requestedSampleRate <= 0.0 || documentController_ == nullptr)
         return;
 
-    // Preparing the shared source views and freezing this renderer's plan are
-    // one message-thread transaction. Another renderer cannot replace the
-    // prepared rate between these two operations.
+    // Ensure this renderer's rate has shared prepared views, then freeze the
+    // plan at that rate. Other renderers keep their own per-rate views.
     if (contentRenderService_ != nullptr)
         contentRenderService_->preparePlaybackSampleRate(requestedSampleRate);
 
@@ -178,7 +280,6 @@ std::shared_ptr<OpenTunePlaybackRenderer::RenderPlan> OpenTunePlaybackRenderer::
     if (documentController_ == nullptr)
         return nextPlan;
 
-    auto* crs = contentRenderService_.get();
     const auto projections = documentController_->getPlaybackRegionProjectionsFor(playbackRegions);
     nextPlan->items.reserve(projections.size());
 
@@ -187,43 +288,52 @@ std::shared_ptr<OpenTunePlaybackRenderer::RenderPlan> OpenTunePlaybackRenderer::
         if (!projection.isPlaybackRenderable())
             continue;
 
-        PlaybackReadSource readSource;
-        if (crs == nullptr || !crs->getPlaybackReadSource(projection.contentKey, readSource))
-            continue;
-        if (readSource.contentSnapshot == nullptr || readSource.contentSnapshot->timeGrid == nullptr)
-            continue;
-
         PlaybackRegionRenderItem item;
-        item.regionId = projection.regionId;
-        item.startInPlaybackTime = projection.startInPlaybackTime;
-        item.endInPlaybackTime = projection.endInPlaybackTime;
-        item.startInModificationTime = projection.startInModificationTime;
-        item.endInModificationTime = projection.endInModificationTime;
-        const auto anchors = makeRegionAnchors(readSource, projection.startInModificationTime);
-        item.placementAnchorSeconds = anchors.placementAnchorSeconds;
-        item.semanticAnchorSeconds = anchors.semanticAnchorSeconds;
-        item.source = std::move(readSource);
-        nextPlan->items.push_back(std::move(item));
+        if (makeRenderItem(projection, targetSampleRate, item))
+            nextPlan->items.push_back(std::move(item));
     }
 
     assignContinuityAndPlacements(nextPlan->items, targetSampleRate);
     return nextPlan;
 }
 
+bool OpenTunePlaybackRenderer::makeRenderItem(
+    const OpenTuneDocumentController::PlaybackRegionProjection& projection,
+    double targetSampleRate,
+    PlaybackRegionRenderItem& item) const
+{
+    auto* crs = contentRenderService_.get();
+    PlaybackReadSource readSource;
+    if (crs == nullptr
+        || !crs->getPlaybackReadSourceForRate(projection.contentKey, targetSampleRate, readSource))
+        return false;
+    if (readSource.contentSnapshot == nullptr || readSource.contentSnapshot->timeGrid == nullptr)
+        return false;
+
+    item.regionId = projection.regionId;
+    item.startInPlaybackTime = projection.startInPlaybackTime;
+    item.endInPlaybackTime = projection.endInPlaybackTime;
+    item.startInModificationTime = projection.startInModificationTime;
+    item.endInModificationTime = projection.endInModificationTime;
+    const auto anchors = makeRegionAnchors(readSource, projection.startInModificationTime);
+    item.placementAnchorSeconds = anchors.placementAnchorSeconds;
+    item.semanticAnchorSeconds = anchors.semanticAnchorSeconds;
+    item.source = std::move(readSource);
+    return true;
+}
+
 void OpenTunePlaybackRenderer::assignContinuityAndPlacements(
     std::vector<PlaybackRegionRenderItem>& items,
     double targetSampleRate)
 {
-    std::sort(items.begin(), items.end(),
-              [](const PlaybackRegionRenderItem& lhs, const PlaybackRegionRenderItem& rhs)
-              {
-                  if (lhs.startInPlaybackTime != rhs.startInPlaybackTime)
-                      return lhs.startInPlaybackTime < rhs.startInPlaybackTime;
-                  if (lhs.endInPlaybackTime != rhs.endInPlaybackTime)
-                      return lhs.endInPlaybackTime < rhs.endInPlaybackTime;
-                  return lhs.startInModificationTime < rhs.startInModificationTime;
-              });
+    std::sort(items.begin(), items.end(), renderItemBefore);
+    assignPlacementsInOrder(items, targetSampleRate);
+}
 
+void OpenTunePlaybackRenderer::assignPlacementsInOrder(
+    std::vector<PlaybackRegionRenderItem>& items,
+    double targetSampleRate)
+{
     for (size_t index = 0; index < items.size(); ++index)
     {
         auto& item = items[index];
@@ -282,6 +392,7 @@ void OpenTunePlaybackRenderer::publishRenderPlanFor(
     next->sourceViewsPrepared = targetSampleRate <= 0.0
         || sourcesPreparedAtRate(next->items, targetSampleRate);
 
+    currentPlan_ = next;
     planPublication_.publish(std::move(next));
 }
 

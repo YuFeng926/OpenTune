@@ -19,6 +19,7 @@ enum class AudioModificationBirthState
 {
     Empty,
     WaitingForSource,
+    Materializing,
     Ready,
     Failed
 };
@@ -36,6 +37,8 @@ struct AudioModification
     // 内容所有权
     std::optional<ContentState> content;
     std::optional<OriginalF0InputStamp> originalF0InputStamp;
+    // 跨权限/undo 中断或 F0-only 恢复期间保留 F0 欠账的继续标记；仅完整 birth
+    // 进入 Extracting、F0 完成/失败、clearOriginalAnalysis（含内容/形状失效）时清零。
     bool analysisContinuationPending{false};
     bool noteTopologyInitPending{false};
 
@@ -45,6 +48,8 @@ struct AudioModification
     // 内容保持缺席，由下一次 source 属性更新重试。
     void attachSource(const AudioSource& source);
     void revokeAnalysisReception() noexcept;
+    // 权限/undo 挂起接收：保留“F0 仍欠账”的继续标记，供重新授权后继续分析。
+    void suspendAnalysisReception() noexcept;
     void clearOriginalAnalysis();
     /** Restores archived content in place (content replacement): drops caches keyed on the old content. */
     void adoptRestoredContent(ContentState restored);

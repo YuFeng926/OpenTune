@@ -129,15 +129,18 @@ public:
     ~RenderCache();
 
     // ============================================================
-    // 准备方法：将 canonical chunk 重采样到目标播放采样率（使用自有 ResamplingManager）。
+    // prepared 视图按目标播放采样率保存；每种 rate 独立持有不可变输出。
     // 调用方（ContentRenderService::preparePlaybackSampleRate）在设备/导出切换时调用。
+    // 确保 targetSr 的视图存在且与当前 canonical/source 同步，不删除其他 rate 视图。
     // ============================================================
     bool prepareForPlaybackSampleRate(double targetSr);
+    // 只读查询 targetSr 的 prepared 视图是否存在且有效（无锁读取已发布快照）。
+    bool isPreparedRateReady(double targetSr) const noexcept;
     // Installs the immutable canonical/native source context used by prepared
-    // range SRC. Chunk start/end stay content-local; firstCanonicalSample maps
-    // them onto the global canonical grid. Called by the parent CRS before the
-    // playback source is published. prepareOutput=false publishes an empty
-    // target-rate prepared snapshot and keeps canonical PCM for Stage2.
+    // range SRC, rebuilding every existing per-rate prepared view. Chunk
+    // start/end stay content-local; firstCanonicalSample maps them onto the
+    // global canonical grid. prepareOutput=false publishes empty target-rate
+    // prepared snapshots and keeps canonical PCM for Stage2.
     void setCanonicalSource(std::shared_ptr<const juce::AudioBuffer<float>> canonicalBuffer,
                             int64_t firstCanonicalSample,
                             NativePcmSource nativeSource,
@@ -207,27 +210,30 @@ private:
     };
 
     struct PublishedPreparedSnapshot {
-        double sampleRate{0.0};
         std::vector<PublishedPreparedChunk> chunks;  // sorted by startSample ascending
     };
 
-    friend class ChunkCompletionTransaction;
-    friend class RenderCacheRegistry;
-    friend struct RenderCacheLifecycleTestAccess;
-
     using CanonicalOwner = std::shared_ptr<const PublishedRenderSnapshot>;
     using PreparedOwner = std::shared_ptr<const PublishedPreparedSnapshot>;
-    // One read lease pins both representations and the source for the next build.
-    // prepareOutput: identity builds target-rate output; non-identity reads Stage2 only.
+
+    struct PreparedRateView {
+        PreparedOwner prepared;
+        // 该 rate 视图是否已按当前 canonical/source/prepareOutput 重建成功。
+        // 失败时保留旧 prepared 供已冻结且持有旧 contentRevision 的计划按版本读取；
+        // 新计划必须依据 ready 决定是否可用（overlayPreparedAudio 以 version 过滤）。
+        bool ready{true};
+    };
     struct PlaybackSnapshot {
         CanonicalOwner canonical;
-        PreparedOwner prepared;
+        std::map<double, PreparedRateView> prepared;
         PreparedDependencies source;
         bool prepareOutput{true};
-        // prepared 对当前 canonical/source/prepareOutput 有效；失败保留的旧 prepared 无效。
-        bool preparedReady{true};
     };
     using SnapshotOwner = std::shared_ptr<const PlaybackSnapshot>;
+
+    friend class ChunkCompletionTransaction;
+    friend struct RenderCacheLifecycleTestAccess;
+
 
     mutable juce::SpinLock lock_;
     std::map<int64_t, Chunk> chunks_;
@@ -248,7 +254,6 @@ private:
     CanonicalOwner buildCanonicalSnapshotFor(const Chunk* projected) const;
     bool isCanonicalSettledLocked_(const Chunk* projected = nullptr) const;
     SnapshotOwner playbackOwner();
-    SnapshotOwner buildRateCandidate(const SnapshotOwner& base, double targetSr);
     PreparedOwner buildPrepared(const CanonicalOwner& canonicalSnapshot,
                                 const PreparedOwner& oldPrepared,
                                 const PreparedDependencies& source,

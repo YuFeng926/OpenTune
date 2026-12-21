@@ -79,6 +79,19 @@ bool ContentRenderService::getPlaybackReadSource(ContentKey key, PlaybackReadSou
     return playbackSources_.get(key, out);
 }
 
+bool ContentRenderService::getPlaybackReadSourceForRate(
+    ContentKey key, double targetSampleRate, PlaybackReadSource& out) const
+{
+    if (!playbackSources_.getForRate(key, targetSampleRate, out))
+        return false;
+    // Identity views only: on-demand rate view for content whose cache was
+    // created after the last bulk preparePlaybackSampleRate. Return value means
+    // the source resolved; readiness is reported by renderCache->isPreparedRateReady.
+    if (out.contentSnapshot->timeGrid->isIdentity())
+        out.renderCache->prepareForPlaybackSampleRate(targetSampleRate);
+    return true;
+}
+
 bool ContentRenderService::resolveRenderSource(ContentKey key, PlaybackReadSource& out) const
 {
     // 保留 canonical 判定的原始极性：rate > 0 对 NaN 不等价。
@@ -303,9 +316,8 @@ void ContentRenderService::clearAll()
 
 void ContentRenderService::preparePlaybackSampleRate(double targetSr)
 {
-    if (!renderCaches_.preparePlaybackSampleRate(targetSr))
-        return;
-    playbackSources_.setPlaybackSampleRate(targetSr);
+    for (const auto& cache : renderCaches_.getCaches())
+        cache->prepareForPlaybackSampleRate(targetSr);
     timeStretchCache_.prepareForPlaybackSampleRate(targetSr);
     collectPlaybackSnapshots();
 }

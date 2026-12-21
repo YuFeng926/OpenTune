@@ -1,9 +1,9 @@
 /**
  * TimeStretchCache — clip-wide single-entry cache for Stage 2 time-stretch output.
  *
- * Canonical audio stored at 44.1kHz as shared_ptr<const vector<float>> (immutable).
- * Prepared audio stored at target playback rate (shared_ptr<const vector<float>>).
- * Audio thread reads via direct integer-sample slice from prepared audio only.
+ * Canonical audio stored at the Stage2 output rate as shared_ptr<const vector<float>> (immutable).
+ * Prepared audio stored per target playback rate (rate → immutable output).
+ * Audio thread reads via direct integer-sample slice from the requested rate's prepared audio only.
  * Canonical slice provided for Stage2/export non-realtime reading.
  *
  * Writer side uses std::mutex; Entry is shared_ptr<const Entry> — published once, never mutated.
@@ -18,6 +18,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <vector>
 
 #include "../Content/ContentKey.h"
@@ -29,6 +30,15 @@ namespace OpenTune {
 
 class TimeStretchCache {
 public:
+    // Prepared output at one target playback rate — immutable after publish.
+    // firstPreparedOutputSample is the explicit playback-grid index of
+    // audio[0]; when target rate == canonical rate the prepared audio aliases
+    // the canonical audio.
+    struct PreparedOutput {
+        std::shared_ptr<const std::vector<float>> audio;
+        int64_t firstPreparedOutputSample{0};
+    };
+
     struct Entry {
         // Canonical Stage 2 output on the TimeGrid local output grid —
         // immutable after publish. firstCanonicalOutputSample is the explicit
@@ -40,13 +50,7 @@ public:
         int64_t firstCanonicalOutputSample = 0;
         bool published = false;
 
-        // Prepared at target playback rate — immutable after publish.
-        // firstPreparedOutputSample is the explicit playback-grid index of
-        // preparedAudio[0]; when target rate == canonical rate the prepared
-        // audio aliases the canonical audio.
-        std::shared_ptr<const std::vector<float>> preparedAudio;
-        double preparedSampleRate = 0.0;
-        int64_t firstPreparedOutputSample = 0;
+        std::map<double, PreparedOutput> preparedOutputs;
     };
 
     TimeStretchCache();
@@ -80,7 +84,8 @@ public:
                                      int destinationStartSample,
                                      int numSamples) const;
 
-    /** 将所有已 publish 的 canonical entry 重采样到目标率（writer mutex 内完成）。 */
+    /** 将 targetSr 加入 active rate 集合并为所有已 publish 的 entry 准备该 rate 输出；
+        不清除其他 rate 的输出。 */
     void prepareForPlaybackSampleRate(double targetSr);
 
     void invalidate(ContentKey key);
@@ -98,11 +103,11 @@ private:
     uint32_t nextBuildGeneration_{0};
 
     // Prepared state: serialized by writer mutex_ only.
-    double targetSampleRate_{TimeCoordinate::kRenderSampleRate};
+    std::set<double> activeRates_;
     ResamplingManager preparedResampler_;
 
     // Range SRC from the complete Stage2 output. mutex_ must be held.
-    void prepareEntry(Entry& entry, double targetSr);
+    PreparedOutput prepareOutputForRate(const Entry& entry, double targetSr);
     void publishReaderMapLocked();
 };
 

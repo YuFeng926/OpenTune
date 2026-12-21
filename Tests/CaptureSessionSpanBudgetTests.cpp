@@ -325,7 +325,8 @@ ProcessorBindings replacementBindings(Counters& counters, OpenTune::PlaybackRead
                                       int& replacements)
 {
     auto bindings = countingBindings(counters);
-    bindings.getPlaybackReadSource = [&source](ContentKey key, OpenTune::PlaybackReadSource& out) {
+    bindings.getPlaybackReadSource = [&source](ContentKey key, double,
+                                               OpenTune::PlaybackReadSource& out) {
         if (key != source.contentKey)
             return false;
         out = source;
@@ -451,7 +452,7 @@ bool testReclaimWaitsForPublishedViewReaders()
 
     OpenTune::PlaybackReadSource source;
     ProcessorBindings bindings;
-    bindings.getPlaybackReadSource = [&source](ContentKey key,
+    bindings.getPlaybackReadSource = [&source](ContentKey key, double,
                                                OpenTune::PlaybackReadSource& out) {
         if (key != source.contentKey || source.contentSnapshot == nullptr)
             return false;
@@ -534,7 +535,7 @@ bool testEditedStillReplacesPlaybackWhileProcessingDoesNot()
     int replaceCalls = 0;
     OpenTune::PlaybackReadSource source;
     ProcessorBindings b;
-    b.getPlaybackReadSource = [&source](ContentKey key,
+    b.getPlaybackReadSource = [&source](ContentKey key, double,
                                         OpenTune::PlaybackReadSource& out) {
         if (key != source.contentKey || source.contentSnapshot == nullptr)
             return false;

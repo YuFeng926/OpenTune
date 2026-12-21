@@ -61,8 +61,9 @@ public:
     struct RenderPlan
     {
         double targetSampleRate{0.0};
-        // False while CRS source views still belong to another sample rate.
-        // The plan carries the region topology but must not render.
+        // False while the plan rate's source dry view or the identity items'
+        // RenderCache prepared view is not ready. The plan carries the region
+        // topology but must not render.
         bool sourceViewsPrepared{true};
         std::vector<PlaybackRegionRenderItem> items;
     };
@@ -70,6 +71,13 @@ public:
     ~OpenTunePlaybackRenderer() override;
 
     void refreshRenderPlanFromDocument();
+    // Message thread: derives a new plan from the last published plan,
+    // replacing the items whose content keys match with the current role
+    // projections for those keys and merging them in full-plan order.
+    // Publishes nothing when neither the plan nor the role has an item for
+    // any of the keys.
+    void refreshRenderPlanForContent(const ContentKey& key);
+    void refreshRenderPlanForContent(const std::vector<ContentKey>& keys);
     void applyPendingSampleRateUpdate();
 
     // Message-thread pure projection: orders items by playback position,
@@ -163,6 +171,9 @@ private:
     NotePitchAudition::SuppressionView auditionSuppression_;
 
     PlanPublication planPublication_;
+    // Message thread: last published plan, source for content-only updates.
+    // Independent of the three-slot handoff protocol.
+    std::shared_ptr<const RenderPlan> currentPlan_;
     // Debug-only pin for the single audio thread that owns readerSlot_.
 #if JUCE_DEBUG
     juce::Thread::ThreadID renderThreadId_{};
@@ -172,6 +183,15 @@ private:
     std::shared_ptr<RenderPlan> buildRenderPlan(
         std::vector<juce::ARAPlaybackRegion*> playbackRegions,
         double targetSampleRate) const;
+    // Single item builder shared by the full and incremental paths (A1 rate
+    // lookup lives inside here).
+    bool makeRenderItem(const OpenTuneDocumentController::PlaybackRegionProjection& projection,
+                        double targetSampleRate,
+                        PlaybackRegionRenderItem& item) const;
+    // Shared ordered placement/continuity pass: the full path sorts first, the
+    // incremental path keeps the existing order.
+    static void assignPlacementsInOrder(std::vector<PlaybackRegionRenderItem>& items,
+                                        double targetSampleRate);
     void publishRenderPlanFor(std::vector<juce::ARAPlaybackRegion*> playbackRegions,
                               double targetSampleRate);
     void publishRegionTopologyChange();

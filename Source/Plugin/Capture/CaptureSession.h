@@ -59,9 +59,11 @@ using ReplaceWithRenderedFn = std::function<void(juce::AudioBuffer<float>& buffe
                                                   double outputStartSeconds,
                                                   double targetSampleRate)>;
 
-/** Message-thread: resolve the current published PlaybackReadSource for freezing
- *  into the replacement entry. Called while building the published view only. */
-using GetPlaybackReadSourceFn = std::function<bool(ContentKey, PlaybackReadSource&)>;
+/** Message-thread: resolve the current published PlaybackReadSource at the
+ *  requested target sample rate for freezing into the replacement entry.
+ *  Called while building the published view only. */
+using GetPlaybackReadSourceFn = std::function<bool(ContentKey, double targetSampleRate,
+                                                   PlaybackReadSource&)>;
 
 /** Message-thread compaction sink: tell the processor to retire segment content. */
 using RetireSegmentFn = std::function<void(ContentKey segmentContentKey)>;

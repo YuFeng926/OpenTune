@@ -980,9 +980,10 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
             readPlaybackAudio(req, buffer, destStart);
         };
 
-        bindings.getPlaybackReadSource = [this](ContentKey key, PlaybackReadSource& out) {
+        bindings.getPlaybackReadSource = [this](ContentKey key, double targetSampleRate,
+                                                PlaybackReadSource& out) {
             return contentRenderService_ != nullptr
-                && contentRenderService_->getPlaybackReadSource(key, out);
+                && contentRenderService_->getPlaybackReadSourceForRate(key, targetSampleRate, out);
         };
 
         bindings.retireSegment = [this](ContentKey segmentContentKey) {

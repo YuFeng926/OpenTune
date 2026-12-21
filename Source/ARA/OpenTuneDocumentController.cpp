@@ -9,10 +9,8 @@
 #include "../Runtime/ProcessF0Runtime.h"
 #include "../Runtime/ProcessRenderRuntime.h"
 #include "../DSP/F0KeyDetector.h"
-#include "../DSP/ResamplingManager.h"
 #include "../Utils/TimeCoordinate.h"
 #include "../Utils/PlaybackSampleGeometry.h"
-#include "../Utils/SilentGapDetector.h"
 #include "../Utils/PitchCurve.h"
 #include "../Inference/RenderCache.h"
 #include "../Utils/SourceWindow.h"
@@ -37,8 +35,8 @@ namespace OpenTune {
 namespace {
 
 constexpr int kContentPayloadArchiveMagic = 0x4F544143;
-constexpr int kContentPayloadArchiveVersionMin = 3;
-constexpr int kMaxContentPayloadRecords = 4096;
+constexpr int kMinBinaryArchiveRecordBytes = 2 * sizeof(int32_t);
+constexpr int kMinLegacyArchiveRecordBytes = 2; // two NUL-terminated strings
 
 juce::String araDiagnostic(const OpenTuneDocumentController* controller)
 {
@@ -196,11 +194,17 @@ OpenTuneDocumentController::OpenTuneDocumentController(const ARA::PlugIn::PlugIn
     : ARADocumentControllerSpecialisation(entry, instance)
     , appPreferences_({}, [this](auto scheme) { audioEditingSchemeChanged(scheme); })
     , contentRenderService_(std::make_shared<ContentRenderService>())
-    , resamplingManager_(std::make_shared<ResamplingManager>())
     , transportRelay_(std::make_shared<HostTransportRelayState>(*this))
     , renderTerminalRelay_(std::make_shared<RenderTerminalRelay>())
 {
     sharedPlayHeadState_.allowStartupPreRollHold = isWindowsCubase12Host();
+    sourceReadMailbox_ = std::make_shared<AraSourceReadMailbox>();
+    sourceReadMailbox_->controller.store(this, std::memory_order_release);
+    sourceWorker_ = std::make_unique<AraSourceWorker>(
+        [mailbox = sourceReadMailbox_](AraSourceReadJobResult result)
+        {
+            enqueueSourceReadResult(mailbox, std::move(result));
+        });
     ProcessRenderRuntime::getInstance().retainOwner();
     installDocumentRenderExecution();
     f0Flights_.sink = std::make_shared<AraF0DocumentFlights::CompletionSink>(
@@ -221,12 +225,21 @@ OpenTuneDocumentController::~OpenTuneDocumentController()
     requireMessageThread(this, "~OpenTuneDocumentController");
     notePitchAudition_.shutdown();
     documentReception_->controller.store(nullptr, std::memory_order_release);
+    sourceReadMailbox_->controller.store(nullptr, std::memory_order_release);
     AppLogger::logNoThrow(araDiagnostic(this) + "DocumentController destructor begin");
     revokeDocumentF0();
     transportRelay_->revoke();
     renderTerminalRelay_->clear();
     auditionRoute_.keyboardAudition.store(nullptr, std::memory_order_release);
     auditionRoute_.keyboardMixer.store(nullptr, std::memory_order_release);
+    // Fence and stop the source worker before any reader lease or model member
+    // is torn down; no source worker read can outlive this point.
+    cancelAllSourceReads();
+    if (sourceWorker_)
+    {
+        sourceWorker_->shutdown();
+        sourceWorker_.reset();
+    }
 
     // 停止渲染服务：detach execution lease（清 lease、失败收敛排队 job，
     // 等待同步回调和异步 completion 全部归还）。
@@ -247,30 +260,28 @@ void OpenTuneDocumentController::willDestroyDocument(juce::ARADocument*)
     // Revoke the document reception once: render callbacks the runtime still
     // holds resolve it on the message thread and drop late deliveries.
     documentReception_->controller.store(nullptr, std::memory_order_release);
+    sourceReadMailbox_->controller.store(nullptr, std::memory_order_release);
     // Same instant, same fence for the fan-out: subscribers stop receiving
     // signals even when the roles outlive the document.
     renderTerminalRelay_->clear();
+    cancelAllSourceReads();
     revokeDocumentF0();
     transportRelay_->revoke();
     AppLogger::logNoThrow(araDiagnostic(this) + "willDestroyDocument");
 }
 
-std::optional<SourceWindow> OpenTuneDocumentController::readSourceWindowFromArchive(
-    const juce::XmlElement& element,
+std::optional<SourceWindow> OpenTuneDocumentController::resolveArchivedSourceWindow(
+    const AraContentArchive::ArchivedSourceWindow& archivedWindow,
     const juce::ARAAudioSource& parentSource,
-    const ARA::ARARestoreObjectsFilter* hostFilter,
-    int archiveVersion)
+    const AudioSource& source,
+    const ARA::ARARestoreObjectsFilter* hostFilter)
 {
-    auto archived = AraContentArchive::readArchivedSourceWindow(element, archiveVersion);
-    if (!archived.has_value())
-        return std::nullopt;
-
     auto parentId = juce::String(parentSource.getPersistentID());
     if (hostFilter != nullptr)
     {
         for (ARA::ARASize i = 0; i < hostFilter->audioSourceIDsCount; ++i)
         {
-            if (archived->sourcePersistentId != hostFilter->audioSourceArchiveIDs[i])
+            if (archivedWindow.sourcePersistentId != hostFilter->audioSourceArchiveIDs[i])
                 continue;
 
             const auto currentId = juce::String::fromUTF8(hostFilter->audioSourceCurrentIDs != nullptr
@@ -282,7 +293,24 @@ std::optional<SourceWindow> OpenTuneDocumentController::readSourceWindowFromArch
         }
     }
 
-    return SourceWindow{0, std::move(parentId), archived->startSeconds, archived->endSeconds};
+    const SourceWindow window{0, std::move(parentId),
+                              archivedWindow.startSeconds, archivedWindow.endSeconds};
+    const auto& shape = source.getShape();
+    const auto sourceDuration = shape.durationSeconds();
+    if (!std::isfinite(sourceDuration) || window.sourceStartSeconds < 0.0
+        || window.sourceEndSeconds > sourceDuration + 1.0e-6)
+        return std::nullopt;
+
+    // The archived seconds stay authoritative. These addresses only validate the readable span.
+    const auto windowStartSample = TimeCoordinate::secondsToSamplesNearest(
+        window.sourceStartSeconds, shape.sourceSampleRate);
+    const auto windowEndSample = TimeCoordinate::secondsToSamplesNearest(
+        window.sourceEndSeconds, shape.sourceSampleRate);
+    if (windowStartSample < 0 || windowStartSample >= windowEndSample
+        || windowEndSample > shape.numSamples)
+        return std::nullopt;
+
+    return window;
 }
 
 const ContentRenderService* OpenTuneDocumentController::getContentRenderService() const noexcept
@@ -340,14 +368,8 @@ void OpenTuneDocumentController::verifyActiveAuditionOwnership()
 
     const auto activeRegionId = view.target.load(std::memory_order_acquire);
     juce::ARAPlaybackRegion* activeRegion = nullptr;
-    for (const auto& entry : playbackRegions_)
-    {
-        if (entry.regionId == activeRegionId)
-        {
-            activeRegion = entry.playbackRegion;
-            break;
-        }
-    }
+    if (const auto it = playbackRegionsById_.find(activeRegionId); it != playbackRegionsById_.end())
+        activeRegion = it->second;
 
     OpenTuneEditorRenderer* owner = nullptr;
     for (auto* renderer : getDocumentController()->getEditorRenderers<OpenTuneEditorRenderer>())
@@ -505,6 +527,24 @@ OpenTuneDocumentController::getPlaybackRegionProjectionsFor(
     return projections;
 }
 
+std::vector<OpenTuneDocumentController::PlaybackRegionProjection>
+OpenTuneDocumentController::getPlaybackRegionProjectionsForContentKey(const ContentKey& key) const
+{
+    std::vector<PlaybackRegionProjection> projections;
+    const auto it = playbackRegionsByContentKey_.find(key);
+    if (it == playbackRegionsByContentKey_.end())
+        return projections;
+
+    projections.reserve(it->second.size());
+    for (auto* playbackRegion : it->second)
+    {
+        const auto* region = findPlaybackRegion(playbackRegion);
+        if (region != nullptr && region->hasValidPlacement())
+            projections.push_back(makeProjection(*region));
+    }
+    return projections;
+}
+
 int OpenTuneDocumentController::requestReadAudioForPlaybackRegion(
     juce::ARAPlaybackRegion* playbackRegion)
 {
@@ -528,9 +568,7 @@ int OpenTuneDocumentController::requestReadAudioForPlaybackRegion(
                 + std::to_string(source->getShape().numChannels) + ", samples="
                 + std::to_string(source->getShape().numSamples) + ", sampleRate="
                 + std::to_string(source->getShape().sourceSampleRate) + ")";
-        modification->birthState = AudioModificationBirthState::Failed;
-        modification->applyOriginalF0State(OriginalF0State::Failed);
-        applyOriginalF0FailureReasonToModification(modification->contentKey(), reason);
+        failBirth(*modification, reason);
         return -1;
     }
     if (source->getAraAudioSource()->isDeactivatedForUndoHistory()
@@ -544,16 +582,35 @@ int OpenTuneDocumentController::requestReadAudioForPlaybackRegion(
     const auto task = f0Flights_.taskForReceiver(modification->wrapperGeneration);
     const bool hasLiveReceiver = task.value != 0
         && ProcessF0Runtime::getInstance().araAnalysisQueue()->isActive(task);
-    if (sameStamp && (hasLiveReceiver || (hasValidF0 && modification->birthState == AudioModificationBirthState::Ready)))
+    if (modification->birthState == AudioModificationBirthState::Materializing
+        || (sameStamp && (hasLiveReceiver || (hasValidF0 && modification->birthState == AudioModificationBirthState::Ready))))
     {
         AppLogger::log(f0Diagnostic(this, modification->persistentId, modification->birthRevision)
             + "read_audio_same_input");
         return 0;
     }
 
-    const bool materialized = birthContentForModification(*modification, *source, currentStamp);
-    publishDocumentChanges();
-    return materialized ? 1 : -1;
+    if (!source->canReadSamples())
+    {
+        const bool wasPending = modification->analysisContinuationPending;
+        modification->birthState = AudioModificationBirthState::WaitingForSource;
+        modification->analysisContinuationPending = true;
+        if (!wasPending && modification->audioModification != nullptr)
+            modification->audioModification->notifyContentChanged(
+                juce::ARAContentUpdateScopes::tuningIsAffected(), true);
+        publishContentChange(modification->contentKey());
+        return -1;
+    }
+
+    modification->birthState = AudioModificationBirthState::WaitingForSource;
+    modification->analysisContinuationPending = true;
+    resumePendingSourceReads(source);
+    if (modification->birthState == AudioModificationBirthState::Failed)
+    {
+        publishContentChange(modification->contentKey());
+        return -1;
+    }
+    return 1;
 }
 
 void OpenTuneDocumentController::collectPlaybackSnapshots()
@@ -575,7 +632,7 @@ void OpenTuneDocumentController::didUpdateRegionSequenceProperties(juce::ARARegi
     // RegionSequence 属性（颜色）变化：projection 每次从 SDK 对象实时读取
     // getEffectiveColor，无需 wrapper 缓存同步；只发布 presentation。
     juce::ignoreUnused(regionSequence);
-    publishDocumentChanges(false);
+    publishPresentationChange();
 }
 
 void OpenTuneDocumentController::willBeginEditing(juce::ARADocument* document)
@@ -590,9 +647,9 @@ void OpenTuneDocumentController::didEndEditing(juce::ARADocument* document)
 {
     juce::ignoreUnused(document);
     initializePendingNoteTopologies();
-    readRestoredAudio(nullptr);
+    resumePendingSourceReads(nullptr);
     editingTransaction_ = false;
-    publishDocumentChanges();
+    publishLayoutChange();
 }
 
 void OpenTuneDocumentController::didUpdateAudioModificationProperties(juce::ARAAudioModification* audioModification)
@@ -602,8 +659,10 @@ void OpenTuneDocumentController::didUpdateAudioModificationProperties(juce::ARAA
     auto& modification = *findAudioModification(audioModification);
     const bool created = modification.persistentId.isEmpty();
     const auto previousPersistentId = modification.persistentId;
+    const auto previousContentKey = modification.contentKey();
     modification.updateIdentity(audioModification);
     bindAudioModificationIdentity(modification, previousPersistentId);
+    rebindAudioModificationIndex(modification, previousPersistentId, previousContentKey);
     auto* parent = audioModification->getAudioSource();
     if (created)
         AppLogger::log(araDiagnostic(this) + "createAudioModification persistentID="
@@ -617,9 +676,9 @@ void OpenTuneDocumentController::didUpdateAudioModificationProperties(juce::ARAA
     if (created)
         modification.registerNoteTopologyInitialization(
             AudioEditingScheme::usesNotesPrimaryScheme(appPreferences_.getAudioEditingScheme()));
-    // Note: birthContentForModification() called lazily on read request, not here
+    // Note: source birth is prepared lazily by resumePendingSourceReads, not here
 
-    publishDocumentChanges();
+    publishContentChange(modification.contentKey());
 }
 
 void OpenTuneDocumentController::willDeactivateAudioModificationForUndoHistory(
@@ -631,7 +690,23 @@ void OpenTuneDocumentController::willDeactivateAudioModificationForUndoHistory(
         + "deactivateAudioModificationForUndoHistory edge="
         + (deactivate ? "active->inactive reason=ModificationUndo" : "inactive->active"));
     if (deactivate)
-        revokeF0Reception(modification);
+        suspendF0Reception(modification);
+}
+
+void OpenTuneDocumentController::didDeactivateAudioModificationForUndoHistory(
+    juce::ARAAudioModification* audioModification, bool deactivate)
+{
+    jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
+    if (deactivate)
+        return;
+    auto& modification = *findAudioModification(audioModification);
+    auto* source = findAudioSource(modification.audioModification->getAudioSource());
+    if (source == nullptr || !source->canReadSamples()
+        || getDocumentController() == nullptr
+        || getDocumentController()->isHostEditingDocument())
+        return;
+    if (resumePendingSourceReads(source))
+        publishLayoutChange();
 }
 
 void OpenTuneDocumentController::willDestroyAudioModification(juce::ARAAudioModification* audioModification)
@@ -643,27 +718,33 @@ void OpenTuneDocumentController::willDestroyAudioModification(juce::ARAAudioModi
     removeCRSArtifactsForModification(modification);
     renderTerminalRelay_->forgetContent(modification.contentKey());
 
-    // The host has already destroyed the associated playback regions.
+    // The host has already destroyed the associated playback regions (their
+    // removal notifications emptied the key index). Drop the key's index entry
+    // without touching possibly destroyed region handles.
     // Keep the persistent ID to ContentKey mapping for a future wrapper.
+    const auto contentKey = modification.contentKey();
+    if (contentKey.isValid())
+        playbackRegionsByContentKey_.erase(contentKey);
+    unindexAudioModification(modification);
     audioModifications_.remove_if([audioModification](const AudioModification& m)
                                   {
                                       return m.audioModification == audioModification;
                                   });
 
-    publishDocumentChanges();
+    publishContentChange(contentKey);
 }
 
 void OpenTuneDocumentController::didUpdatePlaybackRegionProperties(juce::ARAPlaybackRegion* playbackRegion)
 {
     verifyActiveAuditionOwnership();
     ensurePlaybackRegion(playbackRegion);
-    publishDocumentChanges();
+    publishLayoutChange();
 }
 
 void OpenTuneDocumentController::willDestroyPlaybackRegion(juce::ARAPlaybackRegion* playbackRegion)
 {
     removePlaybackRegion(playbackRegion);
-    publishDocumentChanges();
+    publishLayoutChange();
 }
 
 void OpenTuneDocumentController::didAddPlaybackRegionToAudioModification(
@@ -673,7 +754,7 @@ void OpenTuneDocumentController::didAddPlaybackRegionToAudioModification(
     // 归属 relationship 由 SDK object 持有，不再写 wrapper 缓存字段；
     // 只保留 host pointer 生命周期索引。
     ensurePlaybackRegion(playbackRegion);
-    publishDocumentChanges();
+    publishLayoutChange();
 }
 
 void OpenTuneDocumentController::didAddAudioSourceToDocument(juce::ARADocument* /*document*/, juce::ARAAudioSource* audioSource)
@@ -688,15 +769,29 @@ void OpenTuneDocumentController::didUpdateAudioSourceProperties(juce::ARAAudioSo
     jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
     auto& source = ensureAudioSource(audioSource);
     const auto previousPersistentId = source.getIdentity().persistentId;
+    const auto previousShape = source.getShape();
     source.updateFrom(audioSource);
     if (previousPersistentId != source.getIdentity().persistentId)
         AppLogger::log(araDiagnostic(this) + "rebind_audio_source previous="
             + previousPersistentId.quoted() + " current=" + source.getIdentity().persistentId.quoted());
+    if (!(source.getShape() == previousShape))
+    {
+        AppLogger::log(araDiagnostic(this) + "audio_source_shape_changed source="
+            + source.getIdentity().persistentId.quoted()
+            + " sampleRate=" + juce::String(previousShape.sourceSampleRate) + "->"
+            + juce::String(source.getShape().sourceSampleRate)
+            + " channels=" + juce::String(previousShape.numChannels) + "->"
+            + juce::String(source.getShape().numChannels)
+            + " samples=" + juce::String(previousShape.numSamples) + "->"
+            + juce::String(source.getShape().numSamples));
+        cancelSourceReads(source);
+        invalidateAudioSourceContent(source);
+    }
     for (auto& modification : audioModifications_)
         if (modification.audioModification != nullptr && modification.audioModification->getAudioSource() == audioSource)
             modification.attachSource(source);
 
-    publishDocumentChanges();
+    publishContentChangeForSource(audioSource);
 }
 
 void OpenTuneDocumentController::doUpdateAudioSourceContent(juce::ARAAudioSource* audioSource,
@@ -708,20 +803,27 @@ void OpenTuneDocumentController::doUpdateAudioSourceContent(juce::ARAAudioSource
         auto& source = *findAudioSource(audioSource);
         AppLogger::log(araDiagnostic(this) + "audio_source_samples_changed source="
             + source.getIdentity().persistentId.quoted() + " reason=SamplesChanged");
-        abortSourceF0(source, AraF0Abort::SamplesChanged);
-        source.incrementSampleContentGeneration();
-        for (auto& modification : audioModifications_)
-        {
-            if (modification.hasContentState()
-                && modification.audioModification->getAudioSource() == audioSource)
-            {
-                removeCRSArtifactsForModification(modification);
-                modification.clearOriginalAnalysis();
-            }
-        }
+        cancelSourceReads(source);
+        invalidateAudioSourceContent(source);
     }
 
-    publishDocumentChanges();
+    publishContentChangeForSource(audioSource);
+}
+
+void OpenTuneDocumentController::invalidateAudioSourceContent(AudioSource& source)
+{
+    jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
+    source.incrementContentVersion();
+    abortSourceF0(source, AraF0Abort::SamplesChanged);
+    for (auto& modification : audioModifications_)
+    {
+        if (modification.hasContentState()
+            && modification.audioModification->getAudioSource() == source.getAraAudioSource())
+        {
+            removeCRSArtifactsForModification(modification);
+            modification.clearOriginalAnalysis();
+        }
+    }
 }
 
 void OpenTuneDocumentController::willEnableAudioSourceSamplesAccess(juce::ARAAudioSource* audioSource,
@@ -736,8 +838,8 @@ void OpenTuneDocumentController::willEnableAudioSourceSamplesAccess(juce::ARAAud
     if (enable)
         return;
 
+    cancelSourceReads(source);
     abortSourceF0(source, AraF0Abort::SamplesDisabled);
-    source.incrementSampleContentGeneration();
     source.clearReaderLease();
 }
 
@@ -749,12 +851,12 @@ void OpenTuneDocumentController::didEnableAudioSourceSamplesAccess(juce::ARAAudi
     {
         auto& source = *findAudioSource(audioSource);
         source.createReaderLease();
-        // Inside an edit, didEndEditing reads the completed graph.
+        // Inside an edit, didEndEditing resumes the completed graph.
         if (!getDocumentController()->isHostEditingDocument())
-            readRestoredAudio(&source);
+            resumePendingSourceReads(&source);
     }
 
-    publishDocumentChanges();
+    publishLayoutChange();
 }
 
 void OpenTuneDocumentController::willDeactivateAudioSourceForUndoHistory(juce::ARAAudioSource* audioSource,
@@ -768,8 +870,8 @@ void OpenTuneDocumentController::willDeactivateAudioSourceForUndoHistory(juce::A
     if (!deactivate)
         return;
 
+    cancelSourceReads(source);
     abortSourceF0(source, AraF0Abort::SourceUndo);
-    source.incrementSampleContentGeneration();
     source.clearReaderLease();
 }
 
@@ -777,9 +879,14 @@ void OpenTuneDocumentController::didDeactivateAudioSourceForUndoHistory(juce::AR
                                                                        bool deactivate)
 {
     jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
-    // The host can retain its sample grant across undo/redo. Restore only the reader here.
-    if (!deactivate && audioSource->isSampleAccessEnabled())
-        findAudioSource(audioSource)->createReaderLease();
+    // The host can retain its sample grant across undo/redo. Restore the reader here.
+    if (deactivate || !audioSource->isSampleAccessEnabled())
+        return;
+
+    auto& source = *findAudioSource(audioSource);
+    source.createReaderLease();
+    if (!getDocumentController()->isHostEditingDocument())
+        resumePendingSourceReads(&source);
 }
 
 void OpenTuneDocumentController::willRemovePlaybackRegionFromAudioModification(
@@ -788,7 +895,7 @@ void OpenTuneDocumentController::willRemovePlaybackRegionFromAudioModification(
 {
     juce::ignoreUnused(audioModification);
     removePlaybackRegion(playbackRegion);
-    publishDocumentChanges();
+    publishLayoutChange();
 }
 
 void OpenTuneDocumentController::willDestroyAudioSource(juce::ARAAudioSource* audioSource)
@@ -797,6 +904,7 @@ void OpenTuneDocumentController::willDestroyAudioSource(juce::ARAAudioSource* au
     const auto& destroyedSource = *findAudioSource(audioSource);
     AppLogger::log(araDiagnostic(this) + "destroyAudioSource persistentID="
         + destroyedSource.getIdentity().persistentId.quoted() + " reason=Orphaned");
+    cancelSourceReads(destroyedSource);
     abortSourceF0(destroyedSource, AraF0Abort::Orphaned);
     // All modifications have already been destroyed. Erasing the source destroys its reader.
     audioSources_.erase(std::remove_if(audioSources_.begin(), audioSources_.end(),
@@ -806,7 +914,7 @@ void OpenTuneDocumentController::willDestroyAudioSource(juce::ARAAudioSource* au
                                        }),
                         audioSources_.end());
 
-    publishDocumentChanges();
+    publishPresentationChange();
 }
 
 bool OpenTuneDocumentController::doRestoreObjectsFromStream(juce::ARAInputStream& input,
@@ -867,9 +975,13 @@ bool OpenTuneDocumentController::doRestoreObjectsFromStream(juce::ARAInputStream
         return finish(false, 0, " reason=archive_header_read");
     if (magic != kContentPayloadArchiveMagic)
         return finish(false, 0, " reason=archive_magic");
-    if (version < kContentPayloadArchiveVersionMin || version > AraContentArchive::kVersion)
+    if (version < AraContentArchive::kVersionMin || version > AraContentArchive::kVersion)
         return finish(false, 0, " reason=archive_version version=" + juce::String(version));
-    if (bindingCount < 0 || bindingCount > kMaxContentPayloadRecords)
+    const int64_t remainingBytes = input.getTotalLength() - input.getPosition();
+    const int64_t minRecordBytes = version >= AraContentArchive::kVersion
+        ? kMinBinaryArchiveRecordBytes : kMinLegacyArchiveRecordBytes;
+    if (bindingCount < 0
+        || static_cast<int64_t>(bindingCount) > remainingBytes / minRecordBytes)
         return finish(false, 0, " reason=archive_record_count records=" + juce::String(bindingCount));
     AppLogger::log(logPrefix + " version=" + juce::String(version) + " records=" + juce::String(bindingCount));
 
@@ -880,64 +992,125 @@ bool OpenTuneDocumentController::doRestoreObjectsFromStream(juce::ARAInputStream
         AraContentArchive::RestoredModificationContent restored;
     };
     std::vector<PendingRestore> pending;
-    pending.reserve(bindingCount);
+    const auto findTarget = [&](const juce::String& archivedId) -> AudioModification*
+    {
+        auto* araTarget = filter->getAudioModificationToRestoreStateWithID<juce::ARAAudioModification>(
+            archivedId.toRawUTF8());
+        return araTarget != nullptr ? findAudioModification(araTarget) : nullptr;
+    };
     for (int i = 0; i < bindingCount; ++i)
     {
-        const auto start = input.getPosition();
-        const auto archivedId = input.readString();
-        const auto xmlString = input.readString();
-        auto record = " record=" + juce::String(i) + " archive=" + archivedId.quoted();
-        const auto reject = [&](const char* reason) {
-            return finish(false, 0, record + " decode=failed reason=" + reason);
-        };
-        if (input.failed()
-            || input.getPosition() - start != static_cast<juce::int64>(archivedId.getNumBytesAsUTF8() + xmlString.getNumBytesAsUTF8() + 2))
-            return reject("archive_record_read");
-
-        auto* araTarget = filter->getAudioModificationToRestoreStateWithID<juce::ARAAudioModification>(archivedId.toRawUTF8());
-        auto* target = araTarget != nullptr ? findAudioModification(araTarget) : nullptr;
-        if (target == nullptr)
+        const auto recordStart = input.getPosition();
+        if (version >= AraContentArchive::kVersion)
         {
-            AppLogger::log(logPrefix + record + " decode=skipped_no_target");
-            continue;
+            const int idLength = input.readInt();
+            if (input.failed() || input.getPosition() != recordStart + static_cast<int64_t>(sizeof(int32_t))
+                || idLength <= 0
+                || static_cast<int64_t>(idLength)
+                    > input.getTotalLength() - input.getPosition())
+                return finish(false, 0, " record=" + juce::String(i)
+                    + " decode=failed reason=archive_record_id_length");
+            juce::MemoryBlock idBytes(static_cast<size_t>(idLength));
+            if (input.read(idBytes.getData(), idLength) != idLength || input.failed())
+                return finish(false, 0, " record=" + juce::String(i)
+                    + " decode=failed reason=archive_record_id_read");
+            const auto archivedId = juce::String::fromUTF8(
+                static_cast<const char*>(idBytes.getData()), idLength);
+            auto record = " record=" + juce::String(i) + " archive=" + archivedId.quoted();
+            const int payloadLength = input.readInt();
+            if (input.failed() || input.getPosition() != recordStart
+                    + static_cast<int64_t>(sizeof(int32_t)) + idLength
+                    + static_cast<int64_t>(sizeof(int32_t))
+                || payloadLength < 0
+                || static_cast<int64_t>(payloadLength)
+                    > input.getTotalLength() - input.getPosition())
+                return finish(false, 0, record
+                    + " decode=failed reason=archive_record_payload_length");
+            const auto payloadStart = input.getPosition();
+
+            // Unmatched records are skipped by position: their payload is never
+            // read or decoded.
+            auto* target = findTarget(archivedId);
+            if (target == nullptr)
+            {
+                AppLogger::log(logPrefix + record + " decode=skipped_no_target");
+                input.setPosition(payloadStart + payloadLength);
+                continue;
+            }
+
+            juce::MemoryBlock payload(static_cast<size_t>(payloadLength));
+            if (input.read(payload.getData(), payloadLength) != payloadLength || input.failed())
+                return finish(false, 0, record + " decode=failed reason=archive_record_payload_read");
+            auto decodedPayload = AraContentArchive::restoreAudioModificationContentBinary(payload);
+            if (!decodedPayload.has_value())
+                return finish(false, 0, record + " decode=failed reason=modification_payload");
+
+            auto* parent = target->audioModification->getAudioSource();
+            record += " current=" + target->persistentId.quoted()
+                + " parent=" + juce::String(parent->getPersistentID()).quoted();
+            const auto* source = findAudioSource(parent);
+            if (source == nullptr)
+                return finish(false, 0, record + " decode=failed reason=missing_live_parent");
+            auto sourceWindow = resolveArchivedSourceWindow(
+                decodedPayload->window, *parent, *source, hostFilter);
+            if (!sourceWindow.has_value())
+                return finish(false, 0, record + " decode=failed reason=source_window_or_parent_mapping");
+            decodedPayload->content.sourceWindow = std::move(*sourceWindow);
+            AppLogger::log(logPrefix + record + " decode=ok analysis_state="
+                + juce::String(static_cast<int>(decodedPayload->content.analysis.originalF0State))
+                + " continuation=" + (decodedPayload->analysisContinuationPending ? "true" : "false"));
+            pending.push_back({*target, *source, AraContentArchive::RestoredModificationContent{
+                std::move(decodedPayload->content),
+                decodedPayload->analysisContinuationPending,
+                std::move(decodedPayload->originalF0InputStamp)}});
         }
+        else
+        {
+            const auto archivedId = input.readString();
+            const auto xmlString = input.readString();
+            auto record = " record=" + juce::String(i) + " archive=" + archivedId.quoted();
+            const auto reject = [&](const char* reason) {
+                return finish(false, 0, record + " decode=failed reason=" + reason);
+            };
+            if (input.failed()
+                || input.getPosition() - recordStart != static_cast<juce::int64>(archivedId.getNumBytesAsUTF8() + xmlString.getNumBytesAsUTF8() + 2))
+                return reject("archive_record_read");
 
-        auto* parent = target->audioModification->getAudioSource();
-        record += " current=" + target->persistentId.quoted()
-            + " parent=" + juce::String(parent->getPersistentID()).quoted();
-        const auto* source = findAudioSource(parent);
-        if (source == nullptr)
-            return reject("missing_live_parent");
-        const auto xml = juce::XmlDocument::parse(xmlString);
-        if (xml == nullptr || !xml->hasTagName("AudioModificationContent"))
-            return reject("modification_xml");
-        auto sourceWindow = readSourceWindowFromArchive(*xml, *parent, hostFilter, version);
-        if (!sourceWindow.has_value())
-            return reject("source_window_or_parent_mapping");
+            auto* target = findTarget(archivedId);
+            if (target == nullptr)
+            {
+                AppLogger::log(logPrefix + record + " decode=skipped_no_target");
+                continue;
+            }
 
-        const auto& shape = source->getShape();
-        const auto sourceDuration = shape.durationSeconds();
-        if (!std::isfinite(sourceDuration) || sourceWindow->sourceStartSeconds < 0.0
-            || sourceWindow->sourceEndSeconds > sourceDuration + 1.0e-6)
-            return reject("source_window_outside_parent");
-
-        // The archived seconds stay authoritative. These addresses only validate the readable span.
-        const auto windowStartSample = TimeCoordinate::secondsToSamplesNearest(
-            sourceWindow->sourceStartSeconds, shape.sourceSampleRate);
-        const auto windowEndSample = TimeCoordinate::secondsToSamplesNearest(
-            sourceWindow->sourceEndSeconds, shape.sourceSampleRate);
-        if (windowStartSample < 0 || windowStartSample >= windowEndSample || windowEndSample > shape.numSamples)
-            return reject("source_window_unreadable");
-
-        auto restored = AraContentArchive::restoreAudioModificationContent(
-            *xml, std::move(*sourceWindow), version);
-        if (!restored.has_value())
-            return reject("modification_content");
-        AppLogger::log(logPrefix + record + " decode=ok analysis_state="
-            + juce::String(static_cast<int>(restored->content.analysis.originalF0State))
-            + " continuation=" + (restored->analysisContinuationPending ? "true" : "false"));
-        pending.push_back({*target, *source, std::move(*restored)});
+            auto* parent = target->audioModification->getAudioSource();
+            record += " current=" + target->persistentId.quoted()
+                + " parent=" + juce::String(parent->getPersistentID()).quoted();
+            const auto* source = findAudioSource(parent);
+            if (source == nullptr)
+                return reject("missing_live_parent");
+            const auto xml = juce::XmlDocument::parse(xmlString);
+            if (xml == nullptr || !xml->hasTagName("AudioModificationContent"))
+                return reject("modification_xml");
+            const auto archivedWindow = AraContentArchive::readArchivedSourceWindow(*xml, version);
+            if (!archivedWindow.has_value())
+                return reject("source_window_or_parent_mapping");
+            auto sourceWindow = resolveArchivedSourceWindow(*archivedWindow, *parent, *source, hostFilter);
+            if (!sourceWindow.has_value())
+                return reject("source_window_or_parent_mapping");
+            auto restored = AraContentArchive::restoreAudioModificationContent(
+                *xml, std::move(*sourceWindow), version);
+            if (!restored.has_value())
+                return reject("modification_content");
+            AppLogger::log(logPrefix + record + " decode=ok analysis_state="
+                + juce::String(static_cast<int>(restored->content.analysis.originalF0State))
+                + " continuation=" + (restored->analysisContinuationPending ? "true" : "false"));
+            pending.push_back({*target, *source, std::move(*restored)});
+        }
     }
+
+    if (input.failed() || input.getPosition() != input.getTotalLength())
+        return finish(false, 0, " reason=archive_trailing_bytes");
 
     const bool notesPrimary = AudioEditingScheme::usesNotesPrimaryScheme(appPreferences_.getAudioEditingScheme());
     for (auto& entry : pending)
@@ -983,7 +1156,7 @@ bool OpenTuneDocumentController::doRestoreObjectsFromStream(juce::ARAInputStream
 
     // The host initiated the restore. Publish the completed batch to internal views only.
     if (!pending.empty())
-        publishDocumentChanges();
+        publishLayoutChange();
     return finish(true, pending.size(), {});
 }
 
@@ -1014,16 +1187,18 @@ bool OpenTuneDocumentController::doStoreObjectsToStream(juce::ARAOutputStream& o
         + modificationIds.joinIntoString(", ") + "] records="
         + juce::String(static_cast<juce::uint64>(bindings.size())));
 
-    if (bindings.size() > static_cast<size_t>(kMaxContentPayloadRecords))
+    if (bindings.size() > static_cast<size_t>(std::numeric_limits<int>::max()))
         return false;
-
     bool ok = output.writeInt(kContentPayloadArchiveMagic);
     ok = output.writeInt(AraContentArchive::kVersion) && ok;
     ok = output.writeInt(static_cast<int>(bindings.size())) && ok;
 
     for (const auto* modification : bindings)
     {
-        ok = output.writeString(modification->persistentId) && ok;
+        const auto idLength = modification->persistentId.getNumBytesAsUTF8();
+        if (modification->persistentId.isEmpty()
+            || idLength > static_cast<size_t>(std::numeric_limits<int>::max()))
+            return false;
 
         // The archived stamp names the source the archived analysis belongs to:
         // the live alias at save time plus the runtime input identity.
@@ -1032,12 +1207,19 @@ bool OpenTuneDocumentController::doStoreObjectsToStream(juce::ARAOutputStream& o
             source != nullptr && modification->originalF0InputStamp.has_value())
             archivedStamp = makeArchiveComparableStamp(*modification->originalF0InputStamp, *source);
 
-        juce::XmlElement el("AudioModificationContent");
-        AraContentArchive::serializeAudioModificationContent(*modification->content,
-                                                              modification->analysisContinuationPending,
-                                                              archivedStamp,
-                                                              el);
-        ok = output.writeString(el.toString()) && ok;
+        juce::MemoryBlock payload;
+        if (!AraContentArchive::serializeAudioModificationContentBinary(
+                *modification->content,
+                modification->analysisContinuationPending,
+                archivedStamp,
+                payload)
+            || payload.getSize() > static_cast<size_t>(std::numeric_limits<int>::max()))
+            return false;
+
+        ok = output.writeInt(static_cast<int>(idLength)) && ok;
+        ok = output.write(modification->persistentId.toRawUTF8(), idLength) && ok;
+        ok = output.writeInt(static_cast<int>(payload.getSize())) && ok;
+        ok = output.write(payload.getData(), payload.getSize()) && ok;
     }
 
     return ok;
@@ -1071,6 +1253,7 @@ juce::ARAAudioModification* OpenTuneDocumentController::doCreateAudioModificatio
     }
 
     audioModifications_.push_back(std::move(dto));
+    indexAudioModification(audioModifications_.back());
     return modification;
 }
 
@@ -1115,12 +1298,89 @@ AudioSource& OpenTuneDocumentController::ensureAudioSource(juce::ARAAudioSource*
 
 AudioModification* OpenTuneDocumentController::findAudioModification(const juce::String& persistentId)
 {
-    const auto it = std::find_if(audioModifications_.begin(), audioModifications_.end(),
-                                 [&persistentId](const AudioModification& modification)
-                                 {
-                                     return modification.persistentId == persistentId;
-                                 });
-    return it != audioModifications_.end() ? &*it : nullptr;
+    if (persistentId.isEmpty())
+        return nullptr;
+    const auto it = audioModificationsByPersistentId_.find(persistentId);
+    return it != audioModificationsByPersistentId_.end() ? it->second : nullptr;
+}
+
+void OpenTuneDocumentController::indexAudioModification(AudioModification& modification)
+{
+    if (modification.audioModification != nullptr)
+        audioModificationsByHandle_[modification.audioModification] = &modification;
+    if (modification.persistentId.isNotEmpty())
+        audioModificationsByPersistentId_[modification.persistentId] = &modification;
+    if (modification.contentKey().isValid())
+        audioModificationsByContentKey_[modification.contentKey()] = &modification;
+}
+
+void OpenTuneDocumentController::unindexAudioModification(AudioModification& modification)
+{
+    if (modification.audioModification != nullptr)
+    {
+        const auto handleIt = audioModificationsByHandle_.find(modification.audioModification);
+        if (handleIt != audioModificationsByHandle_.end() && handleIt->second == &modification)
+            audioModificationsByHandle_.erase(handleIt);
+    }
+    if (modification.persistentId.isNotEmpty())
+    {
+        const auto idIt = audioModificationsByPersistentId_.find(modification.persistentId);
+        if (idIt != audioModificationsByPersistentId_.end() && idIt->second == &modification)
+            audioModificationsByPersistentId_.erase(idIt);
+    }
+    const auto key = modification.contentKey();
+    if (key.isValid())
+    {
+        const auto keyIt = audioModificationsByContentKey_.find(key);
+        if (keyIt != audioModificationsByContentKey_.end() && keyIt->second == &modification)
+            audioModificationsByContentKey_.erase(keyIt);
+    }
+}
+
+void OpenTuneDocumentController::rebindAudioModificationIndex(
+    AudioModification& modification,
+    const juce::String& previousPersistentId,
+    const ContentKey& previousContentKey)
+{
+    if (modification.audioModification != nullptr)
+        audioModificationsByHandle_[modification.audioModification] = &modification;
+
+    if (previousPersistentId.isNotEmpty() && previousPersistentId != modification.persistentId)
+    {
+        const auto idIt = audioModificationsByPersistentId_.find(previousPersistentId);
+        if (idIt != audioModificationsByPersistentId_.end() && idIt->second == &modification)
+            audioModificationsByPersistentId_.erase(idIt);
+    }
+    if (modification.persistentId.isNotEmpty())
+        audioModificationsByPersistentId_[modification.persistentId] = &modification;
+
+    const auto currentContentKey = modification.contentKey();
+    if (previousContentKey == currentContentKey)
+        return;
+
+    if (previousContentKey.isValid())
+    {
+        const auto keyIt = audioModificationsByContentKey_.find(previousContentKey);
+        if (keyIt != audioModificationsByContentKey_.end() && keyIt->second == &modification)
+            audioModificationsByContentKey_.erase(keyIt);
+    }
+    if (currentContentKey.isValid())
+        audioModificationsByContentKey_[currentContentKey] = &modification;
+
+    if (previousContentKey.isValid())
+    {
+        const auto moved = takePlaybackRegionsForContentKey(modification, previousContentKey);
+        if (currentContentKey.isValid())
+            for (auto* playbackRegion : moved)
+                indexPlaybackRegionForContent(playbackRegion, currentContentKey);
+        return;
+    }
+
+    // First binding: regions may already be registered while the identity was empty.
+    if (currentContentKey.isValid())
+        for (const auto& entry : playbackRegions_)
+            if (entry.first->getAudioModification() == modification.audioModification)
+                indexPlaybackRegionForContent(entry.first, currentContentKey);
 }
 
 ContentKey OpenTuneDocumentController::makeAudioModificationContentKey(const juce::String& persistentId)
@@ -1186,12 +1446,8 @@ void OpenTuneDocumentController::bindAudioModificationIdentity(AudioModification
 
 const AudioModification* OpenTuneDocumentController::findAudioModification(juce::ARAAudioModification* audioModification) const
 {
-    const auto it = std::find_if(audioModifications_.begin(), audioModifications_.end(),
-                                 [audioModification](const AudioModification& modification)
-                                 {
-                                     return modification.audioModification == audioModification;
-                                 });
-    return it != audioModifications_.end() ? &*it : nullptr;
+    const auto it = audioModificationsByHandle_.find(audioModification);
+    return it != audioModificationsByHandle_.end() ? it->second : nullptr;
 }
 
 AudioModification* OpenTuneDocumentController::findAudioModification(juce::ARAAudioModification* audioModification)
@@ -1202,54 +1458,91 @@ AudioModification* OpenTuneDocumentController::findAudioModification(juce::ARAAu
 
 AudioModification* OpenTuneDocumentController::findAudioModificationByContentKey(const ContentKey& key)
 {
-    const auto it = std::find_if(audioModifications_.begin(), audioModifications_.end(),
-                                 [&key](const AudioModification& modification)
-                                 {
-                                     return modification.contentKey() == key;
-                                 });
-    return it != audioModifications_.end() ? &*it : nullptr;
+    if (!key.isValid())
+        return nullptr;
+    const auto it = audioModificationsByContentKey_.find(key);
+    return it != audioModificationsByContentKey_.end() ? it->second : nullptr;
 }
 
 const AudioModification* OpenTuneDocumentController::findAudioModificationByContentKey(const ContentKey& key) const
 {
-    const auto it = std::find_if(audioModifications_.begin(), audioModifications_.end(),
-                                 [&key](const AudioModification& modification)
-                                 {
-                                     return modification.contentKey() == key;
-                                 });
-    return it != audioModifications_.end() ? &*it : nullptr;
+    if (!key.isValid())
+        return nullptr;
+    const auto it = audioModificationsByContentKey_.find(key);
+    return it != audioModificationsByContentKey_.end() ? it->second : nullptr;
+}
+
+void OpenTuneDocumentController::indexPlaybackRegionForContent(juce::ARAPlaybackRegion* playbackRegion,
+                                                               const ContentKey& key)
+{
+    if (!key.isValid() || playbackRegion == nullptr)
+        return;
+    auto& handles = playbackRegionsByContentKey_[key];
+    if (std::find(handles.begin(), handles.end(), playbackRegion) == handles.end())
+        handles.push_back(playbackRegion);
+}
+
+void OpenTuneDocumentController::unindexPlaybackRegionForContent(juce::ARAPlaybackRegion* playbackRegion,
+                                                                 const ContentKey& key)
+{
+    if (!key.isValid() || playbackRegion == nullptr)
+        return;
+    const auto it = playbackRegionsByContentKey_.find(key);
+    if (it == playbackRegionsByContentKey_.end())
+        return;
+    auto& handles = it->second;
+    handles.erase(std::remove(handles.begin(), handles.end(), playbackRegion), handles.end());
+    if (handles.empty())
+        playbackRegionsByContentKey_.erase(it);
+}
+
+std::vector<juce::ARAPlaybackRegion*> OpenTuneDocumentController::takePlaybackRegionsForContentKey(
+    const AudioModification& modification, const ContentKey& key)
+{
+    std::vector<juce::ARAPlaybackRegion*> detached;
+    if (!key.isValid() || modification.audioModification == nullptr)
+        return detached;
+    const auto it = playbackRegionsByContentKey_.find(key);
+    if (it == playbackRegionsByContentKey_.end())
+        return detached;
+
+    auto& handles = it->second;
+    handles.erase(std::remove_if(handles.begin(), handles.end(), [&](juce::ARAPlaybackRegion* handle) {
+        if (handle->getAudioModification() != modification.audioModification)
+            return false;
+        detached.push_back(handle);
+        return true;
+    }), handles.end());
+    if (handles.empty())
+        playbackRegionsByContentKey_.erase(it);
+    return detached;
 }
 
 PlaybackRegion* OpenTuneDocumentController::findPlaybackRegion(juce::ARAPlaybackRegion* playbackRegion)
 {
-    const auto it = std::find_if(playbackRegions_.begin(), playbackRegions_.end(),
-                                 [playbackRegion](const PlaybackRegion& region)
-                                 {
-                                     return region.playbackRegion == playbackRegion;
-                                 });
-    return it != playbackRegions_.end() ? &*it : nullptr;
+    const auto it = playbackRegions_.find(playbackRegion);
+    return it != playbackRegions_.end() ? &it->second : nullptr;
 }
 
 const PlaybackRegion* OpenTuneDocumentController::findPlaybackRegion(juce::ARAPlaybackRegion* playbackRegion) const
 {
-    const auto it = std::find_if(playbackRegions_.begin(), playbackRegions_.end(),
-                                 [playbackRegion](const PlaybackRegion& region)
-                                 {
-                                     return region.playbackRegion == playbackRegion;
-                                 });
-    return it != playbackRegions_.end() ? &*it : nullptr;
+    const auto it = playbackRegions_.find(playbackRegion);
+    return it != playbackRegions_.end() ? &it->second : nullptr;
 }
 
 PlaybackRegion& OpenTuneDocumentController::ensurePlaybackRegion(juce::ARAPlaybackRegion* playbackRegion)
 {
-    if (auto* existing = findPlaybackRegion(playbackRegion))
-        return *existing;
+    if (const auto existing = playbackRegions_.find(playbackRegion); existing != playbackRegions_.end())
+        return existing->second;
 
     PlaybackRegion region;
     region.playbackRegion = playbackRegion;
     region.regionId = nextPlaybackRegionId_++;
-    playbackRegions_.push_back(std::move(region));
-    return playbackRegions_.back();
+    auto it = playbackRegions_.emplace(playbackRegion, region).first;
+    playbackRegionsById_.emplace(it->second.regionId, playbackRegion);
+    if (const auto* modification = findAudioModification(playbackRegion->getAudioModification()))
+        indexPlaybackRegionForContent(playbackRegion, modification->contentKey());
+    return it->second;
 }
 
 OpenTuneDocumentController::PlaybackRegionProjection
@@ -1292,7 +1585,7 @@ OpenTuneDocumentController::makeProjection(const PlaybackRegion& placement) cons
     return projection;
 }
 
-void OpenTuneDocumentController::publishDocumentChanges(bool refreshRenderPlans)
+void OpenTuneDocumentController::publishLayoutChange()
 {
     jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
     // Inside an editing transaction the changes stay unpublished: the
@@ -1301,12 +1594,63 @@ void OpenTuneDocumentController::publishDocumentChanges(bool refreshRenderPlans)
         return;
 
     presentationChanges_.sendChangeMessage();
-    if (refreshRenderPlans)
+    if (auto* araDocumentController = getDocumentController())
+        for (auto* renderer : araDocumentController->getPlaybackRenderers<juce::ARAPlaybackRenderer>())
+            static_cast<OpenTunePlaybackRenderer*>(renderer)->refreshRenderPlanFromDocument();
+    collectPlaybackSnapshots();
+}
+
+void OpenTuneDocumentController::publishContentChange(ContentKey key)
+{
+    publishContentChanges({key});
+}
+
+void OpenTuneDocumentController::publishContentChanges(const std::vector<ContentKey>& keys)
+{
+    jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
+    if (editingTransaction_)
+        return;
+
+    presentationChanges_.sendChangeMessage();
+    std::vector<ContentKey> affectedKeys;
+    affectedKeys.reserve(keys.size());
+    for (const auto& key : keys)
     {
-        if (auto* araDocumentController = getDocumentController())
-            for (auto* renderer : araDocumentController->getPlaybackRenderers<juce::ARAPlaybackRenderer>())
-                static_cast<OpenTunePlaybackRenderer*>(renderer)->refreshRenderPlanFromDocument();
+        if (!key.isValid())
+            continue;
+        if (std::find(affectedKeys.begin(), affectedKeys.end(), key) != affectedKeys.end())
+            continue;
+        affectedKeys.push_back(key);
     }
+    if (auto* araDocumentController = getDocumentController())
+        if (!affectedKeys.empty())
+            for (auto* renderer : araDocumentController->getPlaybackRenderers<juce::ARAPlaybackRenderer>())
+                static_cast<OpenTunePlaybackRenderer*>(renderer)->refreshRenderPlanForContent(affectedKeys);
+    collectPlaybackSnapshots();
+}
+
+void OpenTuneDocumentController::publishContentChangeForSource(juce::ARAAudioSource* audioSource)
+{
+    std::vector<ContentKey> keys;
+    for (const auto& modification : audioModifications_)
+    {
+        if (modification.audioModification == nullptr
+            || modification.audioModification->getAudioSource() != audioSource)
+            continue;
+        const auto key = modification.contentKey();
+        if (key.isValid())
+            keys.push_back(key);
+    }
+    publishContentChanges(keys);
+}
+
+void OpenTuneDocumentController::publishPresentationChange()
+{
+    jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
+    if (editingTransaction_)
+        return;
+
+    presentationChanges_.sendChangeMessage();
     collectPlaybackSnapshots();
 }
 
@@ -1340,9 +1684,7 @@ bool OpenTuneDocumentController::publishPlaybackReadSourceForModification(
 
     contentRenderService_->publishPlaybackSource(key, std::move(readSource));
 
-    // The plan freezes the published source view; a new publication is the
-    // event that refreshes it.
-    publishDocumentChanges();
+    // The caller publishes the content change once when the birth completes.
     return true;
 }
 
@@ -1357,8 +1699,8 @@ void OpenTuneDocumentController::audioEditingSchemeChanged(AudioEditingScheme::S
         initializePendingNoteTopologies();
     // Scheme switch re-registers (and may initialize) each modification's note
     // topology, so this is a model change: it publishes through the single
-    // entry and refreshes the frozen render plans.
-    publishDocumentChanges();
+    // layout entry and refreshes the frozen render plans.
+    publishLayoutChange();
 }
 
 void OpenTuneDocumentController::initializePendingNoteTopologies()
@@ -1385,7 +1727,11 @@ bool OpenTuneDocumentController::generateNotesOnly(ContentKey key, const NoteGen
 {
     jassert(juce::MessageManager::existsAndIsCurrentThread());
     auto* modification = findAudioModificationByContentKey(key);
-    return modification != nullptr && modification->hasContentState() && generateNotesOnly(*modification, params);
+    if (modification == nullptr || !modification->hasContentState()
+        || !generateNotesOnly(*modification, params))
+        return false;
+    publishContentChange(key);
+    return true;
 }
 
 bool OpenTuneDocumentController::generateNotesOnly(
@@ -1402,41 +1748,233 @@ bool OpenTuneDocumentController::generateNotesOnly(
         modification.contentKey(),
         mergeNotesRange(snapshot->notes, patch->affectedRange, patch->afterNotesInRange),
         nullptr, additionalScopes);
-    requestFullModificationRender(modification.contentKey());
+    submitFullModificationRender(modification.contentKey(), nullptr);
     return true;
 }
 
-void OpenTuneDocumentController::readRestoredAudio(const AudioSource* enabledSource)
+bool OpenTuneDocumentController::resumePendingSourceReads(const AudioSource* onlySource,
+                                                           std::vector<ContentKey>* changed)
 {
     jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
-    // Permission never creates intent. Only archived F0 or an explicit analysis
-    // request can enter this path after endEditing or a late sample-access grant.
-    for (auto& mod : audioModifications_)
+    bool enqueued = false;
+    for (auto& source : audioSources_)
     {
-        if (mod.birthState != AudioModificationBirthState::WaitingForSource
-            || (!mod.analysisContinuationPending && !mod.hasReadyOriginalF0()))
+        if (onlySource != nullptr && &source != onlySource)
+            continue;
+        auto* araSource = source.getAraAudioSource();
+        if (araSource == nullptr || !source.canReadSamples()
+            || araSource->isDeactivatedForUndoHistory())
+            continue;
+        if (sourceReadJobs_.find(araSource) != sourceReadJobs_.end())
             continue;
 
-        auto* parent = mod.audioModification->getAudioSource();
-        const auto* source = findAudioSource(parent);
-        if ((enabledSource != nullptr && source != enabledSource)
-            || !source->canReadSamples()
-            || parent->isDeactivatedForUndoHistory()
-            || mod.audioModification->isDeactivatedForUndoHistory())
-            continue;
+        const auto cachedNative = source.getNativePcm();
+        const bool readNeeded = cachedNative == nullptr;
+        AraSourceReadJob job;
+        job.sourceObject = araSource;
+        job.readerLeaseGeneration = source.getReaderLeaseGeneration();
+        job.contentVersion = source.getContentVersion();
+        job.shape = source.getShape();
+        job.cancel = std::make_shared<std::atomic<bool>>(false);
+        bool needsNative = false;
 
-        const auto currentStamp = makeF0InputStamp(*source, mod);
-        // Without analysis intent, only matching Ready content can materialize its PCM.
-        if (!mod.analysisContinuationPending
-            && (mod.originalF0InputStamp != currentStamp
-                || std::none_of(playbackRegions_.begin(), playbackRegions_.end(), [&](const PlaybackRegion& region) {
-                    return region.hasValidPlacement()
-                        && region.playbackRegion->getAudioModification() == mod.audioModification;
-                })))
-            continue;
+        for (auto& modification : audioModifications_)
+        {
+            if (modification.audioModification == nullptr
+                || modification.audioModification->getAudioSource() != araSource
+                || modification.audioModification->isDeactivatedForUndoHistory()
+                || !modification.hasContentState())
+                continue;
+            const auto currentStamp = makeF0InputStamp(source, modification);
+            if (modification.birthState == AudioModificationBirthState::WaitingForSource
+                && (modification.analysisContinuationPending
+                    || modification.hasReadyOriginalF0()))
+            {
+                if (!modification.analysisContinuationPending)
+                {
+                    if (modification.originalF0InputStamp != currentStamp)
+                        continue;
+                    bool hasMaterializableRegion = false;
+                    if (const auto regions = playbackRegionsByContentKey_.find(modification.contentKey());
+                        regions != playbackRegionsByContentKey_.end())
+                    {
+                        for (auto* playbackRegion : regions->second)
+                        {
+                            const auto* region = findPlaybackRegion(playbackRegion);
+                            if (region != nullptr && region->hasValidPlacement())
+                            {
+                                hasMaterializableRegion = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!hasMaterializableRegion)
+                        continue;
+                }
+                auto task = prepareBirthTask(modification, source, currentStamp, readNeeded, changed);
+                if (task.has_value())
+                {
+                    job.tasks.push_back(std::move(*task));
+                    needsNative = true;
+                }
+            }
+            else if (modification.birthState == AudioModificationBirthState::Ready
+                     && modification.analysisContinuationPending
+                     && modification.content->analysis.originalF0State == OriginalF0State::NotRequested
+                     && modification.content->audioBuffer != nullptr)
+            {
+                if (modification.originalF0InputStamp == currentStamp)
+                {
+                    AraSourceReadTask task;
+                    prepareF0ResumeTask(modification, currentStamp, task);
+                    job.tasks.push_back(std::move(task));
+                }
+                else
+                {
+                    // The cached canonical buffer belongs to an older input stamp:
+                    // a full birth re-reads it instead of re-stamping stale audio.
+                    auto task = prepareBirthTask(modification, source, currentStamp, readNeeded, changed);
+                    if (task.has_value())
+                    {
+                        job.tasks.push_back(std::move(*task));
+                        needsNative = true;
+                    }
+                }
+            }
+        }
 
-        birthContentForModification(mod, *source, currentStamp);
+        if (job.tasks.empty())
+            continue;
+        if (needsNative)
+        {
+            if (cachedNative != nullptr)
+                job.nativePcm = cachedNative;
+            else
+                job.reader = source.getReaderLease();
+            jassert(job.nativePcm != nullptr || job.reader != nullptr);
+        }
+
+        job.jobId = nextSourceReadJobId_++;
+        SourceReadTicket ticket;
+        ticket.jobId = job.jobId;
+        for (const auto& task : job.tasks)
+        {
+            ticket.taskKeys.push_back(task.contentKey);
+            if (task.analysisOnly)
+                ticket.analysisOnlyKeys.push_back(task.contentKey);
+        }
+        sourceReadJobs_[araSource] = std::move(ticket);
+        sourceWorker_->submit(std::move(job));
+        enqueued = true;
     }
+    return enqueued;
+}
+
+std::optional<AraSourceReadTask> OpenTuneDocumentController::prepareBirthTask(
+    AudioModification& modification,
+    const AudioSource& source,
+    const OriginalF0InputStamp& currentStamp,
+    bool readNeeded,
+    std::vector<ContentKey>* changed)
+{
+    jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
+    auto& content = *modification.content;
+    const bool alreadyHasF0 = modification.originalF0InputStamp == currentStamp
+        && modification.hasReadyOriginalF0();
+    modification.registerNoteTopologyInitialization(
+        AudioEditingScheme::usesNotesPrimaryScheme(appPreferences_.getAudioEditingScheme()));
+    AppLogger::log(f0Diagnostic(this, modification.persistentId, modification.birthRevision)
+        + "revoke_reception reason=Birth");
+    revokeF0Reception(modification);
+    if (!alreadyHasF0)
+    {
+        removeCRSArtifactsForModification(modification);
+        if (modification.originalF0InputStamp.has_value()
+            && modification.originalF0InputStamp != currentStamp)
+            AppLogger::log(f0Diagnostic(this, modification.persistentId, modification.birthRevision)
+                + "clear_original_analysis reason=stamp_mismatch");
+        modification.clearOriginalAnalysis();
+    }
+
+    const auto fail = [this, &modification, changed](std::string reason) -> std::optional<AraSourceReadTask>
+    {
+        failBirth(modification, std::move(reason));
+        if (changed != nullptr)
+            changed->push_back(modification.contentKey());
+        return std::nullopt;
+    };
+
+    // The window carries the span this content was taken from; the source alias
+    // inside it is an archive declaration, never a birth condition.
+    if (content.sourceWindow.durationSeconds() <= 0.0)
+        return fail("ARA source window has no span (persistentId="
+            + content.sourceWindow.sourcePersistentId.toStdString()
+            + ", startSeconds=" + std::to_string(content.sourceWindow.sourceStartSeconds)
+            + ", endSeconds=" + std::to_string(content.sourceWindow.sourceEndSeconds) + ")");
+
+    const auto& sourceShape = source.getShape();
+    if (!sourceShape.isValid())
+        return fail("ARA audio source shape is invalid (channels="
+            + std::to_string(sourceShape.numChannels) + ", samples="
+            + std::to_string(sourceShape.numSamples) + ", sampleRate="
+            + std::to_string(sourceShape.sourceSampleRate) + ")");
+
+    modification.originalF0InputStamp = currentStamp;
+    modification.analysisContinuationPending = !alreadyHasF0;
+
+    if (readNeeded && sourceShape.numSamples > static_cast<int64_t>(std::numeric_limits<int>::max()))
+        return fail("ARA source is too large for a native PCM buffer (samples="
+            + std::to_string(sourceShape.numSamples) + ")");
+
+    const auto window = canonicalWindowForSeconds(
+        content.sourceWindow.sourceStartSeconds, content.sourceWindow.sourceEndSeconds);
+    if (window.canonicalLength > static_cast<int64_t>(std::numeric_limits<int>::max()))
+        return fail("ARA source window exceeds canonical buffer capacity (firstCanonical="
+            + std::to_string(window.firstCanonicalSample) + ", endCanonical="
+            + std::to_string(window.canonicalEndSample) + ")");
+
+    if (sourceShape.sourceSampleRate == TimeCoordinate::kRenderSampleRate)
+    {
+        const int64_t localStart = window.firstCanonicalSample;
+        const int64_t available = sourceShape.numSamples - localStart;
+        const int64_t copyLength = std::min(window.canonicalLength, available);
+        if (copyLength <= 0)
+            return fail("ARA source window lies outside the native PCM (localStart="
+                + std::to_string(localStart) + ", nativeSamples="
+                + std::to_string(sourceShape.numSamples) + ")");
+    }
+
+    modification.birthState = AudioModificationBirthState::Materializing;
+    AraSourceReadTask task;
+    task.contentKey = modification.contentKey();
+    task.wrapperGeneration = modification.wrapperGeneration;
+    task.birthRevision = modification.birthRevision;
+    task.window = content.sourceWindow;
+    task.analysisRequested = !alreadyHasF0;
+    task.analysisOnly = false;
+    task.stamp = currentStamp;
+    return task;
+}
+
+void OpenTuneDocumentController::prepareF0ResumeTask(
+    AudioModification& modification,
+    const OriginalF0InputStamp& currentStamp,
+    AraSourceReadTask& task)
+{
+    jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
+    AppLogger::log(f0Diagnostic(this, modification.persistentId, modification.birthRevision)
+        + "revoke_reception reason=F0Resume");
+    revokeF0Reception(modification);
+    modification.originalF0InputStamp = currentStamp;
+    modification.birthState = AudioModificationBirthState::Materializing;
+    task.contentKey = modification.contentKey();
+    task.wrapperGeneration = modification.wrapperGeneration;
+    task.birthRevision = modification.birthRevision;
+    task.window = modification.content->sourceWindow;
+    task.analysisRequested = false;
+    task.analysisOnly = true;
+    task.stamp = currentStamp;
+    task.canonicalForAnalysis = modification.content->audioBuffer;
 }
 
 OriginalF0InputStamp OpenTuneDocumentController::makeF0InputStamp(const AudioSource& source, const AudioModification& modification)
@@ -1444,7 +1982,7 @@ OriginalF0InputStamp OpenTuneDocumentController::makeF0InputStamp(const AudioSou
     jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
     OriginalF0InputStamp stamp;
     stamp.sourceObject = source.getAraAudioSource();
-    stamp.sourceSampleGeneration = source.getSampleContentGeneration();
+    stamp.sourceContentVersion = source.getContentVersion();
     stamp.sourceSampleRate = source.getShape().sourceSampleRate;
     stamp.numSamples = source.getShape().numSamples;
     stamp.numChannels = source.getShape().numChannels;
@@ -1461,7 +1999,7 @@ AraContentArchive::ArchivedF0InputStamp OpenTuneDocumentController::makeArchiveC
 {
     AraContentArchive::ArchivedF0InputStamp stamp;
     stamp.sourcePersistentId = source.getIdentity().persistentId;
-    stamp.sourceSampleGeneration = input.sourceSampleGeneration;
+    stamp.sourceContentVersion = input.sourceContentVersion;
     stamp.sourceStartSeconds = input.sourceStartSeconds;
     stamp.sourceEndSeconds = input.sourceEndSeconds;
     stamp.sourceSampleRate = input.sourceSampleRate;
@@ -1470,270 +2008,229 @@ AraContentArchive::ArchivedF0InputStamp OpenTuneDocumentController::makeArchiveC
     return stamp;
 }
 
-bool OpenTuneDocumentController::birthContentForModification(AudioModification& modification,
-                                                            const AudioSource& source,
-                                                             const OriginalF0InputStamp& currentStamp)
+bool OpenTuneDocumentController::failBirth(AudioModification& modification, std::string reason)
 {
     jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
-    auto& content = *modification.content;
-    const bool alreadyHasF0 = modification.originalF0InputStamp == currentStamp
-        && modification.hasReadyOriginalF0();
-    const bool wasPending = modification.analysisContinuationPending;
-    modification.registerNoteTopologyInitialization(
-        AudioEditingScheme::usesNotesPrimaryScheme(appPreferences_.getAudioEditingScheme()));
-    AppLogger::log(f0Diagnostic(this, modification.persistentId, modification.birthRevision)
-        + "revoke_reception reason=Birth");
-    revokeF0Reception(modification);
-    if (!alreadyHasF0)
-    {
-        removeCRSArtifactsForModification(modification);
-        if (modification.originalF0InputStamp.has_value() && modification.originalF0InputStamp != currentStamp)
-            AppLogger::log(f0Diagnostic(this, modification.persistentId, modification.birthRevision)
-                + "clear_original_analysis reason=stamp_mismatch");
-        modification.clearOriginalAnalysis();
-    }
-
-    const auto failBirth = [this, &modification](std::string reason) {
-        modification.birthState = AudioModificationBirthState::Failed;
-        modification.applyOriginalF0State(OriginalF0State::Failed);
-        applyOriginalF0FailureReasonToModification(
-            modification.contentKey(), std::move(reason));
-        return false;
-    };
-
-    // The window carries the span this content was taken from; the source alias
-    // inside it is an archive declaration, never a birth condition.
-    if (content.sourceWindow.durationSeconds() <= 0.0)
-        return failBirth("ARA source window has no span (persistentId="
-            + content.sourceWindow.sourcePersistentId.toStdString()
-            + ", startSeconds=" + std::to_string(content.sourceWindow.sourceStartSeconds)
-            + ", endSeconds=" + std::to_string(content.sourceWindow.sourceEndSeconds) + ")");
-
-    const auto& sourceShape = source.getShape();
-    if (!sourceShape.isValid())
-        return failBirth("ARA audio source shape is invalid (channels="
-            + std::to_string(sourceShape.numChannels) + ", samples="
-            + std::to_string(sourceShape.numSamples) + ", sampleRate="
-            + std::to_string(sourceShape.sourceSampleRate) + ")");
-
-    if (!source.canReadSamples())
-    {
-        modification.birthState = AudioModificationBirthState::WaitingForSource;
-        modification.analysisContinuationPending = !alreadyHasF0;
-        if (modification.analysisContinuationPending && !wasPending)
-            modification.audioModification->notifyContentChanged(juce::ARAContentUpdateScopes::tuningIsAffected(), true);
-        return false;
-    }
-
-    modification.originalF0InputStamp = currentStamp;
-
-    // 1. Authoritative source window. Seconds stay untouched; sample addresses
-    //    below are derived operation coordinates.
-    const auto sourceWindow = content.sourceWindow;
-
-    const double sourceSampleRate = sourceShape.sourceSampleRate;
-    const int numChannels = sourceShape.numChannels;
-    const uint64_t audioRevision = source.getSampleContentGeneration();
-
-    // 2. Retain the actual native PCM. A full-source read is reused by every
-    //    modification of the same source object and sample content generation
-    //    through the already-published CRS views.
-    NativePcmSource nativeSource;
-    nativeSource.buffer = findReusableNativePcm(modification, source);
-    if (nativeSource.buffer == nullptr)
-    {
-        if (sourceShape.numSamples > static_cast<int64_t>(std::numeric_limits<int>::max()))
-            return failBirth("ARA source is too large for a native PCM buffer (samples="
-                + std::to_string(sourceShape.numSamples) + ")");
-
-        juce::AudioBuffer<float> nativePcm(numChannels, static_cast<int>(sourceShape.numSamples));
-
-        constexpr int64_t kChunkSamples = 32768;
-        int64_t readOffset = 0;
-        while (readOffset < sourceShape.numSamples)
-        {
-            const int64_t chunkSamples = std::min(kChunkSamples, sourceShape.numSamples - readOffset);
-            const int chunkOffset = static_cast<int>(readOffset);
-
-            std::vector<void*> channelPointers(static_cast<size_t>(numChannels));
-            for (int ch = 0; ch < numChannels; ++ch)
-                channelPointers[static_cast<size_t>(ch)] = nativePcm.getWritePointer(ch, chunkOffset);
-
-            if (!source.readAudioSamples(readOffset, static_cast<int>(chunkSamples), channelPointers.data()))
-            {
-                return failBirth("ARA host audio reader failed (startSample="
-                    + std::to_string(readOffset) + ", samples="
-                    + std::to_string(chunkSamples) + ", channels="
-                    + std::to_string(numChannels) + ")");
-            }
-
-            readOffset += chunkSamples;
-        }
-
-        nativeSource.buffer = std::make_shared<const juce::AudioBuffer<float>>(std::move(nativePcm));
-    }
-
-    nativeSource.sampleRate = sourceSampleRate;
-    nativeSource.firstSourceSample = 0;
-    nativeSource.audioRevision = audioRevision;
-    content.nativeSource = nativeSource;
-
-    // 3. Canonical editing input derived directly from the native PCM. Its first
-    //    element is the Q projection of the authoritative window start.
-    const double canonicalRate = TimeCoordinate::kRenderSampleRate;
-    const int64_t firstCanonicalSample =
-        TimeCoordinate::secondsToSamplesNearest(sourceWindow.sourceStartSeconds, canonicalRate);
-    const int64_t canonicalEndSample = std::max(firstCanonicalSample + 1,
-        TimeCoordinate::secondsToSamplesNearest(sourceWindow.sourceEndSeconds, canonicalRate));
-    const int64_t canonicalLength = canonicalEndSample - firstCanonicalSample;
-
-    if (canonicalLength > static_cast<int64_t>(std::numeric_limits<int>::max()))
-    {
-        return failBirth("ARA source window exceeds canonical buffer capacity (firstCanonical="
-            + std::to_string(firstCanonicalSample) + ", endCanonical="
-            + std::to_string(canonicalEndSample) + ")");
-    }
-
-    std::shared_ptr<const juce::AudioBuffer<float>> canonicalBuffer;
-    if (sourceSampleRate == canonicalRate)
-    {
-        const int64_t localStart = firstCanonicalSample - nativeSource.firstSourceSample;
-        const int64_t available = nativeSource.buffer->getNumSamples() - localStart;
-        const int64_t copyLength = std::min(canonicalLength, available);
-        if (copyLength <= 0)
-        {
-            return failBirth("ARA source window lies outside the native PCM (localStart="
-                + std::to_string(localStart) + ", nativeSamples="
-                + std::to_string(nativeSource.buffer->getNumSamples()) + ")");
-        }
-
-        if (localStart == 0 && copyLength == nativeSource.buffer->getNumSamples())
-        {
-            canonicalBuffer = nativeSource.buffer;
-        }
-        else
-        {
-            juce::AudioBuffer<float> sliced(numChannels, static_cast<int>(copyLength));
-            for (int ch = 0; ch < numChannels; ++ch)
-                sliced.copyFrom(ch, 0, *nativeSource.buffer,
-                                ch % nativeSource.buffer->getNumChannels(),
-                                static_cast<int>(localStart),
-                                static_cast<int>(copyLength));
-            canonicalBuffer = std::make_shared<const juce::AudioBuffer<float>>(std::move(sliced));
-        }
-    }
-    else
-    {
-        juce::AudioBuffer<float> converted(numChannels, static_cast<int>(canonicalLength));
-        for (int ch = 0; ch < numChannels; ++ch)
-        {
-            auto resampledData = resamplingManager_->resampleRange(
-                nativeSource.buffer->getReadPointer(ch),
-                static_cast<size_t>(nativeSource.buffer->getNumSamples()),
-                sourceSampleRate,
-                canonicalRate,
-                nativeSource.firstSourceSample,
-                firstCanonicalSample,
-                static_cast<int>(canonicalLength));
-            const int toCopy = juce::jmin(static_cast<int>(canonicalLength),
-                                          static_cast<int>(resampledData.size()));
-            converted.copyFrom(ch, 0, resampledData.data(), toCopy);
-        }
-        canonicalBuffer = std::make_shared<const juce::AudioBuffer<float>>(std::move(converted));
-    }
-
-    content.audioBuffer = canonicalBuffer;
-    content.sampleRate = canonicalRate;
-    content.firstCanonicalSample = firstCanonicalSample;
-    content.audioRevision = audioRevision;
-
-    // 4. Channel 0 for async F0 uses the canonical editing window.
-    AraF0Pcm pcm{{}, canonicalRate, numChannels};
-    if (!alreadyHasF0)
-    {
-        const int f0Samples = canonicalBuffer->getNumSamples();
-        const float* ch0Read = canonicalBuffer->getReadPointer(0);
-        pcm.channel0.assign(ch0Read, ch0Read + f0Samples);
-    }
-
-    // 5. Silent gaps are detected on the canonical editing input.
-    if (!alreadyHasF0)
-    {
-        modification.submitSilentGaps(SilentGapDetector::detectAllGapsAdaptive(*canonicalBuffer));
-        modification.applyOriginalF0State(OriginalF0State::Extracting);
-    }
-
-    // 6. Publish the complete source view: native PCM, canonical input and the
-    //    immutable editable snapshot in one CRS publication.
-    if (!publishPlaybackReadSourceForModification(modification,
-                                                  nativeSource,
-                                                  canonicalBuffer,
-                                                  firstCanonicalSample))
-    {
-        return failBirth("ARA playback read source publication failed for contentKey="
-            + std::to_string(modification.contentKey().objectId));
-    }
-
-    // 8. Set modification state and notify ARA host
-    modification.birthState = AudioModificationBirthState::Ready;
-    // 有效 F0 表示 archive/runtime 恢复，不产生新模型变更；无有效 F0 表示用户 Read，保持通知
-    if (modification.audioModification != nullptr)
-        modification.audioModification->notifyContentChanged(
-            juce::ARAContentUpdateScopes::samplesAreAffected()
-                + juce::ARAContentUpdateScopes::tuningIsAffected(),
-            !alreadyHasF0);
-
-    // 有效 F0（archive 恢复）自动触发完整 Stage1 渲染，无需用户手动编辑即可出声；
-    // 用户手动 Read（无有效 F0）不提前 Stage1，F0 提取完成后由既有链继续。
-    if (alreadyHasF0)
-        requestFullModificationRender(modification.contentKey());
-
-    if (!alreadyHasF0)
-        scheduleAsyncF0Extraction(modification, std::move(pcm), currentStamp);
-
-    return true;
+    modification.birthState = AudioModificationBirthState::Failed;
+    modification.applyOriginalF0State(OriginalF0State::Failed);
+    applyOriginalF0FailureReasonToModification(modification.contentKey(), std::move(reason));
+    return false;
 }
 
-std::shared_ptr<const juce::AudioBuffer<float>> OpenTuneDocumentController::findReusableNativePcm(
-    const AudioModification& modification,
-    const AudioSource& source) const
+void OpenTuneDocumentController::enqueueSourceReadResult(
+    const std::shared_ptr<AraSourceReadMailbox>& mailbox, AraSourceReadJobResult result)
 {
-    if (contentRenderService_ == nullptr)
-        return nullptr;
-
-    const auto& shape = source.getShape();
-    for (const auto& candidate : audioModifications_)
     {
-        if (&candidate == &modification
-            || !candidate.hasContentState()
-            || candidate.audioModification->getAudioSource() != source.getAraAudioSource())
-            continue;
+        std::lock_guard<std::mutex> lock(mailbox->mutex);
+        mailbox->results.push_back(std::move(result));
+    }
+    if (!mailbox->wakePosted.exchange(true, std::memory_order_acq_rel))
+    {
+        const bool posted = ProcessRenderRuntime::postAsyncCallback([mailbox]
+        {
+            mailbox->wakePosted.store(false, std::memory_order_release);
+            if (auto* controller = mailbox->controller.load(std::memory_order_acquire))
+                controller->drainSourceReadResults();
+        });
+        if (!posted)
+            mailbox->wakePosted.store(false, std::memory_order_release);
+    }
+}
 
-        PlaybackReadSource published;
-        if (!contentRenderService_->getPlaybackReadSource(candidate.contentKey(), published))
-            continue;
+void OpenTuneDocumentController::drainSourceReadResults()
+{
+    jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
+    std::deque<AraSourceReadJobResult> results;
+    {
+        std::lock_guard<std::mutex> lock(sourceReadMailbox_->mutex);
+        results.swap(sourceReadMailbox_->results);
+    }
+    if (results.empty())
+        return;
 
-        const auto& native = published.nativeSource;
-        if (native.buffer == nullptr
-            || native.buffer->getNumChannels() != shape.numChannels
-            || native.sampleRate != shape.sourceSampleRate
-            || native.audioRevision != source.getSampleContentGeneration()
-            || native.firstSourceSample != 0
-            || native.buffer->getNumSamples() != shape.numSamples)
-            continue;
+    std::vector<ContentKey> changed;
+    std::vector<const AudioSource*> touchedSources;
+    for (auto& result : results)
+    {
+        if (auto* source = findAudioSource(result.sourceObject);
+            source != nullptr
+            && std::find(touchedSources.begin(), touchedSources.end(), source) == touchedSources.end())
+            touchedSources.push_back(source);
+        applySourceReadResult(std::move(result), changed);
+    }
+    for (auto* source : touchedSources)
+        resumePendingSourceReads(source, &changed);
+    if (!changed.empty())
+        publishContentChanges(changed);
+}
 
-        return native.buffer;
+void OpenTuneDocumentController::applySourceReadResult(AraSourceReadJobResult result,
+                                                      std::vector<ContentKey>& changed)
+{
+    jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
+    const auto ticketIt = sourceReadJobs_.find(result.sourceObject);
+    if (ticketIt == sourceReadJobs_.end() || ticketIt->second.jobId != result.jobId)
+        return;
+    const SourceReadTicket ticket = std::move(ticketIt->second);
+    sourceReadJobs_.erase(ticketIt);
+
+    auto* source = findAudioSource(result.sourceObject);
+    if (source == nullptr
+        || !(source->getShape() == result.shape)
+        || source->getContentVersion() != result.contentVersion
+        || source->getReaderLeaseGeneration() != result.readerLeaseGeneration
+        || !source->canReadSamples())
+    {
+        if (source != nullptr)
+            abandonSourceReadJob(result.sourceObject, ticket);
+        return;
     }
 
-    return nullptr;
+    if (result.nativePcm != nullptr)
+        source->cacheNativePcm(result.nativePcm);
+
+    const auto canonicalRate = TimeCoordinate::kRenderSampleRate;
+    for (auto& task : result.tasks)
+    {
+        auto* modification = findAudioModificationByContentKey(task.contentKey);
+        if (modification == nullptr
+            || modification->wrapperGeneration != task.wrapperGeneration
+            || modification->birthRevision != task.birthRevision
+            || modification->birthState != AudioModificationBirthState::Materializing
+            || !modification->hasContentState())
+            continue;
+
+        if (!task.failure.empty())
+        {
+            failBirth(*modification, task.failure);
+            changed.push_back(task.contentKey);
+            continue;
+        }
+
+        if (task.analysisOnly)
+        {
+            modification->birthState = AudioModificationBirthState::Ready;
+            modification->applyOriginalF0State(OriginalF0State::Extracting);
+            if (modification->audioModification != nullptr)
+                modification->audioModification->notifyContentChanged(
+                    juce::ARAContentUpdateScopes::tuningIsAffected(), true);
+            scheduleAsyncF0Extraction(*modification, std::move(task.pcm), task.stamp);
+            changed.push_back(task.contentKey);
+            continue;
+        }
+
+        NativePcmSource nativeSource;
+        nativeSource.buffer = result.nativePcm;
+        nativeSource.sampleRate = result.shape.sourceSampleRate;
+        nativeSource.firstSourceSample = 0;
+        nativeSource.audioRevision = result.contentVersion;
+        auto& content = *modification->content;
+        content.nativeSource = nativeSource;
+        content.audioBuffer = task.canonicalBuffer;
+        content.sampleRate = canonicalRate;
+        content.firstCanonicalSample = task.firstCanonicalSample;
+        content.audioRevision = result.contentVersion;
+
+        if (task.analysisRequested)
+        {
+            modification->submitSilentGaps(std::move(task.silentGaps));
+            modification->applyOriginalF0State(OriginalF0State::Extracting);
+            // Extracting itself is the owed-analysis marker; the continuation
+            // flag only carries the debt across permission/undo interruption.
+            modification->analysisContinuationPending = false;
+        }
+
+        if (!publishPlaybackReadSourceForModification(*modification,
+                                                      nativeSource,
+                                                      task.canonicalBuffer,
+                                                      task.firstCanonicalSample))
+        {
+            failBirth(*modification, "ARA playback read source publication failed for contentKey="
+                + std::to_string(modification->contentKey().objectId));
+            changed.push_back(task.contentKey);
+            continue;
+        }
+
+        modification->birthState = AudioModificationBirthState::Ready;
+        if (modification->audioModification != nullptr)
+            modification->audioModification->notifyContentChanged(
+                juce::ARAContentUpdateScopes::samplesAreAffected()
+                    + juce::ARAContentUpdateScopes::tuningIsAffected(),
+                task.analysisRequested);
+
+        if (task.analysisRequested)
+            scheduleAsyncF0Extraction(*modification, std::move(task.pcm), task.stamp);
+        else
+            submitFullModificationRender(modification->contentKey(), nullptr);
+        changed.push_back(task.contentKey);
+    }
+
+    abandonSourceReadJob(result.sourceObject, ticket);
+}
+
+void OpenTuneDocumentController::abandonSourceReadJob(juce::ARAAudioSource* sourceObject,
+                                                     const SourceReadTicket& ticket)
+{
+    for (const auto& key : ticket.taskKeys)
+    {
+        auto* modification = findAudioModificationByContentKey(key);
+        if (modification == nullptr || modification->audioModification == nullptr
+            || modification->audioModification->getAudioSource() != sourceObject
+            || modification->birthState != AudioModificationBirthState::Materializing)
+            continue;
+        const bool analysisOnly = std::find(ticket.analysisOnlyKeys.begin(),
+                                            ticket.analysisOnlyKeys.end(),
+                                            key)
+            != ticket.analysisOnlyKeys.end();
+        modification->birthState = analysisOnly
+            ? AudioModificationBirthState::Ready
+            : AudioModificationBirthState::WaitingForSource;
+    }
+}
+
+void OpenTuneDocumentController::cancelSourceReads(const AudioSource& source)
+{
+    jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
+    auto* araSource = source.getAraAudioSource();
+    if (araSource == nullptr)
+        return;
+    const auto ticketIt = sourceReadJobs_.find(araSource);
+    if (ticketIt == sourceReadJobs_.end())
+        return;
+    const SourceReadTicket ticket = std::move(ticketIt->second);
+    sourceReadJobs_.erase(ticketIt);
+    if (sourceWorker_)
+        sourceWorker_->cancelAndFence(araSource);
+    abandonSourceReadJob(araSource, ticket);
+}
+
+void OpenTuneDocumentController::cancelAllSourceReads()
+{
+    jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
+    std::vector<std::pair<juce::ARAAudioSource*, SourceReadTicket>> jobs;
+    jobs.reserve(sourceReadJobs_.size());
+    for (auto& entry : sourceReadJobs_)
+        jobs.emplace_back(entry.first, std::move(entry.second));
+    sourceReadJobs_.clear();
+    if (sourceWorker_)
+        sourceWorker_->cancelAllAndFence();
+    for (auto& job : jobs)
+        abandonSourceReadJob(job.first, job.second);
 }
 
 void OpenTuneDocumentController::abortSourceF0(const AudioSource& source, AraF0Abort reason)
 {
     jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
+    const bool suspendReception = reason == AraF0Abort::SamplesDisabled
+        || reason == AraF0Abort::SourceUndo;
     for (auto& modification : audioModifications_)
         if (modification.audioModification->getAudioSource() == source.getAraAudioSource())
-            modification.revokeAnalysisReception();
+        {
+            if (suspendReception)
+                modification.suspendAnalysisReception();
+            else
+                modification.revokeAnalysisReception();
+        }
 
     // Look up tasks by source object identity; the host may have rebound the
     // source's persistentId while its flights were in flight.
@@ -1766,6 +2263,18 @@ void OpenTuneDocumentController::revokeF0Reception(AudioModification& modificati
 {
     jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
     modification.revokeAnalysisReception();
+    revokeF0Receiver(modification);
+}
+
+void OpenTuneDocumentController::suspendF0Reception(AudioModification& modification)
+{
+    jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
+    modification.suspendAnalysisReception();
+    revokeF0Receiver(modification);
+}
+
+void OpenTuneDocumentController::revokeF0Receiver(AudioModification& modification)
+{
     if (!f0Flights_.flights.empty())
         ProcessF0Runtime::getInstance().araAnalysisQueue()->revokeReceiver(f0Flights_, modification.wrapperGeneration);
 }
@@ -2107,8 +2616,8 @@ void OpenTuneDocumentController::requestModificationRenderRanges(
                 key, readSource, std::move(requestRanges), std::move(snapshot));
         }
     }
-    // 事务末尾唯一发布：republish 成功与否都不跳过文档发布会话。
-    publishDocumentChanges();
+    // 事务末尾唯一内容发布：republish 成功与否都不跳过文档发布。
+    publishContentChange(key);
 }
 
 void OpenTuneDocumentController::requestFullModificationRender(
@@ -2116,7 +2625,7 @@ void OpenTuneDocumentController::requestFullModificationRender(
     std::shared_ptr<const EditableContentSnapshot> snapshot)
 {
     submitFullModificationRender(key, std::move(snapshot));
-    publishDocumentChanges();
+    publishContentChange(key);
 }
 
 void OpenTuneDocumentController::submitFullModificationRender(
@@ -2173,17 +2682,21 @@ void OpenTuneDocumentController::invalidateAllModificationCaches()
         hasRenderRequests = true;
     }
     if (hasRenderRequests)
-        publishDocumentChanges();
+        publishLayoutChange();
 }
 
 void OpenTuneDocumentController::removePlaybackRegion(juce::ARAPlaybackRegion* playbackRegion)
 {
-    const auto* found = findPlaybackRegion(playbackRegion);
-    if (found == nullptr)
+    const auto it = playbackRegions_.find(playbackRegion);
+    if (it == playbackRegions_.end())
         return;
 
-    notePitchAudition_.revokeRegion(found->regionId);
-    playbackRegions_.erase(playbackRegions_.begin() + (found - playbackRegions_.data()));
+    const auto regionId = it->second.regionId;
+    notePitchAudition_.revokeRegion(regionId);
+    playbackRegionsById_.erase(regionId);
+    if (const auto* modification = findAudioModification(playbackRegion->getAudioModification()))
+        unindexPlaybackRegionForContent(playbackRegion, modification->contentKey());
+    playbackRegions_.erase(it);
 }
 
 auto OpenTuneDocumentController::resolveSeekablePlaybackController()
@@ -2430,7 +2943,7 @@ void OpenTuneDocumentController::republishPlaybackSourceForModification(ContentK
         return;
 
     contentRenderService_->republishPlaybackSource(key, mod->snapshotContent());
-    publishDocumentChanges();
+    publishContentChange(key);
 }
 
 std::string OpenTuneDocumentController::readOriginalF0FailureReason(ContentKey key) const
@@ -2458,16 +2971,18 @@ bool OpenTuneDocumentController::applyOriginalF0ToModification(const ContentKey&
     if (mod == nullptr || !mod->hasContentState()) return false;
     mod->applyOriginalF0(std::move(curve));
 
-    // 原始 F0 只是分析结果：音高内容变更按 tuningIsAffected 事件同步，不触发整段渲染。
-    // 经统一发布入口发布，只跳过渲染计划刷新（冻结计划对分析结果仍有效）。
+    // 原始 F0 只是分析结果：冻结计划对分析结果仍有效，按 tuningIsAffected 事件同步。
+    // 只有生成音符拓扑时才产生内容变更（内层只提交渲染与源快照，这里按 key 发布一次）。
     const bool generatedNotes = initializePendingNoteTopology(
         *mod, juce::ARAContentUpdateScopes::tuningIsAffected());
-    if (!generatedNotes)
+    if (generatedNotes)
     {
-        mod->audioModification->notifyContentChanged(
-            juce::ARAContentUpdateScopes::tuningIsAffected(), true);
-        publishDocumentChanges(false);
+        publishContentChange(key);
+        return true;
     }
+    mod->audioModification->notifyContentChanged(
+        juce::ARAContentUpdateScopes::tuningIsAffected(), true);
+    publishPresentationChange();
     return true;
 }
 
@@ -2481,7 +2996,7 @@ bool OpenTuneDocumentController::applyTimeGridToModification(const ContentKey& k
 
     auto snapshot = mod->snapshotContent();
     contentRenderService_->republishPlaybackSource(key, snapshot);
-    publishDocumentChanges();
+    publishContentChange(key);
 
     if (mod->audioModification != nullptr)
         mod->audioModification->notifyContentChanged(
@@ -2521,7 +3036,7 @@ bool OpenTuneDocumentController::applyDetectedKeyToModification(const ContentKey
         mod->audioModification->notifyContentChanged(
             juce::ARAContentUpdateScopes::harmoniesAreAffected(), true);
     
-    publishDocumentChanges();
+    publishPresentationChange();
     return true;
 }
 
@@ -2537,7 +3052,7 @@ bool OpenTuneDocumentController::applyOriginalF0StateToModification(const Conten
         mod->audioModification->notifyContentChanged(
             juce::ARAContentUpdateScopes::tuningIsAffected(), true);
     
-    publishDocumentChanges();
+    publishPresentationChange();
     return true;
 }
 
@@ -2553,7 +3068,7 @@ bool OpenTuneDocumentController::applyOriginalF0FailureReasonToModification(
     if (mod->audioModification != nullptr)
         mod->audioModification->notifyContentChanged(
             juce::ARAContentUpdateScopes::tuningIsAffected(), true);
-    publishDocumentChanges();
+    publishPresentationChange();
     return true;
 }
 

@@ -1164,6 +1164,8 @@ set(OPENTUNE_ARA_SOURCES
     Source/ARA/AudioSource.h
     Source/ARA/AudioModification.cpp
     Source/ARA/AudioModification.h
+    Source/ARA/AraSourceWorker.cpp
+    Source/ARA/AraSourceWorker.h
     Source/ARA/PlaybackRegion.cpp
     Source/ARA/PlaybackRegion.h
     Source/ARA/AraContentArchive.cpp
@@ -2542,6 +2544,7 @@ if(OPENTUNE_BUILD_TESTS)
     # JUCE_PLUGINHOST_VST3.
     target_sources(ARALifecycleContractTests PRIVATE
         Tests/HeadlessEditorFactory.cpp
+        Tests/ArchiveLegacyXmlFixture.cpp
         "${ARA_SDK_PATH}/ARA_Library/Dispatch/ARAHostDispatch.cpp"
         "${ARA_SDK_PATH}/ARA_Library/Dispatch/ARAPlugInDispatch.cpp"
         "${ara_plugin_source}"

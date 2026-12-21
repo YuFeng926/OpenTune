@@ -422,7 +422,6 @@ bool testIdentityTimeGridIsAlwaysPublishedAndNonIdentityMissIsSilent()
     source.preparedDry.buffer = audio;
     source.preparedDry.sampleRate = 44100.0;
     source.preparedDry.firstPreparedSample = 0;
-    source.preparedDry.nativeSource = native;
 
     juce::AudioBuffer<float> destination(1, 4);
     OpenTune::PlaybackReadRequest request(source, 0, 44100.0, 4, 0.0);
@@ -451,6 +450,7 @@ bool testTimeStretchCacheDualRevisionKey()
 {
     OpenTune::TimeStretchCache cache;
     const OpenTune::ContentKey key{OpenTune::DomainKind::StandaloneClip, 42, 0};
+    cache.prepareForPlaybackSampleRate(44100.0);
 
     const uint32_t buildGeneration = cache.beginBuild(key);
     cache.store(key, {0.25f, -0.5f, 0.75f, -1.0f}, 5, 7, 44100.0, buildGeneration);

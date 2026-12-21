@@ -50,12 +50,20 @@ void AudioModification::attachSource(const AudioSource& source)
 void AudioModification::revokeAnalysisReception() noexcept
 {
     ++birthRevision;
-    analysisContinuationPending = false;
     // Extracting is stored as a continuation in the archive.
     if (content && content->analysis.originalF0State == OriginalF0State::Extracting) {
         content->analysis.setOriginalF0State(OriginalF0State::NotRequested);
         ++content->analysis.analysisRevision;
     }
+}
+
+void AudioModification::suspendAnalysisReception() noexcept
+{
+    const bool owed = analysisContinuationPending
+        || (content && content->analysis.originalF0State == OriginalF0State::Extracting);
+    revokeAnalysisReception();
+    if (owed)
+        analysisContinuationPending = true;
 }
 
 void AudioModification::clearOriginalAnalysis()
@@ -214,6 +222,7 @@ void AudioModification::applyOriginalF0(std::shared_ptr<PitchCurve> curve)
     // 发布边界转交独立对象：提交后经调用方保留句柄改写不影响 owner 内容。
     content->analysis.pitchCurve = curve ? curve->deriveCopy() : nullptr;
     content->analysis.setOriginalF0State(OriginalF0State::Ready);
+    analysisContinuationPending = false;
     ++content->analysis.analysisRevision;
     ++content->pitchRevision;
     ++content->contentRevision;
@@ -232,6 +241,8 @@ void AudioModification::applyOriginalF0State(OriginalF0State state)
 {
     if (!content.has_value())
         return;
+    if (state == OriginalF0State::Failed)
+        analysisContinuationPending = false;
     const bool reasonCleared = state != OriginalF0State::Failed
         && !content->analysis.originalF0FailureReason.empty();
     if (!content->analysis.setOriginalF0State(state) && !reasonCleared)

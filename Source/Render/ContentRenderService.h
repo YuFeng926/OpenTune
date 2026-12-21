@@ -47,6 +47,10 @@ public:
         ContentKey key,
         std::shared_ptr<const EditableContentSnapshot> contentSnapshot);
     bool getPlaybackReadSource(ContentKey key, PlaybackReadSource& out) const;
+    /** 按（源身份，目标采样率）取不可变读取视图：填该 rate 的 preparedDry，
+        并确保该内容的 RenderCache 具有该 rate 的 prepared 视图。消息/控制线程调用。 */
+    bool getPlaybackReadSourceForRate(ContentKey key, double targetSampleRate,
+                                      PlaybackReadSource& out) const;
     /** 唯一 render 源解析：本地与 ARA owner 共用同一 canonical 判定。 */
     bool resolveRenderSource(ContentKey key, PlaybackReadSource& out) const;
     /** 唯一 Stage1 请求组装：source 由 owner 保存到入队之后。
@@ -91,6 +95,7 @@ public:
     TimeStretchCache& getTimeStretchCache() noexcept { return timeStretchCache_; }
 
     void clearAll();
+    /** 确保所有 RenderCache 与 TimeStretchCache 存在 targetSr 的视图。 */
     void preparePlaybackSampleRate(double targetSr);
     // True if a cache still has retired snapshots after collection.
     bool collectPlaybackSnapshots();

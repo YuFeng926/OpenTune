@@ -108,8 +108,7 @@ std::atomic<size_t>& RenderCache::renderCacheCurrentBytes() {
 
 RenderCache::RenderCache() {
     publishedSnapshot_.publish(std::make_shared<PlaybackSnapshot>(PlaybackSnapshot{
-        std::make_shared<PublishedRenderSnapshot>(), std::make_shared<PublishedPreparedSnapshot>(), {},
-        true, true}));
+        std::make_shared<PublishedRenderSnapshot>(), {}, {}, true}));
 }
 
 RenderCache::~RenderCache() = default;
@@ -129,6 +128,14 @@ RenderCache::SnapshotOwner RenderCache::playbackOwner() {
     const std::lock_guard<std::mutex> guard(snapshotTransactionMutex_);
     publishedSnapshot_.collect();
     return publishedSnapshot_.latestOwner();
+}
+
+bool RenderCache::isPreparedRateReady(double targetSr) const noexcept
+{
+    const auto playback = publishedSnapshot_.read();
+    if (!playback) return false;
+    const auto it = playback->prepared.find(targetSr);
+    return it != playback->prepared.end() && it->second.ready;
 }
 
 RenderCache::CanonicalOwner RenderCache::buildCanonicalSnapshotFor(const Chunk* projected) const {
@@ -179,17 +186,26 @@ void RenderCache::setCanonicalSource(
                                       std::move(nativeSource), {}};
     for (;;) {
         const auto base = playbackOwner();
-        if (base->source == source && base->prepareOutput == prepareOutput && base->preparedReady)
+        bool allReady = true;
+        for (const auto& [rate, view] : base->prepared) {
+            juce::ignoreUnused(rate);
+            allReady = allReady && view.ready;
+        }
+        if (base->source == source && base->prepareOutput == prepareOutput && allReady)
             return;
-        auto prepared = buildPrepared(base->canonical, base->prepared, source,
-                                      base->prepared->sampleRate, prepareOutput);
-        const bool preparedReady = prepared != nullptr;
-        // Source installation also applies to future completions when this rebuild
-        // runs out of budget. In that case keep the previous audible pair intact
-        // and mark preparedReady=false so same-rate preparation retries the build.
+        // Rebuild every existing rate view from the new source. A failed view
+        // keeps its previous audible prepared snapshot and is marked not ready
+        // so same-rate preparation retries the build.
+        std::map<double, PreparedRateView> views;
+        for (const auto& [rate, view] : base->prepared) {
+            auto prepared = buildPrepared(base->canonical, view.prepared, source, rate, prepareOutput);
+            if (prepared)
+                views.emplace(rate, PreparedRateView{std::move(prepared), true});
+            else
+                views.emplace(rate, PreparedRateView{view.prepared, false});
+        }
         auto next = std::make_shared<PlaybackSnapshot>(PlaybackSnapshot{
-            base->canonical, prepared ? std::move(prepared) : base->prepared, source, prepareOutput,
-            preparedReady});
+            base->canonical, std::move(views), source, prepareOutput});
         const std::lock_guard<std::mutex> guard(snapshotTransactionMutex_);
         if (publishedSnapshot_.latestOwner() != base)
             continue;
@@ -308,9 +324,7 @@ RenderCache::PreparedOwner RenderCache::buildPrepared(
     const PreparedDependencies& source, double targetSr, bool prepareOutput)
 {
     if (!prepareOutput) {
-        auto preparedSnapshot = std::make_shared<PublishedPreparedSnapshot>();
-        preparedSnapshot->sampleRate = targetSr;
-        return preparedSnapshot;
+        return std::make_shared<PublishedPreparedSnapshot>();
     }
 
     // Only a non-alias build can use the resampler. No cache writer lock here.
@@ -319,14 +333,13 @@ RenderCache::PreparedOwner RenderCache::buildPrepared(
     std::map<int64_t, const PublishedPreparedChunk*> previous;
     if (targetSr > 0.0 && !aliasCanonical && !canonicalSnapshot->chunks.empty()) {
         buildGuard.lock();
-        if (oldPrepared->sampleRate == targetSr) {
+        if (oldPrepared != nullptr) {
             for (const auto& chunk : oldPrepared->chunks)
                 previous.emplace(chunk.startSample, &chunk);
         }
     }
 
     auto preparedSnapshot = std::make_shared<PublishedPreparedSnapshot>();
-    preparedSnapshot->sampleRate = targetSr;
 
     if (targetSr > 0.0 && !canonicalSnapshot->chunks.empty()) {
         preparedSnapshot->chunks.reserve(canonicalSnapshot->chunks.size());
@@ -423,30 +436,26 @@ RenderCache::PreparedOwner RenderCache::buildPrepared(
     return preparedSnapshot;
 }
 
-RenderCache::SnapshotOwner RenderCache::buildRateCandidate(const SnapshotOwner& base, double targetSr)
-{
-    if (base->prepared->sampleRate == targetSr && base->preparedReady)
-        return base;
-    auto prepared = buildPrepared(base->canonical, base->prepared, base->source, targetSr,
-                                  base->prepareOutput);
-    if (!prepared)
-        return {};
-    return std::make_shared<PlaybackSnapshot>(PlaybackSnapshot{
-        base->canonical, std::move(prepared), base->source, base->prepareOutput, true});
-}
-
 bool RenderCache::prepareForPlaybackSampleRate(double targetSr) {
     if (!(targetSr > 0.0)) return false;
     for (;;) {
         const auto base = playbackOwner();
-        auto candidate = buildRateCandidate(base, targetSr);
+        const auto it = base->prepared.find(targetSr);
+        if (it != base->prepared.end() && it->second.ready)
+            return true;
+        const PreparedOwner oldPrepared = it != base->prepared.end() ? it->second.prepared : PreparedOwner{};
+        auto prepared = buildPrepared(base->canonical, oldPrepared, base->source, targetSr,
+                                      base->prepareOutput);
+        if (!prepared)
+            return false;
+        auto views = base->prepared;
+        views.insert_or_assign(targetSr, PreparedRateView{std::move(prepared), true});
+        auto candidate = std::make_shared<PlaybackSnapshot>(PlaybackSnapshot{
+            base->canonical, std::move(views), base->source, base->prepareOutput});
         const std::lock_guard<std::mutex> guard(snapshotTransactionMutex_);
         if (publishedSnapshot_.latestOwner() != base)
             continue;
-        if (!candidate)
-            return false;
-        if (candidate != base)
-            publishedSnapshot_.publish(std::move(candidate));
+        publishedSnapshot_.publish(std::move(candidate));
         return true;
     }
 }
@@ -473,8 +482,10 @@ void RenderCache::overlayPreparedAudio(juce::AudioBuffer<float>& destination,
     if (writableSamples <= 0) return;
 
     const auto playback = publishedSnapshot_.read();
-    const auto* snap = playback->prepared.get();
-    if (snap->sampleRate != targetSampleRate || snap->chunks.empty()) return;
+    const auto rateIt = playback->prepared.find(targetSampleRate);
+    if (rateIt == playback->prepared.end() || rateIt->second.prepared == nullptr) return;
+    const auto* snap = rateIt->second.prepared.get();
+    if (snap->chunks.empty()) return;
 
     const int64_t requestStart = readStartSample;
     const int64_t requestEnd = requestStart + writableSamples;
@@ -603,14 +614,20 @@ void RenderCache::overlayCanonicalAudio(juce::AudioBuffer<float>& destination,
 }
 
 void RenderCache::clear() {
-    auto prepared = std::make_shared<PublishedPreparedSnapshot>();
     std::map<int64_t, Chunk> chunksToRelease;
     const std::lock_guard<std::mutex> writer(snapshotTransactionMutex_);
     const auto& base = publishedSnapshot_.latestOwner();
-    prepared->sampleRate = base->prepared->sampleRate;
+    // 保留已准备的 rate 集合，各 rate 视图清空为空的 ready 快照；
+    // 后续结算仍按这些 rate 重建 prepared。
+    std::map<double, PreparedRateView> emptyViews;
+    for (const auto& [rate, view] : base->prepared) {
+        juce::ignoreUnused(view);
+        auto emptyPrepared = std::make_shared<PublishedPreparedSnapshot>();
+        emptyViews.emplace(rate, PreparedRateView{std::move(emptyPrepared), true});
+    }
     auto empty = std::make_shared<PlaybackSnapshot>(PlaybackSnapshot{
-        std::make_shared<PublishedRenderSnapshot>(), prepared, base->source, base->prepareOutput,
-        true});
+        std::make_shared<PublishedRenderSnapshot>(), std::move(emptyViews), base->source,
+        base->prepareOutput});
     publishedSnapshot_.ensureFreeSlots(1);
     {
         const juce::SpinLock::ScopedLockType guard(lock_);
@@ -896,11 +913,20 @@ ChunkCompletionTransaction RenderCache::prepareChunkCompletion(int64_t startSamp
         auto canonical = buildCanonicalSnapshotFor(&projected);
         auto base = publishedSnapshot_.latestOwner();
         tx.writeTransaction_.unlock();
-        auto prepared = buildPrepared(canonical, base->prepared, base->source,
-                                      base->prepared->sampleRate, base->prepareOutput);
-        if (prepared)
-            tx.candidate_ = std::make_shared<PlaybackSnapshot>(PlaybackSnapshot{
-                std::move(canonical), std::move(prepared), base->source, base->prepareOutput, true});
+        // Rebuild every existing rate view independently: a failed rate keeps its
+        // previous view and is marked not ready without blocking settlement or
+        // any other rate.
+        std::map<double, PreparedRateView> views;
+        for (const auto& [rate, view] : base->prepared) {
+            auto prepared = buildPrepared(canonical, view.prepared, base->source, rate,
+                                          base->prepareOutput);
+            if (prepared)
+                views.emplace(rate, PreparedRateView{std::move(prepared), true});
+            else
+                views.emplace(rate, PreparedRateView{view.prepared, false});
+        }
+        tx.candidate_ = std::make_shared<PlaybackSnapshot>(PlaybackSnapshot{
+            std::move(canonical), std::move(views), base->source, base->prepareOutput});
         canonical.reset();
         tx.writeTransaction_.lock();
 
@@ -911,11 +937,6 @@ ChunkCompletionTransaction RenderCache::prepareChunkCompletion(int64_t startSamp
         }
         if (generation == renderGeneration_ && base == publishedSnapshot_.latestOwner()
             && current->lastRequestedContentRevision == projected.lastRequestedContentRevision) {
-            if (!tx.candidate_) {
-                tx.writeTransaction_.unlock();
-                tx.outcome_ = ChunkRenderResult::MemoryLimitExceeded;
-                return tx;
-            }
             // The slot table is writer-only. The matching base is still owned
             // by the current slot; releasing this local reference cannot reclaim it.
             publishedSnapshot_.ensureFreeSlots(1);

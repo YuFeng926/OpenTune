@@ -22,7 +22,6 @@ struct PlaybackPreparedDry
     double sampleRate{0.0};
     std::shared_ptr<const juce::AudioBuffer<float>> buffer;
     int64_t firstPreparedSample{0};
-    NativePcmSource nativeSource;
 };
 
 /**
@@ -36,7 +35,8 @@ struct PlaybackPreparedDry
  * nativeSource retains the original PCM and its actual sampling grid.
  * canonicalBuffer/canonicalSampleRate are derived editing inputs; the first
  * element is firstCanonicalSample on the source's canonical grid.
- * preparedDry represents the active playback sample rate dry buffer.
+ * preparedDry is the dry buffer for this view's target playback sample rate
+ * (filled by ContentRenderService::getPlaybackReadSourceForRate; empty on raw views).
  * contentSnapshot carries the only editable truth (pitchCurve/notes/timeGrid/envelope/revisions).
  */
 struct PlaybackReadSource
@@ -56,7 +56,7 @@ struct PlaybackReadSource
     int64_t firstCanonicalSample{0};
     TimeStretchCache* timeStretchCache{nullptr};
 
-    // Immutable prepared dry at active playback rate; identity content only.
+    // Immutable prepared dry for this view's target playback rate; identity content only.
     PlaybackPreparedDry preparedDry;
 
     bool hasAudio() const noexcept
