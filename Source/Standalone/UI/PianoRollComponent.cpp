@@ -498,7 +498,7 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
                                         const std::vector<Note>& notes,
                                         const std::vector<F0FrameRange>& ranges,
                                         const std::vector<NoteRangeSeconds>& noteRanges) {
-        return ContentEditCommands::planNoteCorrectionInRanges(snapshot, notes, ranges, noteRanges, currentRetuneSpeed_);
+        return ContentEditCommands::planNoteCorrectionInRanges(snapshot, notes, *snapshot.noteIndex, ranges, noteRanges, currentRetuneSpeed_);
     };
     toolCtx.applyAutoSnap = [this](const EditableContentSnapshot& snapshot,
                                    const std::vector<std::size_t>& targets,
@@ -3430,8 +3430,10 @@ AudioEditingScheme::ParameterEditResult PianoRollComponent::editParameter(AudioE
         // 提交前后 UI 的 pending undo 描述契约由调用侧持有，命令只接收字符串。
         const auto savedUndoDescription = pendingUndoDescription_;
         pendingUndoDescription_ = LOC_RAW("Edit note");
+        // 展示音符与索引取同一已发布快照，避免缓存与快照不同步时错配。
         const auto bake = ContentEditCommands::commitSegmentParameterEdit(
-            contentCommands_.get(), editedContentKey_, currentCurve_, notes, frameRanges,
+            contentCommands_.get(), editedContentKey_, currentCurve_, contentSnapshot->notes,
+            *contentSnapshot->noteIndex, frameRanges,
             id, value,
             static_cast<float>(contentSnapshot->pitchShiftSettings.getPitchRatio()),
             pendingUndoDescription_);

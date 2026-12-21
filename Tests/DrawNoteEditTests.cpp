@@ -212,7 +212,8 @@ bool checkPitchRangePlanAndEmptyCurveNotePatch()
     const auto plan = planDrawNoteEdit(snapshot, makeInput(10.0, 12.0, 493.88f), 12);
     const F0Timeline timeline(1, 1.0, 40);
     const auto correction = ContentEditCommands::planNoteCorrectionInRanges(
-        snapshot, plan.afterNotes, { timeline.rangeForTimes(10.0, 12.0) }, plan.noteRanges, 0.42f);
+        snapshot, plan.afterNotes, NoteIndex::build(plan.afterNotes),
+        { timeline.rangeForTimes(10.0, 12.0) }, plan.noteRanges, 0.42f);
     if (!plan.pitchCurveEdited
         || plan.affectedRange.startFrame != 10
         || plan.affectedRange.endFrameExclusive != 12

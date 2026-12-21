@@ -122,8 +122,9 @@ DrawNoteEditPlan planDrawNoteEdit(const EditableContentSnapshot& snapshot,
         const F0FrameRange noteRange = noteFrameBody(newNote, timeline);
         if (!noteRange.isEmpty()) {
             // 唯一修正规划：音符帧体直接作为写区，与烘焙共用共享 planner。
+            const auto afterIndex = NoteIndex::build(plan.afterNotes);
             const auto correction = ContentEditCommands::planNoteCorrectionInRanges(
-                snapshot, plan.afterNotes, {noteRange}, plan.noteRanges, input.retuneSpeed);
+                snapshot, plan.afterNotes, afterIndex, {noteRange}, plan.noteRanges, input.retuneSpeed);
             if (correction) {
                 plan.pitchCurveEdited = true;
                 plan.affectedRange = correction->writes.front();

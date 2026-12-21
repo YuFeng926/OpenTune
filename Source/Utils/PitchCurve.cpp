@@ -213,8 +213,8 @@ double noteTransitionFrameAt(const Note& leftNote, const Note& rightNote,
 
 struct NoteTransitionSpan
 {
-    size_t leftNoteIndex = 0;
-    size_t rightNoteIndex = 0;
+    size_t leftPosition = 0;
+    size_t rightPosition = 0;
     double boundaryFrame = 0.0;
     double leftHalfWidthFrames = 0.0;   // boundary 左侧过渡宽度，由左音符 retuneSpeed 缩放
     double rightHalfWidthFrames = 0.0;  // boundary 右侧过渡宽度，由右音符 retuneSpeed 缩放
@@ -252,7 +252,7 @@ bool PitchCurveSnapshot::hasCorrectionInRange(int startFrame, int endFrame) cons
     return false;
 }
 
-F0FrameRange PitchCurve::expandNoteBasedCorrectionRange(int startFrame, int endFrameExclusive, int frameCount) noexcept
+F0FrameRange PitchCurve::correctionCalculationRange(int startFrame, int endFrameExclusive, int frameCount) noexcept
 {
     if (frameCount <= 0 || endFrameExclusive <= startFrame) {
         return {};
@@ -270,10 +270,9 @@ F0FrameRange PitchCurve::expandNoteBasedCorrectionRange(int startFrame, int endF
     };
 }
 
-
-
 std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToRange(
     const std::vector<Note>& notes,
+    const std::vector<std::size_t>& candidateNoteStorageIndices,
     int startFrame,
     int endFrame,
     const NoteCorrectionParams& params)
@@ -286,9 +285,6 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToRange(
     }
 
     const int maxFrame = static_cast<int>(originalF0.size());
-    if (startFrame >= maxFrame) return oldSnapshot;
-    if (endFrame > maxFrame) endFrame = maxFrame;
-    if (startFrame < 0) startFrame = 0;
 
     const int hopSize = oldSnapshot->getHopSize();
     const double sampleRate = oldSnapshot->getSampleRate();
@@ -296,7 +292,7 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToRange(
         return oldSnapshot;
     }
 
-    const auto calculationRange = expandNoteBasedCorrectionRange(startFrame, endFrame, maxFrame);
+    const auto calculationRange = correctionCalculationRange(startFrame, endFrame, maxFrame);
     if (calculationRange.isEmpty()) {
         return oldSnapshot;
     }
@@ -317,8 +313,6 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToRange(
         for (int f = overlapStart; f < overlapEnd; ++f)
             manualCovered[static_cast<size_t>(f - calculationStartFrame)] = true;
     }
-
-    std::vector<NoteCorrectionInfo> noteInfos(notes.size());
 
     const float radToDeg = 180.0f / juce::MathConstants<float>::pi;
     const float slopeAngleMinDeg = 10.0f;
@@ -341,12 +335,17 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToRange(
     const auto effectivePitchDriftScale = [&params](const Note& note) {
         return params.explicitParameters ? params.explicitParameters->pitchDriftScale : note.pitchDriftScale;
     };
+    // 候选来源是显式存储索引：先按存储索引升序（保持旧全表遍历的初始顺序，
+    // 决定相等 startTime 的 tie 行为），再用与旧实现完全相同的精确帧界判据过滤。
+    std::vector<size_t> candidateIndices = candidateNoteStorageIndices;
+    std::sort(candidateIndices.begin(), candidateIndices.end());
     std::vector<size_t> relevantNoteIndices;
-    for (size_t noteIndex = 0; noteIndex < notes.size(); ++noteIndex) {
+    relevantNoteIndices.reserve(candidateIndices.size());
+    for (const size_t noteIndex : candidateIndices) {
         const auto& note = notes[noteIndex];
 
-        size_t noteStartFrame = static_cast<size_t>(f0tl.frameAtOrBefore(note.startTime));
-        size_t noteEndFrame = static_cast<size_t>(f0tl.exclusiveFrameAt(note.endTime));
+        const size_t noteStartFrame = static_cast<size_t>(f0tl.frameAtOrBefore(note.startTime));
+        const size_t noteEndFrame = static_cast<size_t>(f0tl.exclusiveFrameAt(note.endTime));
 
         if (static_cast<int>(noteEndFrame) <= calculationStartFrame
             || static_cast<int>(noteStartFrame) >= calculationEndFrame) {
@@ -354,6 +353,22 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToRange(
         }
 
         relevantNoteIndices.push_back(noteIndex);
+    }
+
+    if (relevantNoteIndices.empty()) {
+        return oldSnapshot;
+    }
+    std::sort(relevantNoteIndices.begin(), relevantNoteIndices.end(),
+        [&notes](size_t left, size_t right) {
+            return notes[left].startTime < notes[right].startTime;
+        });
+
+    // 排序后的位置与 noteInfos/noteDriftInfos 对齐；存储索引只在写 frameOwners
+    // 与段参数快照时使用。NoteCorrectionInfo 的计算逻辑与旧实现逐行一致。
+    const size_t relevantCount = relevantNoteIndices.size();
+    std::vector<NoteCorrectionInfo> noteInfos(relevantCount);
+    for (size_t position = 0; position < relevantCount; ++position) {
+        const auto& note = notes[relevantNoteIndices[position]];
 
         NoteCorrectionInfo info;
         float anchorPitch = note.originalPitch;
@@ -364,11 +379,13 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToRange(
         info.retuneSpeed = effectiveRetuneSpeed(note);
         info.timeCenterSeconds = (note.startTime + note.endTime) * 0.5;
 
+        const int noteStartFrame = f0tl.frameAtOrBefore(note.startTime);
+        const int noteEndFrame = f0tl.exclusiveFrameAt(note.endTime);
         if (info.anchorMidi > 0.0f && noteStartFrame < noteEndFrame) {
             std::vector<float> voicedTimes;
             std::vector<float> voicedMidis;
-            for (int f = static_cast<int>(noteStartFrame);
-                 f < static_cast<int>(noteEndFrame) && f < static_cast<int>(originalF0.size());
+            for (int f = noteStartFrame;
+                 f < noteEndFrame && f < static_cast<int>(originalF0.size());
                  ++f) {
                 const float rawF0 = originalF0[f];
                 const float f0 = rawF0 > 0.0f ? rawF0 * params.sourcePitchRatio : rawF0;
@@ -406,16 +423,8 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToRange(
             }
         }
 
-        noteInfos[noteIndex] = info;
+        noteInfos[position] = info;
     }
-
-    if (relevantNoteIndices.empty()) {
-        return oldSnapshot;
-    }
-    std::sort(relevantNoteIndices.begin(), relevantNoteIndices.end(),
-        [&notes](size_t left, size_t right) {
-            return notes[left].startTime < notes[right].startTime;
-        });
 
     const double defaultHalfWidthFrames =
         static_cast<double>(getCorrectedF0BoundaryContextFrames());
@@ -425,36 +434,36 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToRange(
             return std::nullopt;
         }
 
-        const size_t leftIndex = relevantNoteIndices[position];
-        const size_t rightIndex = relevantNoteIndices[position + 1];
+        const size_t leftNote = relevantNoteIndices[position];
+        const size_t rightNote = relevantNoteIndices[position + 1];
         const double gapFrames = TimeCoordinate::secondsToStepPosition(
-            notes[rightIndex].startTime - notes[leftIndex].endTime, secondsPerFrame);
+            notes[rightNote].startTime - notes[leftNote].endTime, secondsPerFrame);
         // 最大可能 span 需要的间隙（两侧都取 default 时的总宽度）
-        const double maxLeftHalf = defaultHalfWidthFrames * (1.0 - noteInfos[leftIndex].retuneSpeed);
-        const double maxRightHalf = defaultHalfWidthFrames * (1.0 - noteInfos[rightIndex].retuneSpeed);
+        const double maxLeftHalf = defaultHalfWidthFrames * (1.0 - noteInfos[position].retuneSpeed);
+        const double maxRightHalf = defaultHalfWidthFrames * (1.0 - noteInfos[position + 1].retuneSpeed);
         if (gapFrames >= maxLeftHalf + maxRightHalf) {
             return std::nullopt;
         }
 
         const double boundaryFrame =
-            noteTransitionFrameAt(notes[leftIndex], notes[rightIndex], f0tl);
+            noteTransitionFrameAt(notes[leftNote], notes[rightNote], f0tl);
         double leftHalf = maxLeftHalf;
         double rightHalf = maxRightHalf;
 
         // 防止相邻过渡区重叠：clip 到前一边界的中点
         if (position > 0) {
-            const size_t previousLeftIndex = relevantNoteIndices[position - 1];
-            const size_t previousRightIndex = relevantNoteIndices[position];
+            const size_t previousLeftNote = relevantNoteIndices[position - 1];
+            const size_t previousRightNote = relevantNoteIndices[position];
             const double previousGapFrames = TimeCoordinate::secondsToStepPosition(
-                notes[previousRightIndex].startTime - notes[previousLeftIndex].endTime,
+                notes[previousRightNote].startTime - notes[previousLeftNote].endTime,
                 secondsPerFrame);
             const double prevMaxLeftHalf = defaultHalfWidthFrames
-                * (1.0 - noteInfos[previousLeftIndex].retuneSpeed);
+                * (1.0 - noteInfos[position - 1].retuneSpeed);
             const double prevMaxRightHalf = defaultHalfWidthFrames
-                * (1.0 - noteInfos[previousRightIndex].retuneSpeed);
+                * (1.0 - noteInfos[position].retuneSpeed);
             if (previousGapFrames < prevMaxLeftHalf + prevMaxRightHalf) {
                 const double previousBoundaryFrame = noteTransitionFrameAt(
-                    notes[previousLeftIndex], notes[previousRightIndex], f0tl);
+                    notes[previousLeftNote], notes[previousRightNote], f0tl);
                 leftHalf = std::min(
                     leftHalf,
                     boundaryFrame - 0.5 * (previousBoundaryFrame + boundaryFrame));
@@ -462,25 +471,26 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToRange(
         }
 
         if (position + 2 < relevantNoteIndices.size()) {
-            const size_t nextLeftIndex = relevantNoteIndices[position + 1];
-            const size_t nextRightIndex = relevantNoteIndices[position + 2];
+            const size_t nextLeftNote = relevantNoteIndices[position + 1];
+            const size_t nextRightNote = relevantNoteIndices[position + 2];
             const double nextGapFrames = TimeCoordinate::secondsToStepPosition(
-                notes[nextRightIndex].startTime - notes[nextLeftIndex].endTime,
+                notes[nextRightNote].startTime - notes[nextLeftNote].endTime,
                 secondsPerFrame);
             const double nextMaxLeftHalf = defaultHalfWidthFrames
-                * (1.0 - noteInfos[nextLeftIndex].retuneSpeed);
+                * (1.0 - noteInfos[position + 1].retuneSpeed);
             const double nextMaxRightHalf = defaultHalfWidthFrames
-                * (1.0 - noteInfos[nextRightIndex].retuneSpeed);
+                * (1.0 - noteInfos[position + 2].retuneSpeed);
             if (nextGapFrames < nextMaxLeftHalf + nextMaxRightHalf) {
                 const double nextBoundaryFrame = noteTransitionFrameAt(
-                    notes[nextLeftIndex], notes[nextRightIndex], f0tl);
+                    notes[nextLeftNote], notes[nextRightNote], f0tl);
                 rightHalf = std::min(
                     rightHalf,
                     0.5 * (boundaryFrame + nextBoundaryFrame) - boundaryFrame);
             }
         }
 
-        return NoteTransitionSpan{leftIndex, rightIndex, boundaryFrame, leftHalf, rightHalf};
+        // leftPosition/rightPosition 是 relevant 位置（noteInfos 对齐）。
+        return NoteTransitionSpan{position, position + 1, boundaryFrame, leftHalf, rightHalf};
     };
 
     // 预计算每个音符的漂移分量d(t)：零相位汉宁窗FIR，完整音符作为分析域
@@ -492,7 +502,7 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToRange(
         int noteStartFrame = 0;
         int noteEndFrame = 0;
     };
-    std::vector<NoteDriftInfo> noteDriftInfos(notes.size());
+    std::vector<NoteDriftInfo> noteDriftInfos(relevantCount);
     
     // 窗口大小：约500ms（~43帧@86Hz帧率），汉宁窗-3dB点约0.44/fs
     // 500ms窗口截止频率约2Hz，确保vibrato(>5Hz)不泄漏
@@ -501,10 +511,13 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToRange(
                TimeCoordinate::stepsForSeconds(
                    0.5, TimeCoordinate::framesPerSecondFor(hopSize, sampleRate)))));
     
-    for (size_t ni = 0; ni < notes.size(); ++ni) {
-        const auto& note = notes[ni];
+    // 只为 relevant 且确实要缩放漂移的音符预计算；计算域仍是完整音符，
+    // 不裁剪到 calculationRange（保证编辑顺序无关）。
+    for (size_t position = 0; position < relevantCount; ++position) {
+        const auto& note = notes[relevantNoteIndices[position]];
         const float noteAnchorPitch = note.originalPitch;
         if (noteAnchorPitch <= 0.0f || note.startTime >= note.endTime) continue;
+        if (effectivePitchDriftScale(note) == 1.0f) continue;
         
         const int noteStartFrame = static_cast<int>(f0tl.frameAtOrBefore(note.startTime));
         const int noteEndFrame = static_cast<int>(f0tl.exclusiveFrameAt(note.endTime));
@@ -528,7 +541,7 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToRange(
             deviations[f - fullStart] = PitchUtils::freqToMidi(f0) - PitchUtils::freqToMidi(noteAnchorPitch);
         }
         
-        auto& info = noteDriftInfos[ni];
+        auto& info = noteDriftInfos[position];
         info.driftComponent = computeZeroPhaseDrift(deviations, driftWindowFrames);
         info.noteStartFrame = fullStart;
         info.noteEndFrame = fullEnd;
@@ -609,8 +622,8 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToRange(
         float transitionRetuneSpeed = 0.0f;
         bool hasTransitionContext = false;
         if (transitionSpan != nullptr) {
-            const auto& leftInfo = noteInfos[transitionSpan->leftNoteIndex];
-            const auto& rightInfo = noteInfos[transitionSpan->rightNoteIndex];
+            const auto& leftInfo = noteInfos[transitionSpan->leftPosition];
+            const auto& rightInfo = noteInfos[transitionSpan->rightPosition];
             const double totalWidth = transitionSpan->leftHalfWidthFrames + transitionSpan->rightHalfWidthFrames;
             if (leftInfo.anchorMidi > 0.0f
                 && rightInfo.anchorMidi > 0.0f
@@ -628,7 +641,7 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToRange(
         }
 
         if (activeNote) {
-            const auto& activeInfo = noteInfos[activeNoteIndex];
+            const auto& activeInfo = noteInfos[activeNoteCursor];
             if (!hasTransitionContext) {
                 targetMidi = activeInfo.targetMidi;
                 anchorMidi = activeInfo.anchorMidi;
@@ -670,7 +683,7 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToRange(
                 const float framePitchDriftScale = effectivePitchDriftScale(*activeNote);
                 if (framePitchDriftScale != 1.0f && activeNote->startTime < activeNote->endTime) {
                     // 使用预计算的零相位漂移分量d(t)
-                    const auto& driftInfo = noteDriftInfos[activeNoteIndex];
+                    const auto& driftInfo = noteDriftInfos[activeNoteCursor];
                     if (i >= driftInfo.noteStartFrame && i < driftInfo.noteEndFrame) {
                         const int localFrame = i - driftInfo.noteStartFrame;
                         const float driftComponent = driftInfo.driftComponent[localFrame];
@@ -713,9 +726,8 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToRange(
                  candidatePosition < relevantNoteIndices.size()
                      && candidatePosition <= activeNoteCursor;
                  ++candidatePosition) {
-                const size_t idx = relevantNoteIndices[candidatePosition];
-                const auto& note = notes[idx];
-                const auto& info = noteInfos[idx];
+                const auto& note = notes[relevantNoteIndices[candidatePosition]];
+                const auto& info = noteInfos[candidatePosition];
                 if (info.anchorPitch <= 0.0f || info.anchorMidi <= 0.0f)
                     continue;
                 const float dist = (timeSeconds < note.startTime)
@@ -746,7 +758,7 @@ std::shared_ptr<const PitchCurveSnapshot> PitchCurve::applyCorrectionToRange(
         const auto& note = notes[noteIndex];
         snapshot.retuneSpeed = effectiveRetuneSpeed(note);
         snapshot.parametersAuthored = params.explicitParameters.has_value()
-            || (!params.snapTargets.empty() && params.snapTargets[noteIndex]);
+            || std::binary_search(params.snapTargets.begin(), params.snapTargets.end(), noteIndex);
         snapshot.vibratoDepth = effectiveVibratoDepth(note);
         snapshot.vibratoRate = effectiveVibratoRate(note);
         snapshot.pitchDriftScale = effectivePitchDriftScale(note);

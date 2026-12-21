@@ -1115,7 +1115,7 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
                 noteRanges = noteDraft.changedNoteRanges;
 
             const auto correction = planNoteCorrectionInRanges(
-                snapshot, calculationNotes, targetRanges, std::move(noteRanges), params.retuneSpeed, indices);
+                snapshot, calculationNotes, *snapshot.noteIndex, targetRanges, std::move(noteRanges), params.retuneSpeed, indices);
             if (!correction) {
                 plan.status = ContentAutoSnapPlan::Status::EmptyRange;
                 return plan;
@@ -5436,8 +5436,10 @@ OpenTuneAudioProcessor::NoteResizeCommitResult OpenTuneAudioProcessor::resizePia
         const auto ranges = affectedNoteFrameBodies(
             snapshot->notes, plan.afterNotes, timeline, plan.dirtyStartTime, plan.dirtyEndTime);
         if (!ranges.empty()) {
+            // afterNotes 顺序已变：本地构建与 plan.afterNotes 一致的读索引。
+            const auto afterIndex = NoteIndex::build(plan.afterNotes);
             const auto correction = ContentEditCommands::planNoteCorrectionInRanges(
-                *snapshot, plan.afterNotes, ranges, noteRanges, params.retuneSpeed);
+                *snapshot, plan.afterNotes, afterIndex, ranges, noteRanges, params.retuneSpeed);
             if (correction) {
                 segmentsToCommit = correction->segments;
                 writes.reserve(correction->writes.size());

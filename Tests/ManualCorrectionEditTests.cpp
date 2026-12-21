@@ -480,7 +480,8 @@ bool checkPitchShiftKeepsManualBaselineAligned()
     }
 
     const auto bake = ContentEditCommands::commitSegmentParameterEdit(
-        commands.get(), key, shifted->pitchCurve, shifted->notes, {{2, 3}},
+        commands.get(), key, shifted->pitchCurve, shifted->notes,
+        NoteIndex::build(shifted->notes), {{2, 3}},
         AudioEditingScheme::ParameterId::VibratoDepth, 50.0f,
         static_cast<float>(shifted->pitchShiftSettings.getPitchRatio()), "Edit vibrato");
     if (bake.status != ContentFrameParameterBakeResult::Status::Committed

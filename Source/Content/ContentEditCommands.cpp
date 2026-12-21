@@ -7,6 +7,7 @@
 #include "../Utils/TuningConfig.h"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <optional>
 
 namespace OpenTune {
@@ -250,9 +251,35 @@ std::vector<F0FrameRange> ContentEditCommands::noteFrameRanges(
     return mergeFrameRanges(std::move(ranges));
 }
 
+std::vector<std::size_t> ContentEditCommands::candidateNoteStorageIndicesForCorrection(
+    const NoteIndex& notesIndex,
+    const PitchCurveSnapshot& curve,
+    int startFrame,
+    int endFrameExclusive)
+{
+    const auto calc = PitchCurve::correctionCalculationRange(
+        startFrame, endFrameExclusive, static_cast<int>(curve.size()));
+    if (calc.isEmpty())
+        return {};
+    const F0Timeline timeline = F0Timeline::forCurve(curve);
+    const double start = timeline.timeAtFrame(calc.startFrame);
+    // 尾端 clamp：计算区开到曲线末尾时用 max double 覆盖其后所有音符的起点。
+    const double end = calc.endFrameExclusive >= static_cast<int>(curve.size())
+        ? std::numeric_limits<double>::max()
+        : timeline.timeAtFrame(calc.endFrameExclusive);
+    std::vector<std::size_t> positions;
+    notesIndex.queryRange(start, end, positions);
+    std::vector<std::size_t> storageIndices;
+    storageIndices.reserve(positions.size());
+    for (const auto position : positions)
+        storageIndices.push_back(notesIndex.storageAt(position));
+    return storageIndices;
+}
+
 std::optional<ContentCorrectionRangesPlan> ContentEditCommands::planNoteCorrectionInRanges(
     const EditableContentSnapshot& before,
     const std::vector<Note>& notes,
+    const NoteIndex& notesIndex,
     const std::vector<F0FrameRange>& ranges,
     std::vector<NoteRangeSeconds> noteRanges,
     float followGlobalRetuneSpeed,
@@ -274,16 +301,22 @@ std::optional<ContentCorrectionRangesPlan> ContentEditCommands::planNoteCorrecti
     params.sourcePitchRatio = pitchRatio;
     params.followGlobalRetuneSpeed = followGlobalRetuneSpeed;
     if (!snapTargets.empty()) {
-        params.snapTargets.resize(notes.size());
-        for (const auto index : snapTargets)
-            params.snapTargets[index] = true;
+        // 按存储索引升序去重，snapshotForNote 用二分判定授权。
+        params.snapTargets = snapTargets;
+        std::sort(params.snapTargets.begin(), params.snapTargets.end());
+        params.snapTargets.erase(
+            std::unique(params.snapTargets.begin(), params.snapTargets.end()),
+            params.snapTargets.end());
     }
     ContentCorrectionRangesPlan plan;
     plan.noteRanges = std::move(noteRanges);
     for (const auto& range : mergeable) {
-        // 计算区由 applyCorrectionToRange 内部扩 ±context 帧；写区仍是请求段。
+        // 候选按每个 merged range 各自查询；计算区由 applyCorrectionToRange 内部
+        // 扩 ±context 帧；写区仍是请求段。
+        const auto candidates = candidateNoteStorageIndicesForCorrection(
+            notesIndex, curve, range.startFrame, range.endFrameExclusive);
         scratch->applyCorrectionToRange(
-            notes, range.startFrame, range.endFrameExclusive, params);
+            notes, candidates, range.startFrame, range.endFrameExclusive, params);
     }
     // 手工段整体穿过提交/撤销边界，不被写区切分。
     std::vector<F0FrameRange> expandedWrites;
@@ -374,6 +407,7 @@ ContentFrameParameterBakeResult ContentEditCommands::commitSegmentParameterEdit(
     ContentKey key,
     std::shared_ptr<const PitchCurveSnapshot> displayedCurve,
     const std::vector<Note>& displayedNotes,
+    const NoteIndex& displayedNotesIndex,
     const std::vector<F0FrameRange>& ranges,
     AudioEditingScheme::ParameterId parameterId,
     float value,
@@ -426,7 +460,9 @@ ContentFrameParameterBakeResult ContentEditCommands::commitSegmentParameterEdit(
             params.sourcePitchRatio = pitchRatio;
             params.explicitParameters = updated.parameterSnapshot;
             auto scratch = PitchCurve::fromSnapshot(displayedCurve);
-            scratch->applyCorrectionToRange(displayedNotes, target.startFrame, target.endFrame, params);
+            const auto candidates = candidateNoteStorageIndicesForCorrection(
+                displayedNotesIndex, *displayedCurve, target.startFrame, target.endFrame);
+            scratch->applyCorrectionToRange(displayedNotes, candidates, target.startFrame, target.endFrame, params);
             auto replacements = clipSegmentsToFrameRange(
                 scratch->copyCorrectionSegments(), target.startFrame, target.endFrame);
             replacements.erase(
@@ -555,8 +591,10 @@ std::optional<ContentAutoTuneRangesPlan> ContentEditCommands::planAutoTuneRanges
 
     plan.notes = std::move(notes);
     // N = 自己算出的被替换旧音符秒区 ∪ 生成音秒区，显式交给 planner（不再按 W 反推）。
+    // plan.notes 已按存储顺序排好，本地构建与之一致的读索引供候选查询。
+    const auto noteIndex = NoteIndex::build(plan.notes);
     const auto correction = planNoteCorrectionInRanges(
-        snapshot, plan.notes, plan.generatedRanges, plan.noteRanges, params.retuneSpeed);
+        snapshot, plan.notes, noteIndex, plan.generatedRanges, plan.noteRanges, params.retuneSpeed);
     if (correction) {
         plan.segments = correction->segments;
         plan.writes = correction->writes;

@@ -400,8 +400,9 @@ bool testF0VisualCacheStoreKeys()
     draft.workingNotes = fx.owner->notes;
     draft.workingNotes.front().pitch = 330.0f;
     draft.workingNotes.front().pitchOffset = 2.0f;
+    const NoteIndex draftNotesIndex = NoteIndex::build(draft.workingNotes);
     auto plan = ContentEditCommands::planNoteCorrectionInRanges(
-        *fx.owner, draft.workingNotes, {{8, 24}}, {{0.064, 0.7}}, 1.0f, {});
+        *fx.owner, draft.workingNotes, draftNotesIndex, {{8, 24}}, {{0.064, 0.7}}, 1.0f, {});
     check(plan.has_value(), "note drag creates a correction plan");
     if (!plan) return false;
     // 草稿只持有一份计划：渲染与提交消费同一份。

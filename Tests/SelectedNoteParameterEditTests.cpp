@@ -48,6 +48,7 @@ EditableContentSnapshot makeSnapshot()
     distant.originalPitch = 220.0f;
 
     snapshot.notes = {selected, adjacent, distant};
+    snapshot.noteIndex = std::make_shared<const NoteIndex>(NoteIndex::build(snapshot.notes));
     snapshot.pitchShiftSettings = PitchShiftSettings{2, 0};
 
     std::vector<float> originalF0(300, 220.0f);

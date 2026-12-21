@@ -319,8 +319,9 @@ bool checkNoteDragPreview(juce::Component& component)
     ctx.planNoteCorrection = [&](const EditableContentSnapshot& snapshot, const auto& notes,
                                  const auto& ranges, const auto& seconds) {
         ++correctionPlans;
+        const NoteIndex notesIndex = NoteIndex::build(notes);
         auto plan = ContentEditCommands::planNoteCorrectionInRanges(
-            snapshot, notes, ranges, seconds, 1.0f, {});
+            snapshot, notes, notesIndex, ranges, seconds, 1.0f, {});
         planned = plan && &snapshot == harness.contentSnapshot.get() ? plan->curve : nullptr;
         return plan;
     };
@@ -479,8 +480,9 @@ struct NoteDragFixture
         ctx.planNoteCorrection = [this](const EditableContentSnapshot& snapshot, const auto& notes,
                                         const auto& ranges, const auto& seconds) {
             ++correctionPlans;
+            const NoteIndex notesIndex = NoteIndex::build(notes);
             return ContentEditCommands::planNoteCorrectionInRanges(
-                snapshot, notes, ranges, seconds, 1.0f, {});
+                snapshot, notes, notesIndex, ranges, seconds, 1.0f, {});
         };
         ctx.commitNoteCorrectionPlan = [this](uint64_t expected, uint64_t plannedContent,
                                               std::vector<Note> workingNotes,

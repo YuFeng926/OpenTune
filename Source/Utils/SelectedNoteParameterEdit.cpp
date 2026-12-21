@@ -71,7 +71,7 @@ std::optional<SelectedNoteParameterPatch> planSelectedNoteParameterEdit(
         return patch; // 帧空短音没有曲线写区：按 N 纯音符提交
 
     const auto correction = ContentEditCommands::planNoteCorrectionInRanges(
-        snapshot, patch.afterNotes, ranges, patch.noteRanges, retuneSpeedDefault);
+        snapshot, patch.afterNotes, *snapshot.noteIndex, ranges, patch.noteRanges, retuneSpeedDefault);
     if (!correction)
         return patch;
 

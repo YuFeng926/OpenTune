@@ -798,7 +798,7 @@ bool testNoteCorrectionUsesStoredVibratoParameters()
     };
 
     const auto correction = OpenTune::ContentEditCommands::planNoteCorrectionInRanges(
-        *before, before->notes, body, noteRanges, 0.15f);
+        *before, before->notes, *before->noteIndex, body, noteRanges, 0.15f);
     if (!expect(correction.has_value() && !correction->segments.empty(),
                 "NoteBased correction must produce segments"))
         return false;
@@ -817,8 +817,9 @@ bool testNoteCorrectionUsesStoredVibratoParameters()
 
     auto flatNotes = before->notes;
     flatNotes[0].vibratoDepth = 0.0f;
+    const OpenTune::NoteIndex flatNotesIndex = OpenTune::NoteIndex::build(flatNotes);
     const auto flatCorrection = OpenTune::ContentEditCommands::planNoteCorrectionInRanges(
-        *before, flatNotes, body, noteRanges, 0.15f);
+        *before, flatNotes, flatNotesIndex, body, noteRanges, 0.15f);
     const float flatSpread = flatCorrection ? peakToPeak(*flatCorrection) : -1.0f;
     return expect(flatSpread >= 0.0f && flatSpread < 0.1f * vibratoSpread,
                   "zero stored vibrato must leave the recomputed curve nearly flat");
@@ -868,7 +869,7 @@ bool testSegmentSnapshotsFollowOwningNote()
     const std::vector<OpenTune::NoteRangeSeconds> noteRanges{
         {noteA.startTime, noteA.endTime}, {noteB.startTime, noteB.endTime}};
     const auto onlyA = OpenTune::ContentEditCommands::planNoteCorrectionInRanges(
-        *before, before->notes, bodiesA, noteRanges, 0.15f);
+        *before, before->notes, *before->noteIndex, bodiesA, noteRanges, 0.15f);
     if (!expect(onlyA.has_value() && onlyA->segments.size() == 1,
                 "A-only correction must produce one committed segment"))
         return false;
@@ -885,7 +886,7 @@ bool testSegmentSnapshotsFollowOwningNote()
     //    快照是 B 的 70（不是两段都 70）。
     const std::vector<OpenTune::F0FrameRange> bothWrites{{20, 23}, {24, 27}};
     const auto split = OpenTune::ContentEditCommands::planNoteCorrectionInRanges(
-        *before, before->notes, bothWrites, noteRanges, 0.15f);
+        *before, before->notes, *before->noteIndex, bothWrites, noteRanges, 0.15f);
     if (!expect(split.has_value() && split->segments.size() == 2,
                 "two disjoint writes must commit two segments"))
         return false;
@@ -933,11 +934,12 @@ bool testDisjointWritesPreserveContextFrames()
 
     auto notes = before->notes;
     notes[0].retuneSpeed = 0.9f;
+    const OpenTune::NoteIndex notesIndex = OpenTune::NoteIndex::build(notes);
     const auto bodies = OpenTune::ContentEditCommands::noteFrameRanges(*before->pitchCurve, notes, {0});
     const std::vector<OpenTune::NoteRangeSeconds> noteRanges{
         {notes[0].startTime, notes[0].endTime}};
     const auto correction = OpenTune::ContentEditCommands::planNoteCorrectionInRanges(
-        *before, notes, bodies, noteRanges,
+        *before, notes, notesIndex, bodies, noteRanges,
         OpenTune::PitchControlConfig::kDefaultRetuneSpeedNormalized);
     if (!expect(correction.has_value() && correction->writes.size() == 1
                     && correction->writes.front().startFrame == 100
@@ -1344,9 +1346,10 @@ bool testNoteBasedCorrectionDraftTransaction()
     const auto baseline = processor.getContentSnapshot(key);
     auto working = baseline->notes;
     working[0].pitchOffset = 3.0f;
+    const OpenTune::NoteIndex workingIndex = OpenTune::NoteIndex::build(working);
     // 唯一一次规划：提交消费的就是这份计划。
     const auto plan = OpenTune::ContentEditCommands::planNoteCorrectionInRanges(
-        *baseline, working, std::vector<OpenTune::F0FrameRange>{{0, 128}},
+        *baseline, working, workingIndex, std::vector<OpenTune::F0FrameRange>{{0, 128}},
         std::vector<OpenTune::NoteRangeSeconds>{
             {baseline->notes[0].startTime, baseline->notes[0].endTime}},
         1.0f);

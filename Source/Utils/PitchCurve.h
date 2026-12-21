@@ -55,7 +55,8 @@ struct NoteCorrectionParams {
     // 遗留哨兵解析值：音符 retuneSpeed < 0 表示"跟随全局旋钮"，此处给出本次生效值。
     float followGlobalRetuneSpeed = PitchControlConfig::kDefaultRetuneSpeedNormalized;
     std::optional<PitchCorrectionSegment::ParameterSnapshot> explicitParameters;
-    std::vector<bool> snapTargets;
+    // SNAP 授权音符的存储索引：升序去重，snapshotForNote 用二分判定。
+    std::vector<std::size_t> snapTargets;
 };
 
 // 手工段来源谓词：只用于 computeVocoderMask 的渲染路由，不参与任何写权限判断。
@@ -405,14 +406,19 @@ public:
             oldSnapshot->getOriginSeconds());
         std::atomic_store(&snapshot_, newSnapshot);
     }
+    // 候选音符由调用方按显式存储索引给出（必填，无全表扫描回退）；核心按精确帧界
+    // 判据过滤，结果与旧全表遍历逐值一致。
     std::shared_ptr<const PitchCurveSnapshot> applyCorrectionToRange(
         const std::vector<Note>& notes,
+        const std::vector<std::size_t>& candidateNoteStorageIndices,
         int startFrame,
         int endFrame,
         const NoteCorrectionParams& params);
 
     static constexpr int getCorrectedF0BoundaryContextFrames() noexcept { return 8; }
-    static F0FrameRange expandNoteBasedCorrectionRange(int startFrame, int endFrameExclusive, int frameCount) noexcept;
+    // 唯一计算区推导：start/end 合法检查 + clamp 到 [0,frameCount] + ±context 扩张。
+    // 空 = 无计算区。applyCorrectionToRange 与 Content 侧候选窗口共用，不得另写一份。
+    static F0FrameRange correctionCalculationRange(int startFrame, int endFrameExclusive, int frameCount) noexcept;
 
     std::shared_ptr<const PitchCurveSnapshot> setManualCorrectionRange(
         int startFrame,
