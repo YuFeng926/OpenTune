@@ -11,21 +11,14 @@ void ControlEditorBridge::onProjectReloaded()
     editor_.finishProjectOpen();
 }
 
-std::optional<ProjectSession::SaveTask> ControlEditorBridge::prepareProjectSave(
-    const juce::File& file, ProjectSession::SaveTask::Mode mode)
+void ControlEditorBridge::onProjectSaved()
 {
-    return editor_.prepareProjectSave(file, mode);
+    editor_.finishProjectSave();
 }
 
-std::optional<ProjectSession::OpenCommitPolicy> ControlEditorBridge::prepareProjectOpen(bool discardUnsaved)
+void ControlEditorBridge::settlePendingProjectEdits()
 {
-    return editor_.prepareProjectOpen(discardUnsaved);
-}
-
-void ControlEditorBridge::commitProjectSave(const juce::File& file, ProjectSession::SaveTask::Mode mode,
-                                            uint64_t snapshotGeneration)
-{
-    editor_.commitProjectSave(file, mode, snapshotGeneration);
+    editor_.settlePendingProjectEdits();
 }
 
 void ControlEditorBridge::setProjectOperationRunning(bool running)

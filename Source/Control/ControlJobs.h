@@ -184,8 +184,8 @@ public:
     /** A callback safe to retain beyond this registry's lifetime. Any thread. */
     std::function<void()> wakeCallback() const;
 
-    /** Read-only app.quit preflight. Message thread. */
-    std::vector<std::string> nonCancellableActiveKinds() const;
+    /** Read-only activity queries for app.quit and the shared busy checks. Message thread. */
+    bool hasNonCancellableActiveKind(std::string_view kind) const;
     bool hasCancellableActiveKind(std::string_view kind) const;
 
 private:

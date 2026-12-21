@@ -11,8 +11,8 @@ class ControlMethodTable;
  * prefs.set changes the processing preferences that OpenTune's preferences window changes: the frequency of A4
  * (tuningHz), the editing scheme, the light pitch correction switch, the experimental features, the rendering
  * priority and the pitch model. It also changes the user-global accessibilityModeEnabled UI preference. Both entry
- * points use applyProcessingPreferencePatch(), which owns change detection, runtime admission, persistence, cache effects
- * and the editor's onPreferencesChanged() synchronization.
+ * points apply the patch through PreferenceApplyOperation, which owns change detection, runtime admission,
+ * persistence, cache effects and the editor's onPreferencesChanged() synchronization.
  *
  * - A call that changes neither the editing scheme nor the rendering priority applies at once and returns the write
  *   envelope. Changes are read from the persisted state after the shared command. The result carries GLOBAL_PREFERENCE,

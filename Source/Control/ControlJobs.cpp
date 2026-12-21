@@ -498,14 +498,13 @@ void ControlJobs::stop()
     works.clear();
 }
 
-std::vector<std::string> ControlJobs::nonCancellableActiveKinds() const
+bool ControlJobs::hasNonCancellableActiveKind(std::string_view kind) const
 {
     jassert(juce::MessageManager::existsAndIsCurrentThread());
-    std::vector<std::string> kinds;
     for (const auto& [seq, job] : jobs_)
-        if (!job->terminal() && !job->cancellable)
-            kinds.push_back(job->kind);
-    return kinds;
+        if (!job->terminal() && !job->cancellable && job->kind == kind)
+            return true;
+    return false;
 }
 
 bool ControlJobs::hasCancellableActiveKind(std::string_view kind) const

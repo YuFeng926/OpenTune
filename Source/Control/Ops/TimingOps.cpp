@@ -2,6 +2,7 @@
 #include "TimingOps.h"
 
 #include "EditSupport.h"
+#include "JobSkeleton.h"
 #include "OpsSupport.h"
 #include "WriteEnvelope.h"
 
@@ -364,20 +365,27 @@ ControlJobError jobErrorOf(const Error& error)
  * so no handle appears after the job ended. There is no deadline: the job ends when the analysis completes, when
  * the content disappears, or when it seeds.
  */
-class SeedJob
+class SeedJob final : public ControlJobTask
 {
 public:
-    SeedJob(ControlOpEnvironment environment, ContentKey key, std::string contentId)
+    SeedJob(ControlOpEnvironment environment, ContentKey key, std::string contentId,
+            ControlContentVersions versions)
         : environment_(std::move(environment))
         , key_(key)
         , contentId_(std::move(contentId))
+        , versions_(std::move(versions))
     {}
 
-    void step(ControlJobStep& step)
+    void recordHandedFacts(ControlOpContext&, ControlWriteEnvelope& envelope) override
+    {
+        envelope.contentChanged(versions_, versions_, true);
+    }
+
+    void step(ControlJobRun& run) override
     {
         ControlOpContext context(environment_);
-        if (step.cancelRequested()) {
-            step.cancel();
+        if (run.cancelRequested()) {
+            run.cancel();
             return;
         }
         auto& processor = context.processor();
@@ -386,19 +394,19 @@ public:
         ref.contentId = contentId_;
         ref.snapshot = controlLiveSnapshot(context, key_);
         if (ref.snapshot == nullptr) {
-            step.fail(
+            run.fail(
                 {"NOT_FOUND", "unknown_handle", "the content was removed before its time grid was seeded", false});
             return;
         }
         if (const auto notReady = controlCheckContentReady(context, ref)) {
-            step.fail(jobErrorOf(*notReady));
+            run.fail(jobErrorOf(*notReady));
             return;
         }
         if (firstStep_) {
             // The checks the call made, made again when the job runs.
             firstStep_ = false;
             if (const auto busy = controlCheckBusy(context)) {
-                step.fail(jobErrorOf(*busy));
+                run.fail(jobErrorOf(*busy));
                 return;
             }
         }
@@ -407,7 +415,7 @@ public:
             ControlWriteEnvelope envelope(context);
             const auto versions = controlContentVersions(contentId_, *ref.snapshot);
             envelope.contentChanged(versions, versions, true);
-            finish(step, envelope.committed(context));
+            finish(run, context, envelope);
             return;
         }
         // OpenTuneAudioProcessor::preheatReferenceFeatures(): the timing analysis that
@@ -417,34 +425,34 @@ public:
                 break;
             case OpenTuneAudioProcessor::ReferenceAnalysisPreheatStatus::Queued:
             case OpenTuneAudioProcessor::ReferenceAnalysisPreheatStatus::WaitingForSource:
-                wait(step);
+                wait(run);
                 return;
             case OpenTuneAudioProcessor::ReferenceAnalysisPreheatStatus::InvalidContent:
             case OpenTuneAudioProcessor::ReferenceAnalysisPreheatStatus::AnalysisFailed:
-                step.fail({"ANALYSIS_FAILED", "timing_analysis_failed",
-                           "OpenTune's timing analysis of the content failed; no handle was placed", false});
+                run.fail({"ANALYSIS_FAILED", "timing_analysis_failed",
+                          "OpenTune's timing analysis of the content failed; no handle was placed", false});
                 return;
         }
         if (ref.snapshot->referenceFeatures.onsetSeconds.empty()) {
-            step.fail({"ANALYSIS_FAILED", "timing_analysis_failed",
-                       "OpenTune's timing analysis found no onset to place a handle at", false});
+            run.fail({"ANALYSIS_FAILED", "timing_analysis_failed",
+                      "OpenTune's timing analysis found no onset to place a handle at", false});
             return;
         }
-        seed(context, step, ref);
+        seed(context, run, ref);
     }
 
 private:
-    void wait(ControlJobStep& step)
+    void wait(ControlJobRun& run)
     {
         // The analysis runs on the product's own worker. The reference-feature completion event and the
         // content-change event wake the job, which then sees the result or a content that is gone.
-        step.setProgress(std::nullopt, "analysing", std::nullopt, std::nullopt);
+        run.setProgress(std::nullopt, "analysing", std::nullopt, std::nullopt);
     }
 
-    void seed(ControlOpContext& context, ControlJobStep& step, const ControlContentRef& ref)
+    void seed(ControlOpContext& context, ControlJobRun& run, const ControlContentRef& ref)
     {
         if (const auto busy = controlCheckBusy(context)) {
-            step.fail(jobErrorOf(*busy));
+            run.fail(jobErrorOf(*busy));
             return;
         }
         auto& processor = context.processor();
@@ -458,13 +466,13 @@ private:
         const auto after = controlLiveSnapshot(context, key_);
         if (!seeded || after == nullptr || !TimeGridOps::isSeeded(after->timeGrid.get())) {
             const bool changed = after != nullptr && after->timeGridRevision != gridBefore;
-            step.fail({"ANALYSIS_FAILED", "timing_analysis_failed",
-                       "OpenTune placed no handle in the content's time grid", changed});
+            run.fail({"ANALYSIS_FAILED", "timing_analysis_failed",
+                      "OpenTune placed no handle in the content's time grid", changed});
             return;
         }
         envelope.contentChanged(versions, controlContentVersions(contentId_, *after), true);
         if (after->timeGridRevision == gridBefore) {
-            finish(step, envelope.committed(context));
+            finish(run, context, envelope);
             return;
         }
         // The owner already cleared redo for this change.
@@ -477,46 +485,43 @@ private:
         // As in the UI there is no undo entry, and no request restores a grid without handles.
         envelope.addWarning("IRREVERSIBLE", contentRef(contentId_));
         envelope.setNotUndoable("ui_parity");
-        finish(step, envelope.committed(context));
+        finish(run, context, envelope);
     }
 
-    static void finish(ControlJobStep& step, JsonValue result)
+    static void finish(ControlJobRun& run, ControlOpContext& context, ControlWriteEnvelope& envelope)
     {
-        result.appendMember("clamped", JsonValue::array());
-        step.succeed(std::move(result));
+        ControlJobResult result(envelope.committed(context));
+        result.append("clamped", JsonValue::array());
+        run.succeed(std::move(result));
     }
 
     ControlOpEnvironment environment_;
     ContentKey key_;
     std::string contentId_;
+    ControlContentVersions versions_;
     bool firstStep_ = true;
 };
 
 Result<JsonValue> runSeed(ControlOpContext& context, const EditGridParams& params)
 {
-    auto* jobs = context.jobs();
-    if (jobs == nullptr)
-        return controlOpError("INTERNAL", "", "the jobs registry is not available");
-    auto content = controlResolveContent(context, params.contentId);
-    if (!content.ok())
-        return content.error();
-    const auto& ref = content.value();
-    if (auto busy = controlCheckBusy(context))
-        return *busy;
-    if (auto notReady = controlCheckContentReady(context, ref))
-        return *notReady;
-    ControlWriteEnvelope envelope(context);
-    const auto versions = controlContentVersions(ref.contentId, *ref.snapshot);
-    envelope.contentChanged(versions, versions, true);
-    auto job = std::make_shared<SeedJob>(context.environment(), ref.key, ref.contentId);
-    const auto started = jobs->start("timeGridSeed", true, [job](ControlJobStep& step) { job->step(step); });
-    if (started.jobId.empty())
-        return started.refusal == "job_limit"
-                   ? controlOpError("BUSY", "job_limit", "every retained job is still active")
-                   : controlOpError("SHUTTING_DOWN", "", "the control API is stopping");
-    auto result = envelope.handedToJob(context, jobs->jobRef(started.jobId));
-    result.appendMember("clamped", JsonValue::array());
-    return result;
+    ControlJobStart start;
+    start.kind = JobKind::TimeGridSeed;
+    start.handedFields = JsonValue::object();
+    start.handedFields.appendMember("clamped", JsonValue::array());
+    start.prepare = [&params](ControlOpContext& context) -> Result<std::shared_ptr<ControlJobTask>> {
+        auto content = controlResolveContent(context, params.contentId);
+        if (!content.ok())
+            return content.error();
+        const auto& ref = content.value();
+        if (auto busy = controlCheckBusy(context))
+            return *busy;
+        if (auto notReady = controlCheckContentReady(context, ref))
+            return *notReady;
+        const auto versions = controlContentVersions(ref.contentId, *ref.snapshot);
+        auto job = std::make_shared<SeedJob>(context.environment(), ref.key, ref.contentId, versions);
+        return std::shared_ptr<ControlJobTask>(std::move(job));
+    };
+    return controlStartJob(context, std::move(start));
 }
 
 Result<JsonValue> runEditGrid(ControlOpContext& context, const EditGridParams& params)

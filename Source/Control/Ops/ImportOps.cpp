@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "ImportOps.h"
 
+#include "JobSkeleton.h"
 #include "OpsSupport.h"
 #include "WriteEnvelope.h"
 
@@ -196,12 +197,14 @@ std::string labelSeconds(double seconds)
  * decoding, the plan (R1-R13) and the commits. This class only advances the operation on the message thread
  * and maps its items into the result.
  */
-class ImportJob
+class ImportJob final : public ControlJobTask
 {
 public:
-    ImportJob(ControlOpEnvironment environment, ImportRequest request, std::vector<std::string> paths,
-              std::unique_ptr<ControlWriteEnvelope> envelope, std::function<void()> wake)
+    ImportJob(ControlOpEnvironment environment, ImportRequest request, StandaloneMediaOperations::ImportPlan plan,
+              std::vector<std::string> paths, std::unique_ptr<ControlWriteEnvelope> envelope,
+              std::function<void()> wake)
         : environment_(std::move(environment))
+        , plan_(std::move(plan))
         , paths_(std::move(paths))
         , envelope_(std::move(envelope))
     {
@@ -211,11 +214,11 @@ public:
         operation_->setWakeCallback(std::move(wake));
     }
 
-    void start(StandaloneMediaOperations::ImportPlan plan) { operation_->start(std::move(plan)); }
+    void begin() override { operation_->start(std::move(plan_)); }
 
-    void step(ControlJobStep& step)
+    void step(ControlJobRun& run) override
     {
-        if (step.cancelRequested())
+        if (run.cancelRequested())
             cancelRequested_ = true;
         if (cancelRequested_)
             operation_->cancel();   // R13：在两次提交之间生效，已提交项保留
@@ -224,11 +227,11 @@ public:
         if (!operation_->finished()) {
             const int total = requestedCount() - operation_->trimmedCount();
             const int done = operation_->importedCount() + operation_->failedCount();
-            step.setProgress(total > 0 ? static_cast<double>(done) / total : 1.0, "importing", done, total);
+            run.setProgress(total > 0 ? static_cast<double>(done) / total : 1.0, "importing", done, total);
             return;
         }
         ControlOpContext context(environment_);
-        finish(context, step);
+        finish(context, run);
     }
 
 private:
@@ -264,7 +267,7 @@ private:
         return json;
     }
 
-    void finish(ControlOpContext& context, ControlJobStep& step)
+    void finish(ControlOpContext& context, ControlJobRun& run)
     {
         const int requested = requestedCount();
         const int imported = operation_->importedCount();
@@ -318,26 +321,27 @@ private:
         else
             envelope_->setNotUndoable("no_op");
 
-        auto result = envelope_->committed(context);
-        result.appendMember("items", std::move(items));
+        ControlJobResult result(envelope_->committed(context));
+        result.append("items", std::move(items));
         auto counts = JsonValue::object();
         counts.appendMember("requested", JsonValue::integer(requested));
         counts.appendMember("imported", JsonValue::integer(imported));
         counts.appendMember("failed", JsonValue::integer(operation_->failedCount()));
         counts.appendMember("trimmed", JsonValue::integer(operation_->trimmedCount()));
-        result.appendMember("counts", std::move(counts));
+        result.append("counts", std::move(counts));
         auto revealedTracks = JsonValue::array();
         for (const int trackId : revealed)
             revealedTracks.append(JsonValue::integer(trackId));
-        result.appendMember("revealedTracks", std::move(revealedTracks));
+        result.append("revealedTracks", std::move(revealedTracks));
 
         if (cancelRequested_)
-            step.cancel(std::move(result), imported > 0);
+            run.cancel(std::move(result), imported > 0);
         else
-            step.succeed(std::move(result));
+            run.succeed(std::move(result));
     }
 
     ControlOpEnvironment environment_;
+    StandaloneMediaOperations::ImportPlan plan_;
     std::vector<std::string> paths_;
     std::unique_ptr<StandaloneMediaOperations::ImportOperation> operation_;
     std::unique_ptr<ControlWriteEnvelope> envelope_;
@@ -348,59 +352,42 @@ private:
 
 Result<JsonValue> runImportStart(ControlOpContext& context, const ImportParams& params)
 {
-    auto* jobs = context.jobs();
-    if (jobs == nullptr)
-        return controlOpError("INTERNAL", "", "the jobs registry is not available");
-    const auto digest = params.digest();
-
+    ControlJobStart start;
+    start.kind = JobKind::Import;
     // A retained import job started with this key answers before any check of state.
-    if (!params.idempotencyKey.empty()) {
-        std::string existingDigest;
-        const auto existing = jobs->findByKey("import", params.idempotencyKey, existingDigest);
-        if (!existing.empty()) {
-            if (existingDigest != digest)
-                return controlOpError("INVALID_ARGUMENT", "idempotency_key_reused",
-                                      "the idempotencyKey names a retained import job with other params");
-            ControlWriteEnvelope envelope(context);
-            return envelope.handedToJob(context, jobs->jobRef(existing));
+    start.idempotency = {ControlJobIdempotency::RetainedKey, params.idempotencyKey, params.digest()};
+    start.prepare = [&params](ControlOpContext& context) -> Result<std::shared_ptr<ControlJobTask>> {
+        // The protocol boundary: only the accepted path form is judged here. Extensions, channels, lengths and the
+        // existence of a file are the product's per-item facts (R4-R6, R12).
+        for (const auto& path : params.paths) {
+            // Check the raw path text before any file-system access.
+            const auto reason = controlCheckAbsolutePath(path, controlNativePathStyle());
+            if (!reason.empty())
+                return controlOpError("INVALID_ARGUMENT", reason,
+                                      "a path is not an absolute path in the accepted form");
         }
-    }
 
-    // The protocol boundary: only the accepted path form is judged here. Extensions, channels, lengths and the
-    // existence of a file are the product's per-item facts (R4-R6, R12).
-    for (const auto& path : params.paths) {
-        // Check the raw path text before any file-system access.
-        const auto reason = controlCheckAbsolutePath(path, controlNativePathStyle());
-        if (!reason.empty())
-            return controlOpError("INVALID_ARGUMENT", reason, "a path is not an absolute path in the accepted form");
-    }
+        // R8：导入受理时检查一次 UI 忙状态；提交循环不再查。
+        if (auto busy = controlCheckBusy(context))
+            return *busy;
 
-    // R8：导入受理时检查一次 UI 忙状态；提交循环不再查。
-    if (auto busy = controlCheckBusy(context))
-        return *busy;
+        auto request = importRequestOf(context, params);
+        auto plan = StandaloneMediaOperations::planImport(context.processor(), request);
+        // A method-level rejection is a parameter error of the request itself (an explicit trackId that names no
+        // track). Capacity and every per-file failure are per-item facts of the result.
+        if (plan.rejection)
+            return controlOpError(plan.rejection->kind, plan.rejection->reason, plan.rejection->detail);
 
-    auto request = importRequestOf(context, params);
-    auto plan = StandaloneMediaOperations::planImport(context.processor(), request);
-    // A method-level rejection is a parameter error of the request itself (an explicit trackId that names no
-    // track). Capacity and every per-file failure are per-item facts of the result.
-    if (plan.rejection)
-        return controlOpError(plan.rejection->kind, plan.rejection->reason, plan.rejection->detail);
-
-    // The envelope of the job's result starts here: its revisionDiff and dirty flag cover the whole job.
-    auto jobEnvelope = std::make_unique<ControlWriteEnvelope>(context);
-    jobEnvelope->watchArrangement(controlArrangementRevision(context));
-    jobEnvelope->watchTrackState(controlTrackStateVersion(context));
-    auto job = std::make_shared<ImportJob>(context.environment(), std::move(request), params.paths,
-                                           std::move(jobEnvelope), jobs->wakeCallback());
-    const auto started =
-        jobs->start("import", true, [job](ControlJobStep& step) { job->step(step); }, params.idempotencyKey, digest);
-    if (started.jobId.empty())
-        return started.refusal == "job_limit"
-                   ? controlOpError("BUSY", "job_limit", "every retained job is still active")
-                   : controlOpError("SHUTTING_DOWN", "", "the control API is stopping");
-    job->start(std::move(plan));
-    ControlWriteEnvelope envelope(context);
-    return envelope.handedToJob(context, jobs->jobRef(started.jobId));
+        // The envelope of the job's result starts here: its revisionDiff and dirty flag cover the whole job.
+        auto jobEnvelope = std::make_unique<ControlWriteEnvelope>(context);
+        jobEnvelope->watchArrangement(controlArrangementRevision(context));
+        jobEnvelope->watchTrackState(controlTrackStateVersion(context));
+        auto job = std::make_shared<ImportJob>(context.environment(), std::move(request), std::move(plan),
+                                               params.paths, std::move(jobEnvelope),
+                                               context.jobs()->wakeCallback());
+        return std::shared_ptr<ControlJobTask>(std::move(job));
+    };
+    return controlStartJob(context, std::move(start));
 }
 
 } // namespace

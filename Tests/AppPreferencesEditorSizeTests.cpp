@@ -1,4 +1,5 @@
 #include "Utils/AppPreferences.h"
+#include "Utils/PreferenceApplyOperation.h"
 
 #include <cstdio>
 
@@ -546,7 +547,7 @@ bool testLightPitchPatchQueuesFullReRender()
                 return true;
             };
 
-        const auto result = OpenTune::applyProcessingPreferencePatch(preferences, patch, operations);
+        const auto result = OpenTune::PreferenceApplyOperation::apply(preferences, patch, operations);
         appliedAsExpected = result.succeeded()
             && result.delta.lightPitch
             && invalidateCalls == 1

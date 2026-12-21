@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "WriteEnvelope.h"
 
+#include "JobKinds.h"
 #include "Control/ControlJobs.h"
 #include "Standalone/StandaloneUiControl.h"
 #include "PluginProcessor.h"
@@ -60,10 +61,10 @@ std::optional<Error> controlCheckBusy(ControlOpContext& context, ControlBusyScop
     if (busy && busy->importRunning)
         return controlOpError("BUSY", "import_in_progress", "an import started in the OpenTune UI is running");
     if ((exportBusy || (busy && busy->exportRunning))
-        && !(jobs != nullptr && jobs->hasCancellableActiveKind("export")))
+        && !controlJobReleasesBusy(jobs, JobBusyBypass::Export))
         return controlOpError("BUSY", "export_in_progress", "an export is running");
     if (busy && busy->operationRunning
-        && !(jobs != nullptr && jobs->hasCancellableActiveKind("projectOpen")))
+        && !controlJobReleasesBusy(jobs, JobBusyBypass::ProjectOperation))
         return controlOpError("BUSY", "project_operation", "a project save or open is running");
     return std::nullopt;
 }

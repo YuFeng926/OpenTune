@@ -14,6 +14,7 @@
 #include "Utils/EditorUiSync.h"
 #include "Utils/KeyShortcutConfig.h"
 #include "Utils/ParameterPanelSync.h"
+#include "Utils/PreferenceApplyOperation.h"
 #include "Utils/PitchShiftEditAction.h"
 #include "Utils/PitchShiftSettings.h"
 #include "Utils/ScaleUiMapping.h"
@@ -305,7 +306,7 @@ OpenTuneAudioProcessorEditor::OpenTuneAudioProcessorEditor(OpenTuneAudioProcesso
         [this](AudioEditingScheme::Scheme scheme) {
             ProcessingPreferencePatch patch;
             patch.audioEditingScheme = scheme;
-            applyProcessingPreferencePatch(appPreferences_, patch,
+            PreferenceApplyOperation::apply(appPreferences_, patch,
                 processorRef_.getProcessingPreferenceRuntimeOperations(),
                 [this] { syncSharedAppPreferences(); });
         },

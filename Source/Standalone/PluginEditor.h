@@ -55,6 +55,7 @@ class OnboardingVisibilityWatcher;
 class OnboardingModalWatcher;
 
 class ProjectSession;
+class ProjectOperation;
 
 // ============================================================================
 // Import Drop Target — resolved by the Standalone editor from drag-drop geometry
@@ -267,10 +268,7 @@ private:
     void finishImport();
 
     bool rejectProjectOperationIfBusy();
-    ProjectSession::SaveTask prepareProjectSave(const juce::File& file, ProjectSession::SaveTask::Mode mode);
-    void commitProjectSave(const juce::File& file, ProjectSession::SaveTask::Mode mode,
-                           uint64_t snapshotGeneration);
-    ProjectSession::OpenCommitPolicy prepareProjectOpen(bool discardUnsaved);
+    void settlePendingProjectEdits();
 
     /// 异步保存工程。消息线程捕获目标快照，单线程池执行 I/O。
     void saveProject(juce::File targetFile,
@@ -379,6 +377,8 @@ private:
     juce::ThreadPool projectWorkerPool_{1};
     // Message-thread only; includes the posted completion and direct continuation.
     bool projectOperationBusy_{false};
+    /** The project operation in flight (GUI save or open); message thread only. */
+    std::shared_ptr<ProjectOperation> projectOperation_;
     // 加载工程回写轨道头时，避免把恢复动作记成新的未保存修改。
     bool applyingLoadedProjectUi_{false};
     std::unique_ptr<PendingExport> pendingExport_;

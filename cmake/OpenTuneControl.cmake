@@ -77,6 +77,12 @@ if(OPENTUNE_ENABLE_CONTROL_API)
         # job.cancel, and import.start. The editor's side of the bridge is below.
         Source/Control/ControlJobs.cpp
         Source/Control/ControlJobs.h
+        # The job-kind registry (protocol name, cancellability, quit busy group and shared busy bypass of every
+        # kind) and the single start/result skeleton the control jobs run on.
+        Source/Control/Ops/JobKinds.cpp
+        Source/Control/Ops/JobKinds.h
+        Source/Control/Ops/JobSkeleton.cpp
+        Source/Control/Ops/JobSkeleton.h
         Source/Control/Ops/WriteEnvelope.cpp
         Source/Control/Ops/WriteEnvelope.h
         Source/Control/Ops/JobOps.cpp

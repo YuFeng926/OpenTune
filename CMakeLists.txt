@@ -918,6 +918,8 @@ set(OPENTUNE_COMMON_SOURCES
         Source/Utils/ChannelLayoutLogger.h
         Source/Utils/AppPreferences.cpp
         Source/Utils/AppPreferences.h
+        Source/Utils/PreferenceApplyOperation.cpp
+        Source/Utils/PreferenceApplyOperation.h
         Source/Utils/PianoRollVisualPreferences.h
         Source/Utils/PitchUtils.h
         Source/Utils/PlayHeadState.h
@@ -1047,6 +1049,8 @@ set(OPENTUNE_STANDALONE_SOURCES
         Source/Utils/AtomicFileCommit.h
         Source/Utils/ProjectSession.cpp
         Source/Utils/ProjectSession.h
+        Source/Standalone/ProjectOperation.cpp
+        Source/Standalone/ProjectOperation.h
         Source/Utils/PlacementActions.cpp
         Source/Utils/PlacementActions.h
         Source/Utils/UndoActionNames.cpp
@@ -2261,6 +2265,38 @@ if(OPENTUNE_BUILD_TESTS)
         juce::juce_core)
     add_test(NAME AppPreferencesEditorSizeTests COMMAND OpenTuneAppPreferencesEditorSizeTests)
 
+    # Product-level preference apply: the message-thread operation shared by UI and Control jobs.
+    add_executable(OpenTunePreferenceApplyOperationTests
+        Tests/PreferenceApplyOperationTests.cpp
+    )
+    target_include_directories(OpenTunePreferenceApplyOperationTests
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
+    target_link_libraries(OpenTunePreferenceApplyOperationTests PRIVATE
+        OpenTune
+        OpenTuneResources
+        juce::juce_core)
+    add_test(NAME PreferenceApplyOperationTests COMMAND OpenTunePreferenceApplyOperationTests)
+
+    # Product-level project operation: the prepare/worker/commit/admission lifecycle shared by the editor
+    # and the Control API's project jobs.
+    add_executable(OpenTuneProjectOperationTests
+        Tests/ProjectOperationTests.cpp
+        Tests/HeadlessEditorFactory.cpp
+    )
+    target_include_directories(OpenTuneProjectOperationTests
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/Source
+            ${CMAKE_CURRENT_SOURCE_DIR}/Source/Standalone
+            ${ONNXRUNTIME_INCLUDE_DIR})
+    target_link_libraries(OpenTuneProjectOperationTests PRIVATE
+        OpenTuneStandalone
+        OpenTuneResources
+        juce::juce_audio_basics
+        juce::juce_audio_formats
+        juce::juce_core)
+    target_compile_definitions(OpenTuneProjectOperationTests PRIVATE JucePlugin_Build_Standalone=1)
+    add_test(NAME ProjectOperationTests COMMAND OpenTuneProjectOperationTests)
+
     # Regression: a structurally valid CAPz archive may contain zero segments.
     add_executable(OpenTuneCapturePersistenceTests
         Tests/CapturePersistenceTests.cpp
@@ -2521,6 +2557,8 @@ if(OPENTUNE_BUILD_TESTS)
     if(OPENTUNE_ENABLE_CONTROL_API)
         foreach(control_test IN ITEMS
                 ControlDispatchTests
+                ControlJobSkeletonTests
+                ControlProjectJobTests
                 ControlMethodRegistryTests
                 ContentEditOpsTests
                 ContentReadOpsTests)

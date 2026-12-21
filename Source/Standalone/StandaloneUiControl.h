@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -51,6 +52,11 @@ class StandaloneUiControl
 {
 public:
     virtual ~StandaloneUiControl() = default;
+
+    /** Identity of this bridge's lifetime. A job that outlives the bridge keeps a weak reference to the token
+        and compares it with the current bridge's token, so a new bridge has a token of its own even when it
+        reuses the address of the destroyed one. */
+    const std::shared_ptr<const int>& lifetimeToken() const noexcept { return lifetimeToken_; }
 
     // ---- Project information ------------------------------------------------------------------
 
@@ -150,22 +156,13 @@ public:
     /** The worker pool the editor uses for project operations; nullptr when not supported. */
     virtual juce::ThreadPool* projectWorkerPool() { return nullptr; }
 
-    /** Captures a save snapshot after the editor settles its pending project edits. */
-    virtual std::optional<ProjectSession::SaveTask> prepareProjectSave(
-        const juce::File& /*file*/, ProjectSession::SaveTask::Mode /*mode*/)
-    {
-        return std::nullopt;
-    }
+    /** Settles the editor's pending project edits before a project operation snapshots the project or captures its
+        open admission policy. */
+    virtual void settlePendingProjectEdits() {}
 
-    /** Captures the open conflict policy after the editor settles its pending project edits. */
-    virtual std::optional<ProjectSession::OpenCommitPolicy> prepareProjectOpen(bool /*discardUnsaved*/)
-    {
-        return std::nullopt;
-    }
-
-    /** Commits the saved file and refreshes the editor's recent-project menu and title. */
-    virtual void commitProjectSave(const juce::File& /*file*/, ProjectSession::SaveTask::Mode /*mode*/,
-                                   std::uint64_t /*snapshotGeneration*/) {}
+    /** The editor's project state changed to the file a save committed: the editor refreshes its recent-projects
+        menu and title. */
+    virtual void onProjectSaved() {}
 
     // ---- Audio device -------------------------------------------------------------------------
 
@@ -322,6 +319,9 @@ public:
     {
         return std::nullopt;
     }
+
+private:
+    std::shared_ptr<const int> lifetimeToken_ = std::make_shared<const int>(0);
 };
 
 } // namespace OpenTune

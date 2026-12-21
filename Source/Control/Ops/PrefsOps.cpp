@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "PrefsOps.h"
 
+#include "JobKinds.h"
+#include "JobSkeleton.h"
 #include "OpsSupport.h"
 #include "OpsJson.h"
 #include "PrefsModels.h"
 #include "WriteEnvelope.h"
 
-#include "Control/ControlJobs.h"
 #include "Standalone/StandaloneUiControl.h"
 #include "PluginProcessor.h"
 #include "Utils/AppPreferences.h"
 #include "Utils/AudioEditingScheme.h"
+#include "Utils/PreferenceApplyOperation.h"
 #include "Utils/TuningConfig.h"
 
 #include <juce_core/juce_core.h>
@@ -27,8 +29,6 @@
 namespace OpenTune {
 
 namespace {
-
-constexpr const char* kJobKindPrefsApply = "prefsApply";
 
 // ---- Params ---------------------------------------------------------------------------------------
 
@@ -155,24 +155,9 @@ std::optional<F0ModelType> f0TypeOf(const std::string& name)
     return std::nullopt;
 }
 
-ProcessingPreferenceApplyResult applyPreferencePatch(
-    ControlOpContext& context, const PrefsRequest& request,
-    std::function<void(ProcessingPreferenceRuntimeCompletion)> onRuntimeCompletion = {})
+std::optional<Error> applyError(const PreferenceApplyOperation::Result& result)
 {
-    auto* bridge = context.bridge();
-    return applyProcessingPreferencePatch(
-        context.processor().getAppPreferences(), preferencePatch(request),
-        context.processor().getProcessingPreferenceRuntimeOperations(),
-        [bridge] {
-            if (bridge != nullptr)
-                bridge->onPreferencesChanged();
-        },
-        std::move(onRuntimeCompletion));
-}
-
-std::optional<Error> applyError(const ProcessingPreferenceApplyResult& result)
-{
-    switch (result.status) {
+    switch (result.applyStatus) {
         case ProcessingPreferenceApplyResult::Status::F0ModelRejected:
             return controlOpError("MODEL_UNAVAILABLE", "model_missing", "OpenTune could not switch the pitch model");
         case ProcessingPreferenceApplyResult::Status::RuntimeCommandRejected:
@@ -375,97 +360,71 @@ bool recordGeneratedNotes(ControlOpContext& context, ControlWriteEnvelope& envel
 
 // ---- The job of an asynchronous preference change ------------------------------------------------------
 
-class PrefsApplyJob
+class PrefsApplyJob final : public ControlJobTask
 {
 public:
-    PrefsApplyJob(ControlOpEnvironment environment, PrefsRequest request)
+    PrefsApplyJob(ControlOpEnvironment environment, bool notesPrimary,
+                  std::unique_ptr<PreferenceApplyOperation> operation)
         : environment_(std::move(environment))
-        , request_(std::move(request))
+        , notesPrimary_(notesPrimary)
+        , operation_(std::move(operation))
     {}
 
-    void step(ControlJobStep& jobStep)
+    void step(ControlJobRun& run) override
     {
         ControlOpContext context(environment_);
-        if (!started_) {
+        if (!accepted_) {
             if (const auto busy = controlCheckBusy(context)) {
                 const auto reply = controlMapError(*busy);
-                jobStep.fail(ControlJobError{reply.kind, reply.reason, reply.detail, false});
+                run.fail(ControlJobError{reply.kind, reply.reason, reply.detail, false});
                 return;
             }
             envelope_.emplace(context);
-            const auto initial = readProcessingPreferenceState(context.processor().getAppPreferences());
-            const auto requested = computeProcessingPreferenceDelta(initial, preferencePatch(request_));
-            watch_ = requested.scheme && request_.notesPrimary.value_or(false)
-                ? captureNotesWatch(context) : NotesWatch{};
-
-            auto completion = std::make_shared<RuntimeCompletionState>();
-            auto wake = jobStep.wakeCallback();
-            auto applied = applyPreferencePatch(
-                context, request_, [completion, wake](ProcessingPreferenceRuntimeCompletion value) {
-                    completion->value = std::move(value);
-                    completion->ready = true;
-                    wake();
-                });
-            if (const auto refused = applyError(applied)) {
-                const auto reply = controlMapError(*refused);
-                jobStep.fail(ControlJobError{reply.kind, reply.reason, reply.detail, reply.executed.value_or(false)});
-                return;
-            }
-            before_ = applied.before;
-            delta_ = applied.delta;
-            after_ = readProcessingPreferenceState(context.processor().getAppPreferences());
-            runtimeCompletion_ = std::move(completion);
-            started_ = true;
+            // A job step is a fresh message-thread turn: refresh the state the patch is applied to.
+            operation_->prepare();
+            watch_ = operation_->requestedDelta().scheme && notesPrimary_ ? captureNotesWatch(context) : NotesWatch{};
+            result_ = operation_->begin(run.wakeCallback());
+            accepted_ = true;
+        } else {
+            result_ = operation_->advance();
         }
-        if (delta_.needsRuntimeCompletion() && !runtimeCompletion_->ready)
+        if (result_.status == PreferenceApplyOperation::Status::Waiting)
             return;
-        finish(context, jobStep);
+        finish(context, run);
     }
 
 private:
-    struct RuntimeCompletionState
+    void finish(ControlOpContext& context, ControlJobRun& run)
     {
-        bool ready = false;
-        ProcessingPreferenceRuntimeCompletion value;
-    };
-
-    void finish(ControlOpContext& context, ControlJobStep& jobStep)
-    {
-        const auto actualDelta = diffProcessingPreferenceStates(before_, after_);
-        const auto completion = runtimeCompletion_->value;
-        recordDelta(context, *envelope_, before_, after_, actualDelta, completion);
+        if (const auto refused = applyError(result_)) {
+            const auto reply = controlMapError(*refused);
+            run.fail(ControlJobError{reply.kind, reply.reason, reply.detail, reply.executed.value_or(false)});
+            return;
+        }
+        recordDelta(context, *envelope_, result_.before, result_.after, result_.actualDelta, result_.runtime);
         const bool notesGenerated = recordGeneratedNotes(context, *envelope_, watch_);
         auto result = envelope_->committed(context);
-        if (completion.failed) {
-            jobStep.fail(ControlJobError{
+        if (result_.status == PreferenceApplyOperation::Status::RuntimeFailed) {
+            run.fail(ControlJobError{
                 "MODEL_UNAVAILABLE", "vocoder_load_failed",
                 "the runtime could not apply the requested processing preference",
-                actualDelta.any() || completion.backendChanged || notesGenerated
-            }, std::move(result));
+                result_.executed || notesGenerated
+            }, ControlJobResult(std::move(result)));
         } else {
-            jobStep.succeed(std::move(result));
+            run.succeed(ControlJobResult(std::move(result)));
         }
     }
 
     ControlOpEnvironment environment_;
-    PrefsRequest request_;
-    ProcessingPreferenceState before_;
-    ProcessingPreferenceState after_;
-    ProcessingPreferenceDelta delta_;
+    bool notesPrimary_ = false;
+    std::unique_ptr<PreferenceApplyOperation> operation_;
     NotesWatch watch_;
     std::optional<ControlWriteEnvelope> envelope_;
-    std::shared_ptr<RuntimeCompletionState> runtimeCompletion_;
-    bool started_ = false;
+    PreferenceApplyOperation::Result result_;
+    bool accepted_ = false;
 };
 
 // ---- prefs.set -----------------------------------------------------------------------------------------
-
-/** Error returned when starting a job is refused. */
-Error startRefusal(const std::string& refusal)
-{
-    return refusal == "job_limit" ? controlOpError("BUSY", "job_limit", "every retained job is still active")
-                                  : controlOpError("SHUTTING_DOWN", "", "the control API is stopping");
-}
 
 /**
  * Checks the pitch model against processing.options of prefs.get and resolves its type. Reads the disk on every call
@@ -492,25 +451,30 @@ Result<JsonValue> runPrefsSet(ControlOpContext& context, const PrefsRequest& par
     auto request = parsed;
     if (auto unavailable = checkOptions(request))
         return *unavailable;
-    const auto before = readProcessingPreferenceState(context.processor().getAppPreferences());
-    const auto delta = computeProcessingPreferenceDelta(before, preferencePatch(request));
-    if (delta.needsJob()) {
-        auto* jobs = context.jobs();
-        if (jobs == nullptr)
-            return controlOpError("INTERNAL", "", "the jobs registry is not available");
-        auto job = std::make_shared<PrefsApplyJob>(context.environment(), request);
-        const auto started = jobs->start(kJobKindPrefsApply, false, [job](ControlJobStep& step) { job->step(step); });
-        if (started.jobId.empty())
-            return startRefusal(started.refusal);
-        ControlWriteEnvelope envelope(context);
-        return envelope.handedToJob(context, jobs->jobRef(started.jobId));
+    auto environment = context.environment();
+    auto bridgeAccessor = environment.bridge;
+    auto operation = std::make_unique<PreferenceApplyOperation>(
+        context.processor().getAppPreferences(),
+        context.processor().getProcessingPreferenceRuntimeOperations(),
+        preferencePatch(request),
+        [bridgeAccessor = std::move(bridgeAccessor)] {
+            if (auto* bridge = bridgeAccessor())
+                bridge->onPreferencesChanged();
+        });
+    operation->prepare();
+    if (operation->requestedDelta().needsJob()) {
+        auto job = std::make_shared<PrefsApplyJob>(std::move(environment), request.notesPrimary.value_or(false),
+                                                   std::move(operation));
+        ControlJobStart start;
+        start.kind = JobKind::PrefsApply;
+        start.prepare = [job](ControlOpContext&) -> Result<std::shared_ptr<ControlJobTask>> { return job; };
+        return controlStartJob(context, std::move(start));
     }
     ControlWriteEnvelope envelope(context);
-    const auto applied = applyPreferencePatch(context, request);
-    if (const auto refused = applyError(applied))
+    const auto result = operation->begin({});
+    if (const auto refused = applyError(result))
         return *refused;
-    const auto after = readProcessingPreferenceState(context.processor().getAppPreferences());
-    recordDelta(context, envelope, before, after, diffProcessingPreferenceStates(before, after));
+    recordDelta(context, envelope, result.before, result.after, result.actualDelta, result.runtime);
     return envelope.committed(context);
 }
 

@@ -2,6 +2,7 @@
 #include "AppQuitOps.h"
 
 #include "OpsSupport.h"
+#include "JobKinds.h"
 #include "WriteEnvelope.h"
 
 #include "Control/ControlJobs.h"
@@ -30,33 +31,8 @@ constexpr int kExitDeadlineMs = 10000;
 
 /** What the job kinds of this instance mean for BUSY: import, export, projectOpen and
     projectSave have a reason of their own, and so has projectCopy (project.saveCopy runs under the same
-   project-operation flag as a save), every other kind (prefsApply, timeGridSeed, ...) is job_in_progress. */
-const char* busyReasonOfJobKind(std::string_view kind)
-{
-    if (kind == "import")
-        return "import_in_progress";
-    if (kind == "export")
-        return "export_in_progress";
-    if (kind == "projectOpen" || kind == "projectSave" || kind == "projectCopy")
-        return "project_operation";
-    return "job_in_progress";
-}
-
-/** The reason of BUSY for the jobs that have not finished, or nullptr when there is none. With several jobs the reasons
-    come first in this order (import_in_progress, export_in_progress,
-    project_operation), and job_in_progress last, whichever job started first: the answer does not depend on the
-    order in which the jobs happened to start. */
-const char* busyReasonOfJobs(const std::vector<std::string>& kinds)
-{
-    constexpr const char* kOrder[] = {"import_in_progress", "export_in_progress", "project_operation",
-                                      "job_in_progress"};
-    for (const char* reason : kOrder)
-        for (const auto& kind : kinds)
-            if (std::string_view(busyReasonOfJobKind(kind)) == reason)
-                return reason;
-    return nullptr;
-}
-
+   project-operation flag as a save), every other kind (prefsApply, timeGridSeed, ...) is job_in_progress.
+   The kinds and their groups are registered in JobKinds.cpp. */
 struct QuitParams
 {
     /** The end user agreed to lose the unsaved changes of the project. */
@@ -145,7 +121,7 @@ Result<JsonValue> runQuit(ControlOpContext& context, const QuitParams& params)
     if (auto busy = controlCheckBusy(context, ControlBusyScope::Quit))
         return *busy;
     if (jobs != nullptr)
-        if (const char* reason = busyReasonOfJobs(jobs->nonCancellableActiveKinds()))
+        if (const char* reason = controlQuitBusyReason(jobs))
             return controlOpError("BUSY", reason, "a job of the control API cannot be cancelled");
 
     const auto project = bridge->projectInfo();

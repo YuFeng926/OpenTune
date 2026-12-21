@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "ExportOps.h"
 
+#include "JobSkeleton.h"
 #include "OpsJson.h"
 #include "OpsSupport.h"
 #include "SessionOps.h"
@@ -254,7 +255,7 @@ ControlJobError exportFailureError(ExportFailure failure, bool atStart = false)
 }
 
 /** API job progress and result encoding; the owner handles the complete export lifecycle. */
-class ExportJob
+class ExportJob final : public ControlJobTask
 {
 public:
     ExportJob(ControlOpEnvironment environment, OpenTuneAudioProcessor& processor, const ExportParams& params,
@@ -270,32 +271,32 @@ public:
 
     ExportFailure start() { return operation_.start(); }
 
-    void step(ControlJobStep& step)
+    void step(ControlJobRun& run) override
     {
         ControlOpContext context(environment_);
-        operation_.setWakeCallback(step.wakeCallback());
-        const auto progress = operation_.advance(step.cancelRequested(), [&step] { return step.endCancellability(); });
+        operation_.setWakeCallback(run.wakeCallback());
+        const auto progress = operation_.advance(run.cancelRequested(), [&run] { return run.endCancellability(); });
         switch (progress.state) {
             case ExportOperationState::Waiting:
-                setProgress(step, static_cast<double>(progress.readyContents) / progress.totalContents,
+                setProgress(run, static_cast<double>(progress.readyContents) / progress.totalContents,
                             "waiting", progress.readyContents, progress.totalContents);
                 return;
             case ExportOperationState::Writing:
                 if (!resultMetadataCaptured_)
                     captureResultMetadata(context, progress);
-                setProgress(step, std::nullopt, "writing", std::nullopt, std::nullopt);
+                setProgress(run, std::nullopt, "writing", std::nullopt, std::nullopt);
                 return;
             case ExportOperationState::Succeeded:
-                succeed(step);
+                succeed(context, run);
                 return;
             case ExportOperationState::Failed:
-                fail(step, exportFailureError(progress.failure));
+                fail(run, exportFailureError(progress.failure));
                 return;
             case ExportOperationState::Cancelled:
-                step.cancel(JsonValue(), false);
+                run.cancel();
                 return;
             case ExportOperationState::NotStarted:
-                fail(step, {"INTERNAL", "", "export operation was not started", false});
+                fail(run, {"INTERNAL", "", "export operation was not started", false});
                 return;
         }
     }
@@ -327,23 +328,14 @@ private:
         resultMetadataCaptured_ = true;
     }
 
-    void succeed(ControlJobStep& step)
+    void succeed(ControlOpContext& context, ControlJobRun& run)
     {
         const auto& info = operation_.wavInfo();
         auto outputPath = operation_.destination().getFullPathName().toStdString();
         if (operation_.destination() == fileOf(requestedPath_))
             outputPath = requestedPath_;
-        auto result = JsonValue::object();
-        result.appendMember("path", JsonValue::string(outputPath));
-        result.appendMember("sampleRateHz", controlJsonNumber(info.sampleRateHz, 3));
-        result.appendMember("channelCount", JsonValue::integer(info.channelCount));
-        result.appendMember("sampleFormat", JsonValue::string(info.sampleFormat));
-        result.appendMember("durationSec", controlJsonSeconds(static_cast<double>(info.frameCount) / info.sampleRateHz));
-        result.appendMember("startTimelineSec", controlJsonSeconds(startTimelineSec_));
-        result.appendMember("contents", contents_);
-        result.appendMember("dryContents", dryContents_);
-        result.appendMember("processing", processing_);
-        step.succeed(std::move(result));
+        run.succeed(controlExportSuccessResult(context, outputPath, info, startTimelineSec_, contents_, dryContents_,
+                                               processing_));
     }
 
     static JsonValue processingJson(ControlOpContext& context)
@@ -360,22 +352,22 @@ private:
         return json;
     }
 
-    void setProgress(ControlJobStep& step, std::optional<double> fraction, const char* phase,
+    void setProgress(ControlJobRun& run, std::optional<double> fraction, const char* phase,
                      std::optional<int> itemsDone, std::optional<int> itemsTotal)
     {
         if (lastPhase_ == phase && fraction == lastFraction_)
             return;
         lastPhase_ = phase;
         lastFraction_ = fraction;
-        step.setProgress(fraction, phase, itemsDone, itemsTotal);
+        run.setProgress(fraction, phase, itemsDone, itemsTotal);
     }
 
-    void fail(ControlJobStep& step, const ControlJobError& error)
+    void fail(ControlJobRun& run, const ControlJobError& error)
     {
         if (error.kind != "INVALID_ARGUMENT" || !error.reason.empty())
             AppLogger::logNoThrow("control API: export.start: the export failed with " + juce::String(error.kind) + "("
                                   + juce::String(error.reason) + ")");
-        step.fail(error);
+        run.fail(error);
     }
 
     ControlOpEnvironment environment_;
@@ -394,61 +386,76 @@ private:
 
 Result<JsonValue> runExportStart(ControlOpContext& context, const ExportParams& params)
 {
-    auto* jobs = context.jobs();
-    if (jobs == nullptr)
-        return controlOpError("INTERNAL", "", "the jobs registry is not available");
-    const auto digest = params.digest();
-
-    // The same normalized params as an export job that still runs return that job,
-    // before any check of state (that job holds the export admission).
-    if (const auto existing = jobs->findActiveByDigest("export", digest); !existing.empty()) {
-        ControlWriteEnvelope envelope(context);
-        return envelope.handedToJob(context, jobs->jobRef(existing));
-    }
-
-    // Handles, then busy state (including an active export), then the method's own checks.
-    auto& processor = context.processor();
-    const auto* arrangement = processor.getStandaloneArrangement();
-    if (arrangement == nullptr)
-        return controlOpError("INTERNAL", "", "the arrangement is not available");
-    ExportTarget target;
-    target.kind = params.kind;
-    if (params.kind == ExportKind::Clip) {
-        const auto placement = controlResolvePlacement(context, *params.placement);
-        if (!placement.ok())
-            return placement.error();
-        target.trackId = placement.value().trackId;
-        target.placementId = placement.value().placement.placementId;
-    } else if (params.kind == ExportKind::Track) {
-        if (*params.trackId >= arrangement->getNumTracks())
-            return controlOpError("NOT_FOUND", "unknown_handle", "trackId names no track slot");
-        target.trackId = *params.trackId;
-    }
-    if (auto busy = controlCheckBusy(context))
-        return *busy;
-    // Check the raw path text before any file-system access.
-    const auto reason = controlCheckAbsolutePath(params.path, controlNativePathStyle());
-    if (!reason.empty())
-        return controlOpError("INVALID_ARGUMENT", reason, "the path is not an absolute path in the accepted form");
-    if (!controlPathEndsWith(params.path, ".wav"))
-        return controlOpError("INVALID_ARGUMENT", "path_bad_extension", "an export writes only .wav files");
-    auto job = std::make_shared<ExportJob>(context.environment(), processor, params, target);
-    const auto startFailure = job->start();
-    if (startFailure != ExportFailure::None) {
-        const auto error = exportFailureError(startFailure, true);
-        return controlOpError(error.kind, error.reason, error.detail);
-    }
-    const auto started =
-        jobs->start("export", true, [job](ControlJobStep& step) { job->step(step); }, std::string(), digest);
-    if (started.jobId.empty())
-        return started.refusal == "job_limit"
-                   ? controlOpError("BUSY", "job_limit", "every retained job is still active")
-                   : controlOpError("SHUTTING_DOWN", "", "the control API is stopping");
-    ControlWriteEnvelope envelope(context);
-    return envelope.handedToJob(context, jobs->jobRef(started.jobId));
+    ControlJobStart start;
+    start.kind = JobKind::Export;
+    // The same normalized params as an export job that still runs return that job, before any check of
+    // state (that job holds the export admission).
+    start.idempotency = {ControlJobIdempotency::ActiveDigest, std::string(), params.digest()};
+    start.prepare = [&params](ControlOpContext& context) -> Result<std::shared_ptr<ControlJobTask>> {
+        // Handles, then busy state (including an active export), then the method's own checks.
+        auto& processor = context.processor();
+        const auto* arrangement = processor.getStandaloneArrangement();
+        if (arrangement == nullptr)
+            return controlOpError("INTERNAL", "", "the arrangement is not available");
+        ExportTarget target;
+        target.kind = params.kind;
+        if (params.kind == ExportKind::Clip) {
+            const auto placement = controlResolvePlacement(context, *params.placement);
+            if (!placement.ok())
+                return placement.error();
+            target.trackId = placement.value().trackId;
+            target.placementId = placement.value().placement.placementId;
+        } else if (params.kind == ExportKind::Track) {
+            if (*params.trackId >= arrangement->getNumTracks())
+                return controlOpError("NOT_FOUND", "unknown_handle", "trackId names no track slot");
+            target.trackId = *params.trackId;
+        }
+        if (auto busy = controlCheckBusy(context))
+            return *busy;
+        // Check the raw path text before any file-system access.
+        const auto reason = controlCheckAbsolutePath(params.path, controlNativePathStyle());
+        if (!reason.empty())
+            return controlOpError("INVALID_ARGUMENT", reason,
+                                  "the path is not an absolute path in the accepted form");
+        if (!controlPathEndsWith(params.path, ".wav"))
+            return controlOpError("INVALID_ARGUMENT", "path_bad_extension", "an export writes only .wav files");
+        auto job = std::make_shared<ExportJob>(context.environment(), processor, params, target);
+        // The export admission is taken before the job is registered; when the registry refuses the job,
+        // destroying the task releases it.
+        const auto startFailure = job->start();
+        if (startFailure != ExportFailure::None) {
+            const auto error = exportFailureError(startFailure, true);
+            return controlOpError(error.kind, error.reason, error.detail);
+        }
+        return std::shared_ptr<ControlJobTask>(std::move(job));
+    };
+    return controlStartJob(context, std::move(start));
 }
 
 } // namespace
+
+ControlJobResult controlExportSuccessResult(ControlOpContext& context, const std::string& outputPath,
+                                            const StandaloneMediaOperations::ExportWavInfo& info,
+                                            double startTimelineSec, JsonValue contents, JsonValue dryContents,
+                                            JsonValue processing)
+{
+    // The export wrote the file itself; the envelope records that effect and that no request of this
+    // instance can restore the state, which the envelope marks IRREVERSIBLE.
+    ControlWriteEnvelope envelope(context);
+    envelope.markEffective();
+    envelope.setNotUndoable("no_upstream_undo");
+    ControlJobResult result(envelope.committed(context));
+    result.append("path", JsonValue::string(outputPath));
+    result.append("sampleRateHz", controlJsonNumber(info.sampleRateHz, 3));
+    result.append("channelCount", JsonValue::integer(info.channelCount));
+    result.append("sampleFormat", JsonValue::string(info.sampleFormat));
+    result.append("durationSec", controlJsonSeconds(static_cast<double>(info.frameCount) / info.sampleRateHz));
+    result.append("startTimelineSec", controlJsonSeconds(startTimelineSec));
+    result.append("contents", std::move(contents));
+    result.append("dryContents", std::move(dryContents));
+    result.append("processing", std::move(processing));
+    return result;
+}
 
 void registerExportOps(ControlMethodTable& table)
 {

@@ -44,12 +44,9 @@ public:
     UndoAction* performUndoRedo(bool undo, const std::function<bool(UndoAction*)>& validateTop) override;
     void onTimeGridChanged() override;
     void onProjectReloaded() override;
+    void onProjectSaved() override;
     void setProjectOperationRunning(bool running) override;
-    std::optional<ProjectSession::SaveTask> prepareProjectSave(
-        const juce::File& file, ProjectSession::SaveTask::Mode mode) override;
-    std::optional<ProjectSession::OpenCommitPolicy> prepareProjectOpen(bool discardUnsaved) override;
-    void commitProjectSave(const juce::File& file, ProjectSession::SaveTask::Mode mode,
-                           uint64_t snapshotGeneration) override;
+    void settlePendingProjectEdits() override;
     bool currentNoteGenerationParams(NoteGeneratorParams& out) const override;
     std::optional<ViewState> viewState() const override;
     std::optional<std::vector<std::uint64_t>> selectedPlacementIds() const override;
