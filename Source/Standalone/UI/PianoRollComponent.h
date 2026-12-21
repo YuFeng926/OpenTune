@@ -614,7 +614,6 @@ private:
         const std::shared_ptr<const EditableContentSnapshot>& contentSnapshot);
     bool selectNotesOverlappingFrames(int startFrame, int endFrameExclusive);
     juce::Rectangle<int> getNoteBounds(const Note& note) const;
-    juce::Rectangle<int> getNotesBounds(const std::vector<Note>& notes) const;
     juce::Rectangle<int> getHandDrawPreviewBounds(const PianoRollToolHandler::PointerView& view) const;
     juce::Rectangle<int> getLineAnchorPreviewBounds(const PianoRollToolHandler::PointerView& view) const;
     void invalidateLiveNotes(const std::vector<Note>& beforeNotes, const std::vector<Note>& afterNotes,
@@ -633,8 +632,6 @@ private:
 
     const TimelineContentPlacement* findEditedPlacement() const noexcept;
     double sourceTimeToTimelineTime(double sourceSeconds) const;
-    int  sourceTimeToX(double sourceSeconds) const;
-    SourceEditRange sourceEditRange() const;
 
 private:
     TimelineViewportCamera camera_{0.0, TimelineViewportCamera::kDefaultPixelsPerSecond};

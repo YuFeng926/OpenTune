@@ -557,12 +557,6 @@ void WaveformMipmapCache::recomputeAllComplete()
     allMipmapsComplete_ = true;
 }
 
-void WaveformMipmapCache::clear()
-{
-    caches_.clear();
-    allMipmapsComplete_ = true;
-}
-
 bool WaveformMipmapCache::setAudioSource(ContentKey contentKey,
                                         std::shared_ptr<const juce::AudioBuffer<float>> buffer)
 {

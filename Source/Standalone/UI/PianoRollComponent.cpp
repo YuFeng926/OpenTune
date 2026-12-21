@@ -1672,20 +1672,6 @@ juce::Rectangle<int> PianoRollComponent::getNoteBounds(const Note& note, const P
         .getIntersection(getTimelineViewportBounds());
 }
 
-juce::Rectangle<int> PianoRollComponent::getNotesBounds(const std::vector<Note>& notes) const
-{
-    const auto owner = readEditedSnapshot();
-    if (!owner || !owner->timeGrid) return {};
-    const PianoRollTimeMap map(activeContentProjection(), *owner->timeGrid, makeViewMapper());
-    juce::Rectangle<int> bounds;
-    for (const auto& note : notes) {
-        const auto noteBounds = getNoteBounds(note, map);
-        if (!noteBounds.isEmpty())
-            bounds = bounds.isEmpty() ? noteBounds : bounds.getUnion(noteBounds);
-    }
-    return bounds;
-}
-
 juce::Rectangle<int> PianoRollComponent::getHandDrawPreviewBounds(const PianoRollToolHandler::PointerView& view) const
 {
     const auto& drawing = interactionState_.drawing;
@@ -2334,7 +2320,7 @@ void PianoRollComponent::drawLineAnchorPreview(juce::Graphics& g, const PianoRol
     }
 
     // 提交链使用 JUCE 四舍五入的 e.x/e.y：预览对 currentMousePos 两轴取整后走
-    // 同一换算链（map.xToSource 即提交侧 pixelXToSourceTime 的映射），分数 DPI
+    // 同一换算链（map.xToSource 即提交侧使用的映射），分数 DPI
     // 下与提交逐帧一致。
     const int mousePixelX = juce::roundToInt(interactionState_.drawing.currentMousePos.x);
     const int mousePixelY = juce::roundToInt(interactionState_.drawing.currentMousePos.y);
@@ -3575,19 +3561,6 @@ double PianoRollComponent::sourceTimeToTimelineTime(double sourceSeconds) const
         return 0.0;
     const PianoRollTimeMap map(projection, *snap->timeGrid, makeViewMapper());
     return map.sourceToTimeline(sourceSeconds);
-}
-
-int PianoRollComponent::sourceTimeToX(double sourceSeconds) const
-{
-    return makeViewMapper().timeToX(sourceTimeToTimelineTime(sourceSeconds));
-}
-
-SourceEditRange PianoRollComponent::sourceEditRange() const
-{
-    const auto snap = readEditedSnapshot();
-    if (!snap)
-        return { 0.0, 0.0, 0.0 };
-    return SourceEditRange::fromTimeGrid(*snap->timeGrid, 0.0);
 }
 
 bool PianoRollComponent::applyTimelineContentPlacements(std::vector<TimelineContentPlacement> placements,
