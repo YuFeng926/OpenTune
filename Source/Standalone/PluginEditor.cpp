@@ -2457,6 +2457,10 @@ void OpenTuneAudioProcessorEditor::saveAndReturnRequested()
         return;
     }
 
+    if (!ExternalEditSession::notifyReturned(externalEditSessionDir_))
+        AppLogger::warn("External edit: failed to notify plugin of returned session "
+                        + externalEditSessionDir_.getFullPathName());
+
     // The one Standalone exit coordinator saves the plug-in state once, destroys the window, holder and processor
     // on the message thread, and ends the application after the process runtime's final close. It defers its work
     // to the next message, so this editor stays alive until this handler returns.

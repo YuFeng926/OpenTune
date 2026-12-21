@@ -15,6 +15,7 @@
 #include "Utils/TimeGrid.h"   // ⚡️ vocal-time-stretch §8.5 — TimeGrid handles
 #include "UI/ToolIds.h"
 #include "UI/ViewMapper.h"
+#include "PianoRollTimeMap.h"
 #include "F0VisualCache.h"
 #include "F0VisualSegments.h"
 #include "Content/EditableContentSnapshot.h"
@@ -25,6 +26,15 @@
 #include <cstdint>
 
 namespace OpenTune {
+
+/// OpenDyne 能量渐变取样：屏幕列 x 经 PianoRollTimeMap::xToSource（轮廓
+/// sourceToX 的唯一逆映射）得到源时间，再取 F0 帧；轮廓与渐变共用同一链路。
+inline int energyFrameAtX(const PianoRollTimeMap& map,
+                          const F0Timeline& timeline,
+                          int x) noexcept
+{
+    return timeline.frameAtOrBefore(map.xToSource(x));
+}
 
 struct TimelineContentPlacement
 {

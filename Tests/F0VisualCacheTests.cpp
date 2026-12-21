@@ -404,14 +404,15 @@ bool testF0VisualCacheStoreKeys()
         *fx.owner, draft.workingNotes, {{8, 24}}, {{0.064, 0.7}}, 1.0f, {});
     check(plan.has_value(), "note drag creates a correction plan");
     if (!plan) return false;
-    state.noteDrag.previewCurve = std::move(plan->curve);
+    // 草稿只持有一份计划：渲染与提交消费同一份。
+    state.noteDraft.correctionPlan = std::move(plan);
     PianoRollRenderer::ContentRenderItem item;
     item.ownerSnapshot = item.committedSnapshot = fx.owner;
     item.displayNotes = &draft.workingNotes;
-    item.previewCurve = state.noteDrag.previewCurve;
+    item.previewCurve = state.noteDraft.correctionPlan->curve;
     const auto* preview = item.correctionCurve();
     const auto& base = *fx.owner->pitchCurve;
-    check(preview != &base && preview == state.noteDrag.previewCurve.get(),
+    check(preview != &base && preview == state.noteDraft.correctionPlan->curve.get(),
           "render pass uses the planned curve");
     check(!base.getOriginalF0().empty() && preview->getOriginalF0().data() == base.getOriginalF0().data(),
           "preview shares the nonempty original F0 array");
@@ -454,12 +455,13 @@ bool testF0VisualCacheStoreKeys()
     check(state.displaysNoteDraft(fx.owner->notesRevision, &base)
               && !state.displaysNoteDraft(fx.owner->notesRevision, retuned.owner->pitchCurve.get()),
           "a correction draft requires its original F0 owner");
-    state.noteDrag.previewCurve.reset();
+    state.noteDraft.correctionPlan.reset();
     check(state.displaysNoteDraft(updated->notesRevision, updated->pitchCurve.get()),
           "an ordinary note draft without a preview curve remains visible");
-    state.noteDrag.previewCurve = item.previewCurve;
+    state.noteDraft.correctionPlan.emplace();
+    state.noteDraft.correctionPlan->curve = item.previewCurve;
     state.resetTransient();
-    check(!state.noteDrag.previewCurve && !draft.active && item.correctionCurve() == preview,
+    check(!state.noteDraft.correctionPlan && !draft.active && item.correctionCurve() == preview,
           "cancellation clears the draft while the render pass retains its curve");
     item.previewCurve.reset();
     check(item.correctionCurve() == &base, "without preview the base curve is used");

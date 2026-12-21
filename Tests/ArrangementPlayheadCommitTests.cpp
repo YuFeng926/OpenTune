@@ -22,6 +22,10 @@ struct ArrangementViewComponentTestProbe
     // 相机与瓦片观测：转发既有成员，不复制范围/几何公式。
     static juce::Rectangle<int> contentViewport(const ArrangementViewComponent& view) { return view.getContentViewportBounds(); }
     static int visibleTileCount(const ArrangementViewComponent& view) { return static_cast<int>(view.compositeCache_.getTileCount()); }
+    // 波形源集合同步与前景场景签名的观测探针（只转发既有成员）。
+    static uint64_t sourceSyncCount(const ArrangementViewComponent& view) { return view.waveformSourceSyncCount_; }
+    static ForegroundGenerationSignature foregroundSignature(const ArrangementViewComponent& view) { return view.makeForegroundSignature(); }
+    static void advanceWaveformBuild(ArrangementViewComponent& view) { std::set<ContentKey> completed; view.buildWaveformCaches(0.75, completed); }
     static juce::Image capture(ArrangementViewComponent& view)
     {
         juce::Image frame(juce::Image::ARGB, view.getWidth(), view.getHeight(), true);
@@ -216,6 +220,47 @@ void runStopEdgePresentation()
            "g: paused seek commits the new dirty rect");
 }
 
+// 波形源集合同步只由内容修订变化驱动；内容/波形构建进度不改变前景场景签名。
+void runWaveformSourceSyncAndSceneVersion()
+{
+    TestSupport::ProcessorFixture fixture(4);
+    auto& processor = fixture.processor;
+
+    ArrangementViewComponent view(processor);
+    view.setSize(kWidth, kHeight);
+    (void) ArrangementViewComponentTestProbe::capture(view);
+
+    const uint64_t baselineSyncs = ArrangementViewComponentTestProbe::sourceSyncCount(view);
+    const auto signatureBefore = ArrangementViewComponentTestProbe::foregroundSignature(view);
+
+    view.requestContentRedraw();
+    view.requestContentRedraw();
+    ArrangementViewComponentTestProbe::advanceWaveformBuild(view);
+    ArrangementViewComponentTestProbe::advanceWaveformBuild(view);
+    expect(ArrangementViewComponentTestProbe::sourceSyncCount(view) == baselineSyncs,
+           "h: 无内容变化的重绘与心跳构建不得同步源集合");
+
+    StandaloneArrangement::Placement placement;
+    placement.contentKey = ContentKey{DomainKind::StandaloneClip, 777, 0};
+    placement.timelineStartSeconds = 1.0;
+    placement.durationSeconds = 1.0;
+    placement.name = "probe";
+    expect(processor.getStandaloneArrangement()->insertPlacement(0, placement),
+           "h: 探针 placement 应插入成功");
+    view.requestContentRedraw();
+
+    const auto signatureAfter = ArrangementViewComponentTestProbe::foregroundSignature(view);
+    expect(ArrangementViewComponentTestProbe::sourceSyncCount(view) == baselineSyncs + 1,
+           "h: 内容变化后源集合只同步一次");
+    expect(signatureAfter == signatureBefore,
+           "h: 内容变化与波形进度不改变前景场景签名");
+
+    view.requestContentRedraw();
+    ArrangementViewComponentTestProbe::advanceWaveformBuild(view);
+    expect(ArrangementViewComponentTestProbe::sourceSyncCount(view) == baselineSyncs + 1,
+           "h: 同一内容重复重绘与心跳构建不再同步源集合");
+}
+
 } // namespace
 } // namespace OpenTune
 
@@ -225,6 +270,7 @@ int main()
     OpenTune::runCommitAssertions();
     OpenTune::runPausedPresentationBaseline();
     OpenTune::runStopEdgePresentation();
+    OpenTune::runWaveformSourceSyncAndSceneVersion();
     if (OpenTune::failureCount != 0)
     {
         std::fprintf(stderr, "ArrangementPlayheadCommitTests failed with %d assertion(s)\n",

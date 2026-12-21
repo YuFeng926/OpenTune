@@ -929,7 +929,12 @@ void ArrangementViewComponent::preparePlaybackCoverage()
 
 void ArrangementViewComponent::requestContentRedraw()
 {
-    invalidateStableScene();
+    // 内容变化只失效受影响的瓦片（由 rebuildContentMetrics 内的内容修订判断驱动），
+    // 不取消瓦片准备、不重建滚动条之外的全场景状态。
+    rebuildContentMetrics();
+    updateScrollBars();
+    rebuildTimelineCoverage();
+    repaint();
 }
 
 void ArrangementViewComponent::requestThemeRedraw()
@@ -1142,16 +1147,14 @@ void ArrangementViewComponent::rebuildContentMetrics()
         }
     }
 
-    // P1-5: Include clipInSeconds in revision (waveform visual updates go through pending mechanism)
-    // Include waveform build state (tiles embed waveform pixels)
-    revision = hashCombine(revision, waveformRevision_);
-    revision = hashCombine(revision, static_cast<uint64_t>(UIColors::currentThemeId()));
-    // Include visible track count (tile builder depends on it for lane rendering)
-    revision = hashCombine(revision, static_cast<uint64_t>(visibleTrackCount_));
-
-    contentMetrics_.revision = revision;
+    // 场景版本只描述内容/排列状态；波形构建进度是独立运行时事实，不进入该修订。
+    const bool contentChanged = revision != contentMetrics_.contentRevision;
+    contentMetrics_.contentRevision = revision;
     contentMetrics_.maxEndTimeSeconds = maxEndTime;
     contentMetrics_.totalContentWidthPx = makeViewMapper().timeToX(maxEndTime);
+
+    if (contentChanged)
+        syncWaveformSources();
 }
 
 // ============================================================================
@@ -1179,7 +1182,8 @@ ForegroundGenerationSignature ArrangementViewComponent::makeForegroundSignature(
     sig.pixelsPerSecond = camera_.pixelsPerSecond;
     sig.renderScale = renderScale_;
     sig.trackHeight = processor_.getTrackHeight();
-    sig.contentRevision = contentMetrics_.revision;
+    // 场景级栅格状态（主题影响片段描边/波形配色）；内容与波形进度走定向瓦片失效。
+    sig.sceneRevision = static_cast<uint64_t>(UIColors::currentThemeId());
     return sig;
 }
 
@@ -1275,13 +1279,13 @@ void ArrangementViewComponent::buildCompositeForeground(
             const auto snapshot = processor_.getContentSnapshot(clip.contentKey);
             const int level = mipmap && snapshot && !mipmap->isSourceChanged(snapshot->audioBuffer)
                 ? mipmap->selectBestLevelIndex(clip.pixelsPerSecond) : -1;
-            levels[clip.contentKey.objectId] = level;
+            levels[clip.contentKey] = level;
             clip.publishedWaveformLevel = level;
         }
     } else {
         const auto& levels = compositeCache_.findTile(key)->foregroundWaveformLevels;
         for (auto& clip : clips) {
-            const auto it = levels.find(clip.contentKey.objectId);
+            const auto it = levels.find(clip.contentKey);
             clip.publishedWaveformLevel = it != levels.end() ? it->second : -1;
         }
     }
@@ -1419,46 +1423,146 @@ ArrangementViewComponent::HitTestResult ArrangementViewComponent::hitTestPlaceme
     return r;
 }
 
-bool ArrangementViewComponent::buildWaveformCaches(double timeBudgetMs)
+namespace {
+uint64_t hashDoubleBits(uint64_t seed, double value) noexcept
 {
-    if (timeBudgetMs <= 0.0)
-        return false;
+    int64_t bits = 0;
+    static_assert(sizeof(bits) == sizeof(value));
+    std::memcpy(&bits, &value, sizeof(bits));
+    return hashCombine(seed, static_cast<uint64_t>(bits));
+}
+} // namespace
 
-    if (contentMetrics_.revision == lastWaveformSyncRevision_
-        && waveformMipmapCache_.isComplete())
-        return false;
+void ArrangementViewComponent::appendPlacementTileKeys(int trackId, double startSeconds, double endSeconds,
+                                                       std::vector<TimelineCompositeCache::TileKey>& out) const
+{
+    const double pps = camera_.pixelsPerSecond;
+    const int trackHeight = processor_.getTrackHeight();
+    if (pps <= 0.0 || trackHeight <= 0)
+        return;
+
+    const double tileDuration = static_cast<double>(TimelineCompositeCache::kTileWidthPx) / pps;
+    // 片段最小绘制宽度 8px 与像素取整都落在 1px 边界内，范围两侧各留 1px 余量。
+    const double padSeconds = 1.0 / pps;
+    const double start = std::max(0.0, startSeconds);
+    const double end = std::max(endSeconds, start + 8.0 / pps);
+    const int64_t firstTimeTile = std::max<int64_t>(0,
+        static_cast<int64_t>(std::floor((start - padSeconds) / tileDuration)));
+    const int64_t lastTimeTile = std::max<int64_t>(0,
+        static_cast<int64_t>(std::floor((end + padSeconds) / tileDuration)));
+    const int firstRow = std::max(0,
+        (trackId * trackHeight) / TimelineCompositeCache::kWorldTileHeight);
+    const int lastRow = std::max(0,
+        ((trackId + 1) * trackHeight - 1) / TimelineCompositeCache::kWorldTileHeight);
+    for (int64_t tt = firstTimeTile; tt <= lastTimeTile; ++tt)
+        for (int row = firstRow; row <= lastRow; ++row)
+            out.push_back({tt, row});
+}
+
+void ArrangementViewComponent::syncWaveformSources()
+{
+    ++waveformSourceSyncCount_;
+
+    auto* arrangement = processor_.getStandaloneArrangement();
+    if (arrangement == nullptr)
+        return;
 
     std::set<ContentKey> alive;
-    
-    for (int trackId = 0; trackId < OpenTuneAudioProcessor::MAX_TRACKS; ++trackId)
-    {
+    std::set<ContentKey> sourceChanged;
+    std::map<uint64_t, SyncedPlacement> current;
+    std::vector<TimelineCompositeCache::TileKey> invalidated;
+
+    for (int trackId = 0; trackId < OpenTuneAudioProcessor::MAX_TRACKS; ++trackId) {
+        const auto trackColour = arrangement->getTrackColour(trackId);
         const int placementCount = getStandalonePlacementCount(processor_, trackId);
-        for (int placementIndex = 0; placementIndex < placementCount; ++placementIndex)
-        {
+        for (int placementIndex = 0; placementIndex < placementCount; ++placementIndex) {
             StandaloneArrangement::Placement placement;
-            if (!getStandalonePlacementByIndex(processor_, trackId, placementIndex, placement)) {
+            if (!getStandalonePlacementByIndex(processor_, trackId, placementIndex, placement))
                 continue;
-            }
 
             const ContentKey key = placement.contentKey;
             alive.insert(key);
-            
-            auto snap = processor_.getContentSnapshot(placement.contentKey);
-            auto audioBuffer = snap ? snap->audioBuffer : nullptr;
-            if (audioBuffer)
-                waveformMipmapCache_.setAudioSource(key, audioBuffer);
+            const auto snapshot = processor_.getContentSnapshot(key);
+            const auto audioBuffer = snapshot ? snapshot->audioBuffer : nullptr;
+            if (audioBuffer && waveformMipmapCache_.setAudioSource(key, audioBuffer))
+                sourceChanged.insert(key);
+
+            uint64_t fingerprint = 1469598103934665603ull;
+            fingerprint = hashCombine(fingerprint, static_cast<uint64_t>(trackId));
+            fingerprint = hashCombine(fingerprint, static_cast<uint64_t>(trackColour.getARGB()));
+            fingerprint = hashCombine(fingerprint, static_cast<uint64_t>(placement.contentKey.domainKind));
+            fingerprint = hashCombine(fingerprint, placement.contentKey.objectId);
+            fingerprint = hashCombine(fingerprint, placement.contentKey.sourceWindowDiscriminator);
+            fingerprint = hashCombine(fingerprint, placement.placementId);
+            fingerprint = hashDoubleBits(fingerprint, placement.timelineStartSeconds);
+            fingerprint = hashDoubleBits(fingerprint, placement.durationSeconds);
+            fingerprint = hashDoubleBits(fingerprint, placement.clipInSeconds);
+            fingerprint = hashDoubleBits(fingerprint, static_cast<double>(placement.gain));
+            fingerprint = hashDoubleBits(fingerprint, placement.fadeInDuration);
+            fingerprint = hashDoubleBits(fingerprint, placement.fadeOutDuration);
+            fingerprint = hashCombine(fingerprint, static_cast<uint64_t>(placement.name.hashCode()));
+
+            const SyncedPlacement record{fingerprint, trackId,
+                placement.timelineStartSeconds, placement.timelineEndSeconds()};
+            const auto previous = syncedPlacements_.find(placement.placementId);
+            if (previous == syncedPlacements_.end() || previous->second.fingerprint != fingerprint) {
+                if (previous != syncedPlacements_.end())
+                    appendPlacementTileKeys(previous->second.trackId, previous->second.startSeconds,
+                                            previous->second.endSeconds, invalidated);
+                appendPlacementTileKeys(record.trackId, record.startSeconds, record.endSeconds, invalidated);
+            }
+            current[placement.placementId] = record;
         }
     }
 
+    for (const auto& old : syncedPlacements_) {
+        if (current.find(old.first) == current.end())
+            appendPlacementTileKeys(old.second.trackId, old.second.startSeconds,
+                                    old.second.endSeconds, invalidated);
+    }
+
+    syncedPlacements_ = std::move(current);
     waveformMipmapCache_.prune(alive);
+    compositeCache_.invalidateForegroundTiles(invalidated);
+    if (!sourceChanged.empty())
+        applyWaveformLevelsForContents(sourceChanged);
+}
 
-    const bool levelCompleted = waveformMipmapCache_.buildIncremental(timeBudgetMs);
+void ArrangementViewComponent::applyWaveformLevelsForContents(const std::set<ContentKey>& contents)
+{
+    if (contents.empty())
+        return;
 
-    if (!levelCompleted && waveformMipmapCache_.isComplete())
-        lastWaveformSyncRevision_ = contentMetrics_.revision;
+    std::map<ContentKey, int> currentLevels;
+    for (const auto& key : contents) {
+        const auto* mipmap = waveformMipmapCache_.get(key);
+        const auto snapshot = processor_.getContentSnapshot(key);
+        const int level = mipmap && snapshot && !mipmap->isSourceChanged(snapshot->audioBuffer)
+            ? mipmap->selectBestLevelIndex(camera_.pixelsPerSecond) : -1;
+        currentLevels.emplace(key, level);
+    }
+    compositeCache_.applyWaveformLevels(currentLevels);
+}
 
-    // buildIncremental 返回 true 当且仅当有新 level 从 incomplete→complete
-    return levelCompleted;
+void ArrangementViewComponent::refreshForegroundForWaveformLevels(const std::set<ContentKey>& contents)
+{
+    if (contents.empty())
+        return;
+
+    applyWaveformLevelsForContents(contents);
+    rebuildTimelineCoverage();
+    repaint();
+}
+
+bool ArrangementViewComponent::buildWaveformCaches(double timeBudgetMs,
+                                                   std::set<ContentKey>& completedContents)
+{
+    if (timeBudgetMs <= 0.0 || waveformMipmapCache_.isComplete())
+        return false;
+
+    // 源集合由 rebuildContentMetrics 的内容修订变化同步一次；这里只推进构建进度，
+    // 进度携带本轮层级变化的 contentKey，用于定向失效前景瓦片。
+    return waveformMipmapCache_.buildIncremental(timeBudgetMs, &completedContents);
 }
 
 int ArrangementViewComponent::trackIdForViewportY(int y) const noexcept
@@ -1904,34 +2008,29 @@ void ArrangementViewComponent::onHeartbeatTick()
     const bool playingNow = presented.transport.isPlaying;
 
     // 播放中降低波形构建频率和预算。
+    std::set<ContentKey> completedContents;
     bool progressed = false;
     if (playingNow)
     {
         waveformBuildTickCounter_ = (waveformBuildTickCounter_ + 1) % 6;
         if (waveformBuildTickCounter_ == 0)
-            progressed = buildWaveformCaches(0.25);
+            progressed = buildWaveformCaches(0.25, completedContents);
     }
     else
     {
         waveformBuildTickCounter_ = 0;
-        progressed = buildWaveformCaches(0.75);
+        progressed = buildWaveformCaches(0.75, completedContents);
     }
 
-    // 每次产生构建进度即刷新场景：任一 complete 非空 level 出现即可显示，
-    // 不等待全量 6 级完成
-    if (progressed) {
-        ++waveformRevision_;
-        if (playingNow) {
-            waveformVisualRefreshPending_ = true;
-        } else {
-            waveformVisualRefreshPending_ = false;
-            invalidateStableScene();
-        }
-    }
+    // 每次产生构建进度只记录本拍层级变化的 contentKey：播放中延迟到停止后刷新，
+    // 停止后立即只失效/重建包含这些内容且绘制层级变化的前景瓦片。
+    if (progressed)
+        pendingWaveformRefreshContents_.insert(completedContents.begin(), completedContents.end());
 
-    if (!playingNow && waveformVisualRefreshPending_) {
-        waveformVisualRefreshPending_ = false;
-        invalidateStableScene();
+    if (!playingNow && !pendingWaveformRefreshContents_.empty()) {
+        const auto changed = std::move(pendingWaveformRefreshContents_);
+        pendingWaveformRefreshContents_.clear();
+        refreshForegroundForWaveformLevels(changed);
     }
 
     // 播放中维护有界覆盖窗口（与PianoRoll一致）

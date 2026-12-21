@@ -910,13 +910,12 @@ void PianoRollRenderer::drawNotes(juce::Graphics& g,
                     const int totalColumns = (x2 - x1 + 1) / 2;
                     // 组尾搜索上界 = 最后一个待填充列（左边界 < fillEnd）；相位仍锚 x1。
                     const int fillLimit = std::min(totalColumns, (fillEnd - x1 + 1) / 2);
+                    // 与轮廓同一映射：屏幕列 x → timeline → source → F0 帧。
+                    const PianoRollTimeMap map(item.placement.projection,
+                                               *item.content.committedSnapshot->timeGrid,
+                                               ctx.coords);
                     const auto baselineFrame = [&](int column) {
-                        const float x = static_cast<float>(x1 + 2 * column);
-                        const float srcTime = static_cast<float>(note.startTime
-                            + (note.endTime - note.startTime)
-                              * ((x - static_cast<float>(x1))
-                                 / static_cast<float>(x2 - x1)));
-                        return item.content.f0Timeline.frameAtOrBefore(srcTime);
+                        return energyFrameAtX(map, item.content.f0Timeline, x1 + 2 * column);
                     };
 
                     int column = (fillStart - x1) / 2;

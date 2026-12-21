@@ -65,6 +65,7 @@ class NoteAudition;
 class RenderCache;
 class AppPreferences;
 class OpenTuneAudioProcessor;
+class NoteIndex;
 
 struct PianoRollComponentTestProbe;
 
@@ -323,8 +324,6 @@ public:
     void addListener(Listener* listener);
     void removeListener(Listener* listener);
 
-    /** Request a semantic content redraw. */
-    void requestContentRedraw();
     void requestThemeRedraw();
 
     // ── EQ 工具（per-note EQ） ──────────────────────────────────────
@@ -347,7 +346,10 @@ private:
     juce::Image contentSurface_;
     ViewportState surfaceView_;
     bool staticDirty_ = true;
+    // 音符层失效（无声帧、notes、F0、TimeGrid 锚点、ghost）。
     bool contentDirty_ = true;
+    // 波形层失效（背景 PCM 波形源/theme/映射/表面重建）。与音符层相互独立。
+    bool waveformDirty_ = true;
     // 内容编辑与相机平移待补的物理像素区域，由同一次 paint 消费。
     juce::RectangleList<int> pendingContentRaster_;
     bool cameraPanPending_ = false;
@@ -375,13 +377,51 @@ private:
     using Items = PianoRollRenderer::ContentRenderItems;   // std::map<ContentKey, Item>
     Items buildContentRenderItems();
     std::optional<Item> buildContentRenderItem(ContentKey key) const;
-    void rasterizeContentSurfaces(const Items& items);
     void rasterizeContent(const Items& items,
                           std::optional<juce::Rectangle<int>> dirtyRect = std::nullopt,
                           std::optional<juce::Rectangle<int>> physicalDirtyRect = std::nullopt);
     void rasterizeWaveform(const Items& items,
                            std::optional<juce::Rectangle<int>> dirtyRect = std::nullopt,
                            std::optional<juce::Rectangle<int>> physicalDirtyRect = std::nullopt);
+
+    // ── 按层唯一失效入口（UI-06）：调用点按真实受影响层选择，禁止一个总入口 ──
+    /** 音符层失效并请求呈现。 */
+    void requestNotesRedraw();
+    /** 波形层失效并请求呈现。 */
+    void requestWaveformRedraw();
+
+    // ── 播放头命中（UI-03）：索引查询唯一实现 + 活跃命中集缓存 ──
+    struct PlayheadHitNote
+    {
+        int placementIndex = 0;
+        int noteIndex = 0;   // displayNotes 存储索引
+        ContentTimelineProjection projection;
+        std::shared_ptr<const TimeGridSnapshot> timeGrid;
+    };
+    struct PlayheadHitCache
+    {
+        const std::vector<Note>* notes = nullptr;
+        const NoteIndex* noteIndex = nullptr;
+        const EditableContentSnapshot* committed = nullptr;
+        ContentKey contentKey;
+        double playheadSeconds = -1.0;
+        bool playing = false;
+        std::vector<TimelineContentPlacement> placements;
+        std::vector<PlayheadHitNote> hits;
+    };
+    /** item 显示数组对应的读索引；无索引返回空（不扫全表）。 */
+    std::shared_ptr<const NoteIndex> noteIndexForItem(const Item& item) const;
+    /** 唯一命中查询：O(log N + 命中数)，按协议位置顺序返回。 */
+    std::vector<PlayheadHitNote> queryPlayheadHitNotes(const Item& item,
+                                                       double timelineSeconds,
+                                                       bool playing) const;
+    /** 缓存读取；键不匹配时用同一查询重算并写入缓存。 */
+    const std::vector<PlayheadHitNote>& playheadHitNotes(const Item& item,
+                                                         double timelineSeconds,
+                                                         bool playing);
+    void updatePlayheadHitCache(const Item& item, std::vector<PlayheadHitNote> hits,
+                                double timelineSeconds, bool playing);
+    PlayheadHitCache playheadHitCache_;
 
     // ── 按坐标域拆分的绘制函数 ──
     void drawFixedChrome(juce::Graphics& g, juce::Rectangle<int> damage);

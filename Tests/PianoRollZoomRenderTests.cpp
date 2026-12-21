@@ -9,6 +9,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <algorithm>
 #include <utility>
 #include <vector>
 
@@ -194,6 +195,31 @@ struct PianoRollComponentTestProbe
         }
         return std::move(recorder.strokes);
     }
+
+    // ── UI-03：命中索引查询（唯一实现）──
+    static std::optional<PianoRollRenderer::ContentRenderItem> buildItem(PianoRollComponent& roll, ContentKey key)
+    {
+        return roll.buildContentRenderItem(key);
+    }
+    static std::vector<int> hitStorageIndices(PianoRollComponent& roll,
+                                              const PianoRollRenderer::ContentRenderItem& item,
+                                              double timelineSeconds, bool playing)
+    {
+        std::vector<int> out;
+        for (const auto& hit : roll.queryPlayheadHitNotes(item, timelineSeconds, playing))
+            out.push_back(hit.noteIndex);
+        std::sort(out.begin(), out.end());
+        return out;
+    }
+    static std::shared_ptr<const NoteIndex> itemIndex(PianoRollComponent& roll,
+                                                      const PianoRollRenderer::ContentRenderItem& item)
+    { return roll.noteIndexForItem(item); }
+
+    // ── UI-06：按层脏位（唯一入口）──
+    static bool notesDirty(const PianoRollComponent& roll) { return roll.contentDirty_; }
+    static bool waveformDirty(const PianoRollComponent& roll) { return roll.waveformDirty_; }
+    static void invalidateNotes(PianoRollComponent& roll) { roll.requestNotesRedraw(); }
+    static void invalidateWaveform(PianoRollComponent& roll) { roll.requestWaveformRedraw(); }
 };
 
 } // namespace OpenTune
@@ -938,6 +964,217 @@ bool verifyWaveformPreheatColumnEndpoints()
     return true;
 }
 
+// UI-05：能量渐变与轮廓共用唯一 x→source 映射（PianoRollTimeMap::xToSource）。
+// 非均匀 TimeGrid 下新映射与旧线性反推不同；均匀网格下二者结果一致。
+bool verifyEnergyFrameMapping()
+{
+    const F0Timeline timeline(160, 16000, 800);  // 100 帧/秒，[0,8)s
+    const ContentTimelineProjection projection{0.0, 8.0, 0.0, 8.0};
+    ViewMapper coords;
+    coords.visibleStartSeconds = 0.0;
+    coords.pixelsPerSecond = 97.0;
+    coords.contentStartX = 0;
+    const double start = 1.0;
+    const double end = 4.0;
+
+    const auto checkGrid = [&](const TimeGridSnapshot& grid, bool expectSameAsLinear) {
+        const PianoRollTimeMap map(projection, grid, coords);
+        const int x1 = map.sourceToX(start);
+        const int x2 = map.sourceToX(end);
+        bool sawDifference = false;
+        for (int x = x1; x < x2; x += 2) {
+            const int frame = energyFrameAtX(map, timeline, x);
+            if (frame != timeline.frameAtOrBefore(map.xToSource(x)))
+                return false;
+            const float srcTime = static_cast<float>(start + (end - start)
+                * (static_cast<float>(x - x1) / static_cast<float>(x2 - x1)));
+            if (frame != timeline.frameAtOrBefore(srcTime))
+                sawDifference = true;
+        }
+        return expectSameAsLinear ? !sawDifference : sawDifference;
+    };
+
+    const auto identity = TimeGridSnapshot::makeFromHandles({
+        {1, 0.0, 0.0, HandleKind::ClipStart},
+        {2, 8.0, 8.0, HandleKind::ClipEnd},
+    });
+    const auto nonUniform = TimeGridSnapshot::makeFromHandles({
+        {1, 0.0, 0.0, HandleKind::ClipStart},
+        {2, 4.0, 2.5, HandleKind::UserAdded},
+        {3, 8.0, 8.0, HandleKind::ClipEnd},
+    });
+    return identity && nonUniform
+        && checkGrid(*identity, true)
+        && checkGrid(*nonUniform, false);
+}
+
+// UI-03：2000 音符 + NoteIndex 快照，唯一命中查询在重叠/零时长/边界时间上
+// 与暴力扫描逐值相等（存储索引集合相等）。
+std::shared_ptr<const EditableContentSnapshot> makeDenseSnapshot()
+{
+    constexpr int kNoteCount = 2000;
+    auto snapshot = std::make_shared<EditableContentSnapshot>();
+    snapshot->notes.reserve(kNoteCount);
+    for (int i = 0; i < kNoteCount; ++i) {
+        Note note;
+        note.startTime = 0.01 * static_cast<double>(i);
+        note.endTime = note.startTime + ((i % 7 == 0) ? 0.0 : 0.035);  // 含零时长
+        note.pitch = note.originalPitch = 220.0f;
+        snapshot->notes.push_back(note);
+    }
+    snapshot->noteIndex = std::make_shared<const NoteIndex>(NoteIndex::build(snapshot->notes));
+    // 恒等 TimeGrid（覆盖全部音符），placement 用 0..21s 恒等投影：timeline == source。
+    snapshot->timeGrid = TimeGridSnapshot::makeIdentity(21.0);
+    snapshot->audioBuffer = std::make_shared<juce::AudioBuffer<float>>(1, 44100);
+    snapshot->audioSampleRate = 44100.0;
+    snapshot->noteTopologyInitialized = true;
+    return snapshot;
+}
+
+bool verifyPlayheadHitIndex()
+{
+    const auto snapshot = makeDenseSnapshot();
+    PlayHeadState playhead;
+    UndoManager undo;
+    PianoRollComponent roll(playhead, undo, {}, false);
+    roll.setSize(800, 400);
+    const ContentKey key{DomainKind::StandaloneClip, 7};
+    constexpr ContentTimelineProjection placement{0.0, 21.0, 0.0, 21.0};
+    roll.setReadContentSnapshot([key, snapshot](ContentKey requested) {
+        return requested == key ? snapshot : nullptr;
+    });
+    roll.setEditedContentAndProjection(key, snapshot->pitchCurve, snapshot->audioBuffer,
+                                       snapshot->audioSampleRate, placement);
+
+    const auto item = Probe::buildItem(roll, key);
+    if (!item || item->displayNotes == nullptr) {
+        std::fprintf(stderr, "dense snapshot render item missing notes\n");
+        return false;
+    }
+    if (!Probe::itemIndex(roll, *item)) {
+        std::fprintf(stderr, "dense snapshot render item missing the note index\n");
+        return false;
+    }
+    const auto& notes = *item->displayNotes;
+    const auto brute = [&notes](double t) {
+        std::vector<int> out;
+        for (int i = 0; i < static_cast<int>(notes.size()); ++i) {
+            const auto& note = notes[static_cast<std::size_t>(i)];
+            if (t >= note.startTime && t < note.endTime)
+                out.push_back(i);
+        }
+        std::sort(out.begin(), out.end());
+        return out;
+    };
+
+    const std::vector<double> probeTimes{
+        -1.0, 0.0, 0.005, 0.01, 0.0125, 0.02, 0.035, 0.0350001, 0.05,
+        9.99, 10.0, 10.0005, 10.49, 10.5, 19.99, 20.5,
+    };
+    for (const double t : probeTimes) {
+        const auto hits = Probe::hitStorageIndices(roll, *item, t, true);
+        if (hits != brute(t)) {
+            std::fprintf(stderr, "index hit mismatch at t=%.6f (hits %zu)\n", t, hits.size());
+            return false;
+        }
+    }
+    return true;
+}
+
+// UI-06：音符层与波形层各自失效；音符层失效（EQ 提交路径）后 paint 不重栅波形层。
+bool verifyLayeredDirty()
+{
+    const auto snapshot = makeSnapshot();
+    PlayHeadState playhead;
+    UndoManager undo;
+    PianoRollComponent roll(playhead, undo, {}, false);
+    roll.setSize(1000, 600);
+    roll.setShowWaveform(true);
+    roll.setShowPianoKeyboard(true);
+    const ContentKey key{DomainKind::StandaloneClip, 8};
+    constexpr ContentTimelineProjection placement{2.0, 48.0, 0.0, 48.0};
+    roll.setReadContentSnapshot([key, snapshot](ContentKey requested) {
+        return requested == key ? snapshot : nullptr;
+    });
+    roll.setEditedContentAndProjection(key, snapshot->pitchCurve, snapshot->audioBuffer,
+                                       snapshot->audioSampleRate, placement);
+    auto& cache = roll.getWaveformMipmapCache();
+    while (!cache.isComplete())
+        cache.buildIncremental(100.0);
+
+    Probe::capture(roll, 1.0f);
+    if (Probe::notesDirty(roll) || Probe::waveformDirty(roll)) {
+        std::fprintf(stderr, "full paint must clear both layer dirty flags\n");
+        return false;
+    }
+
+    // 音符层失效（EQ 提交与其它音符/音高编辑的唯一入口）→ 波形层保持干净。
+    Probe::resetWaveformQueryProbe(roll);
+    const int contentRastersBefore = Probe::contentRasters(roll);
+    Probe::invalidateNotes(roll);
+    if (!Probe::notesDirty(roll) || Probe::waveformDirty(roll)) {
+        std::fprintf(stderr, "note-layer invalidation must not dirty the waveform layer\n");
+        return false;
+    }
+    Probe::capture(roll, 1.0f);
+    if (Probe::contentRasters(roll) <= contentRastersBefore
+        || Probe::waveformQueryCount(roll) != 0 || Probe::waveformDirty(roll)) {
+        std::fprintf(stderr, "note-layer invalidate rasterized the waveform layer\n");
+        return false;
+    }
+
+    // 波形层失效不强制音符层重栅。
+    Probe::resetWaveformQueryProbe(roll);
+    const int contentRastersAfterNotes = Probe::contentRasters(roll);
+    Probe::invalidateWaveform(roll);
+    if (Probe::notesDirty(roll) || !Probe::waveformDirty(roll)) {
+        std::fprintf(stderr, "waveform-layer invalidation must not dirty the note layer\n");
+        return false;
+    }
+    Probe::capture(roll, 1.0f);
+    if (Probe::contentRasters(roll) != contentRastersAfterNotes
+        || Probe::waveformQueryCount(roll) != 1 || Probe::waveformDirty(roll)) {
+        std::fprintf(stderr, "waveform-layer invalidate rasterized the note layer or missed the waveform\n");
+        return false;
+    }
+
+    // 曲线-only 真实生产入口：同 key/buffer/sampleRate/projection、新曲线快照 → 只脏音符层。
+    const auto& oldCurve = *snapshot->pitchCurve;
+    const auto nextCurve = std::make_shared<const PitchCurveSnapshot>(
+        oldCurve.getOriginalF0Ref(), oldCurve.getOriginalEnergyRef(), oldCurve.getCorrectionSegments(),
+        oldCurve.getHopSize(), oldCurve.getSampleRate(), oldCurve.getRenderGeneration() + 1,
+        oldCurve.getErasedRanges(), oldCurve.getOriginSeconds());
+    Probe::resetWaveformQueryProbe(roll);
+    const int contentRastersBeforeCurve = Probe::contentRasters(roll);
+    roll.setEditedContentAndProjection(key, nextCurve, snapshot->audioBuffer,
+                                       snapshot->audioSampleRate, placement);
+    if (!Probe::notesDirty(roll) || Probe::waveformDirty(roll)) {
+        std::fprintf(stderr, "curve-only content update must dirty only the note layer\n");
+        return false;
+    }
+    Probe::capture(roll, 1.0f);
+    if (Probe::contentRasters(roll) <= contentRastersBeforeCurve
+        || Probe::waveformQueryCount(roll) != 0 || Probe::notesDirty(roll) || Probe::waveformDirty(roll)) {
+        std::fprintf(stderr, "curve-only content update rasterized the waveform layer or skipped notes\n");
+        return false;
+    }
+
+    // 投影-only：两层 X 映射都变，两层都置脏并重绘。
+    const ContentTimelineProjection shiftedPlacement{2.5, 48.0, 0.0, 48.0};
+    roll.setEditedContentAndProjection(key, nextCurve, snapshot->audioBuffer,
+                                       snapshot->audioSampleRate, shiftedPlacement);
+    if (!Probe::notesDirty(roll) || !Probe::waveformDirty(roll)) {
+        std::fprintf(stderr, "projection-only update must dirty both layers\n");
+        return false;
+    }
+    Probe::capture(roll, 1.0f);
+    if (Probe::notesDirty(roll) || Probe::waveformDirty(roll)) {
+        std::fprintf(stderr, "full paint after projection-only update must clear both layer dirty flags\n");
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 int main()
@@ -957,12 +1194,28 @@ int main()
     }
     if (!verifyPreheatDebtTiming(snapshot))
         return 1;
+    if (!verifyEnergyFrameMapping())
+    {
+        std::fprintf(stderr, "energy gradient frame mapping mismatch\n");
+        return 1;
+    }
     if (!verifyWaveformPreheatColumnEndpoints())
     {
         std::fprintf(stderr, "waveform preheat column endpoints mismatch the renderer\n");
         return 1;
     }
+    if (!verifyPlayheadHitIndex())
+    {
+        std::fprintf(stderr, "playhead hit index query mismatch\n");
+        return 1;
+    }
+    if (!verifyLayeredDirty())
+    {
+        std::fprintf(stderr, "layered dirty invalidation mismatch\n");
+        return 1;
+    }
     std::puts("PianoRollZoomRenderTests passed (zoom gestures plus F0 cross-camera geometry and strips, "
-              "OpenTune and OpenDyne, 1x and 1.25x; preheat debt timing; preheat column endpoints).");
+              "OpenTune and OpenDyne, 1x and 1.25x; preheat debt timing; preheat column endpoints; "
+              "playhead hit index; layered content/waveform dirty).");
     return 0;
 }

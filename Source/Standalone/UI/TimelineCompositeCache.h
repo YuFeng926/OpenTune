@@ -2,8 +2,11 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <functional>
+#include <map>
+#include <vector>
 #include <unordered_map>
 #include <cstdint>
+#include "../../Content/ContentKey.h"
 #include "../../Utils/TimelineDisplayMode.h"
 
 namespace OpenTune {
@@ -24,12 +27,13 @@ struct BackgroundGenerationSignature {
 };
 
 // Foreground-plane generation parameters: rasterization depends on horizontal zoom,
-// content revision and vertical geometry; placement selection is drawn dynamically.
+// scene-wide raster state and vertical geometry; placement content is invalidated per
+// affected tile, waveform build progress invalidates only tiles whose drawn level changed.
 struct ForegroundGenerationSignature {
     double pixelsPerSecond = 0.0;
     float renderScale = 1.0f;   // 与背景平面同一有效倍率；变化时清除前景平面
     int trackHeight = 0;
-    uint64_t contentRevision = 0;
+    uint64_t sceneRevision = 0; // 场景级栅格状态（主题等）；不含内容与波形进度
 
     bool operator==(const ForegroundGenerationSignature&) const;
 };
@@ -55,8 +59,8 @@ public:
     struct TileEntry {
         juce::Image background;
         juce::Image foreground;
-        // Content object ID -> mip level used for these foreground pixels (-1: no waveform).
-        std::unordered_map<uint64_t, int> foregroundWaveformLevels;
+        // Content key -> mip level used for these foreground pixels (-1: no waveform).
+        std::unordered_map<ContentKey, int> foregroundWaveformLevels;
         BackgroundGenerationSignature backgroundSignature;
         ForegroundGenerationSignature foregroundSignature;
         bool hasBackgroundSignature = false;
@@ -97,6 +101,13 @@ public:
         levels.clear();
         return levels;
     }
+
+    // 前景失效：只清除受影响瓦片的前景图层与前景签名（背景图层与其他瓦片保留），
+    // 下一次 prepare/prepareTile 按当前签名重建这些瓦片。
+    void invalidateForegroundTiles(const std::vector<TileKey>& keys);
+    // 波形构建进度：currentLevels 为已变化内容的当前可绘制层级（-1 = 无波形），
+    // 只失效记录了该内容且已绘制层级与之不同的前景瓦片。
+    void applyWaveformLevels(const std::map<ContentKey, int>& currentLevels);
 
     const TileEntry* findTile(TileKey key) const noexcept;
 

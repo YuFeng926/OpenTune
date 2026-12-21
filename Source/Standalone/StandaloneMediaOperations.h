@@ -118,6 +118,7 @@ struct ExportClip {
     std::uint64_t placementId = 0;
     float trackVolume = 1.0f;
     StandaloneArrangement::PlaybackPlacement playback;
+    StandaloneArrangement::PlaybackPlacementMix mix;
 };
 
 struct ExportPlan {

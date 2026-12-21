@@ -1780,6 +1780,161 @@ bool testAutoTuneWithScaleQuantizesIntoScalePitchClasses()
         && !plan->segments.empty();
 }
 
+OpenTune::PitchCorrectionSegment makeGeometrySegment(
+    int startFrame, int endFrame, float value)
+{
+    std::vector<float> data(static_cast<std::size_t>(endFrame - startFrame));
+    for (std::size_t i = 0; i < data.size(); ++i)
+        data[i] = value + static_cast<float>(i);
+    OpenTune::PitchCorrectionSegment segment(
+        startFrame, endFrame, data, OpenTune::PitchCorrectionSegment::Source::NoteBased);
+    segment.baseF0Data = data;
+    segment.parameterSnapshot.vibratoDepth = 25.0f;
+    return segment;
+}
+
+bool sameGeometrySegment(const OpenTune::PitchCorrectionSegment& left,
+                         const OpenTune::PitchCorrectionSegment& right)
+{
+    return left.startFrame == right.startFrame
+        && left.endFrame == right.endFrame
+        && left.source == right.source
+        && left.f0Data == right.f0Data
+        && left.baseF0Data == right.baseF0Data
+        && left.parameterSnapshot.retuneSpeed == right.parameterSnapshot.retuneSpeed
+        && left.parameterSnapshot.vibratoDepth == right.parameterSnapshot.vibratoDepth
+        && left.parameterSnapshot.vibratoRate == right.parameterSnapshot.vibratoRate
+        && left.parameterSnapshot.pitchDriftScale == right.parameterSnapshot.pitchDriftScale
+        && left.parameterSnapshot.parametersAuthored == right.parameterSnapshot.parametersAuthored;
+}
+
+// 旧逐写区算法的参照实现（测试 oracle）：对每个写区独立裁剪新段、替换并排序整层。
+std::vector<OpenTune::PitchCorrectionSegment> legacyReplaceSegmentsInFrameRange(
+    const std::vector<OpenTune::PitchCorrectionSegment>& existing,
+    const std::vector<OpenTune::PitchCorrectionSegment>& newSegments,
+    const OpenTune::F0FrameRange& write)
+{
+    using namespace OpenTune;
+    std::vector<PitchCorrectionSegment> merged;
+    for (const auto& segment : existing) {
+        if (segment.endFrame <= write.startFrame
+            || segment.startFrame >= write.endFrameExclusive) {
+            merged.push_back(segment);
+            continue;
+        }
+        if (segment.startFrame < write.startFrame)
+            merged.push_back(sliceCorrectionSegment(segment, segment.startFrame, write.startFrame));
+        if (segment.endFrame > write.endFrameExclusive)
+            merged.push_back(sliceCorrectionSegment(segment, write.endFrameExclusive, segment.endFrame));
+    }
+    merged.insert(merged.end(), newSegments.begin(), newSegments.end());
+    std::sort(merged.begin(), merged.end(),
+              [](const PitchCorrectionSegment& a, const PitchCorrectionSegment& b) {
+                  return a.startFrame < b.startFrame;
+              });
+    return merged;
+}
+
+std::vector<OpenTune::PitchCorrectionSegment> legacyReplaceAcrossWrites(
+    const std::vector<OpenTune::PitchCorrectionSegment>& existing,
+    const std::vector<OpenTune::PitchCorrectionSegment>& incoming,
+    const std::vector<OpenTune::F0FrameRange>& writes)
+{
+    using namespace OpenTune;
+    auto merged = existing;
+    for (const auto& write : writes) {
+        merged = legacyReplaceSegmentsInFrameRange(
+            merged,
+            clipSegmentsToFrameRange(incoming, write.startFrame, write.endFrameExclusive),
+            write);
+    }
+    return merged;
+}
+
+bool testReplaceSegmentsInFrameRangesMatchesPerWriteSequence()
+{
+    using namespace OpenTune;
+    const std::vector<PitchCorrectionSegment> existing{
+        makeGeometrySegment(0, 20, 100.0f),
+        makeGeometrySegment(25, 45, 200.0f),
+        makeGeometrySegment(60, 90, 300.0f),
+    };
+    const std::vector<PitchCorrectionSegment> incoming{
+        makeGeometrySegment(5, 15, 400.0f),
+        makeGeometrySegment(27, 40, 500.0f),
+        makeGeometrySegment(65, 85, 600.0f),
+        makeGeometrySegment(95, 100, 700.0f),
+    };
+    const std::vector<F0FrameRange> writes{{10, 30}, {35, 70}};
+
+    const auto expected = legacyReplaceAcrossWrites(existing, incoming, writes);
+    const auto actual = replaceSegmentsInFrameRanges(existing, incoming, writes);
+    if (actual.size() != expected.size())
+        return false;
+    for (std::size_t i = 0; i < actual.size(); ++i)
+        if (!sameGeometrySegment(actual[i], expected[i]))
+            return false;
+
+    // 每个写区只落新段一次，写区内不残留旧段。
+    for (const auto& write : writes) {
+        const auto clipped = clipSegmentsToFrameRange(
+            actual, write.startFrame, write.endFrameExclusive);
+        const auto expectedCount = clipSegmentsToFrameRange(
+            incoming, write.startFrame, write.endFrameExclusive).size();
+        if (clipped.size() != expectedCount)
+            return false;
+    }
+    return true;
+}
+
+bool testPlanNoteCorrectionMergesWritesOnce()
+{
+    using namespace OpenTune;
+    auto curve = std::make_shared<PitchCurve>();
+    curve->setHopSize(10);
+    curve->setSampleRate(1000.0);
+    curve->setOriginalF0(std::vector<float>(120, 220.0f));
+    curve->replaceCorrectionSegments({
+        makeGeometrySegment(0, 50, 220.0f),
+        makeGeometrySegment(55, 100, 230.0f),
+    });
+
+    const auto baseSnapshot = curve->getSnapshot();
+    const F0Timeline timeline = F0Timeline::forCurve(*baseSnapshot);
+    Note noteA;
+    noteA.startTime = timeline.timeAtFrame(20);
+    noteA.endTime = timeline.timeAtFrame(30);
+    noteA.pitch = noteA.originalPitch = 220.0f;
+    noteA.retuneSpeed = 0.15f;
+    noteA.vibratoDepth = 0.0f;
+    Note noteB = noteA;
+    noteB.startTime = timeline.timeAtFrame(60);
+    noteB.endTime = timeline.timeAtFrame(70);
+
+    EditableContentSnapshot before;
+    before.pitchCurve = baseSnapshot;
+    const std::vector<Note> notes{noteA, noteB};
+    const std::vector<F0FrameRange> ranges{{20, 30}, {60, 70}};
+    const auto plan = ContentEditCommands::planNoteCorrectionInRanges(
+        before, notes, ranges,
+        {{noteA.startTime, noteA.endTime}, {noteB.startTime, noteB.endTime}},
+        0.15f);
+    if (!plan || plan->writes.size() != 2)
+        return false;
+
+    // 规划发布曲线 = 对同一份 plan.segments / plan.writes 的一次归并，
+    // 与旧逐写区顺序替换结果逐值相等。
+    const auto expected = legacyReplaceAcrossWrites(
+        baseSnapshot->getCorrectionSegments(), plan->segments, plan->writes);
+    const auto& actual = plan->curve->getCorrectionSegments();
+    if (actual.size() != expected.size())
+        return false;
+    for (std::size_t i = 0; i < actual.size(); ++i)
+        if (!sameGeometrySegment(actual[i], expected[i]))
+            return false;
+    return true;
+}
+
 } // namespace
 
 bool testRevisionProjectionRoundTrip()
@@ -2398,6 +2553,18 @@ int main()
     if (!testAutoTuneWithScaleQuantizesIntoScalePitchClasses())
     {
         std::fputs("FAIL: AUTO with scale does not snap pitch into the active scale pitch classes\n", stderr);
+        return 1;
+    }
+
+    if (!testReplaceSegmentsInFrameRangesMatchesPerWriteSequence())
+    {
+        std::fputs("FAIL: multi-write segment merge differs from per-write sequence\n", stderr);
+        return 1;
+    }
+
+    if (!testPlanNoteCorrectionMergesWritesOnce())
+    {
+        std::fputs("FAIL: plan correction curve differs from per-write replacement\n", stderr);
         return 1;
     }
 

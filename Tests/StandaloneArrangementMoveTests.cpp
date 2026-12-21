@@ -249,6 +249,94 @@ bool testPlaybackBorrowRetainsOldViewAndCollectsLatest()
     return latest->epoch == initialEpoch + 12 && near(latest->tracks[0].volume, 3.0);
 }
 
+// 增益/淡入淡出/静音/独奏/音量只发布混音快照，复用同一几何；播放在这些编辑后逐值不变。
+bool testMixChangesReusePlaybackGeometry()
+{
+    ProcessorFixture fixture(2);
+    auto& processor = fixture.processor;
+    auto* arrangement = processor.getStandaloneArrangement();
+    if (!expect(arrangement != nullptr, "mix snapshot fixture arrangement unavailable"))
+        return false;
+
+    juce::AudioBuffer<float> source(1, 44100);
+    juce::FloatVectorOperations::fill(source.getWritePointer(0), 0.2f, source.getNumSamples());
+    OpenTune::OpenTuneAudioProcessor::PreparedImport prepared;
+    if (!expect(OpenTune::OpenTuneAudioProcessor::prepareImport(std::move(source), 44100.0, "mix.wav", {}, prepared),
+                "mix snapshot fixture prepareImport failed"))
+        return false;
+    const auto imported = processor.commitPreparedImportAsPlacement(std::move(prepared), {0, 0.0}, false);
+    if (!expect(imported.isValid(), "mix snapshot fixture commit failed"))
+        return false;
+    processor.refreshStandalonePlaybackSnapshot();
+
+    const auto initial = arrangement->loadPlaybackSnapshot();
+    if (!expect(initial && initial->geometry && initial->geometry->tracks[0].size() == 1
+                    && initial->tracks[0].placements.size() == 1
+                    && initial->geometry->tracks[0][0].hasPlayableView(),
+                "mix snapshot fixture must publish one playable geometry placement"))
+        return false;
+    const auto* geometryBefore = initial->geometry.get();
+    const auto initialEpoch = initial->epoch;
+
+    bool ok = true;
+    ok = check(arrangement->setPlacementGain(0, imported.placementId, 0.5f), "placement gain change") && ok;
+    {
+        const auto snapshot = arrangement->loadPlaybackSnapshot();
+        ok = check(snapshot->epoch == initialEpoch + 1 && snapshot->geometry.get() == geometryBefore
+                       && snapshot->tracks[0].placements[0].gain == 0.5f,
+                   "gain change publishes mix only and reuses geometry") && ok;
+    }
+    ok = check(arrangement->setPlacementFade(0, imported.placementId, 0.01, 0.02), "placement fade change") && ok;
+    {
+        const auto snapshot = arrangement->loadPlaybackSnapshot();
+        ok = check(snapshot->epoch == initialEpoch + 2 && snapshot->geometry.get() == geometryBefore
+                       && near(snapshot->tracks[0].placements[0].fadeInDuration, 0.01)
+                       && near(snapshot->tracks[0].placements[0].fadeOutDuration, 0.02),
+                   "fade change publishes mix only and reuses geometry") && ok;
+    }
+    ok = check(arrangement->setTrackVolume(0, 0.5f), "track volume change") && ok;
+    {
+        const auto snapshot = arrangement->loadPlaybackSnapshot();
+        ok = check(snapshot->epoch == initialEpoch + 3 && snapshot->geometry.get() == geometryBefore
+                       && snapshot->tracks[0].volume == 0.5f,
+                   "track volume publishes mix only and reuses geometry") && ok;
+    }
+    ok = check(arrangement->setTrackMuted(0, true), "track mute change") && ok;
+    {
+        const auto snapshot = arrangement->loadPlaybackSnapshot();
+        ok = check(snapshot->epoch == initialEpoch + 4 && snapshot->geometry.get() == geometryBefore
+                       && snapshot->tracks[0].isMuted,
+                   "mute publishes mix only and reuses geometry") && ok;
+    }
+    ok = check(arrangement->setTrackSolo(0, true) && arrangement->setTrackSolo(0, false)
+                   && arrangement->setTrackMuted(0, false),
+               "restore unmuted unsoloed mix") && ok;
+
+    // 播放结果逐值不变：恒定源 0.2 × 轨道音量 0.5 × 放置增益 0.5 = 0.05。
+    processor.setPosition(0.0);
+    processor.play();
+    juce::AudioBuffer<float> audio(2, 512);
+    juce::MidiBuffer midi;
+    for (int block = 0; block < 20; ++block) {
+        audio.clear();
+        processor.processBlock(audio, midi);
+    }
+    ok = check(std::abs(audio.getSample(0, 511) - 0.05f) < 1e-6f,
+               "mix-only edits keep playback output equal") && ok;
+
+    // 几何变化（移动）才重建几何快照。
+    ok = check(arrangement->applyPlacementMoves({{0, 0, imported.placementId, 0.5}})
+                   == StandaloneArrangement::PlacementMoveResult::Applied,
+               "move placement") && ok;
+    {
+        const auto snapshot = arrangement->loadPlaybackSnapshot();
+        ok = check(snapshot->geometry.get() != geometryBefore && snapshot->geometry->tracks[0].size() == 1
+                       && near(snapshot->geometry->tracks[0][0].timelineStartSeconds, 0.5),
+                   "position change rebuilds geometry") && ok;
+    }
+    return ok;
+}
+
 bool testSelectionSnapshotFollowsTrackIdentityAfterDelete()
 {
     StandaloneArrangement arrangement;
@@ -530,6 +618,43 @@ bool testSplitMergeHistorySurvivesBothReplayDirections()
     if (!expect(arrangement->getPlacementById(0, splitOutcome.leadingPlacementId, leading)
                     && arrangement->getPlacementById(0, splitOutcome.trailingPlacementId, trailing),
                 "split must create both child placements"))
+        return false;
+    const auto leadingSnapshot = processor.getContentSnapshot(leading.contentKey);
+    const auto trailingSnapshot = processor.getContentSnapshot(trailing.contentKey);
+    const auto splitPlayback = arrangement->loadPlaybackSnapshot();
+    if (!expect(leadingSnapshot && trailingSnapshot
+                    && near(leading.timelineStartSeconds, 1.0) && near(leading.durationSeconds, 1.0)
+                    && near(leading.clipInSeconds, 0.0) && near(leading.fadeOutDuration, 0.0)
+                    && near(trailing.timelineStartSeconds, 2.0) && near(trailing.durationSeconds, 1.0)
+                    && near(trailing.clipInSeconds, 0.0) && near(trailing.fadeInDuration, 0.0)
+                    && near(leadingSnapshot->sourceWindow.sourceStartSeconds, 0.0)
+                    && near(leadingSnapshot->sourceWindow.sourceEndSeconds, 1.0)
+                    && near(trailingSnapshot->sourceWindow.sourceStartSeconds, 1.0)
+                    && near(trailingSnapshot->sourceWindow.sourceEndSeconds, 2.0)
+                    && leadingSnapshot->audioBuffer != nullptr
+                    && leadingSnapshot->audioBuffer->getNumSamples() == 44100
+                    && trailingSnapshot->audioBuffer != nullptr
+                    && trailingSnapshot->audioBuffer->getNumSamples() == 44100
+                    && leadingSnapshot->firstCanonicalSample == 0
+                    && trailingSnapshot->firstCanonicalSample == 44100
+                    && leadingSnapshot->timeGrid != nullptr && leadingSnapshot->timeGrid->isIdentity()
+                    && trailingSnapshot->timeGrid != nullptr && trailingSnapshot->timeGrid->isIdentity()
+                    && near(leadingSnapshot->timeGrid->totalDurationSeconds(), 1.0)
+                    && near(trailingSnapshot->timeGrid->totalDurationSeconds(), 1.0)
+                    && leadingSnapshot->pitchCurve != nullptr && trailingSnapshot->pitchCurve != nullptr
+                    && leadingSnapshot->pitchCurve->getOriginalF0().size() == 100
+                    && trailingSnapshot->pitchCurve->getOriginalF0().size() == 100
+                    && near(leadingSnapshot->pitchCurve->getOriginSeconds(), 0.0)
+                    && near(trailingSnapshot->pitchCurve->getOriginSeconds(), 0.0)
+                    && splitPlayback && splitPlayback->geometry
+                    && splitPlayback->geometry->tracks[0].size() == 2
+                    && near(splitPlayback->geometry->tracks[0][0].timelineStartSeconds, 1.0)
+                    && near(splitPlayback->geometry->tracks[0][0].durationSeconds, 1.0)
+                    && near(splitPlayback->geometry->tracks[0][1].timelineStartSeconds, 2.0)
+                    && near(splitPlayback->geometry->tracks[0][1].durationSeconds, 1.0)
+                    && splitPlayback->geometry->tracks[0][0].hasPlayableView()
+                    && splitPlayback->geometry->tracks[0][1].hasPlayableView(),
+                "split children must carry exact boundary, position and content snapshots"))
         return false;
     OpenTune::MergeOutcome mergeOutcome;
     if (!expect(OpenTune::performPlacementMerge(processor, OpenTune::planPlacementMerge(
@@ -1219,6 +1344,14 @@ bool testNoteBasedCorrectionDraftTransaction()
     const auto baseline = processor.getContentSnapshot(key);
     auto working = baseline->notes;
     working[0].pitchOffset = 3.0f;
+    // 唯一一次规划：提交消费的就是这份计划。
+    const auto plan = OpenTune::ContentEditCommands::planNoteCorrectionInRanges(
+        *baseline, working, std::vector<OpenTune::F0FrameRange>{{0, 128}},
+        std::vector<OpenTune::NoteRangeSeconds>{
+            {baseline->notes[0].startTime, baseline->notes[0].endTime}},
+        1.0f);
+    if (!expect(plan.has_value() && !plan->writes.empty(), "correction draft fixture planned nothing"))
+        return false;
 
     // A newer note edit supersedes the stale correction draft: the newer edit
     // and its history entry survive untouched.
@@ -1231,29 +1364,36 @@ bool testNoteBasedCorrectionDraftTransaction()
             {baseline->notes[0].startTime, baseline->notes[0].endTime}},
         "External edit");
     const auto* expectedUndo = history.peekUndo();
-    const OpenTune::NoteGeneratorParams params;
-    const std::vector<OpenTune::F0FrameRange> ranges{{0, 128}};
-    const auto stale = processor.commitNoteBasedCorrectionDraft(
-        key, baseline->notesRevision, working, ranges, params, "Old pitch draft");
+    const auto stale = processor.commitNoteCorrectionPlan(
+        key, baseline->notesRevision, baseline->contentRevision, working, *plan, "Old pitch draft");
     if (!expect(stale.status == OpenTune::OpenTuneAudioProcessor::NoteDraftCommitStatus::StaleRevision
                     && stale.contentSnapshot->notes[0].pitch == 330.0f
                     && stale.contentSnapshot->pitchRevision == newer.snapshot->pitchRevision
                     && history.peekUndo() == expectedUndo && history.size() == 1,
                 "a full correction draft must preserve the newer edit and its history"))
         return false;
+    // 内容版本旧（音符版本已是最新）同样是 stale：两个 revision 都要校验。
+    const auto staleContent = processor.commitNoteCorrectionPlan(
+        key, newer.snapshot->notesRevision, baseline->contentRevision, working, *plan,
+        "Old content revision");
+    if (!expect(staleContent.status == OpenTune::OpenTuneAudioProcessor::NoteDraftCommitStatus::StaleRevision
+                    && history.size() == 1,
+                "a correction draft with an old content revision must not commit"))
+        return false;
 
     history.undo();
     const auto undone = processor.getContentSnapshot(key);
     const auto* expectedRedo = history.peekRedo();
-    const auto unchanged = processor.commitNoteBasedCorrectionDraft(
-        key, undone->notesRevision, undone->notes, ranges, params, "Unchanged pitch draft");
+    const auto unchanged = processor.commitNoteCorrectionPlan(
+        key, undone->notesRevision, undone->contentRevision, undone->notes,
+        OpenTune::ContentCorrectionRangesPlan{}, "Unchanged pitch draft");
     if (!expect(unchanged.status == OpenTune::OpenTuneAudioProcessor::NoteDraftCommitStatus::NoChange
                     && history.cursor() == 0 && history.peekRedo() == expectedRedo,
                 "an unchanged correction draft must preserve redo"))
         return false;
 
-    const auto applied = processor.commitNoteBasedCorrectionDraft(
-        key, undone->notesRevision, working, ranges, params, "Pitch draft");
+    const auto applied = processor.commitNoteCorrectionPlan(
+        key, undone->notesRevision, undone->contentRevision, working, *plan, "Pitch draft");
     if (!expect(applied.status == OpenTune::OpenTuneAudioProcessor::NoteDraftCommitStatus::Applied && history.size() == 1
                     && applied.contentSnapshot->notes[0].pitchOffset == 3.0f
                     && !applied.contentSnapshot->pitchCurve->getCorrectionSegments().empty(),
@@ -1314,10 +1454,11 @@ bool testProjectAnalysisFileAndSessionRoundTrip()
     open.projectFile = file.getFile();
     auto& source = open.sources.emplace_back();
     source.sourceId = 1;
-    source.sampleRate = 44100.0;
-    source.displayName = "analysis-test.wav";
-    source.audioBuffer = std::make_shared<juce::AudioBuffer<float>>(1, 4410);
-    source.audioBuffer->clear();
+    juce::AudioBuffer<float> analysisAudio(1, 4410);
+    analysisAudio.clear();
+    if (!expect(OpenTuneAudioProcessor::prepareImport(std::move(analysisAudio), 44100.0, "analysis-test.wav", {},
+                                                      source.preparedImport),
+                "prepare analysis source")) return false;
     if (!expect(session.commitPreparedOpen(std::move(open), session.captureOpenCommitPolicy(true)).ok(),
                 "commit v9 analysis file")) return false;
     // requestContentRefresh sets Extracting synchronously; the message loop hasn't run.
@@ -1549,14 +1690,14 @@ bool testProjectSwitchDropsQueuedF0Completion()
     placement.timelineDurationSeconds = 0.1;
     auto& source = oldOpen.sources.emplace_back();
     source.sourceId = 1;
-    source.sampleRate = 44100.0;
-    source.displayName = "old.wav";
-    source.audioBuffer = std::make_shared<juce::AudioBuffer<float>>(1, 4410);
-    source.audioBuffer->clear();
+    juce::AudioBuffer<float> oldAudio(1, 4410);
+    oldAudio.clear();
+    if (!expect(OpenTuneAudioProcessor::prepareImport(std::move(oldAudio), 44100.0, "old.wav", {},
+                                                      source.preparedImport),
+                "prepare old source")) return false;
     oldOpen.projectFile = juce::File::getCurrentWorkingDirectory().getChildFile("old.otproj");
 
     auto newOpen = oldOpen;
-    newOpen.sources.front().audioBuffer = std::make_shared<juce::AudioBuffer<float>>(*source.audioBuffer);
     newOpen.projectFile = oldOpen.projectFile.getSiblingFile("new.otproj");
     auto& ready = newOpen.snapshot.contents.front();
     constexpr double origin = -0.004;
@@ -1743,7 +1884,7 @@ bool testImmutableProjectMedia()
         auto result = ProjectSession::prepareOpen(task.targetFile, Language::English);
         return result.ok() && result.value().sources.size() == 1 && result.value().skippedMedia.empty()
             && result.value().snapshot.sources.front().relativeMediaPath == expected
-            && result.value().sources.front().sourceFilePath == directory.getChildFile(expected).getFullPathName();
+            && result.value().sources.front().preparedImport.sourceFilePath == directory.getChildFile(expected).getFullPathName();
     };
     if (!expect(opens("song_Media/1.wav"), "open unchanged legacy project")) return false;
     for (int i = 0; i < 2; ++i) {
@@ -2149,6 +2290,7 @@ int main()
         && testMoveRevealsTheTargetTrack()
         && testTrackVolumeUsesSharedBounds()
         && testPlaybackBorrowRetainsOldViewAndCollectsLatest()
+        && testMixChangesReusePlaybackGeometry()
         && testSelectionSnapshotFollowsTrackIdentityAfterDelete()
         && testTrackDeletionReconcilesPlacementHistory()
         && testDeletedMoveSourceClipsGainHistory()

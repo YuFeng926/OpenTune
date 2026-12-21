@@ -3,6 +3,7 @@
 #include "../Utils/AppLogger.h"
 #include <algorithm>
 #include <iterator>
+#include <limits>
 #include <map>
 
 namespace OpenTune {
@@ -29,11 +30,14 @@ void RenderWorker::stop()
     }
 
     stopping_.store(true);
-    std::deque<RenderJob> discarded;
+    Queue discarded;
     {
         std::lock_guard<std::mutex> lk(mutex_);
         discarded = std::move(queue_);
+        stage1Index_.clear();
+        stage2Index_.clear();
     }
+    // discarded 是唯一 owner，索引已随移出失效。
     for (const auto& job : discarded)
         if (job.kind == RenderJob::Kind::Stage1Render && job.renderCache != nullptr)
             job.renderCache->completeChunkRenderFailure(
@@ -76,13 +80,15 @@ void RenderWorker::notifyStateChanged() const
 
 void RenderWorker::revokeExecutionLease(void* owner)
 {
-    std::deque<RenderJob> discardedJobs;
+    Queue discardedJobs;
     {
         std::lock_guard<std::mutex> lk(mutex_);
         if (lease_.owner != owner)
             return;
         lease_ = RenderExecutionLease{};
         discardedJobs = std::move(queue_);
+        stage1Index_.clear();
+        stage2Index_.clear();
     }
     // 撤租：CRS 已推进自己的 lease epoch 并唤醒域等待者，在途 chunk 以 Silent
     // 结算后 inFlight_ 才能归零。
@@ -148,46 +154,59 @@ void RenderWorker::syncStage1QueueLocked(
     jassert(templateJob.kind == RenderJob::Kind::Stage1Render);
     jassert(templateJob.renderCache != nullptr);
 
-    const auto* cache = templateJob.renderCache.get();
+    RenderCache* cache = templateJob.renderCache.get();
 
     const auto pendingJobs = templateJob.renderCache->getPendingJobs();
-    std::map<int64_t, RenderCache::PendingJob> desired;
-    for (const auto& pending : pendingJobs)
-        desired.emplace(pending.startSample, pending);
+    jassert(std::is_sorted(pendingJobs.begin(), pendingJobs.end(),
+                           [](const RenderCache::PendingJob& a, const RenderCache::PendingJob& b) {
+                               return a.startSample < b.startSample;
+                           }));
 
-    // 仅在仍有同一内容快照的排队块时沿用结果，重排 chunk 不改变 F0。
+    // 有序归并：cache 的 Stage1 队列项按 startSample 升序索引，pending 亦升序；
+    // 单次扫描删除过期项并收集沿用结果，仅在仍有同一内容快照的排队块时沿用
+    // 结果，重排 chunk 不改变 F0。
     std::shared_ptr<RenderJob::VocoderF0> vocoderF0;
-    queue_.erase(std::remove_if(queue_.begin(), queue_.end(),
-        [cache, &desired, &templateJob, &vocoderF0](const RenderJob& queued) {
-            if (queued.kind != RenderJob::Kind::Stage1Render || queued.renderCache.get() != cache)
-                return false;
-            if (queued.contentSnapshot == templateJob.contentSnapshot)
-                vocoderF0 = queued.vocoderF0;
-            const auto pending = desired.find(queued.startSample);
-            return pending == desired.end()
-                || queued.endSampleExclusive != pending->second.endSampleExclusive
-                || queued.targetRevision != pending->second.targetRevision;
-        }), queue_.end());
+    auto queuedIt = stage1Index_.lower_bound({cache, std::numeric_limits<int64_t>::min()});
+    auto pendingIt = pendingJobs.begin();
+    while (queuedIt != stage1Index_.end() && queuedIt->first.first == cache)
+    {
+        const int64_t startSample = queuedIt->first.second;
+        while (pendingIt != pendingJobs.end() && pendingIt->startSample < startSample)
+            ++pendingIt;
+
+        const auto& queued = *queuedIt->second;
+        if (queued.contentSnapshot == templateJob.contentSnapshot)
+            vocoderF0 = queued.vocoderF0;
+
+        const bool matches = pendingIt != pendingJobs.end()
+            && pendingIt->startSample == startSample
+            && queued.endSampleExclusive == pendingIt->endSampleExclusive
+            && queued.targetRevision == pendingIt->targetRevision;
+        if (matches)
+        {
+            ++pendingIt;
+            ++queuedIt;
+        }
+        else
+        {
+            queue_.erase(queuedIt->second);
+            queuedIt = stage1Index_.erase(queuedIt);
+        }
+    }
 
     if (!vocoderF0 && pendingJobs.size() > 1)
         vocoderF0 = std::make_shared<RenderJob::VocoderF0>();
     for (const auto& pending : pendingJobs)
     {
-        auto queuedIt = std::find_if(queue_.begin(), queue_.end(),
-            [cache, &pending](const RenderJob& queued) {
-                return queued.kind == RenderJob::Kind::Stage1Render
-                    && queued.renderCache.get() == cache
-                    && queued.startSample == pending.startSample
-                    && queued.endSampleExclusive == pending.endSampleExclusive
-                    && queued.targetRevision == pending.targetRevision;
-            });
-        if (queuedIt != queue_.end())
+        const auto existing = stage1Index_.find({cache, pending.startSample});
+        if (existing != stage1Index_.end())
         {
-            queuedIt->contentSnapshot = templateJob.contentSnapshot;
-            queuedIt->vocoderF0 = vocoderF0;
-            queuedIt->contentRevision = templateJob.contentRevision;
-            queuedIt->audioBuffer = templateJob.audioBuffer;
-            queuedIt->audioSampleRate = templateJob.audioSampleRate;
+            auto& queuedJob = *existing->second;
+            queuedJob.contentSnapshot = templateJob.contentSnapshot;
+            queuedJob.vocoderF0 = vocoderF0;
+            queuedJob.contentRevision = templateJob.contentRevision;
+            queuedJob.audioBuffer = templateJob.audioBuffer;
+            queuedJob.audioSampleRate = templateJob.audioSampleRate;
             continue;
         }
 
@@ -203,17 +222,22 @@ void RenderWorker::syncStage1QueueLocked(
 
 void RenderWorker::discardStage1Queue(RenderCache* cache)
 {
-    std::deque<RenderJob> discarded;
+    Queue discarded;
     {
         std::lock_guard<std::mutex> lk(mutex_);
-        auto it = std::stable_partition(queue_.begin(), queue_.end(),
-            [cache](const RenderJob& queued) {
-                return queued.kind != RenderJob::Kind::Stage1Render
-                    || (cache != nullptr && queued.renderCache.get() != cache);
-            });
-        discarded.insert(discarded.end(), std::make_move_iterator(it),
-                         std::make_move_iterator(queue_.end()));
-        queue_.erase(it, queue_.end());
+        for (auto it = queue_.begin(); it != queue_.end();)
+        {
+            const bool remove = it->kind == RenderJob::Kind::Stage1Render
+                && (cache == nullptr || it->renderCache.get() == cache);
+            if (!remove)
+            {
+                ++it;
+                continue;
+            }
+            stage1Index_.erase({it->renderCache.get(), it->startSample});
+            discarded.push_back(std::move(*it));
+            it = queue_.erase(it);
+        }
     }
     for (const auto& job : discarded)
         if (job.renderCache != nullptr)
@@ -233,11 +257,7 @@ bool RenderWorker::enqueue(RenderJob job)
             jassert(job.renderCache != nullptr);
             if (job.renderCache == nullptr)
                 return false;
-            if (std::any_of(queue_.begin(), queue_.end(), [&job](const RenderJob& queued) {
-                return queued.kind == RenderJob::Kind::Stage1Render
-                    && queued.renderCache == job.renderCache
-                    && queued.startSample == job.startSample;
-            }))
+            if (stage1Index_.find({job.renderCache.get(), job.startSample}) != stage1Index_.end())
                 return true;
         }
         accepted = enqueueLocked(std::move(job));
@@ -256,25 +276,37 @@ bool RenderWorker::enqueueLocked(RenderJob&& job)
         return false;
     if (job.kind == RenderJob::Kind::Stage2Rebuild)
     {
-        const auto queued = std::find_if(queue_.begin(), queue_.end(), [&job](const RenderJob& item) {
-            return item.kind == RenderJob::Kind::Stage2Rebuild && item.contentKey == job.contentKey;
-        });
-        if (queued != queue_.end())
-            *queued = std::move(job);
-        else
-            queue_.push_back(std::move(job));
+        enqueueStage2Locked(std::move(job));
         return true;
     }
 
-    const auto* cache = job.renderCache.get();
-    const auto insertIt = std::find_if(queue_.begin(), queue_.end(),
-        [cache, &job](const RenderJob& queued) {
-            return queued.kind == RenderJob::Kind::Stage1Render
-                && queued.renderCache.get() == cache
-                && queued.startSample > job.startSample;
-        });
-    queue_.insert(insertIt, std::move(job));
+    insertStage1Locked(std::move(job));
     return true;
+}
+
+void RenderWorker::insertStage1Locked(RenderJob&& job)
+{
+    auto* cache = job.renderCache.get();
+    const int64_t startSample = job.startSample;
+    const auto next = stage1Index_.upper_bound({cache, startSample});
+    const auto position = (next != stage1Index_.end() && next->first.first == cache)
+        ? next->second
+        : queue_.end();
+    const auto inserted = queue_.insert(position, std::move(job));
+    stage1Index_.emplace(std::make_pair(cache, startSample), inserted);
+}
+
+void RenderWorker::enqueueStage2Locked(RenderJob&& job)
+{
+    const ContentKey key = job.contentKey;
+    const auto queued = stage2Index_.find(key);
+    if (queued != stage2Index_.end())
+    {
+        *queued->second = std::move(job);
+        return;
+    }
+    queue_.push_back(std::move(job));
+    stage2Index_.emplace(key, std::prev(queue_.end()));
 }
 
 // ============================================================
@@ -362,7 +394,12 @@ void RenderWorker::loop()
 
             if (!paused_ && !queue_.empty())
             {
-                job = std::move(queue_.front());
+                const auto front = queue_.begin();
+                if (front->kind == RenderJob::Kind::Stage1Render)
+                    stage1Index_.erase({front->renderCache.get(), front->startSample});
+                else
+                    stage2Index_.erase(front->contentKey);
+                job = std::move(*front);
                 queue_.pop_front();
                 leaseCopy = lease_;
                 // 领取瞬间确定 lane 代际：撤租后到达的旧 job 不得用新代际冒充发布资格。

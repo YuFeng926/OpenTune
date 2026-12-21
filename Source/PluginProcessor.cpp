@@ -45,6 +45,16 @@
 #include <iterator>
 #include <mutex>
 #include <numeric>
+#include <thread>
+#if JUCE_MAC || JUCE_IOS
+#include <dispatch/dispatch.h>
+#elif !JUCE_WINDOWS
+#include <cerrno>
+#include <semaphore.h>
+#endif
+#if !JucePlugin_Build_Standalone
+#include <juce_events/juce_events.h>
+#endif
 
 #if JucePlugin_Enable_ARA
 #include "ARA/OpenTuneDocumentController.h"
@@ -58,6 +68,235 @@
 #endif
 
 namespace OpenTune {
+
+#if !JucePlugin_Build_Standalone
+namespace {
+
+// Minimal binary event for the audio-thread latch wake. signal() is lock-free,
+// allocation-free and non-blocking; wait() blocks without timeout until signal.
+class RealtimeEvent
+{
+public:
+    RealtimeEvent()
+    {
+       #if JUCE_WINDOWS
+        handle_ = ::CreateEventW(nullptr, FALSE, FALSE, nullptr);
+       #elif JUCE_MAC || JUCE_IOS
+        semaphore_ = dispatch_semaphore_create(0);
+       #else
+        semInitialized_ = ::sem_init(&sem_, 0, 0) == 0;
+       #endif
+    }
+
+    ~RealtimeEvent()
+    {
+       #if JUCE_WINDOWS
+        if (handle_ != nullptr)
+            ::CloseHandle(handle_);
+       #elif JUCE_MAC || JUCE_IOS
+        if (semaphore_ != nullptr)
+            dispatch_release(semaphore_);
+       #else
+        if (semInitialized_)
+            ::sem_destroy(&sem_);
+       #endif
+    }
+
+    RealtimeEvent(const RealtimeEvent&) = delete;
+    RealtimeEvent& operator=(const RealtimeEvent&) = delete;
+
+    void signal() noexcept
+    {
+       #if JUCE_WINDOWS
+        if (handle_ != nullptr)
+            ::SetEvent(handle_);
+       #elif JUCE_MAC || JUCE_IOS
+        if (semaphore_ != nullptr)
+            dispatch_semaphore_signal(semaphore_);
+       #else
+        if (semInitialized_)
+            ::sem_post(&sem_);
+       #endif
+    }
+
+    void wait() noexcept
+    {
+       #if JUCE_WINDOWS
+        if (handle_ != nullptr)
+            ::WaitForSingleObject(handle_, INFINITE);
+       #elif JUCE_MAC || JUCE_IOS
+        if (semaphore_ != nullptr)
+            dispatch_semaphore_wait(semaphore_, DISPATCH_TIME_FOREVER);
+       #else
+        if (semInitialized_)
+            while (::sem_wait(&sem_) != 0 && errno == EINTR) {}
+       #endif
+    }
+
+private:
+   #if JUCE_WINDOWS
+    HANDLE handle_ = nullptr;
+   #elif JUCE_MAC || JUCE_IOS
+    dispatch_semaphore_t semaphore_ = nullptr;
+   #else
+    sem_t sem_{};
+    bool semInitialized_ = false;
+   #endif
+};
+
+} // namespace
+
+// One blocked thread consuming capture latch wakes; it only posts the
+// message-thread advance. No timer, no polling; stop() signals once and joins.
+class CaptureAdvanceWake
+{
+public:
+    explicit CaptureAdvanceWake(std::function<void()> onAdvance)
+        : onAdvance_(std::move(onAdvance)) {}
+
+    ~CaptureAdvanceWake() { stop(); }
+
+    void start()
+    {
+        if (thread_.joinable())
+            return;
+        stopping_.store(false, std::memory_order_release);
+        thread_ = std::thread([this] { run(); });
+    }
+
+    void signal() noexcept { event_.signal(); }
+
+    void stop() noexcept
+    {
+        if (!thread_.joinable())
+            return;
+        stopping_.store(true, std::memory_order_release);
+        event_.signal();
+        thread_.join();
+    }
+
+private:
+    void run()
+    {
+        for (;;) {
+            event_.wait();
+            if (stopping_.load(std::memory_order_acquire))
+                break;
+            if (onAdvance_)
+                onAdvance_();
+        }
+    }
+
+    RealtimeEvent event_;
+    std::function<void()> onAdvance_;
+    std::atomic<bool> stopping_{false};
+    std::thread thread_;
+};
+
+namespace {
+
+class ExternalEditReturnConnection;
+
+struct ExternalEditReturnState
+{
+    std::mutex mutex;
+    std::vector<ExternalEditReturnConnection*> connections;
+    std::atomic<bool> alive{true};
+    std::function<void()> onReturned;
+};
+
+// Server-side connection: the connection thread only posts to the message
+// queue; the returned files remain the single source of truth.
+class ExternalEditReturnConnection final : public juce::InterprocessConnection
+{
+public:
+    explicit ExternalEditReturnConnection(std::shared_ptr<ExternalEditReturnState> state)
+        : juce::InterprocessConnection(false), state_(std::move(state)) {}
+
+    ~ExternalEditReturnConnection() override
+    {
+        disconnect(4000, juce::InterprocessConnection::Notify::no);
+    }
+
+    void connectionMade() override {}
+    void connectionLost() override {}
+
+    void messageReceived(const juce::MemoryBlock&) override
+    {
+        auto state = state_;
+        juce::MessageManager::callAsync([state = std::move(state)] {
+            if (!state->alive.load(std::memory_order_acquire))
+                return;
+            if (state->onReturned)
+                state->onReturned();
+        });
+    }
+
+private:
+    std::shared_ptr<ExternalEditReturnState> state_;
+};
+
+} // namespace
+
+// Localhost listener for the external edit session return notification.
+class ExternalEditReturnServer final : public juce::InterprocessConnectionServer
+{
+public:
+    explicit ExternalEditReturnServer(std::function<void()> onReturned)
+        : state_(std::make_shared<ExternalEditReturnState>())
+    {
+        state_->onReturned = std::move(onReturned);
+    }
+
+    ~ExternalEditReturnServer() override { stopAndRelease(); }
+
+    bool start()
+    {
+        // JUCE's socket listener rejects port 0 even though the OS supports it;
+        // pick from the IANA dynamic range and let the bind result decide.
+        for (int attempt = 0; attempt < 8; ++attempt) {
+            const int candidate = 49152 + juce::Random::getSystemRandom().nextInt(65536 - 49152);
+            if (beginWaitingForSocket(candidate, "127.0.0.1")) {
+                port_ = getBoundPort();
+                if (port_ > 0)
+                    return true;
+                stop();
+            }
+        }
+        return false;
+    }
+
+    int port() const noexcept { return port_; }
+
+    void stopAndRelease() noexcept
+    {
+        state_->alive.store(false, std::memory_order_release);
+        stop();
+        std::vector<ExternalEditReturnConnection*> connections;
+        {
+            std::lock_guard<std::mutex> lock(state_->mutex);
+            connections.swap(state_->connections);
+        }
+        for (auto* connection : connections)
+            delete connection;
+    }
+
+    juce::InterprocessConnection* createConnectionObject() override
+    {
+        if (!state_->alive.load(std::memory_order_acquire))
+            return nullptr;
+        auto* connection = new ExternalEditReturnConnection(state_);
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        state_->connections.push_back(connection);
+        return connection;
+    }
+
+private:
+    std::shared_ptr<ExternalEditReturnState> state_;
+    int port_ = -1;
+};
+
+#endif // !JucePlugin_Build_Standalone
 
 namespace {
 
@@ -546,21 +785,19 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
             };
             completion.chunkSettled = [this](
                                           ContentKey key,
-                                          std::shared_ptr<const EditableContentSnapshot> snapshot,
-                                          std::shared_ptr<const juce::AudioBuffer<float>> audioBuffer,
-                                          double audioSampleRate) {
+                                          std::shared_ptr<const EditableContentSnapshot>,
+                                          std::shared_ptr<const juce::AudioBuffer<float>>,
+                                          double) {
                 // 每 chunk 结算（消息线程，已过 completion gate）：徽标 done/total 的
                 // 离散读取点，两个构建都生效。
                 markEditorDiscreteDirty(EditorDiscrete::RenderWork);
 #if JucePlugin_Build_Standalone
                 // Stage2 must enter the worker queue before the Runtime callback
-                // returns; export drain() cannot wait for a MessageManager hop
-                // while running on the render thread.
-                enqueueStage2WhenCanonicalSettled(
-                    key, snapshot, audioBuffer, audioSampleRate);
+                // returns; the callback already runs on the message thread through
+                // AsyncDelivery, so enqueue directly without another hop.
+                enqueueStage2WhenCanonicalSettled(key);
 #endif
-                handleStage1ChunkSettled(key, std::move(snapshot),
-                                         std::move(audioBuffer), audioSampleRate);
+                handleStage1ChunkSettled(key);
             };
             completion.chunkFailed = [this](ContentKey key, const juce::String& reason) {
                 notifyRenderTerminal(key, false);
@@ -1075,6 +1312,7 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
                                     OriginalF0State::Failed,
                                     reason);
                                 recordOriginalF0FailureEvent(segContentKey, juce::String(reason));
+                                scheduleCaptureAdvanceOnMessageThread();
                                 return;
                             }
                             auto pitchCurve = std::make_shared<PitchCurve>();
@@ -1091,6 +1329,7 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
                             }
                             if (pendingTimeToolSeedKeys_.count(segContentKey) != 0)
                                 ensureTimeToolAnchorSeed(segContentKey);
+                            scheduleCaptureAdvanceOnMessageThread();
                         }
                     },
                     [this, gate, segContentKey](F0ExtractionService::Result&& result) {
@@ -1103,9 +1342,11 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
                         const auto reason = result.errorMessage.empty()
                             ? std::string("F0 completion dispatcher rejected the result without an error detail")
                             : result.errorMessage;
-                        if (auto* session = getCaptureSession())
+                        if (auto* session = getCaptureSession()) {
                             session->commitSegmentF0Result(
                                 segContentKey, nullptr, OriginalF0State::Failed, reason);
+                            scheduleCaptureAdvanceOnMessageThread();
+                        }
                         recordOriginalF0FailureEvent(segContentKey, juce::String(reason));
                     });
                 if (submitResult != F0ExtractionService::SubmitResult::Accepted
@@ -1118,6 +1359,7 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
                     {
                         session->commitSegmentF0Result(
                             segContentKey, nullptr, OriginalF0State::Failed, reason);
+                        scheduleCaptureAdvanceOnMessageThread();
                         recordOriginalF0FailureEvent(segContentKey, juce::String(reason));
                     }
                 }
@@ -1218,6 +1460,13 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
             markEditorDiscreteDirty(EditorDiscrete::Capture);
         };
 
+        // 音频线程 latch 首次置位（writer 已释放）/ stopCapture 成功：仅唤醒阻塞的
+        // advance 线程；消息线程 tick 由该线程投递。
+        bindings.requestAdvance = [this] {
+            if (captureAdvanceWake_ != nullptr)
+                captureAdvanceWake_->signal();
+        };
+
         capture = std::make_unique<Capture::CaptureSession>(std::move(bindings));
 
         // Log before publishing members so a throwing logger cannot leave partial state.
@@ -1243,10 +1492,13 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
 #if !JucePlugin_Build_Standalone
     if (capture)
     {
+        auto wake = std::make_unique<CaptureAdvanceWake>(
+            [this] { scheduleCaptureAdvanceOnMessageThread(); });
+        wake->start();
+        captureAdvanceWake_ = std::move(wake);
         captureSession_ = std::move(capture);
         // CaptureSession 存在性变化：外部编辑可用性/录制按钮的唯一离散读取点。
         markEditorDiscreteDirty(EditorDiscrete::Capture);
-        syncProcessorTimer();
     }
 #endif
 
@@ -1281,9 +1533,9 @@ OpenTuneAudioProcessor::~OpenTuneAudioProcessor() {
 #endif
     );
 
-    // Stop the tick timer first — no more timerCallback after this point.
+    // Stop the event-driven advance thread first — no tick wakes after this point.
 #if !JucePlugin_Build_Standalone
-    stopTimer();
+    stopCaptureAdvanceWake();
 #endif
 
 #if JucePlugin_Enable_ARA
@@ -1714,34 +1966,72 @@ bool OpenTuneAudioProcessor::externalEditLaunchRequested(ContentKey key, const E
 {
     jassert(juce::MessageManager::existsAndIsCurrentThread());
 
-    // 已有活动会话：重新拉起独立编辑器窗口（不新建会话）。
+    // 已有活动会话：再次请求外部编辑是损坏返回的重查事件。返回文件已修复并应用则
+    // 清会话，随后以应用后的最新内容新开一次会话；未返回或仍损坏则按旧行为重新拉起。
     if (externalEditSessionActive()) {
-        ExternalEditSession::launchStandalone(externalEditSessionDir_);
-        return true;
+        const auto sessionKey = externalEditContentKey_;
+        pollReturnedExternalEdit();
+        if (externalEditSessionActive()) {
+            ExternalEditSession::launchStandalone(externalEditSessionDir_);
+            return true;
+        }
+        if (sessionKey.isValid())
+            key = sessionKey;
+        const auto freshSnapshot = getContentSnapshot(key);
+        if (freshSnapshot == nullptr)
+            return false;
+        return launchExternalEditSession(key, *freshSnapshot);
     }
+    return launchExternalEditSession(key, snapshot);
+}
 
+bool OpenTuneAudioProcessor::launchExternalEditSession(ContentKey key, const EditableContentSnapshot& snapshot)
+{
     if (!key.isValid() || snapshot.audioBuffer == nullptr
         || snapshot.audioBuffer->getNumSamples() <= 0)
         return false;
 
     const auto directory = ExternalEditSession::createSessionDirectory();
-    if (!ExternalEditSession::writeSession(directory, key, snapshot)
-        || !ExternalEditSession::launchStandalone(directory)) {
+    if (!ExternalEditSession::writeSession(directory, key, snapshot)) {
         directory.deleteRecursively();
         return false;
     }
 
+    // Return listener starts before the Standalone process can save/return;
+    // its bound localhost port travels with the session directory.
+    auto returnServer = std::make_unique<ExternalEditReturnServer>(
+        [this, gate = completionGate_] {
+            ProcessRenderRuntime::CompletionCallbackLease lease(gate);
+            if (lease)
+                pollReturnedExternalEdit();
+        });
+    if (!returnServer->start()
+        || !ExternalEditSession::writeReturnEndpoint(directory, returnServer->port())) {
+        directory.deleteRecursively();
+        AppLogger::warn("External edit: failed to start return listener");
+        return false;
+    }
+
+    if (!ExternalEditSession::launchStandalone(directory)) {
+        directory.deleteRecursively();
+        return false;
+    }
+
+    externalEditReturnServer_ = std::move(returnServer);
     externalEditSessionDir_ = directory;
     externalEditContentKey_ = key;
     externalEditCorruptCurveShown_ = false;
     externalEditEqCorruptShown_ = false;
-    syncProcessorTimer();
     AppLogger::log("External edit launched " + directory.getFullPathName());
     return true;
 }
 
 void OpenTuneAudioProcessor::clearExternalEditSession()
 {
+    if (externalEditReturnServer_ != nullptr) {
+        externalEditReturnServer_->stopAndRelease();
+        externalEditReturnServer_.reset();
+    }
     if (!externalEditSessionActive())
         return;
 
@@ -1824,9 +2114,9 @@ void OpenTuneAudioProcessor::didBindToARA() noexcept
         contentRenderService_->clearAll();
     }
 #if !JucePlugin_Build_Standalone
+    stopCaptureAdvanceWake();
     captureSession_.reset();
     clearExternalEditSession();
-    syncProcessorTimer();
     markEditorDiscreteDirty(EditorDiscrete::Capture);
 #endif
     contentRenderService_.reset();
@@ -2213,6 +2503,7 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
             }
 
             const auto& track = playbackSnapshot->tracks[static_cast<size_t>(trackId)];
+            const auto& trackGeometry = playbackSnapshot->geometry->tracks[static_cast<size_t>(trackId)];
 
             bool shouldPlay = true;
             if (playbackSnapshot->anySoloed) {
@@ -2235,11 +2526,13 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
 
             bool trackHasOutput = false;
 
-            for (const auto& placement : track.placements) {
+            for (size_t placementIndex = 0; placementIndex < trackGeometry.size(); ++placementIndex) {
+                const auto& placement = trackGeometry[placementIndex];
+                const auto& placementMix = track.placements[placementIndex];
                 if (localAudition.isContentActive(placement.contentKey))
                     continue;
 
-                // 快照在 prepare/来源/TimeGrid/编排变化时冻结来源视图与固定几何；
+                // 快照在 prepare/来源/TimeGrid/编排几何变化时冻结来源视图与固定几何；
                 // 音频线程只做整数半开区间求交与地址平移。
                 if (!placement.hasPlayableView()
                     || placement.sampleGeometry.playbackRate != deviceSampleRate) {
@@ -2261,9 +2554,9 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
                 const int offsetInBlock = static_cast<int>(overlap.begin - blockStartSample);
                 const int samplesToCopy = static_cast<int>(samplesToCopy64);
 
-                const float placementGain = placement.gain * trackVolume;
-                const double fadeInSeconds = placement.fadeInDuration;
-                const double fadeOutSeconds = placement.fadeOutDuration;
+                const float placementGain = placementMix.gain * trackVolume;
+                const double fadeInSeconds = placementMix.fadeInDuration;
+                const double fadeOutSeconds = placementMix.fadeOutDuration;
 
                 const ::OpenTune::PlaybackReadRequest readRequest(
                     placement.source, readStartSample, deviceSampleRate,
@@ -2778,7 +3071,11 @@ std::optional<SplitOutcome> OpenTuneAudioProcessor::splitPlacementAtSeconds(int 
         return std::nullopt;
     }
 
-    ContentState leadingPayload = contentStateFromSnapshot(*originalSnapshot);
+    // 父状态只复制/派生一次，两个子内容从这一份基线分别切片。
+    ContentState parentPayload = contentStateFromSnapshot(*originalSnapshot);
+    ContentState leadingPayload = parentPayload;
+    ContentState trailingPayload = std::move(parentPayload);
+
     leadingPayload.sourceWindow = originalSnapshot->sourceWindow;
     leadingPayload.sourceWindow.sourceEndSeconds = boundarySourceSeconds;
     leadingPayload.audioBuffer = sliceAudioBuffer(originalSnapshot->audioBuffer, 0, leadingCanonicalSamples);
@@ -2796,7 +3093,6 @@ std::optional<SplitOutcome> OpenTuneAudioProcessor::splitPlacementAtSeconds(int 
     // 派生特征绑定父 content/父绝对窗口，无可靠 slice：清空使其失效并可重新分析。
     leadingPayload.analysis.referenceFeatures.reset();
 
-    ContentState trailingPayload = contentStateFromSnapshot(*originalSnapshot);
     trailingPayload.sourceWindow = originalSnapshot->sourceWindow;
     trailingPayload.sourceWindow.sourceStartSeconds = boundarySourceSeconds;
     trailingPayload.audioBuffer = sliceAudioBuffer(
@@ -3114,22 +3410,28 @@ void OpenTuneAudioProcessor::handleAsyncUpdate()
 #endif // JucePlugin_Build_Standalone
 
 #if !JucePlugin_Build_Standalone
-void OpenTuneAudioProcessor::syncProcessorTimer()
+void OpenTuneAudioProcessor::stopCaptureAdvanceWake() noexcept
 {
-    const bool shouldRun = (captureSession_ != nullptr) || externalEditSessionActive();
-    if (shouldRun && !isTimerRunning())
-        startTimerHz(30);
-    else if (!shouldRun && isTimerRunning())
-        stopTimer();
+    if (captureAdvanceWake_ != nullptr)
+        captureAdvanceWake_->stop();
 }
 
-void OpenTuneAudioProcessor::timerCallback()
+void OpenTuneAudioProcessor::scheduleCaptureAdvanceOnMessageThread()
 {
+    const auto gate = completionGate_;
+    juce::MessageManager::callAsync([this, gate] {
+        ProcessRenderRuntime::CompletionCallbackLease lease(gate);
+        if (lease)
+            advanceCaptureSessionOnMessageThread();
+    });
+}
+
+void OpenTuneAudioProcessor::advanceCaptureSessionOnMessageThread()
+{
+    JUCE_ASSERT_MESSAGE_THREAD
     collectPlaybackSnapshots();
     if (auto* session = getCaptureSession())
         session->tick();
-
-    pollReturnedExternalEdit();
 }
 
 void OpenTuneAudioProcessor::pollReturnedExternalEdit()
@@ -3143,9 +3445,9 @@ void OpenTuneAudioProcessor::pollReturnedExternalEdit()
         return;
 
     if (check.result == ExternalCurveCheckResult::CorruptCurve) {
-        // 一次性提示：返回的 curve.bin 存在却损坏。会话保持打开，外部修复后
-        // 重试（返回检查会再次运行）。使用无父组件依赖的异步消息框，插件窗口
-        // 关闭后提示仍然可见。
+        // 一次性提示：返回的 curve.bin 存在却损坏。会话保持打开；用户再次请求
+        // 外部编辑时作为重查事件，外部修复后即应用。使用无父组件依赖的异步消息框，
+        // 插件窗口关闭后提示仍然可见。
         if (!externalEditCorruptCurveShown_) {
             externalEditCorruptCurveShown_ = true;
             AppLogger::log("External edit: returned curve.bin is corrupt "
@@ -3162,8 +3464,8 @@ void OpenTuneAudioProcessor::pollReturnedExternalEdit()
 
     if (check.result == ExternalCurveCheckResult::CorruptEq) {
         // 一次性提示：返回的 edit.xml 里 EQ 非法（空链 / slot 缺失或非法 / type 越界）。
-        // 整份外部编辑退回，会话保持打开，外部修复后重试；与曲线损坏各用自己的一次性
-        // 标志，两类损坏不会互相压制提示。
+        // 整份外部编辑退回，会话保持打开；用户再次请求外部编辑时作为重查事件，
+        // 外部修复后即应用。与曲线损坏各用自己的一次性标志，两类损坏不会互相压制提示。
         if (!externalEditEqCorruptShown_) {
             externalEditEqCorruptShown_ = true;
             AppLogger::log("External edit: returned EQ settings are corrupt "
@@ -3183,7 +3485,6 @@ void OpenTuneAudioProcessor::pollReturnedExternalEdit()
     if (applied) {
         const auto completedPath = externalEditSessionDir_.getFullPathName();
         clearExternalEditSession();
-        syncProcessorTimer();
         ++externalEditAppliedCount_;
         // 外部编辑应用完成：编辑器心跳的唯一播报读取点。
         markEditorDiscreteDirty(EditorDiscrete::ExternalEdit);
@@ -3714,35 +4015,19 @@ void OpenTuneAudioProcessor::requestRenderForLocalMutationRanges(
                              appPreferences_->getState().shared.lightPitchCorrectionEnabled);
 }
 
-void OpenTuneAudioProcessor::enqueueStage2WhenCanonicalSettled(
-    ContentKey key,
-    std::shared_ptr<const EditableContentSnapshot> snapshot,
-    std::shared_ptr<const juce::AudioBuffer<float>> audioBuffer,
-    double audioSampleRate)
+void OpenTuneAudioProcessor::enqueueStage2WhenCanonicalSettled(ContentKey key)
 {
     if (key.domainKind == DomainKind::ARAAudioModification)
-        return;
-
-    if (snapshot == nullptr
-        || audioBuffer == nullptr
-        || snapshot->timeGrid == nullptr
-        || snapshot->timeGrid->empty()
-        || snapshot->timeGrid->isIdentity())
         return;
 
     auto* crs = resolveMutableLocalContentRenderService(key);
     if (crs == nullptr)
         return;
 
-    crs->enqueueStage2RebuildWhenCanonicalSettled(
-        key, std::move(snapshot), std::move(audioBuffer), audioSampleRate);
+    crs->enqueueStage2RebuildWhenCanonicalSettled(key);
 }
 
-void OpenTuneAudioProcessor::handleStage1ChunkSettled(
-    ContentKey key,
-    std::shared_ptr<const EditableContentSnapshot> snapshot,
-    std::shared_ptr<const juce::AudioBuffer<float>> audioBuffer,
-    double audioSampleRate)
+void OpenTuneAudioProcessor::handleStage1ChunkSettled(ContentKey key)
 {
     const auto cache = contentRenderService_ != nullptr
         ? contentRenderService_->getRenderCache(key) : nullptr;
@@ -3755,8 +4040,10 @@ void OpenTuneAudioProcessor::handleStage1ChunkSettled(
     // Only transition to Edited when ALL chunks are canonical settled.
     // Partial completion must not promote the segment prematurely.
     if (auto* session = getCaptureSession()) {
-        if (state.canonicalSettled)
+        if (state.canonicalSettled) {
             session->onRenderComplete(key);
+            scheduleCaptureAdvanceOnMessageThread();
+        }
     }
 #endif
 
@@ -3764,11 +4051,7 @@ void OpenTuneAudioProcessor::handleStage1ChunkSettled(
     if (contentRenderService_ != nullptr
         && key.domainKind != DomainKind::ARAAudioModification)
     {
-        enqueueStage2WhenCanonicalSettled(
-            key,
-            std::move(snapshot),
-            std::move(audioBuffer),
-            audioSampleRate);
+        enqueueStage2WhenCanonicalSettled(key);
     }
 #endif
 }
@@ -4039,7 +4322,8 @@ bool OpenTuneAudioProcessor::prepareImport(juce::AudioBuffer<float>&& inBuffer,
                                            const juce::String& displayName,
                                            const juce::String& sourceFilePath,
                                            OpenTuneAudioProcessor::PreparedImport& out,
-                                           const char* entrySourceTag)
+                                           const char* entrySourceTag,
+                                           bool detectSilentGaps)
 {
     const int declaredChannels = inBuffer.getNumChannels();
 
@@ -4112,7 +4396,8 @@ bool OpenTuneAudioProcessor::prepareImport(juce::AudioBuffer<float>&& inBuffer,
     }
 
     // 静默段使用 canonical 离散访问坐标。
-    out.silentGaps = SilentGapDetector::detectAllGapsAdaptive(*out.canonicalAudioBuffer);
+    if (detectSilentGaps)
+        out.silentGaps = SilentGapDetector::detectAllGapsAdaptive(*out.canonicalAudioBuffer);
 
     return true;
 }
@@ -5012,12 +5297,12 @@ OpenTuneAudioProcessor::PasteNotesResult OpenTuneAudioProcessor::pasteNotesAt(
     return result;
 }
 
-OpenTuneAudioProcessor::NoteDraftCommitResult OpenTuneAudioProcessor::commitNoteBasedCorrectionDraft(
+OpenTuneAudioProcessor::NoteDraftCommitResult OpenTuneAudioProcessor::commitNoteCorrectionPlan(
     ContentKey key,
     uint64_t expectedNotesRevision,
-    const std::vector<Note>& workingNotes,
-    const std::vector<F0FrameRange>& ranges,
-    NoteGeneratorParams params,
+    uint64_t plannedContentRevision,
+    std::vector<Note> workingNotes,
+    const ContentCorrectionRangesPlan& plan,
     juce::String undoDescription)
 {
     NoteDraftCommitResult result;
@@ -5029,42 +5314,26 @@ OpenTuneAudioProcessor::NoteDraftCommitResult OpenTuneAudioProcessor::commitNote
     const auto snapshot = getContentSnapshot(key);
     if (snapshot == nullptr || contentCommands_ == nullptr)
         return result;
-    result.contentSnapshot = snapshot;
-    if (snapshot->notesRevision != expectedNotesRevision) {
+
+    if (snapshot->notesRevision != expectedNotesRevision
+        || snapshot->contentRevision != plannedContentRevision) {
         result.status = NoteDraftCommitStatus::StaleRevision;
+        result.contentSnapshot = snapshot;
         return result;
     }
-
-    const auto draftPlan = planNoteDraftEdit(snapshot->notes, workingNotes);
-    if (draftPlan.status == NoteDraftEditStatus::NoChange) {
+    if (plan.writes.empty() && plan.noteRanges.empty()) {
         result.status = NoteDraftCommitStatus::NoChange;
-        return result;
-    }
-
-    // N = 真正变动记录（旧 ∪ 新）的各条秒区：未改动的间隙不进入 N。
-    // 没有可重算的曲线写区时提交纯音符：N = changedNoteRanges，W 为空。
-    const auto correction = ContentEditCommands::planNoteCorrectionInRanges(
-        *snapshot, workingNotes, ranges, draftPlan.changedNoteRanges, params.retuneSpeed);
-    if (!correction) {
-        const auto edit = contentCommands_->commitNotesAndSegmentsUndoableInRanges(
-            key, workingNotes,
-            std::vector<PitchCorrectionSegment>{}, std::vector<F0FrameRange>{},
-            draftPlan.changedNoteRanges, std::move(undoDescription));
-        if (edit.snapshot == nullptr || edit.undoAction == nullptr)
-            return result;
-        result.contentSnapshot = edit.snapshot;
-        result.status = NoteDraftCommitStatus::Applied;
+        result.contentSnapshot = snapshot;
         return result;
     }
 
     const auto edit = contentCommands_->commitNotesAndSegmentsUndoableInRanges(
-        key, workingNotes, correction->segments, correction->writes, correction->noteRanges,
-        undoDescription);
-    if (edit.snapshot == nullptr || edit.undoAction == nullptr)
-        return result;
-
-    result.contentSnapshot = edit.snapshot;
-    result.status = NoteDraftCommitStatus::Applied;
+        key, std::move(workingNotes), plan.segments, plan.writes, plan.noteRanges,
+        std::move(undoDescription));
+    if (edit.snapshot != nullptr && edit.undoAction != nullptr) {
+        result.status = NoteDraftCommitStatus::Applied;
+        result.contentSnapshot = edit.snapshot;
+    }
     return result;
 }
 
@@ -5394,14 +5663,8 @@ ContentCommitSnapshot OpenTuneAudioProcessor::commitContentNotesAndSegmentsInter
     std::shared_ptr<PitchCurve> newCurve;
     if (writeCurve) {
         const auto& curve = *snap->pitchCurve;
-        auto mergedSegments = curve.getCorrectionSegments();
-        for (const auto& write : writes) {
-            mergedSegments = replaceSegmentsInFrameRange(
-                mergedSegments,
-                clipSegmentsToFrameRange(segments, write.startFrame, write.endFrameExclusive),
-                write.startFrame,
-                write.endFrameExclusive);
-        }
+        auto mergedSegments = replaceSegmentsInFrameRanges(
+            curve.getCorrectionSegments(), segments, writes);
 
         newCurve = PitchCurve::fromSnapshot(snap->pitchCurve);
         if (!originalF0InRange.empty())
@@ -5750,11 +6013,7 @@ bool OpenTuneAudioProcessor::setContentTimeGrid(ContentKey key,
             }
 #endif
             crs->getTimeStretchCache().invalidate(key);
-            PlaybackReadSource source;
-            if (crs->getPlaybackReadSource(key, source))
-                enqueueStage2WhenCanonicalSettled(
-                    key, std::move(snapshot),
-                    source.canonicalBuffer, source.canonicalSampleRate);
+            enqueueStage2WhenCanonicalSettled(key);
         }
     }
     return ok;
@@ -6014,6 +6273,10 @@ PitchShiftEditAction* OpenTuneAudioProcessor::commitPitchShiftEdit(
         for (auto& f0 : segment.f0Data) {
             if (f0 > 0.0f)
                 f0 *= delta;
+        }
+        for (auto& baseF0 : segment.baseF0Data) {
+            if (baseF0 > 0.0f)
+                baseF0 *= delta;
         }
     }
 

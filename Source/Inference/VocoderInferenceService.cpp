@@ -72,7 +72,7 @@ public:
 
         try {
             auto audio = currentVocoder_->synthesize(f0, uv, conditioning, conditioningSize, *runOptions_);
-            return Result<std::vector<float>>::success(audio);
+            return Result<std::vector<float>>::success(std::move(audio));
         } catch (const std::exception& e) {
             return Result<std::vector<float>>::failure(
                 VocoderInferenceService::mapInferenceException(e.what()));

@@ -577,6 +577,68 @@ bool testEditedStillReplacesPlaybackWhileProcessingDoesNot()
     return replaceCalls == before;
 }
 
+// replacement 条目按 segment 索引绑定到发布视图：中间的非 Edited 段不会让后续段
+// 错位；多个 Edited 段按创建顺序覆盖，结果与旧线性查找逐值相等。
+bool testReplacementBoundToSegmentIndex()
+{
+    OpenTune::PlaybackReadSource sourceFirst;
+    OpenTune::PlaybackReadSource sourceProcessing;
+    OpenTune::PlaybackReadSource sourceSecond;
+    ProcessorBindings b;
+    b.getPlaybackReadSource = [&](ContentKey key, double,
+                                  OpenTune::PlaybackReadSource& out) {
+        if (key.objectId == 1) { out = sourceFirst; return sourceFirst.contentSnapshot != nullptr; }
+        if (key.objectId == 2) { out = sourceProcessing; return sourceProcessing.contentSnapshot != nullptr; }
+        if (key.objectId == 3) { out = sourceSecond; return sourceSecond.contentSnapshot != nullptr; }
+        return false;
+    };
+    b.replaceWithRendered = [](juce::AudioBuffer<float>& buffer, int start, int count,
+                               const OpenTune::PlaybackReadSource& frozen,
+                               int64_t readStart, double, double) {
+        buffer.copyFrom(0, start, *frozen.canonicalBuffer, 0,
+                        static_cast<int>(readStart), count);
+    };
+    CaptureSession session(std::move(b));
+    session.prepareToPlay(1000.0, 128, 1);
+
+    const auto makePcm = [](int samples, float value) {
+        auto pcm = std::make_shared<juce::AudioBuffer<float>>(1, samples);
+        std::fill_n(pcm->getWritePointer(0), samples, value);
+        return pcm;
+    };
+    session.testInjectEditedSegment(0.0, 0.125, 1, makePcm(125, 0.25f), 1000.0);
+    session.testInjectProcessingSegment(0.032, 0.032, 2, makePcm(32, 0.9f), 1000.0);
+    session.testInjectEditedSegment(0.032, 0.064, 3, makePcm(64, 0.75f), 1000.0);
+
+    const auto bindSource = [&session](uint64_t id, OpenTune::PlaybackReadSource& source) {
+        const auto* seg = findById(session, id);
+        if (seg == nullptr || !seg->content)
+            return false;
+        source.contentKey = seg->contentKey;
+        source.contentSnapshot = seg->content->snapshotContent();
+        source.nativeSource = source.contentSnapshot->nativeSource;
+        source.canonicalBuffer = source.contentSnapshot->audioBuffer;
+        source.canonicalSampleRate = source.contentSnapshot->audioSampleRate;
+        source.firstCanonicalSample = source.contentSnapshot->firstCanonicalSample;
+        return true;
+    };
+    if (!bindSource(1, sourceFirst) || !bindSource(2, sourceProcessing)
+        || !bindSource(3, sourceSecond))
+        return false;
+    session.refreshPublishedReplacementGeometry();
+
+    juce::AudioBuffer<float> buffer(1, 128);
+    for (int s = 0; s < 128; ++s)
+        buffer.setSample(0, s, 0.5f);
+    session.processBlock(buffer, 0, 1000.0, true);
+    for (int s = 0; s < 128; ++s) {
+        const float expected = s < 32 ? 0.25f : (s < 96 ? 0.75f : (s < 125 ? 0.25f : 0.5f));
+        if (buffer.getSample(0, s) != expected)
+            return false;
+    }
+    return true;
+}
+
 bool testStopRequestSurvivesActiveWriter()
 {
     Counters counters;
@@ -1222,6 +1284,142 @@ bool testApplyExternalEditCombinesAllOwners()
     return true;
 }
 
+// Event-driven advance: audio latches / stopCapture wake exactly once, and the
+// message-thread tick that consumes the latch produces the same taken content.
+bool testEventDrivenLatchAndStopWakes()
+{
+    Counters counters;
+    std::atomic<int> wakes{0};
+    ProcessorBindings bindings = countingBindings(counters);
+    bindings.requestAdvance = [&wakes] { wakes.fetch_add(1, std::memory_order_relaxed); };
+    CaptureSession session(std::move(bindings));
+    session.prepareToPlay(48000.0, 256, 2);
+    if (!session.armNewCapture() || wakes.load() != 0)
+        return false;
+
+    // Rewind overlap: last write per host sample wins after event-driven stop.
+    feedBlock(session, 256, 0, true, 0.25f, -0.5f);
+    feedBlock(session, 256, 0, true, 0.75f, 0.125f);
+    const int publishesAfterArm = counters.publishCount;
+    session.stopCapture();
+    if (wakes.load() != 1)
+        return false;  // successful stop wakes once
+    if (counters.publishCount != publishesAfterArm)
+        return false;  // stopCapture transitions; tick publishes
+    session.stopCapture();
+    if (wakes.load() != 1)
+        return false;  // idle stop does not signal
+
+    session.tick();
+    CaptureSegment* seg = nullptr;
+    for (auto& candidate : session.testSegments()) {
+        if (candidate->getState() == SegmentState::Processing)
+            seg = candidate.get();
+    }
+    if (seg == nullptr || !seg->content)
+        return false;
+    const ContentKey key = seg->contentKey;
+    const auto* audio = publishedAudio(*seg);
+    if (audio == nullptr || audio->getNumSamples() != 256)
+        return false;
+    for (int s = 0; s < audio->getNumSamples(); ++s) {
+        if (audio->getSample(0, s) != 0.75f || audio->getSample(1, s) != 0.125f)
+            return false;
+    }
+    const int publishesAfterFinalize = counters.publishCount;
+    if (publishesAfterFinalize <= publishesAfterArm)
+        return false;
+
+    // Render completion event moves Processing -> Edited without a timer.
+    session.onRenderComplete(key);
+    seg = findById(session, key.objectId);
+    if (seg == nullptr || seg->getState() != SegmentState::Edited)
+        return false;
+
+    // Host sample-rate change latches once (writer released first) and tick ends the take.
+    wakes.store(0);
+    if (!session.armNewCapture())
+        return false;
+    feedBlock(session, 256, 10000, true, 0.5f, 0.5f, 48000.0);
+    feedBlock(session, 256, 10256, true, 0.5f, 0.5f, 44100.0);
+    if (wakes.load() != 1)
+        return false;
+    feedBlock(session, 256, 10512, true, 0.5f, 0.5f, 44100.0);
+    if (wakes.load() != 1)
+        return false;
+    session.tick();
+    for (auto& candidate : session.testSegments()) {
+        if (candidate->getState() == SegmentState::Capturing
+            || candidate->getState() == SegmentState::Pending)
+            return false;
+    }
+
+    // Host stop transition latches once without any timer.
+    wakes.store(0);
+    if (!session.armNewCapture())
+        return false;
+    feedBlock(session, 256, 20000, true, 0.5f, 0.5f, 48000.0);
+    feedBlock(session, 256, 20256, false, 0.5f, 0.5f, 48000.0);
+    if (wakes.load() != 1)
+        return false;
+    feedBlock(session, 256, 20512, false, 0.5f, 0.5f, 48000.0);
+    if (wakes.load() != 1)
+        return false;
+    session.tick();
+    for (auto& candidate : session.testSegments()) {
+        if (candidate->getState() == SegmentState::Capturing
+            || candidate->getState() == SegmentState::Pending)
+            return false;
+    }
+
+    // Zero-sample stop block still latches the host stop transition before any
+    // buffer-size early return; a later stop block must not signal again.
+    wakes.store(0);
+    if (!session.armNewCapture())
+        return false;
+    feedBlock(session, 256, 30000, true, 0.5f, 0.5f, 48000.0);
+    juce::AudioBuffer<float> emptyStop(2, 0);
+    session.processBlock(emptyStop, 30256, 48000.0, false);
+    if (wakes.load() != 1)
+        return false;
+    feedBlock(session, 256, 30256, false, 0.5f, 0.5f, 48000.0);
+    if (wakes.load() != 1)
+        return false;
+    session.tick();
+    for (auto& candidate : session.testSegments()) {
+        if (candidate->getState() == SegmentState::Capturing
+            || candidate->getState() == SegmentState::Pending)
+            return false;
+    }
+
+    // Span budget exhaustion latches once; stopCapture on the exhausted take does not signal.
+    Counters budgetCounters;
+    std::atomic<int> budgetWakes{0};
+    ProcessorBindings budgetBindings = countingBindings(budgetCounters);
+    budgetBindings.requestAdvance = [&budgetWakes] { budgetWakes.fetch_add(1, std::memory_order_relaxed); };
+    CaptureSession budgetSession(std::move(budgetBindings));
+    budgetSession.prepareToPlay(48000.0, 512, 2);
+    budgetSession.testSetSpanCapacityOverride(2);
+    if (!budgetSession.armNewCapture())
+        return false;
+    feedBlock(budgetSession, 512, 0, true);
+    feedBlock(budgetSession, 512, 100000, true);
+    feedBlock(budgetSession, 512, 200000, true);
+    if (budgetWakes.load() != 1)
+        return false;
+    feedBlock(budgetSession, 512, 200512, true);
+    budgetSession.stopCapture();
+    if (budgetWakes.load() != 1)
+        return false;
+    budgetSession.tick();
+    for (auto& candidate : budgetSession.testSegments()) {
+        if (candidate->getState() == SegmentState::Capturing
+            || candidate->getState() == SegmentState::Pending)
+            return false;
+    }
+    return budgetCounters.publishCount == 0;
+}
+
 } // namespace
 
 int main()
@@ -1263,6 +1461,10 @@ int main()
     }
     if (!testEditedStillReplacesPlaybackWhileProcessingDoesNot()) {
         std::fputs("FAIL: Edited replaces playback, Processing does not\n", stderr);
+        ++failed;
+    }
+    if (!testReplacementBoundToSegmentIndex()) {
+        std::fputs("FAIL: replacement is bound to segment index\n", stderr);
         ++failed;
     }
     if (!testConcurrentArmStopProcessStress()) {
@@ -1319,6 +1521,10 @@ int main()
     }
     if (!testApplyExternalEditCombinesAllOwners()) {
         std::fputs("FAIL: applyExternalEdit combines all owners in one commit\n", stderr);
+        ++failed;
+    }
+    if (!testEventDrivenLatchAndStopWakes()) {
+        std::fputs("FAIL: event-driven latch/stop wakes once and tick matches old path\n", stderr);
         ++failed;
     }
     if (failed == 0) {

@@ -2231,6 +2231,25 @@ if(OPENTUNE_BUILD_TESTS)
         juce::juce_core)
     add_test(NAME TransportBarExternalEditLayoutTests COMMAND OpenTuneTransportBarExternalEditLayoutTests)
 
+    # UI-07: level meters share one panel tick — verify the meter owns no timer
+    # and advance() decay equals the legacy timerCallback.
+    add_executable(OpenTuneLevelMeterTickTests
+        Tests/LevelMeterTickTests.cpp
+    )
+    target_include_directories(OpenTuneLevelMeterTickTests
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/Source
+            ${CMAKE_CURRENT_SOURCE_DIR}/Source/Standalone)
+    target_link_libraries(OpenTuneLevelMeterTickTests PRIVATE
+        OpenTuneResources
+        juce::juce_gui_basics
+        juce::juce_audio_processors
+        juce::juce_data_structures
+        juce::juce_graphics
+        juce::juce_events
+        juce::juce_core)
+    add_test(NAME LevelMeterTickTests COMMAND OpenTuneLevelMeterTickTests)
+
     # External edit session file contract: Pending / Ok / CorruptCurve detection.
     add_executable(OpenTuneExternalEditSessionTests
         Tests/ExternalEditSessionTests.cpp
@@ -2545,6 +2564,7 @@ if(OPENTUNE_BUILD_TESTS)
     target_sources(ARALifecycleContractTests PRIVATE
         Tests/HeadlessEditorFactory.cpp
         Tests/ArchiveLegacyXmlFixture.cpp
+        Tests/ExternalEditReturnNotifyTests.cpp
         "${ARA_SDK_PATH}/ARA_Library/Dispatch/ARAHostDispatch.cpp"
         "${ARA_SDK_PATH}/ARA_Library/Dispatch/ARAPlugInDispatch.cpp"
         "${ara_plugin_source}"

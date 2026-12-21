@@ -182,7 +182,8 @@ public:
     void prune(const std::set<ContentKey>& alive);
     void clear();
 
-    bool buildIncremental(double timeBudgetMs);
+    /// 返回是否产生进度（有新 level 完成）；completedContents 非空时记录本轮层级变化的 key。
+    bool buildIncremental(double timeBudgetMs, std::set<ContentKey>* completedContents = nullptr);
     bool isComplete() const noexcept { return allMipmapsComplete_; }
 
     /// 按 key 置预热欠债（窗口为该 key 音频的样本域）；mipmap 不存在或无源时不置债。

@@ -277,7 +277,7 @@ void PianoRollComponent::handleVolumeEnvelopeRegionEditResult(
 
     // Drag preview was rasterized during mouseDrag. Rebuild after every result so
     // NoChange/Failed also remove it from the retained content surface.
-    requestContentRedraw();
+    requestNotesRedraw();
     if (applied) {
         listeners_.call([](Listener& listener) { listener.contentEdited(); });
     }
@@ -324,7 +324,7 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
             } else {
                 interactionState_.noteSelection.trimToNoteCount(static_cast<int>(cachedNotes_.size()));
             }
-            requestContentRedraw();
+            requestNotesRedraw();
             if (result.pitchCurveEdited) {
                 const int startFrame = result.affectedRange.startFrame;
                 const int endFrame = result.affectedRange.endFrameExclusive - 1;
@@ -347,24 +347,23 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
         parameterTargetDidChange();
         if (result.status == DrawNoteCommitStatus::StaleRevision)
             closeEqPopup();
-        requestContentRedraw();
+        requestNotesRedraw();
     };
-    toolCtx.commitNoteCorrectionDraft = [this](uint64_t expectedNotesRevision,
-                                                const std::vector<Note>& notes,
-                                                const std::vector<F0FrameRange>& ranges) {
+    toolCtx.commitNoteCorrectionPlan = [this](uint64_t expectedNotesRevision,
+                                              uint64_t plannedContentRevision,
+                                              std::vector<Note> workingNotes,
+                                              const ContentCorrectionRangesPlan& plan) {
         OpenTuneAudioProcessor::NoteDraftCommitResult result;
         if (processor_ != nullptr && editedContentKey_.isValid()) {
-            NoteGeneratorParams params;
-            params.retuneSpeed = currentRetuneSpeed_;
-            params.vibratoDepth = currentVibratoDepth_;
-            params.vibratoRate = currentVibratoRate_;
-            result = processor_->commitNoteBasedCorrectionDraft(
-                editedContentKey_, expectedNotesRevision, notes, ranges, params,
+            result = processor_->commitNoteCorrectionPlan(
+                editedContentKey_, expectedNotesRevision, plannedContentRevision,
+                std::move(workingNotes), plan,
                 pendingUndoDescription_.isNotEmpty() ? pendingUndoDescription_ : LOC(kEdit));
         }
+        // 纯曲线提交（无音符秒区）才通知内容消费方；与提交前的计划同一判定。
+        const bool curveWritten = !plan.writes.empty();
 
         interactionState_.noteDraft.clear();
-        interactionState_.noteDrag.previewCurve.reset();
         pendingUndoDescription_ = {};
         if (result.contentSnapshot != nullptr) {
             installCommittedNotes(*result.contentSnapshot);
@@ -384,8 +383,8 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
             parameterTargetDidChange();
         }
 
-        requestContentRedraw();
-        if (ranges.empty() && result.status == Status::Applied)
+        requestNotesRedraw();
+        if (!curveWritten && result.status == Status::Applied)
             listeners_.call([](Listener& listener) { listener.contentEdited(); });
         return result.status == Status::Applied || result.status == Status::NoChange;
     };
@@ -423,7 +422,7 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
         if (result.status != OpenTuneAudioProcessor::NoteResizeCommitStatus::Applied)
             interactionState_.noteDraft.clear();
 
-        requestContentRedraw();
+        requestNotesRedraw();
         return result.status == OpenTuneAudioProcessor::NoteResizeCommitStatus::Applied;
     };
     // ── OpenDyne 契约回调（Pitch/Scissors/Gain 域） ──
@@ -463,7 +462,7 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
             installCommittedNotes(*result.contentSnapshot);
             lastKnownNotesRevision_ = result.contentSnapshot->notesRevision;
             pendingUndoDescription_ = {};
-            requestContentRedraw();
+            requestNotesRedraw();
             listeners_.call([](Listener& listener) { listener.contentEdited(); });
             return true;
         }
@@ -477,7 +476,7 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
             installCommittedNotes(*result.contentSnapshot);
             lastKnownNotesRevision_ = result.contentSnapshot->notesRevision;
             parameterTargetDidChange();
-            requestContentRedraw();
+            requestNotesRedraw();
         }
         return false;
     };
@@ -490,9 +489,10 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
             && appPreferences_->getWholeNoteMoveSnapMode() == WholeNoteMoveSnapMode::StandardPitch;
     };
     toolCtx.getEditableContentSnapshot = [this]() { return readEditedSnapshot(); };
-    toolCtx.planNoteValueEdit = [this](const std::vector<Note>& notes,
-                                       const ContentNoteValueEditRequest& request) {
-        return contentCommands_->planNoteValueEdit(notes, request);
+    toolCtx.applyNoteValueEditsInPlace = [](std::vector<Note>& notes,
+                                            const ContentNoteValueEditRequest& request,
+                                            std::vector<std::size_t>& changedPositions) {
+        ContentEditCommands::applyNoteValueEditsInPlace(notes, request, changedPositions);
     };
     toolCtx.planNoteCorrection = [this](const EditableContentSnapshot& snapshot,
                                         const std::vector<Note>& notes,
@@ -540,7 +540,7 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
                 applyEditedContentCurve(result.contentSnapshot->pitchCurve);
             }
             parameterTargetDidChange();
-            requestContentRedraw();
+            requestNotesRedraw();
             return result;
         }
         if (result.status != EraserStrokeEditStatus::Applied)
@@ -552,7 +552,7 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
         lastKnownPitchRevision_ = result.contentSnapshot->pitchRevision;
         applyEditedContentCurve(result.contentSnapshot->pitchCurve);
         pendingUndoDescription_ = {};
-        requestContentRedraw();
+        requestNotesRedraw();
         return result;
     };
     toolCtx.deleteSelectedPianoRollNotes = [this](
@@ -581,7 +581,7 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
             if (result.status == SelectedNoteDeleteStatus::StaleRevision)
                 parameterTargetDidChange();
             applyEditedContentCurve(result.contentSnapshot->pitchCurve);
-            requestContentRedraw();
+            requestNotesRedraw();
             if (result.status == SelectedNoteDeleteStatus::Applied) {
                 pendingUndoDescription_ = {};
                 if (result.pitchCurveEdited && result.contentSnapshot->pitchCurve != nullptr) {
@@ -707,7 +707,7 @@ PianoRollToolHandler::Context PianoRollComponent::buildToolHandlerContext() {
             lastKnownPitchRevision_ = result.contentSnapshot->pitchRevision;
             applyEditedContentCurve(result.contentSnapshot->pitchCurve);
             pendingUndoDescription_ = {};
-            requestContentRedraw();
+            requestNotesRedraw();
         }
         return result;
     };
@@ -1327,10 +1327,19 @@ const NoteInteractionDraft& PianoRollComponent::getNoteDraft() const
 
 void PianoRollComponent::beginNoteDraft()
 {
-    interactionState_.noteDraft.active = true;
-    interactionState_.noteDraft.expectedNotesRevision = lastKnownNotesRevision_;
-    interactionState_.noteDraft.baselineNotes = cachedNotes_;
-    interactionState_.noteDraft.workingNotes = cachedNotes_;
+    // 手势基线唯一权威：一次读到不可变快照，热路径不再物化整表基线。
+    const auto snapshot = readEditedSnapshot();
+    if (!snapshot)
+        return;
+    auto& draft = interactionState_.noteDraft;
+    draft.active = true;
+    draft.baselineSnapshot = snapshot;
+    draft.expectedNotesRevision = snapshot->notesRevision;
+    draft.plannedContentRevision = snapshot->contentRevision;
+    draft.workingNotes = snapshot->notes;
+    // 草稿命中索引与 workingNotes 同源；pitch/mod/drift 拖拽不改 start/end，可直接复用。
+    draft.noteIndex = snapshot->noteIndex;
+    draft.correctionPlan.reset();
 }
 
 void PianoRollComponent::clearNoteDraft()
@@ -1496,7 +1505,7 @@ void PianoRollComponent::applyEqSettingsToSelection(const EqSettings& settings)
             installCommittedNotes(*result.contentSnapshot);
             lastKnownNotesRevision_ = result.contentSnapshot->notesRevision;
             interactionState_.noteSelection.clear();
-            requestContentRedraw();
+            requestNotesRedraw();
         }
         parameterTargetDidChange();
         invalidateEqPopup();
@@ -1508,7 +1517,7 @@ void PianoRollComponent::applyEqSettingsToSelection(const EqSettings& settings)
     installCommittedNotes(*result.contentSnapshot);
     lastKnownNotesRevision_ = result.contentSnapshot->notesRevision;
     eqEditRevision_ = result.contentSnapshot->notesRevision;
-    requestContentRedraw();
+    requestNotesRedraw();
     listeners_.call([](Listener& listener) { listener.contentEdited(); });
 }
 
@@ -1525,7 +1534,7 @@ bool PianoRollComponent::removeEqFromSelection()
             installCommittedNotes(*result.contentSnapshot);
             lastKnownNotesRevision_ = result.contentSnapshot->notesRevision;
             interactionState_.noteSelection.clear();
-            requestContentRedraw();
+            requestNotesRedraw();
         }
         parameterTargetDidChange();
         invalidateEqPopup();
@@ -1537,7 +1546,7 @@ bool PianoRollComponent::removeEqFromSelection()
     installCommittedNotes(*result.contentSnapshot);
     lastKnownNotesRevision_ = result.contentSnapshot->notesRevision;
     eqEditRevision_ = result.contentSnapshot->notesRevision;
-    requestContentRedraw();
+    requestNotesRedraw();
     listeners_.call([](Listener& listener) { listener.contentEdited(); });
     return true;
 }
@@ -1572,7 +1581,7 @@ void PianoRollComponent::applyCommittedContentEditSync(const ContentCommitSnapsh
     pendingUndoDescription_ = {};
     lastKnownNotesRevision_ = committed->notesRevision;
     lastKnownPitchRevision_ = committed->pitchRevision;
-    requestContentRedraw();
+    requestNotesRedraw();
     parameterTargetDidChange();
 }
 
@@ -1890,22 +1899,18 @@ void PianoRollComponent::drawPlayheadNoteHighlight(juce::Graphics& g, OverlayPas
     ctx.maxMidi = maxMidi_;
     ctx.coords = makeViewMapper();
 
-    for (const auto& placement : timelineContentPlacements_) {
-        if (!placement.isValid() || placement.contentKey != editedContentKey_) continue;
-        // 显示位置是 timeline；Note start/end 是 source。
-        // 必须按 placement 自己的 projection + committed timeGrid 逆映射后再比较。
-        const PianoRollTimeMap map(placement.projection, *item.committedSnapshot->timeGrid, ctx.coords);
-        const double sourcePlayhead = map.timelineToSource(playheadTime);
+    // 活跃命中集：优先复用 VBlank 写入的缓存；键不匹配时用同一索引查询重算。
+    const auto& hits = playheadHitNotes(item, playheadTime, playheadIsPlayingForPaint_);
+    for (std::size_t begin = 0; begin < hits.size();) {
+        const int placementIndex = hits[begin].placementIndex;
         std::vector<int> hitIndices;
-        const auto* notes = item.displayNotes;
-        for (int i = 0; i < static_cast<int>(notes->size()); ++i) {
-            const auto& n = (*notes)[static_cast<size_t>(i)];
-            if (sourcePlayhead >= n.startTime && sourcePlayhead < n.endTime)
-                hitIndices.push_back(i);
-        }
-        if (!hitIndices.empty())
-            renderer_->drawSelectedNoteHighlights(g, ctx, PianoRollRenderer::PlacedContent{placement, item},
-                                                  hitIndices, true);
+        for (; begin < hits.size() && hits[begin].placementIndex == placementIndex; ++begin)
+            hitIndices.push_back(hits[begin].noteIndex);
+        if (placementIndex < 0 || placementIndex >= static_cast<int>(timelineContentPlacements_.size()))
+            continue;
+        const auto& placement = timelineContentPlacements_[static_cast<std::size_t>(placementIndex)];
+        renderer_->drawSelectedNoteHighlights(g, ctx, PianoRollRenderer::PlacedContent{placement, item},
+                                              hitIndices, true);
     }
 }
 
@@ -2439,6 +2444,7 @@ void PianoRollComponent::paint(juce::Graphics& g)
         renderScale_ = effectiveScale;
         staticDirty_ = true;
         contentDirty_ = true;
+        waveformDirty_ = true;
     }
 
     // 同一次 paint 提交保留表面，并把快照集合交给 overlay。
@@ -2451,24 +2457,30 @@ void PianoRollComponent::paint(juce::Graphics& g)
         rasterizeStatic();
         rasterizeLabels();
     }
-    if (contentDirty_) {
-        paintItems.emplace(buildContentRenderItems());
-        rasterizeContentSurfaces(*paintItems);
-        pendingContentRaster_.clear();
-        if (zoomPending && !zoomActive)
-            recordRenderProbe(RenderProbePoint::ZoomCommitRaster,
-                              OpenTune::TimeCoordinate::monotonicMilliseconds() - paintStartMs);
-    } else if (!pendingContentRaster_.isEmpty() || !waveformDamage.isEmpty()) {
+    // 按层独立栅格：全量失效各自重建，条带路径只补暴露区；
+    // 只有需要 items 时才构建一次集合（音符层/波形层复用）。
+    const bool fullNotes = contentDirty_;
+    const bool fullWaveform = waveformDirty_;
+    if (fullNotes || fullWaveform || !pendingContentRaster_.isEmpty() || !waveformDamage.isEmpty()) {
         paintItems.emplace(buildContentRenderItems());
         const auto logicalBounds = [this](juce::Rectangle<int> physical) {
             return (physical.toFloat() / renderScale_).getSmallestIntegerContainer();
         };
-        if (!waveformDamage.isEmpty())
+        if (fullNotes) {
+            rasterizeContent(*paintItems);
+        } else if (!pendingContentRaster_.isEmpty()) {
+            pendingContentRaster_.consolidate();
+            for (const auto& strip : pendingContentRaster_)
+                rasterizeContent(*paintItems, logicalBounds(strip), strip);
+        }
+        if (fullWaveform)
+            rasterizeWaveform(*paintItems);
+        else if (!waveformDamage.isEmpty())
             rasterizeWaveform(*paintItems, logicalBounds(waveformDamage), waveformDamage);
-        pendingContentRaster_.consolidate();
-        for (const auto& strip : pendingContentRaster_)
-            rasterizeContent(*paintItems, logicalBounds(strip), strip);
         pendingContentRaster_.clear();
+        if (fullNotes && zoomPending && !zoomActive)
+            recordRenderProbe(RenderProbePoint::ZoomCommitRaster,
+                              OpenTune::TimeCoordinate::monotonicMilliseconds() - paintStartMs);
     }
 
     {
@@ -2628,7 +2640,7 @@ void PianoRollComponent::ensureSurfaceSizes()
     }
     if (!waveformSurface_.isValid() || waveformSurface_.getWidth() != physVpW || waveformSurface_.getHeight() != physVpH) {
         waveformSurface_ = juce::Image(juce::Image::ARGB, physVpW, physVpH, true);
-        contentDirty_ = true;
+        waveformDirty_ = true;
     }
 }
 
@@ -2974,12 +2986,6 @@ void PianoRollComponent::drawContent(juce::Graphics& g, const ViewportState& vie
         renderer_->drawTimeGridAnchors(g, renderCtx, placedContent);
 }
 
-void PianoRollComponent::rasterizeContentSurfaces(const Items& items)
-{
-    rasterizeContent(items);
-    rasterizeWaveform(items);
-}
-
 void PianoRollComponent::rasterizeContent(
     const Items& items,
     std::optional<juce::Rectangle<int>> dirtyRect,
@@ -3046,8 +3052,11 @@ void PianoRollComponent::rasterizeWaveform(
     drawContent(g, surfaceView_, rasterBounds, ContentLayer::Waveform, items);
     const double waveformQueryPassMs = renderer_->waveformQueryMs;
     renderer_->waveformQueryMs = 0.0;
-    if (fullRaster && showWaveform_ && !isOpenDyne())
-        recordRenderProbe(RenderProbePoint::WaveformQuery, waveformQueryPassMs, 1);
+    if (fullRaster) {
+        waveformDirty_ = false;
+        if (showWaveform_ && !isOpenDyne())
+            recordRenderProbe(RenderProbePoint::WaveformQuery, waveformQueryPassMs, 1);
+    }
 }
 
 juce::Rectangle<int> PianoRollComponent::commitCameraDelta(bool exactCamera)
@@ -3068,15 +3077,21 @@ juce::Rectangle<int> PianoRollComponent::commitCameraDelta(bool exactCamera)
     // 状态不同（含增量条件覆盖不到的无 panPending 位移）推进来源并全量重绘；
     // 状态相同不重复栅格，停轮后同相机像素一致。
     if ((exactCamera && view != surfaceView_)
-        || (staticDirty_ && contentDirty_)
+        || (staticDirty_ && (contentDirty_ || waveformDirty_))
         || view.camera.pixelsPerSecond != oldPps
         || view.pixelsPerSemitone != surfaceView_.pixelsPerSemitone
         || (dx != 0 && std::abs(dx) >= contentW)
         || (dy != 0 && std::abs(dy) >= contentH)
-        || ((dx != 0 || dy != 0) && (staticDirty_ || contentDirty_))) {
+        || ((dx != 0 || dy != 0) && (staticDirty_ || contentDirty_ || waveformDirty_))) {
+        // 全量提交：音符层必然重建；只有横向映射（pps/visibleStart）变化才触及波形层。
+        const bool waveformGeometryChanged =
+            view.camera.pixelsPerSecond != surfaceView_.camera.pixelsPerSecond
+            || view.camera.visibleStartSeconds != surfaceView_.camera.visibleStartSeconds;
         surfaceView_ = view;
         staticDirty_ = true;
         contentDirty_ = true;
+        if (waveformGeometryChanged)
+            waveformDirty_ = true;
         return {};
     }
 
@@ -3375,7 +3390,7 @@ AudioEditingScheme::ParameterEditResult PianoRollComponent::editParameter(AudioE
                     applyEditedContentCurve(edit.contentSnapshot->pitchCurve);
                 lastKnownNotesRevision_ = edit.contentSnapshot->notesRevision;
                 lastKnownPitchRevision_ = edit.contentSnapshot->pitchRevision;
-                requestContentRedraw();
+                requestNotesRedraw();
                 parameterTargetDidChange();
             }
             return result;
@@ -3394,7 +3409,7 @@ AudioEditingScheme::ParameterEditResult PianoRollComponent::editParameter(AudioE
         pendingUndoDescription_ = {};
         lastKnownNotesRevision_ = committedSnapshot->notesRevision;
         lastKnownPitchRevision_ = committedSnapshot->pitchRevision;
-        requestContentRedraw();
+        requestNotesRedraw();
         return result;
     }
 
@@ -3498,6 +3513,7 @@ void PianoRollComponent::resized() {
 
     staticDirty_ = true;
     contentDirty_ = true;
+    waveformDirty_ = true;
 
     layoutZoomControls();
 
@@ -3626,7 +3642,7 @@ void PianoRollComponent::setTrackDisplayColour(juce::Colour colour)
     if (!explicitTimelineContentPlacements_)
     {
         deriveSingleTimelineContentPlacement();
-        requestContentRedraw();
+        requestNotesRedraw();
     }
 }
 
@@ -3663,7 +3679,9 @@ void PianoRollComponent::setTimelineContentPlacements(std::vector<TimelineConten
         pendingSingleContentProjection_ = activeContentProjection();
         if (projectionDiffers(previous, pendingSingleContentProjection_))
             syncNoteAccessibilityItems();
-        requestContentRedraw();
+        // placement 投影同时改变音符层与波形层的 X 映射。
+        requestNotesRedraw();
+        requestWaveformRedraw();
     }
 }
 
@@ -3699,7 +3717,8 @@ bool PianoRollComponent::setEditedContentAndProjection(ContentKey contentKey,
     explicitTimelineContentPlacements_ = false;
     applyEditedContent(contentKey, std::move(curve), std::move(buffer), sampleRate,
                        activePlacementChanged, true);
-    requestContentRedraw();
+    // 脏位已由 applyEditedContent 按层唯一判定，这里只负责呈现。
+    repaint();
     return projectionChanged;
 }
 
@@ -3716,11 +3735,14 @@ void PianoRollComponent::applyEditedContent(ContentKey contentKey,
 
     if (!contentChanged && !activePlacementChanged && !curveChanged && !bufferChanged) {
         if (deferRedraw) {
-            // 仅更新投影，不切换参数目标。
+            // 仅更新投影，不切换参数目标；X 映射变化同时触及两层。
             const auto previous = activeContentProjection();
             deriveSingleTimelineContentPlacement();
-            if (projectionDiffers(previous, activeContentProjection()))
+            if (projectionDiffers(previous, activeContentProjection())) {
                 syncNoteAccessibilityItems();
+                contentDirty_ = true;
+                waveformDirty_ = true;
+            }
             userScrollHold_ = false;
             updateScrollBars();
         }
@@ -3765,8 +3787,9 @@ void PianoRollComponent::applyEditedContent(ContentKey contentKey,
         deriveSingleTimelineContentPlacement();
 
     // 同一次切源先安装最终投影和快照，再布局一次；相同音符也可能来自不同的 TimeGrid。
-    const bool mappingChanged = contentChanged || bufferChanged || activePlacementChanged
+    const bool mappingGeometryChanged = contentChanged || activePlacementChanged
         || projectionDiffers(previousProjection, activeContentProjection());
+    const bool mappingChanged = mappingGeometryChanged || bufferChanged;
     if (contentChanged || curveChanged) {
         const auto snapshot = contentKey.isValid() ? readEditedSnapshot() : nullptr;
         if (!snapshot) {
@@ -3796,14 +3819,19 @@ void PianoRollComponent::applyEditedContent(ContentKey contentKey,
 
     userScrollHold_ = false;
     updateScrollBars();
+    // 仅曲线变化只影响音符层；内容/音频/映射变化同时影响波形层。
     if (deferRedraw) {
-        contentDirty_ = true;
-    } else if (contentChanged || curveChanged)
-        requestContentRedraw();
-    else {
-        contentDirty_ = true;
-
-        repaint();
+        if (contentChanged || curveChanged || mappingGeometryChanged)
+            contentDirty_ = true;
+        if (contentChanged || bufferChanged || mappingGeometryChanged)
+            waveformDirty_ = true;
+    } else if (contentChanged || bufferChanged || mappingGeometryChanged) {
+        // 与 defer 分支同一判据：仅音频 buffer 变化不触及音符层。
+        if (contentChanged || curveChanged || mappingGeometryChanged)
+            requestNotesRedraw();
+        requestWaveformRedraw();
+    } else {
+        requestNotesRedraw();
     }
 
     if (contentChanged || externalRevisionChanged)
@@ -3903,6 +3931,7 @@ bool PianoRollComponent::centerNoteNearestPlayhead(double pixelsPerSecond)
     userScrollHold_ = true;
     staticDirty_ = true;
     contentDirty_ = true;
+    waveformDirty_ = true;
     commitViewportRequest(makeViewportRequest(
         TimelineViewportRequest::Kind::Cont,
         timelineSeconds,
@@ -3922,7 +3951,9 @@ void PianoRollComponent::onTimeGridRevisionChanged()
         syncNoteAccessibilityItems(snap ? snap->timeGrid.get() : nullptr);
     if (rev == lastKnownTimeGridRevision_) return;
     lastKnownTimeGridRevision_ = rev;
-    requestContentRedraw();
+    // TimeGrid 变化改变两层的 X 映射。
+    requestNotesRedraw();
+    requestWaveformRedraw();
 }
 
 void PianoRollComponent::onNotesRevisionChanged()
@@ -3935,7 +3966,7 @@ void PianoRollComponent::onNotesRevisionChanged()
     parameterTargetWillChange(Listener::ParameterTargetChangePolicy::Cancel);
     interactionState_.noteSelection.clear();
     refreshEditedContentNotes();
-    requestContentRedraw();
+    requestNotesRedraw();
     parameterTargetDidChange();
 }
 
@@ -3946,18 +3977,24 @@ void PianoRollComponent::onPitchRevisionChanged()
     if (rev == lastKnownPitchRevision_) return;
     parameterTargetWillChange(Listener::ParameterTargetChangePolicy::Cancel);
     lastKnownPitchRevision_ = rev;
-    requestContentRedraw();
+    requestNotesRedraw();
     parameterTargetDidChange();
 }
 
-void PianoRollComponent::requestContentRedraw() {
+void PianoRollComponent::requestNotesRedraw() {
     contentDirty_ = true;
+    repaint();
+}
+
+void PianoRollComponent::requestWaveformRedraw() {
+    waveformDirty_ = true;
     repaint();
 }
 
 void PianoRollComponent::requestThemeRedraw() {
     staticDirty_ = true;
     contentDirty_ = true;
+    waveformDirty_ = true;
     repaint();
 }
 
@@ -4118,6 +4155,7 @@ bool PianoRollComponent::tryConsumeInitialF0View(ContentKey contentKey)
     // 纵向变化 + 相机定位 → 标记两层全量失效
     staticDirty_ = true;
     contentDirty_ = true;
+    waveformDirty_ = true;
     activateTimelineCamera(resolvedCamera);
     pendingInitialF0ViewContentKey_ = ContentKey{};
     return true;
@@ -4227,6 +4265,99 @@ void PianoRollComponent::onHeartbeatTick()
         --zoomDeadlineTicks_;
 }
 
+// ============================================================================
+// 播放头命中（UI-03）：唯一索引查询 + 活跃命中集缓存
+// ============================================================================
+
+std::shared_ptr<const NoteIndex> PianoRollComponent::noteIndexForItem(const Item& item) const
+{
+    if (item.displayNotes == nullptr)
+        return nullptr;
+    // 草稿显示时索引与 workingNotes 同源：beginNoteDraft 取快照索引，
+    // 改起点/终点的唯一路径（resize 拖拽）逐事件重建。
+    if (item.displayNotes == &interactionState_.noteDraft.workingNotes)
+        return interactionState_.noteDraft.noteIndex;
+    return item.committedSnapshot ? item.committedSnapshot->noteIndex : nullptr;
+}
+
+std::vector<PianoRollComponent::PlayheadHitNote> PianoRollComponent::queryPlayheadHitNotes(
+    const Item& item, double timelineSeconds, bool playing) const
+{
+    std::vector<PlayheadHitNote> hits;
+    if (!playing || timelineSeconds <= 0.0 || item.displayNotes == nullptr || item.committedSnapshot == nullptr)
+        return hits;
+    const auto index = noteIndexForItem(item);
+    const auto& grid = item.committedSnapshot->timeGrid;
+    if (!index || grid == nullptr)
+        return hits;   // 生产快照必带索引；无索引即无命中，不扫全表
+    std::vector<std::size_t> positions;
+    for (int placementIndex = 0;
+         placementIndex < static_cast<int>(timelineContentPlacements_.size()); ++placementIndex) {
+        const auto& placement = timelineContentPlacements_[static_cast<size_t>(placementIndex)];
+        if (!placement.isValid() || placement.contentKey != editedContentKey_)
+            continue;
+        // 显示位置是 timeline；Note start/end 是 source：按 placement 自己的
+        // projection + committed timeGrid 逆映射后做索引点查询。
+        const PianoRollTimeMap map(placement.projection, *grid, makeViewMapper());
+        positions.clear();
+        index->queryPoint(map.timelineToSource(timelineSeconds), positions);
+        for (const auto position : positions) {
+            const auto storage = index->storageAt(position);
+            hits.push_back({ placementIndex, static_cast<int>(storage),
+                             placement.projection, grid });
+        }
+    }
+    return hits;
+}
+
+namespace {
+
+bool sameHitPlacements(const std::vector<TimelineContentPlacement>& a,
+                       const std::vector<TimelineContentPlacement>& b) noexcept
+{
+    if (a.size() != b.size())
+        return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (a[i].contentKey != b[i].contentKey || a[i].displayColour != b[i].displayColour
+            || projectionDiffers(a[i].projection, b[i].projection))
+            return false;
+    }
+    return true;
+}
+
+} // namespace
+
+void PianoRollComponent::updatePlayheadHitCache(const Item& item, std::vector<PlayheadHitNote> hits,
+                                                double timelineSeconds, bool playing)
+{
+    auto& cache = playheadHitCache_;
+    cache.notes = item.displayNotes;
+    cache.noteIndex = noteIndexForItem(item).get();
+    cache.committed = item.committedSnapshot.get();
+    cache.contentKey = editedContentKey_;
+    cache.playheadSeconds = timelineSeconds;
+    cache.playing = playing;
+    cache.placements = timelineContentPlacements_;
+    cache.hits = std::move(hits);
+}
+
+const std::vector<PianoRollComponent::PlayheadHitNote>& PianoRollComponent::playheadHitNotes(
+    const Item& item, double timelineSeconds, bool playing)
+{
+    const auto index = noteIndexForItem(item);
+    const bool matches = playheadHitCache_.notes == item.displayNotes
+        && playheadHitCache_.noteIndex == index.get()
+        && playheadHitCache_.committed == item.committedSnapshot.get()
+        && playheadHitCache_.contentKey == editedContentKey_
+        && playheadHitCache_.playheadSeconds == timelineSeconds
+        && playheadHitCache_.playing == playing
+        && sameHitPlacements(playheadHitCache_.placements, timelineContentPlacements_);
+    if (!matches)
+        updatePlayheadHitCache(item, queryPlayheadHitNotes(item, timelineSeconds, playing),
+                               timelineSeconds, playing);
+    return playheadHitCache_.hits;
+}
+
 void PianoRollComponent::onScrollVBlankCallback(double timestampSec)
 {
     if (!isShowing()) {
@@ -4243,23 +4374,18 @@ void PianoRollComponent::onScrollVBlankCallback(double timestampSec)
 
     // ── Playhead hit bookkeeping ──
     // 命中判定在 source 域完成，但各活动 placement 有各自的 projection + committed
-    // timeGrid，因此命中结果必须携带来源 placement 的映射，damage bounds 才能用
-    // 同一映射还原。
-    struct HitNote {
-        int placementIndex = 0;
-        int noteIndex = 0;
-        Note note;
-        ContentTimelineProjection projection;
-        std::shared_ptr<const TimeGridSnapshot> timeGrid;
-    };
+    // timeGrid，因此命中结果携带来源 placement 的映射，damage bounds 才能用同一映射还原。
+    // 命中集只由 queryPlayheadHitNotes（NoteIndex 点查询）产生，paint 复用同一缓存。
 
     // ── Helper: note highlight visual bounds using an arbitrary camera ──
     // Mirrors getNoteBounds' geometry but accepts a camera parameter so old/new
     // projection can differ.  For OpenDyne blobs the vertical extent covers the
     // worst-case blob envelope (kBlobHalfKeys × maxGain = 3.75 × pps).
-    auto noteHighlightBounds = [this](const HitNote& hit,
+    auto noteHighlightBounds = [this](const std::vector<Note>& notes, const PlayheadHitNote& hit,
                                       const TimelineViewportCamera& cam) -> juce::Rectangle<int> {
-        const Note& n = hit.note;
+        if (hit.noteIndex < 0 || hit.noteIndex >= static_cast<int>(notes.size()))
+            return {};
+        const Note& n = notes[static_cast<std::size_t>(hit.noteIndex)];
         const float adjustedPitch = n.getAdjustedPitch();
         if (adjustedPitch <= 0.0f)
             return {};
@@ -4297,32 +4423,6 @@ void PianoRollComponent::onScrollVBlankCallback(double timestampSec)
 
         return rect.translated(0, rulerHeight_)
                    .getIntersection(getTimelineViewportBounds());
-    };
-
-    // ── Helper: collect hit notes (same display items and condition as drawPlayheadNoteHighlight) ──
-    // timelineTime 先按各活动 placement 自己的映射逆到 source，再比较
-    // note.startTime ≤ sourceTime < note.endTime。消费调用方取得的活动 item。
-    auto collectHitNotes = [this](const std::optional<Item>& item, double timelineTime, bool playing) -> std::vector<HitNote> {
-        if (!playing || timelineTime <= 0.0 || !item.has_value() || item->displayNotes == nullptr)
-            return {};
-        std::vector<HitNote> hits;
-        const auto& notes = *item->displayNotes;
-        for (int placementIndex = 0;
-             placementIndex < static_cast<int>(timelineContentPlacements_.size()); ++placementIndex) {
-            const auto& placement = timelineContentPlacements_[static_cast<size_t>(placementIndex)];
-            if (!placement.isValid() || placement.contentKey != editedContentKey_)
-                continue;
-            const PianoRollTimeMap map(placement.projection, *item->committedSnapshot->timeGrid, makeViewMapper());
-            const double sourceTime = map.timelineToSource(timelineTime);
-            for (int i = 0; i < static_cast<int>(notes.size()); ++i) {
-                if (notes[static_cast<size_t>(i)].startTime <= sourceTime
-                    && sourceTime < notes[static_cast<size_t>(i)].endTime) {
-                    hits.push_back({ placementIndex, i, notes[static_cast<size_t>(i)],
-                                     placement.projection, item->committedSnapshot->timeGrid });
-                }
-            }
-        }
-        return hits;
     };
 
     // 旧播放头 bounds + fixedCentre（在 seek/camera 更新前用旧 state 计算）
@@ -4380,17 +4480,26 @@ void PianoRollComponent::onScrollVBlankCallback(double timestampSec)
     const auto newPH = playheadBoundsAt(playheadTime, playingNow, newIsContFollow);
 
     // ── 一次活动读取供 old/new 使用：至少一侧满足 playing && timelineTime > 0 ──
-    std::optional<Item> activeItem;
+    // 命中查询唯一实现：NoteIndex 点查询（O(log N + 命中数)），新播放头命中集写入缓存
+    // 供本帧 paint 复用。
+    std::vector<PlayheadHitNote> oldHits;
+    std::vector<PlayheadHitNote> newHits;
+    const std::vector<Note>* hitNotes = nullptr;
     if (editedContentKey_.isValid()
         && ((oldPlaying && oldPlayheadTime > 0.0) || (playingNow && playheadTime > 0.0))) {
         const double buildT0 = OpenTune::TimeCoordinate::monotonicMilliseconds();
-        activeItem = buildContentRenderItem(editedContentKey_);
-        if (activeItem.has_value())
+        if (auto activeItem = buildContentRenderItem(editedContentKey_)) {
             recordRenderProbe(RenderProbePoint::SnapshotBuild,
                               OpenTune::TimeCoordinate::monotonicMilliseconds() - buildT0, 1);
+            hitNotes = activeItem->displayNotes;
+            oldHits = queryPlayheadHitNotes(*activeItem, oldPlayheadTime, oldPlaying);
+            newHits = queryPlayheadHitNotes(*activeItem, playheadTime, playingNow);
+            updatePlayheadHitCache(*activeItem, newHits, playheadTime, playingNow);
+        }
+    } else {
+        // 无播放态命中：缓存无意义，清空（paint 在停播时提前返回）。
+        playheadHitCache_ = {};
     }
-    const auto oldHits = collectHitNotes(activeItem, oldPlayheadTime, oldPlaying);
-    const auto newHits = collectHitNotes(activeItem, playheadTime, playingNow);
 
     // ── Compute repaint damage ──
     juce::Rectangle<int> damage;
@@ -4402,7 +4511,7 @@ void PianoRollComponent::onScrollVBlankCallback(double timestampSec)
         damage = oldPH.bounds.getUnion(newPH.bounds);
 
     // Highlight repaint: note hit set changed — NOT gated by stableCont
-    auto sameHitSet = [](const std::vector<HitNote>& a, const std::vector<HitNote>& b) {
+    auto sameHitSet = [](const std::vector<PlayheadHitNote>& a, const std::vector<PlayheadHitNote>& b) {
         if (a.size() != b.size())
             return false;
         for (size_t i = 0; i < a.size(); ++i) {
@@ -4411,11 +4520,12 @@ void PianoRollComponent::onScrollVBlankCallback(double timestampSec)
         }
         return true;
     };
-    if (!sameHitSet(oldHits, newHits)) {
+    if (!sameHitSet(oldHits, newHits) && hitNotes != nullptr) {
+        // 命中几何取当前 item 的显示数组（命中集只存存储索引，不复制整表）。
         for (const auto& hit : oldHits)
-            damage = damage.getUnion(noteHighlightBounds(hit, oldCamera));
+            damage = damage.getUnion(noteHighlightBounds(*hitNotes, hit, oldCamera));
         for (const auto& hit : newHits)
-            damage = damage.getUnion(noteHighlightBounds(hit, camera_));
+            damage = damage.getUnion(noteHighlightBounds(*hitNotes, hit, camera_));
     }
 
     playheadIsPlayingForPaint_ = playingNow;
@@ -4479,6 +4589,7 @@ void PianoRollComponent::restoreViewportState(const ViewportState& state)
 
     staticDirty_ = true;
     contentDirty_ = true;
+    waveformDirty_ = true;
     updateScrollBars();
     repaint();
 }
@@ -4515,6 +4626,7 @@ void PianoRollComponent::applyAudioEditingScheme(AudioEditingScheme::Scheme sche
 
     staticDirty_ = true;
     contentDirty_ = true;
+    waveformDirty_ = true;
 
     // scheme 变化即重算债务：OpenDyne blob 模式无 queryExactPeak 查询（清债），
     // OpenTune 波形线按当前相机窗口置债（静止相机也生效），心跳不再消费旧债。
@@ -4560,7 +4672,7 @@ void PianoRollComponent::setCurrentTool(ToolId tool) {
     // clearNoteDraft()，toolHandler_->setTool 也会 cancelActiveMouseGesture；
     // content surface 上残留的预览曲线必须立即重绘，否则旧 F0 预览曲线永久残留。
     const bool hadTransientPreview =
-        interactionState_.noteDrag.previewCurve != nullptr
+        interactionState_.noteDraft.correctionPlan.has_value()
         || interactionState_.isModDriftDragging
         || interactionState_.isVolumeDragging;
 
@@ -4646,6 +4758,7 @@ void PianoRollComponent::setCurrentTool(ToolId tool) {
             syncNoteAccessibilityItems();
             staticDirty_ = true;
             contentDirty_ = true;
+            waveformDirty_ = true;
         }
         // 工具切换共同出口一次 repaint（overlay 已并入 owner paint）
         repaint();
@@ -4671,7 +4784,8 @@ void PianoRollComponent::setExperimentalFeaturesEnabled(bool enabled)
 void PianoRollComponent::setShowWaveform(bool shouldShow) {
     if (showWaveform_ == shouldShow) return;
     showWaveform_ = shouldShow;
-    contentDirty_ = true;
+    // 背景 PCM 波形只影响波形层，音符层保持干净。
+    waveformDirty_ = true;
 
     // 显示资格变化即重算债务：关波形清债（无 queryExactPeak 查询），
     // 开波形按当前相机窗口置债（静止相机也生效）。
@@ -4694,6 +4808,7 @@ void PianoRollComponent::setShowPianoKeyboard(bool shouldShow) {
     staticDirty_ = true;
     if (oldContentStartX != getTimelineContentStartX()) {
         contentDirty_ = true;
+        waveformDirty_ = true;
         syncNoteAccessibilityItems();
     }
 
@@ -5443,6 +5558,7 @@ void PianoRollComponent::restoreOpenDyneZoomState() {
     savedOpenDyneZoomState_.reset();
     staticDirty_ = true;
     contentDirty_ = true;
+    waveformDirty_ = true;
     if (previous != viewportState())
         syncNoteAccessibilityItems();
     updateScrollBars();
@@ -5795,7 +5911,7 @@ void PianoRollComponent::pasteNotes()
             installCommittedNotes(*result.contentSnapshot);
             lastKnownNotesRevision_ = result.contentSnapshot->notesRevision;
             interactionState_.noteSelection.clear();
-            requestContentRedraw();
+            requestNotesRedraw();
         }
         parameterTargetDidChange();
         pendingUndoDescription_ = {};
@@ -5823,7 +5939,7 @@ void PianoRollComponent::pasteNotes()
     }
 
     parameterTargetDidChange();
-    requestContentRedraw();
+    requestNotesRedraw();
     listeners_.call([](Listener& listener) { listener.contentEdited(); });
 
     // Paste lands at the plugin's playhead, which goes stale while the host is stopped,
@@ -5989,7 +6105,9 @@ std::optional<PianoRollRenderer::ContentRenderItem> PianoRollComponent::buildCon
     if (key == editedContentKey_) {
         if (interactionState_.displaysNoteDraft(committed->notesRevision, committed->pitchCurve.get())) {
             item.displayNotes = &interactionState_.noteDraft.workingNotes;
-            item.previewCurve = interactionState_.noteDrag.previewCurve;
+            item.previewCurve = interactionState_.noteDraft.correctionPlan
+                ? interactionState_.noteDraft.correctionPlan->curve
+                : nullptr;
         }
         if (interactionState_.isVolumeDragging)
             item.volumeEnvelope = &interactionState_.volumePreviewEnvelope;
@@ -6077,9 +6195,10 @@ void PianoRollComponent::fitToScreen() {
                                           static_cast<float>(contentViewportHeight) / range);
 
         // Reset scroll to show top
-        verticalScrollOffset_ = 0; 
+        verticalScrollOffset_ = 0;
         staticDirty_ = true;
         contentDirty_ = true;
+        waveformDirty_ = true;
         // 不在此分支栅格；最终 commitViewportRequest 由下一次 paint 完整提交
     }
 

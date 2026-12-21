@@ -210,11 +210,27 @@ bool checkSharedNoteValuePlanner()
     parameters.pitchDriftScale = 2.5;
     parameterRequest.edits.push_back(parameters);
     const auto parameterPlan = commands.planNoteValueEdit(snapshot.notes, parameterRequest);
+    // 原地原语与规划返回值规则等价：同一请求下字段与变化索引逐项相等。
+    const auto sameValueFields = [](const Note& a, const Note& b) {
+        return a.pitch == b.pitch && a.pitchOffset == b.pitchOffset && a.dirty == b.dirty
+            && a.retuneSpeed == b.retuneSpeed && a.vibratoDepth == b.vibratoDepth
+            && a.vibratoRate == b.vibratoRate && a.pitchDriftScale == b.pitchDriftScale;
+    };
+    const auto equivalentToPlan = [&](const ContentNoteValueEditRequest& request) {
+        auto inPlace = snapshot.notes;
+        std::vector<std::size_t> changed;
+        ContentEditCommands::applyNoteValueEditsInPlace(inPlace, request, changed);
+        const auto plan = commands.planNoteValueEdit(snapshot.notes, request);
+        return changed == plan.changedPositions
+            && std::equal(inPlace.begin(), inPlace.end(), plan.notes.begin(), sameValueFields);
+    };
     return parameterPlan.changedPositions == std::vector<std::size_t>{0}
         && parameterPlan.notes[0].retuneSpeed == 1.0f
         && parameterPlan.notes[0].vibratoDepth == 100.0f
         && parameterPlan.notes[0].vibratoRate == 3.0f
-        && parameterPlan.notes[0].pitchDriftScale == 2.5f;
+        && parameterPlan.notes[0].pitchDriftScale == 2.5f
+        && equivalentToPlan(offsetRequest)
+        && equivalentToPlan(parameterRequest);
 }
 
 bool checkEditActionUsesBoundContentKey()

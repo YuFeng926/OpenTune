@@ -227,7 +227,12 @@ private:
     const PlayHeadState& playHeadState_;
     juce::ListenerList<Listener> listeners_;
 
-    bool buildWaveformCaches(double timeBudgetMs);
+    bool buildWaveformCaches(double timeBudgetMs, std::set<ContentKey>& completedContents);
+    void syncWaveformSources();
+    void applyWaveformLevelsForContents(const std::set<ContentKey>& contents);
+    void refreshForegroundForWaveformLevels(const std::set<ContentKey>& contents);
+    void appendPlacementTileKeys(int trackId, double startSeconds, double endSeconds,
+                                 std::vector<TimelineCompositeCache::TileKey>& out) const;
     void preparePlaybackCoverage();
 
     // ===== view retained surface =====
@@ -293,14 +298,24 @@ private:
     int visibleTrackCount_{kDefaultVisibleTracks};  // synced from TrackPanel via PluginEditor
 
     struct ContentMetrics {
-        uint64_t revision = 0;
+        uint64_t contentRevision = 0;
         double maxEndTimeSeconds = 60.0 * 5.0;
         int totalContentWidthPx = 0;
     };
 
     ContentMetrics contentMetrics_;
-    uint64_t waveformRevision_ = 0;
-    uint64_t lastWaveformSyncRevision_ = 0;
+
+    // 源集合（placement → contentKey → audioBuffer）同步记录：只在内容修订变化时同步，
+    // 按 placement 前后范围失效受影响瓦片。
+    struct SyncedPlacement {
+        uint64_t fingerprint = 0;
+        int trackId = 0;
+        double startSeconds = 0.0;
+        double endSeconds = 0.0;
+    };
+    std::map<uint64_t, SyncedPlacement> syncedPlacements_;
+    // 供契约测试断言：源集合同步只由内容修订变化驱动。
+    uint64_t waveformSourceSyncCount_ = 0;
 
     // ---- Composite cache (new tile pipeline) ----
     mutable TimelineCompositeCache compositeCache_;
@@ -327,7 +342,8 @@ private:
     const KeyShortcutConfig::KeyBinding* pointerShortcutBinding_ = nullptr;
 
     int waveformBuildTickCounter_{ 0 }; // 播放状态下的限频计数器
-    bool waveformVisualRefreshPending_{ false };
+    // 播放中累积的波形层级变化内容；停止后统一刷新对应瓦片（单一挂起集合）。
+    std::set<ContentKey> pendingWaveformRefreshContents_;
 
     int selectedTrack_{0};
     int selectedPlacementIndex_{0};

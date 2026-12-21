@@ -774,7 +774,7 @@ void OpenTuneAudioProcessorEditor::updateCapturePresentationFromDiscreteState()
     const bool hasCaptureSession = processorRef_.getCaptureSession() != nullptr;
     transportBar_.setExternalEditAvailable(hasCaptureSession);
 
-    // Non-ARA capture state is driven by the processor's own Timer (tick()).
+    // Non-ARA capture state advances on event-driven processor ticks, not this timer.
     // Editor only syncs UI state from the capture session.
     if (auto* session = processorRef_.getCaptureSession()) {
         // Sync record button visual state

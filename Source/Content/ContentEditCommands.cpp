@@ -96,12 +96,11 @@ std::optional<ContentNoteRangePatch> ContentEditCommands::planInitialNotesOnly(
     return planGenerateNotesOnly(snapshot, params);
 }
 
-ContentNoteValueEditPlan ContentEditCommands::planNoteValueEdit(
-    std::vector<Note> notes,
-    const ContentNoteValueEditRequest& request) const
+void ContentEditCommands::applyNoteValueEditsInPlace(
+    std::vector<Note>& notes,
+    const ContentNoteValueEditRequest& request,
+    std::vector<std::size_t>& changedPositions)
 {
-    ContentNoteValueEditPlan plan;
-    plan.notes = std::move(notes);
     const float tuningHz = TuningConfig::currentTuningHz();
 
     // 存储字段一律写入精确目标值。epsilon 只决定本次是否值得建立事务（material），
@@ -118,9 +117,9 @@ ContentNoteValueEditPlan ContentEditCommands::planNoteValueEdit(
 
     for (const auto& edit : request.edits) {
         const auto position = edit.position;
-        if (position >= plan.notes.size())
+        if (position >= notes.size())
             continue;
-        auto& note = plan.notes[position];
+        auto& note = notes[position];
         bool changed = false;
         bool stored = false;
         switch (edit.kind) {
@@ -168,8 +167,17 @@ ContentNoteValueEditPlan ContentEditCommands::planNoteValueEdit(
         if (stored)
             note.dirty = true;
         if (changed)
-            plan.changedPositions.push_back(position);
+            changedPositions.push_back(position);
     }
+}
+
+ContentNoteValueEditPlan ContentEditCommands::planNoteValueEdit(
+    std::vector<Note> notes,
+    const ContentNoteValueEditRequest& request) const
+{
+    ContentNoteValueEditPlan plan;
+    plan.notes = std::move(notes);
+    applyNoteValueEditsInPlace(plan.notes, request, plan.changedPositions);
     return plan;
 }
 
@@ -284,23 +292,17 @@ std::optional<ContentCorrectionRangesPlan> ContentEditCommands::planNoteCorrecti
             curve.getCorrectionSegments(), range));
     plan.writes = mergeFrameRanges(std::move(expandedWrites));
     // 段按写区各取一次，同一段不会被重复写入。
+    const auto& scratchSegments = scratch->getSnapshot()->getCorrectionSegments();
     for (const auto& write : plan.writes)
-        for (auto piece : clipSegmentsToFrameRange(scratch->copyCorrectionSegments(),
+        for (auto piece : clipSegmentsToFrameRange(scratchSegments,
                                                    write.startFrame, write.endFrameExclusive))
             plan.segments.push_back(std::move(piece));
 
-    // 发布视图 = 提交后曲线：以提交前曲线为基底，对每个写区替换为 scratch 落在这里的
-    // 新段。scratch 的 ±context 计算扩区只用于取段，不进入快照。
+    // 发布视图 = 提交后曲线：以提交前曲线为基底，对写区集合一次归并替换。
+    // scratch 的 ±context 计算扩区只用于取段，不进入快照。
     auto committed = PitchCurve::fromSnapshot(before.pitchCurve);
-    auto committedSegments = curve.getCorrectionSegments();
-    for (const auto& write : plan.writes) {
-        committedSegments = replaceSegmentsInFrameRange(
-            committedSegments,
-            clipSegmentsToFrameRange(plan.segments, write.startFrame, write.endFrameExclusive),
-            write.startFrame,
-            write.endFrameExclusive);
-    }
-    committed->replaceCorrectionSegments(std::move(committedSegments));
+    committed->replaceCorrectionSegments(replaceSegmentsInFrameRanges(
+        curve.getCorrectionSegments(), plan.segments, plan.writes));
     plan.curve = committed->getSnapshot();
     return plan;
 }

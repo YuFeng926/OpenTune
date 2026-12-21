@@ -105,16 +105,14 @@ public:
         std::set<PlacementSelectionKey> placements;
     };
 
-    // 音频线程消费的放置投影。source/geometry 在内容发布或编排变更时冻结，
+    // 音频线程消费的放置几何投影。source/geometry 在内容发布或编排几何变化时冻结，
     // 音频线程只做整数区间求交与地址平移，不再从秒重建读取坐标。
+    // 增益、淡入淡出属于混音参数（PlaybackPlacementMix），不进入几何快照。
     struct PlaybackPlacement {
         ContentKey contentKey;
         double timelineStartSeconds{0.0};
         double durationSeconds{0.0};
         double clipInSeconds{0.0};
-        float gain{1.0f};
-        double fadeInDuration{0.0};
-        double fadeOutDuration{0.0};
 
         // 冻结的播放源视图；未配置 ContentRenderService 时保持空视图。
         PlaybackReadSource source;
@@ -136,18 +134,32 @@ public:
         }
     };
 
-    // 音频线程消费的轨道快照（不可变）
+    // 放置的混音参数；与所属轨道几何 placements 按索引一一对应。
+    struct PlaybackPlacementMix {
+        float gain{1.0f};
+        double fadeInDuration{0.0};
+        double fadeOutDuration{0.0};
+    };
+
+    // 冻结的播放几何（不可变），由混音快照共享；只在来源、位置或时间网格变化时重建。
+    struct PlaybackGeometry {
+        std::array<std::vector<PlaybackPlacement>, kTrackCount> tracks;
+    };
+
+    // 音频线程消费的轨道混音快照（不可变）
     struct PlaybackTrack {
         bool isMuted{false};
         bool isSolo{false};
         float volume{1.0f};
-        std::vector<PlaybackPlacement> placements;
+        std::vector<PlaybackPlacementMix> placements;
     };
 
-    // 完整的播放快照，由音频线程通过 loadPlaybackSnapshot() 获取
+    // 完整的播放快照，由音频线程通过 loadPlaybackSnapshot() 获取。
+    // 几何部分只在来源/位置/时间网格变化时更新；增益、静音、音量只发布新的 tracks。
     struct PlaybackSnapshot {
         uint64_t epoch{0};
         bool anySoloed{false};
+        std::shared_ptr<const PlaybackGeometry> geometry;
         std::array<PlaybackTrack, kTrackCount> tracks;
     };
 
@@ -271,7 +283,8 @@ private:
     bool placementIdExistsUnlocked(uint64_t placementId) const;
     int findPlacementIndexUnlocked(int trackId, uint64_t placementId) const;
     void refreshSelectedPlacementUnlocked(int trackId, int preferredIndex);
-    void publishPlaybackSnapshotLocked();
+    void publishPlaybackGeometryLocked();
+    void publishPlaybackMixLocked();
     void bumpTrackStateLocked() noexcept { ++trackStateRevision_; }
     uint64_t assignGeometryRevisionLocked() noexcept { return nextGeometryRevision_++; }
 
@@ -289,6 +302,7 @@ private:
     uint64_t nextGeometryRevision_{1};
 
     RealtimeSnapshot<PlaybackSnapshot> playbackSnapshot_;
+    std::shared_ptr<const PlaybackGeometry> playbackGeometry_;
 
     // Playback source provider configured at prepareToPlay. Frozen source views
     // and sample geometry are captured into the published snapshot on every

@@ -5,11 +5,13 @@
 #include <cstdint>
 #include <condition_variable>
 #include <cstddef>
-#include <deque>
 #include <functional>
+#include <list>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace OpenTune {
@@ -116,9 +118,19 @@ private:
     void syncStage1QueueLocked(const RenderJob& templateJob,
                                std::vector<RenderCache::PendingJob>& rejectedJobs);
 
+    // 队列按调度顺序保存在 intrusive 链表里；stage1Index_ 按 (cache, startSample)
+    // 有序索引 Stage1 项，stage2Index_ 按 contentKey 索引 Stage2 项，二者指向
+    // queue_ 中同一批唯一节点。所有增删改只经本类的 locked 辅助函数，保证同步。
+    using Queue = std::list<RenderJob>;
+    using QueueIt = Queue::iterator;
+    void insertStage1Locked(RenderJob&& job);
+    void enqueueStage2Locked(RenderJob&& job);
+
     mutable std::mutex mutex_;
     std::condition_variable cv_;
-    std::deque<RenderJob> queue_;
+    Queue queue_;
+    std::map<std::pair<RenderCache*, int64_t>, QueueIt> stage1Index_;
+    std::map<ContentKey, QueueIt> stage2Index_;
 
     RenderExecutionLease lease_;
 

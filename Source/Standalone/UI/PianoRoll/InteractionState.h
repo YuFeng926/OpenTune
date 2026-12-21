@@ -4,6 +4,7 @@
 #include <vector>
 #include <utility>
 #include <memory>
+#include <optional>
 #include <cstdint>
 #include "Utils/Note.h"
 #include "Utils/F0Timeline.h"
@@ -12,6 +13,8 @@
 #include "UI/ToolIds.h"
 #include "Utils/TimeGrid.h"   // vocal-time-stretch §8.3 — Time tool
 #include "Utils/PitchCurve.h"
+#include "../../../Content/ContentEditCommands.h"   // ContentCorrectionRangesPlan
+#include "../../../Content/NoteIndex.h"              // NoteInteractionDraft::noteIndex
 
 namespace OpenTune {
 
@@ -75,9 +78,6 @@ struct NoteDragState
     // 最近一次 pitch 试听的目标频率；0 = 无活动试听。
     float lastAuditionTargetHz = 0.0f;
 
-    // 只持有规划得到的修正曲线，音符由 noteDraft.workingNotes 提供。
-    std::shared_ptr<const PitchCurveSnapshot> previewCurve;
-
     void clear();
 };
 
@@ -97,8 +97,19 @@ struct NoteInteractionDraft
 {
     bool active = false;
     uint64_t expectedNotesRevision = 0;
-    std::vector<Note> baselineNotes;
+    uint64_t plannedContentRevision = 0;
+    // 手势基线唯一权威（不可变快照）：热路径复位与 W/N 前值都读 baselineSnapshot->notes。
+    std::shared_ptr<const EditableContentSnapshot> baselineSnapshot;
     std::vector<Note> workingNotes;
+    // workingNotes 的读索引（命中查询唯一来源）。beginNoteDraft 取快照索引
+    // （pitch/mod/drift 拖拽不改 start/end）；任何改 start/end 或规模的路径
+    // 必须调用 rebuildNoteIndex()。空 = 无可查询索引（命中集为空，不扫全表）。
+    std::shared_ptr<const NoteIndex> noteIndex;
+    // 当前事件唯一一份规划结果：预览与提交消费同一份。
+    std::optional<ContentCorrectionRangesPlan> correctionPlan;
+
+    /** workingNotes 时间/规模改变后的唯一索引重建点。 */
+    void rebuildNoteIndex();
 
     void clear();
 };
@@ -258,9 +269,13 @@ public:
     // 修音预览的音符与曲线成对使用；无曲线的普通草稿仍可独立显示。
     bool displaysNoteDraft(uint64_t notesRevision, const PitchCurveSnapshot* curve) const noexcept
     {
-        const auto& preview = noteDrag.previewCurve;
-        return noteDraft.active && (!preview || (noteDraft.expectedNotesRevision == notesRevision
-            && curve && preview->getOriginalF0Ref() == curve->getOriginalF0Ref()));
+        if (!noteDraft.active)
+            return false;
+        if (!noteDraft.correctionPlan || !noteDraft.correctionPlan->curve)
+            return true;
+        return noteDraft.expectedNotesRevision == notesRevision
+            && curve
+            && noteDraft.correctionPlan->curve->getOriginalF0Ref() == curve->getOriginalF0Ref();
     }
     NoteResizeState noteResize;
     DrawingState drawing;

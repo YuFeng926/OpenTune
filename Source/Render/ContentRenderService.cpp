@@ -15,31 +15,44 @@ ContentRenderService::~ContentRenderService()
     collectPlaybackSnapshots();
 }
 
-bool ContentRenderService::enqueueStage2RebuildWhenCanonicalSettled(
-    ContentKey contentKey,
-    std::shared_ptr<const EditableContentSnapshot> contentSnapshot,
-    std::shared_ptr<const juce::AudioBuffer<float>> audioBuffer,
-    double audioSampleRate)
+bool ContentRenderService::enqueueStage2RebuildWhenCanonicalSettled(ContentKey contentKey)
 {
-    if (!contentKey.isValid()
-        || contentSnapshot == nullptr
-        || contentSnapshot->timeGrid == nullptr
-        || contentSnapshot->timeGrid->empty()
-        || audioBuffer == nullptr
-        || audioSampleRate <= 0.0)
+    if (!contentKey.isValid())
         return false;
 
     auto renderCache = getRenderCache(contentKey);
-    if (renderCache == nullptr || !renderCache->isCanonicalSettled())
+    if (renderCache == nullptr)
+        return false;
+
+    if (!renderCache->isCanonicalSettled())
+    {
+        pendingStage2Keys_.insert(contentKey);
+        return true;
+    }
+    return flushStage2RebuildRequest(contentKey);
+}
+
+bool ContentRenderService::flushStage2RebuildRequest(ContentKey contentKey)
+{
+    pendingStage2Keys_.erase(contentKey);
+
+    PlaybackReadSource source;
+    if (!getPlaybackReadSource(contentKey, source)
+        || source.contentSnapshot == nullptr
+        || source.contentSnapshot->timeGrid == nullptr
+        || source.contentSnapshot->timeGrid->empty()
+        || source.canonicalBuffer == nullptr
+        || !(source.canonicalSampleRate > 0.0)
+        || source.contentSnapshot->timeGrid->isIdentity())
         return false;
 
     RenderJob job;
     job.kind = RenderJob::Kind::Stage2Rebuild;
     job.contentKey = contentKey;
-    job.contentSnapshot = std::move(contentSnapshot);
-    job.contentRevision = job.contentSnapshot->contentRevision;
-    job.audioBuffer = std::move(audioBuffer);
-    job.audioSampleRate = audioSampleRate;
+    job.contentRevision = source.contentSnapshot->contentRevision;
+    job.contentSnapshot = std::move(source.contentSnapshot);
+    job.audioBuffer = std::move(source.canonicalBuffer);
+    job.audioSampleRate = source.canonicalSampleRate;
     return renderWorker_.enqueue(std::move(job));
 }
 
@@ -53,6 +66,7 @@ void ContentRenderService::publishPlaybackSource(ContentKey key, PlaybackReadSou
     source.renderCache->setCanonicalSource(
         source.canonicalBuffer, source.firstCanonicalSample, source.nativeSource,
         source.contentSnapshot->timeGrid->isIdentity());
+    source.timeStretchCache = &timeStretchCache_;
     playbackSources_.publish(key, source);
 }
 
@@ -121,6 +135,7 @@ bool ContentRenderService::submitRenderRequest(
 
 void ContentRenderService::removePlaybackSource(ContentKey key)
 {
+    pendingStage2Keys_.erase(key);
     playbackSources_.remove(key);
 }
 
@@ -136,6 +151,7 @@ std::shared_ptr<RenderCache> ContentRenderService::getRenderCache(ContentKey key
 
 void ContentRenderService::removeRenderCache(ContentKey key)
 {
+    pendingStage2Keys_.erase(key);
     auto cache = renderCaches_.get(key);
     if (cache != nullptr)
         renderWorker_.discardStage1Queue(cache.get());
@@ -307,6 +323,7 @@ void ContentRenderService::removeStretcher(ContentKey key)
 void ContentRenderService::clearAll()
 {
     playbackSources_.clear();
+    pendingStage2Keys_.clear();
     renderWorker_.discardStage1Queue(nullptr);
     renderCaches_.clear();
     stretchers_.clear();

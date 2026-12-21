@@ -178,6 +178,8 @@ class StandaloneProcessorControl;
 namespace Capture {
     class CaptureSession;  // forward decl; full type in Source/Plugin/Capture/CaptureSession.h
 }
+class CaptureAdvanceWake;
+class ExternalEditReturnServer;
 #endif
 
 /**
@@ -191,8 +193,6 @@ struct ExternalEditDocument;
 class OpenTuneAudioProcessor : public juce::AudioProcessor
 #if JucePlugin_Build_Standalone
                              , public juce::AsyncUpdater
-#else
-                             , public juce::Timer
 #endif
 #if JucePlugin_Enable_ARA
                            , public juce::AudioProcessorARAExtension
@@ -257,10 +257,6 @@ public:
     // Standalone arrangement reclaim sweep completes on the message thread.
     void handleAsyncUpdate() override;
 #endif
-#if !JucePlugin_Build_Standalone
-    // Host-plugin Capture and external edit tick.
-    void timerCallback() override;
-#endif
 
     double getSampleRate() const { return currentSampleRate_.load(std::memory_order_relaxed); }
     /// Keyboard audition output rate: the ARA document's mixer rate, otherwise this processor's rate.
@@ -321,12 +317,14 @@ public:
         this is the one source of the rule. */
     static constexpr int kMaxImportChannels = 2;
 
+    /** detectSilentGaps=false 只做转换，静音段由调用方在需要时另行检测。 */
     static bool prepareImport(juce::AudioBuffer<float>&& inBuffer,
                               double inSampleRate,
                               const juce::String& displayName,
                               const juce::String& sourceFilePath,
                               PreparedImport& out,
-                              const char* entrySourceTag = "standalone-import");
+                              const char* entrySourceTag = "standalone-import",
+                              bool detectSilentGaps = true);
 
     CommittedPlacement commitPreparedImportAsPlacement(PreparedImport&& prepared,
                                                        const ImportPlacement& placement,
@@ -367,6 +365,7 @@ private:
     int currentBlockSize_ = 512;
 
     friend struct PluginProcessorARALifecycleTestAccess;
+    friend struct PluginProcessorExternalEditReturnTestAccess;
 
     juce::AudioBuffer<float> doublePrecisionScratch_;
     juce::AudioBuffer<float> trackMixScratch_;
@@ -462,10 +461,16 @@ private:
     // insert instances; didBindToARA tears down any instance created before binding.
     // nullptr in Standalone instances and plugin instances bound to ARA.
     std::unique_ptr<Capture::CaptureSession> captureSession_;
+    // Event-driven capture advance: the audio thread latches a stop/end condition
+    // and signals this lock-free event; one blocked thread wakes and posts the
+    // message-thread tick. No timer or polling.
+    std::unique_ptr<CaptureAdvanceWake> captureAdvanceWake_;
+    // Localhost return notification listener for the external edit session.
+    std::unique_ptr<ExternalEditReturnServer> externalEditReturnServer_;
 
     // External edit session state (message thread only). Lives on the processor
     // so the check-and-apply flow survives editor destruction (host closing the
-    // plugin window) and keeps the processor timer active until the session ends.
+    // plugin window) until the returned session is applied or cleared.
     juce::File externalEditSessionDir_;
     ContentKey externalEditContentKey_;
     bool externalEditCorruptCurveShown_ = false;
@@ -716,7 +721,7 @@ public:
 
     // ── External edit session ownership (message thread only) ──────────────────
     // 会话状态唯一真相在 Processor：Editor 销毁（宿主关窗）不清会话，返回检查与
-    // 应用由会话驱动的 30Hz tick 执行；绑定 ARA 或析构时清理会话。
+    // 应用由返回通知及再次请求外部编辑驱动；绑定 ARA 或析构时清理会话。
     // 启动会话 / 按钮可用性仍由 Editor 委托到 Processor。
     bool externalEditSessionActive() const noexcept
     {
@@ -728,9 +733,12 @@ public:
     bool externalEditLaunchRequested(ContentKey key, const EditableContentSnapshot& snapshot);
 
 private:
-    void syncProcessorTimer();
+    void stopCaptureAdvanceWake() noexcept;
+    void scheduleCaptureAdvanceOnMessageThread();
+    void advanceCaptureSessionOnMessageThread();
     void clearExternalEditSession();
-    /** 30Hz timer 内的返回检查与应用（消息线程唯一所有权）。 */
+    bool launchExternalEditSession(ContentKey key, const EditableContentSnapshot& snapshot);
+    /** 返回通知（IPC 回调投递到消息线程）或再次请求外部编辑触发的返回检查与应用（消息线程唯一所有权）。 */
     void pollReturnedExternalEdit();
 public:
     /** RT-safe host metadata generation counter: bumped by the audio thread in
@@ -786,11 +794,7 @@ public:
     void clearContentTransientState();
 
 private:
-    void enqueueStage2WhenCanonicalSettled(
-        ContentKey key,
-        std::shared_ptr<const EditableContentSnapshot> snapshot,
-        std::shared_ptr<const juce::AudioBuffer<float>> audioBuffer,
-        double audioSampleRate);
+    void enqueueStage2WhenCanonicalSettled(ContentKey key);
     // 纯数据 StandardAuto 特征生产（static：不访问 processor 状态，worker 只读提交时
     // 捕获的不可变 snapshot）。
     static ReferenceFeatureSet buildStandardAutoReferenceFeatureSet(
@@ -815,11 +819,7 @@ public:
     // change. Reached once per change through the CRS execution lease.
     void handleSharedBackendChanged();
 
-    void handleStage1ChunkSettled(
-        ContentKey key,
-        std::shared_ptr<const EditableContentSnapshot> snapshot,
-        std::shared_ptr<const juce::AudioBuffer<float>> audioBuffer,
-        double audioSampleRate);
+    void handleStage1ChunkSettled(ContentKey key);
 
     // ── ContentKey-based mutation and snapshot APIs (Phase 4.3) ─────────────────
     std::shared_ptr<const EditableContentSnapshot> getContentSnapshot(ContentKey key) const;
@@ -900,12 +900,13 @@ public:
         NoteDraftCommitStatus status = NoteDraftCommitStatus::Failed;
         ContentCommitSnapshot contentSnapshot;
     };
-    NoteDraftCommitResult commitNoteBasedCorrectionDraft(
+    // 手势已经算好的唯一一份修正计划：校验两个 revision 后原子提交，不再规划。
+    NoteDraftCommitResult commitNoteCorrectionPlan(
         ContentKey key,
         uint64_t expectedNotesRevision,
-        const std::vector<Note>& workingNotes,
-        const std::vector<F0FrameRange>& ranges,
-        NoteGeneratorParams params,
+        uint64_t plannedContentRevision,
+        std::vector<Note> workingNotes,
+        const ContentCorrectionRangesPlan& plan,
         juce::String undoDescription);
     DrawNoteCommitResult drawNote(
         ContentKey key,

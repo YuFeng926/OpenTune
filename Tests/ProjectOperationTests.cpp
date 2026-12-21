@@ -6,6 +6,7 @@
 #include "Utils/ContentAnalysisState.h"
 #include "Utils/ProjectPersistence.h"
 #include "Utils/ProjectSession.h"
+#include "Utils/SilentGapDetector.h"
 #include "Standalone/ProjectOperation.h"
 #include "StandaloneArrangement.h"
 #include "Content/ContentKey.h"
@@ -335,6 +336,140 @@ ProjectSnapshot makeOpenProject(const juce::String& projectName,
     droppedPlacement.name = "dropped";
 
     return project;
+}
+
+bool writeSignalThenSilenceWav(const juce::File& file, int numSamples, int loudSamples)
+{
+    const auto parent = file.getParentDirectory();
+    if (!parent.isDirectory() && !parent.createDirectory().wasOk())
+        return false;
+
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::OutputStream> stream = file.createOutputStream();
+    if (stream == nullptr)
+        return false;
+    auto writer = wav.createWriterFor(stream, juce::AudioFormatWriterOptions{}
+                                                  .withSampleRate(44100.0)
+                                                  .withNumChannels(1)
+                                                  .withBitsPerSample(16));
+    if (writer == nullptr)
+        return false;
+
+    juce::AudioBuffer<float> audio(1, numSamples);
+    audio.clear();
+    auto* pcm = audio.getWritePointer(0);
+    for (int i = 0; i < loudSamples; ++i)
+        pcm[i] = i % 2 == 0 ? 0.5f : -0.5f;
+    return writer->writeFromAudioSampleBuffer(audio, 0, audio.getNumSamples());
+}
+
+// ---------------------------------------------------------------------------
+// 1b. Open: background conversion and silent-gap detection; archived analysis is reused
+// ---------------------------------------------------------------------------
+
+void testOpenPreparesAudioAndSilentGapsInWorker()
+{
+    ProjectEnvironment env;
+    juce::ThreadPool pool(1);
+    ProjectSession& session = env.session;
+    auto& processor = env.fixture.processor;
+    const auto temp = env.temp.directory;
+    const auto wavFile = temp.getChildFile("prepared_Media").getChildFile("1.wav");
+    if (!check(writeSignalThenSilenceWav(wavFile, 4410, 1764), "write a signal-then-silence WAV"))
+        return;
+
+    const auto makeProject = [](const char* name,
+                                const std::vector<ProjectContentEntry::SilentGapEntry>& archivedGaps,
+                                const ContentKey& key) {
+        ProjectSnapshot project;
+        project.header.projectName = name;
+        auto& source = project.sources.emplace_back();
+        source.sourceId = 1;
+        source.displayName = "1.wav";
+        source.originalImportPath = "prepared_Media/1.wav";
+        source.relativeMediaPath = "prepared_Media/1.wav";
+        auto& content = project.contents.emplace_back();
+        content.contentKey = key;
+        content.sourceId = 1;
+        content.sourceWindow = SourceWindow{1, {}, 0.0, 0.1};
+        content.silentGaps = archivedGaps;
+        auto& track = project.tracks.emplace_back();
+        track.trackId = 0;
+        auto& placement = track.placements.emplace_back();
+        placement.placementId = 1;
+        placement.contentKey = key;
+        placement.timelineDurationSeconds = 0.1;
+        return project;
+    };
+
+    // No archived analysis: the background prepare computes gaps on the canonical clip audio.
+    const ContentKey computedKey{DomainKind::StandaloneClip, 21, 0};
+    const auto noAnalysisFile = temp.getChildFile("no-analysis.otproj");
+    if (!check(ProjectPersistence().writeProjectFile(makeProject("NoAnalysis", {}, computedKey), noAnalysisFile),
+               "write a project without archived silent gaps"))
+        return;
+    const auto prepared = ProjectSession::prepareOpen(noAnalysisFile, Language::English);
+    if (!check(prepared.ok() && prepared.value().sources.size() == 1,
+               "prepareOpen converts the source in the background stage"))
+        return;
+    const auto expected = SilentGapDetector::detectAllGapsAdaptive(
+        *prepared.value().sources.front().preparedImport.canonicalAudioBuffer);
+    if (!check(!expected.empty(), "the fixture audio produces at least one silent gap"))
+        return;
+    const auto& preparedGaps = prepared.value().snapshot.contents.front().silentGaps;
+    if (check(preparedGaps.size() == expected.size(), "prepareOpen stores the detected silent gaps")) {
+        for (size_t i = 0; i < preparedGaps.size(); ++i)
+            check(preparedGaps[i].startSample == expected[i].startSample
+                      && preparedGaps[i].endSampleExclusive == expected[i].endSampleExclusive
+                      && preparedGaps[i].minLevel_dB == expected[i].minLevel_dB,
+                  "background silent gaps equal the synchronous detector result");
+    }
+
+    const auto noAnalysisOpen = executeOpenOperation(session, pool, noAnalysisFile, false);
+    if (!check(noAnalysisOpen.log.calls == 1
+                   && noAnalysisOpen.log.last.outcome == ProjectOperation::Outcome::Succeeded,
+               "opening the project without analysis succeeds"))
+        return;
+    const auto computedSnap = processor.getContentSnapshot(computedKey);
+    if (!check(computedSnap != nullptr && !computedSnap->silentGaps.empty(),
+               "opened content carries the background-detected silent gaps"))
+        return;
+    check(computedSnap->silentGaps == SilentGapDetector::detectAllGapsAdaptive(*computedSnap->audioBuffer),
+          "committed silent gaps equal the detector result on the restored audio");
+
+    // Archived analysis: prepared snapshot keeps it verbatim and commit installs exactly those gaps.
+    const ContentKey archivedKey{DomainKind::StandaloneClip, 22, 0};
+    const std::vector<ProjectContentEntry::SilentGapEntry> archivedGaps{{10, 20, -77.5f}, {100, 4000, -88.25f}};
+    const auto archivedFile = temp.getChildFile("archived-analysis.otproj");
+    if (!check(ProjectPersistence().writeProjectFile(makeProject("Archived", archivedGaps, archivedKey), archivedFile),
+               "write a project with archived silent gaps"))
+        return;
+    const auto archivedPrepared = ProjectSession::prepareOpen(archivedFile, Language::English);
+    if (!check(archivedPrepared.ok(), "prepareOpen with archived analysis succeeds"))
+        return;
+    const auto& archivedPreparedGaps = archivedPrepared.value().snapshot.contents.front().silentGaps;
+    if (check(archivedPreparedGaps.size() == archivedGaps.size(), "archived silent gap count is preserved")) {
+        for (size_t i = 0; i < archivedGaps.size(); ++i)
+            check(archivedPreparedGaps[i].startSample == archivedGaps[i].startSample
+                      && archivedPreparedGaps[i].endSampleExclusive == archivedGaps[i].endSampleExclusive
+                      && archivedPreparedGaps[i].minLevel_dB == archivedGaps[i].minLevel_dB,
+                  "prepareOpen does not recompute or replace archived silent gaps");
+    }
+
+    const auto archivedOpen = executeOpenOperation(session, pool, archivedFile, true);
+    if (!check(archivedOpen.log.calls == 1
+                   && archivedOpen.log.last.outcome == ProjectOperation::Outcome::Succeeded,
+               "opening the project with archived analysis succeeds"))
+        return;
+    const auto archivedSnap = processor.getContentSnapshot(archivedKey);
+    if (!check(archivedSnap != nullptr && archivedSnap->silentGaps.size() == archivedGaps.size(),
+               "opened content carries the archived silent gaps"))
+        return;
+    for (size_t i = 0; i < archivedGaps.size(); ++i)
+        check(archivedSnap->silentGaps[i].startSample == archivedGaps[i].startSample
+                  && archivedSnap->silentGaps[i].endSampleExclusive == archivedGaps[i].endSampleExclusive
+                  && archivedSnap->silentGaps[i].minLevel_dB == archivedGaps[i].minLevel_dB,
+              "committed silent gaps equal the archived analysis");
 }
 
 // ---------------------------------------------------------------------------
@@ -1292,6 +1427,7 @@ void testDestructorDoesNotJoin()
 int main()
 {
     testPrepareSave();
+    testOpenPreparesAudioAndSilentGapsInWorker();
     testSaveCommitLifecycle();
     testSaveAsReplaceAndNoReplace();
     testSaveSnapshotSurvivesNewEditsDuringSave();

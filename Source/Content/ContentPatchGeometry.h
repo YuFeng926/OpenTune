@@ -124,39 +124,57 @@ inline std::vector<F0FrameRange> affectedNoteFrameBodies(
     return mergeFrameRanges(std::move(bodies));
 }
 
-// Replaces the segments inside the affected frame range with newSegments:
-// segments entirely outside the range are kept as-is, boundary-crossing old
-// segments are split through the shared slice primitive so their outside parts
-// are preserved (f0Data offsets maintained), then newSegments are
-// inserted and the result is sorted by startFrame.
-inline std::vector<PitchCorrectionSegment> replaceSegmentsInFrameRange(
+// Replaces the segments inside every write range with the new segments clipped
+// to that range: segments outside all writes are kept as-is, boundary-crossing
+// old segments are split through the shared slice primitive so their outside
+// parts are preserved (f0Data offsets maintained), and the whole layer is
+// merged and sorted once by startFrame. writes must be sorted, non-overlapping
+// frame ranges (mergeFrameRanges output); each write lands in the result once.
+inline std::vector<PitchCorrectionSegment> replaceSegmentsInFrameRanges(
     const std::vector<PitchCorrectionSegment>& existingSegments,
     const std::vector<PitchCorrectionSegment>& newSegments,
-    int rangeStartFrame,
-    int rangeEndFrameExclusive)
+    const std::vector<F0FrameRange>& writes)
 {
     std::vector<PitchCorrectionSegment> mergedSegments;
     mergedSegments.reserve(existingSegments.size() + newSegments.size());
 
     for (const auto& seg : existingSegments) {
-        // Segment entirely outside range -> keep as-is
-        if (seg.endFrame <= rangeStartFrame || seg.startFrame >= rangeEndFrameExclusive) {
-            mergedSegments.push_back(seg);
-            continue;
+        int cursor = seg.startFrame;
+        bool touched = false;
+        for (const auto& write : writes) {
+            if (write.startFrame >= seg.endFrame)
+                break;
+            if (write.endFrameExclusive <= cursor)
+                continue;
+            touched = true;
+            if (write.startFrame > cursor)
+                mergedSegments.push_back(sliceCorrectionSegment(seg, cursor, write.startFrame));
+            cursor = std::max(cursor, write.endFrameExclusive);
+            if (cursor >= seg.endFrame)
+                break;
         }
-
-        // Segment crosses range boundary -> split and preserve outside parts
-        // Left part: segment starts before range
-        if (seg.startFrame < rangeStartFrame)
-            mergedSegments.push_back(sliceCorrectionSegment(seg, seg.startFrame, rangeStartFrame));
-
-        // Right part: segment ends after range
-        if (seg.endFrame > rangeEndFrameExclusive)
-            mergedSegments.push_back(sliceCorrectionSegment(seg, rangeEndFrameExclusive, seg.endFrame));
+        if (!touched)
+            mergedSegments.push_back(seg);
+        else if (cursor < seg.endFrame)
+            mergedSegments.push_back(sliceCorrectionSegment(seg, cursor, seg.endFrame));
     }
 
-    // Callers already filtered the new segments to range-overlapping only.
-    mergedSegments.insert(mergedSegments.end(), newSegments.begin(), newSegments.end());
+    for (const auto& seg : newSegments) {
+        for (const auto& write : writes) {
+            if (write.startFrame >= seg.endFrame)
+                break;
+            if (write.endFrameExclusive <= seg.startFrame)
+                continue;
+            const int clipStart = std::max(seg.startFrame, write.startFrame);
+            const int clipEnd = std::min(seg.endFrame, write.endFrameExclusive);
+            if (clipStart >= clipEnd)
+                continue;
+            if (clipStart == seg.startFrame && clipEnd == seg.endFrame)
+                mergedSegments.push_back(seg);
+            else
+                mergedSegments.push_back(sliceCorrectionSegment(seg, clipStart, clipEnd));
+        }
+    }
 
     std::sort(mergedSegments.begin(), mergedSegments.end(),
               [](const PitchCorrectionSegment& a, const PitchCorrectionSegment& b) {

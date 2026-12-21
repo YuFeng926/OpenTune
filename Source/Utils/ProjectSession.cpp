@@ -10,6 +10,7 @@
 #include "AppPreferences.h"
 #include "AtomicFileCommit.h"
 #include "ProjectPersistence.h"
+#include "SilentGapDetector.h"
 #include "LocalizationManager.h"
 #include "PlaybackSampleGeometry.h"
 #include "VisibleTrackCount.h"
@@ -328,6 +329,40 @@ static std::shared_ptr<const juce::AudioBuffer<float>> cropCanonicalRange(
 
     return rangeBuffer;
 }
+
+struct WindowedCanonicalAudio
+{
+    std::shared_ptr<const juce::AudioBuffer<float>> buffer;
+    int64_t canonicalBegin{0};
+};
+
+// canonical 窗口切片：后台检测与提交安装共用同一几何。
+static WindowedCanonicalAudio windowCanonicalAudio(
+    const OpenTuneAudioProcessor::PreparedImport& prepared,
+    const SourceWindow& sourceWindow)
+{
+    const double canonicalRate = prepared.canonicalSampleRate;
+    // 与 prepareImport 保持相同的最小存储长度：正时长窗口至少保留一个
+    // canonical 样本。全覆盖由 cropCanonicalRange 共享 prepared 存储；秒值保持原样。
+    const int64_t canonicalBegin =
+        TimeCoordinate::secondsToSamplesNearest(sourceWindow.sourceStartSeconds, canonicalRate)
+        - prepared.canonicalFirstSample;
+    const int64_t canonicalEnd = std::max(canonicalBegin + 1,
+        TimeCoordinate::secondsToSamplesNearest(sourceWindow.sourceEndSeconds, canonicalRate)
+        - prepared.canonicalFirstSample);
+    return {cropCanonicalRange(prepared.canonicalAudioBuffer, canonicalBegin, canonicalEnd),
+            canonicalBegin};
+}
+
+static const ProjectSession::PreparedProjectSource* findPreparedSource(
+    const std::vector<ProjectSession::PreparedProjectSource>& sources, uint64_t sourceId)
+{
+    const auto it = std::find_if(sources.begin(), sources.end(),
+        [sourceId](const ProjectSession::PreparedProjectSource& source) {
+            return source.sourceId == sourceId;
+        });
+    return it == sources.end() ? nullptr : &*it;
+}
 } // namespace
 
 Result<ProjectSession::PreparedOpen> ProjectSession::prepareOpen(const juce::File& file, Language language)
@@ -364,11 +399,33 @@ Result<ProjectSession::PreparedOpen> ProjectSession::prepareOpen(const juce::Fil
 
         PreparedProjectSource preparedSource;
         preparedSource.sourceId = sourceEntry.sourceId;
-        preparedSource.displayName = sourceEntry.displayName;
-        preparedSource.sourceFilePath = audioFile.getFullPathName();
-        preparedSource.audioBuffer = std::move(audioBuffer);
-        preparedSource.sampleRate = loadedSampleRate;
+        const auto sourceFilePath = audioFile.getFullPathName();
+        if (!OpenTuneAudioProcessor::prepareImport(
+                std::move(*audioBuffer), loadedSampleRate, sourceEntry.displayName,
+                sourceFilePath, preparedSource.preparedImport, "project-open", false)) {
+            // 文件读到了，但运行时准备拒绝了这个源：媒体事实里记为不可读。
+            preparedOpen.skippedMedia.push_back({sourceFilePath, false});
+            AppLogger::log("ProjectSession: prepareImport rejected source "
+                + juce::String(sourceEntry.sourceId) + " (" + sourceEntry.displayName + "), skipping");
+            continue;
+        }
         preparedOpen.sources.push_back(std::move(preparedSource));
+    }
+
+    // 存档已有静音分析的 clip 直接沿用；没有分析的 clip 在后台按自身 canonical 窗口检测一次。
+    for (auto& contentEntry : preparedOpen.snapshot.contents) {
+        if (!contentEntry.silentGaps.empty())
+            continue;
+        if (contentEntry.sourceId == 0 || !contentEntry.sourceWindow.isValid())
+            continue;
+        const auto* source = findPreparedSource(preparedOpen.sources, contentEntry.sourceId);
+        if (source == nullptr)
+            continue;
+        const auto windowed = windowCanonicalAudio(source->preparedImport, contentEntry.sourceWindow);
+        if (windowed.buffer == nullptr)
+            continue;
+        for (const auto& gap : SilentGapDetector::detectAllGapsAdaptive(*windowed.buffer))
+            contentEntry.silentGaps.push_back({gap.startSample, gap.endSampleExclusive, gap.minLevel_dB});
     }
 
     return Result<PreparedOpen>::success(std::move(preparedOpen));
@@ -404,19 +461,6 @@ Result<ProjectSession::OpenedProjectFacts> ProjectSession::commitPreparedOpen(Pr
                 Loc::get(preparedOpen.language, Loc::Keys::kProjectCoreStoresUnavailable).toStdString()));
     }
 
-    for (auto& preparedSource : preparedOpen.sources) {
-        preparedSource.importPrepared = processorRef_.prepareImport(
-            std::move(*preparedSource.audioBuffer), preparedSource.sampleRate,
-            preparedSource.displayName, preparedSource.sourceFilePath,
-            preparedSource.preparedImport, "project-open");
-        if (!preparedSource.importPrepared) {
-            // 文件读到了，但运行时准备拒绝了这个源：媒体事实里记为不可读。
-            preparedOpen.skippedMedia.push_back({preparedSource.sourceFilePath, false});
-            AppLogger::log("ProjectSession: prepareImport rejected source "
-                + juce::String(preparedSource.sourceId) + " (" + preparedSource.displayName + "), skipping");
-        }
-    }
-
     if (auto* crs = processorRef_.getContentRenderService())
         crs->drainRenderWorker();
 
@@ -435,8 +479,6 @@ Result<ProjectSession::OpenedProjectFacts> ProjectSession::commitPreparedOpen(Pr
     unloaded_ = {};
     // 1. 重建 Sources（SourceStore 只保存源身份/元数据与实际采样率，不持有 PCM）
     for (auto& preparedSource : preparedOpen.sources) {
-        if (!preparedSource.importPrepared)
-            continue;
         auto& prepared = preparedSource.preparedImport;
 
         SourceStore::CreateSourceRequest req;
@@ -445,7 +487,7 @@ Result<ProjectSession::OpenedProjectFacts> ProjectSession::commitPreparedOpen(Pr
         req.sampleRate = prepared.nativeSource.sampleRate;
 
         if (sourceStore->createSource(req, preparedSource.sourceId) == 0) {
-            preparedOpen.skippedMedia.push_back({preparedSource.sourceFilePath, false});
+            preparedOpen.skippedMedia.push_back({prepared.sourceFilePath, false});
             AppLogger::log("ProjectSession: Failed to create source "
                 + juce::String(preparedSource.sourceId) + " (" + prepared.displayName + "), skipping");
             continue;
@@ -475,36 +517,21 @@ Result<ProjectSession::OpenedProjectFacts> ProjectSession::commitPreparedOpen(Pr
             return false;
         }
 
-        // 复用 prepareImport 准备好的 per-source canonical，而不是每个 clip 重做整段 SRC。
-        const auto preparedIt = std::find_if(
-            preparedOpen.sources.begin(), preparedOpen.sources.end(),
-            [&contentEntry](const PreparedProjectSource& source) {
-                return source.sourceId == contentEntry.sourceId && source.importPrepared;
-            });
-        if (preparedIt == preparedOpen.sources.end()
-            || preparedIt->preparedImport.canonicalAudioBuffer == nullptr
-            || preparedIt->preparedImport.canonicalSampleRate <= 0.0) {
+        // 复用后台阶段准备好的 per-source canonical，而不是每个 clip 重做整段 SRC。
+        const auto* preparedSource = findPreparedSource(preparedOpen.sources, contentEntry.sourceId);
+        if (preparedSource == nullptr
+            || preparedSource->preparedImport.canonicalAudioBuffer == nullptr
+            || preparedSource->preparedImport.canonicalSampleRate <= 0.0) {
             AppLogger::log("ProjectSession: Prepared audio missing for source "
                 + juce::String(contentEntry.sourceId) + ", skipping");
             return false;
         }
 
-        const auto& prepared = preparedIt->preparedImport;
+        const auto& prepared = preparedSource->preparedImport;
         const double canonicalRate = prepared.canonicalSampleRate;
 
-        // 与 prepareImport 保持相同的最小存储长度：正时长窗口至少保留一个
-        // canonical 样本。全覆盖由 cropCanonicalRange 共享 prepared 存储；秒值保持原样。
-        const int64_t canonicalBegin =
-            TimeCoordinate::secondsToSamplesNearest(
-                contentEntry.sourceWindow.sourceStartSeconds, canonicalRate)
-            - prepared.canonicalFirstSample;
-        const int64_t canonicalEnd = std::max(canonicalBegin + 1,
-            TimeCoordinate::secondsToSamplesNearest(
-                contentEntry.sourceWindow.sourceEndSeconds, canonicalRate)
-            - prepared.canonicalFirstSample);
-        auto windowedBuffer = cropCanonicalRange(
-            prepared.canonicalAudioBuffer, canonicalBegin, canonicalEnd);
-        if (windowedBuffer == nullptr) {
+        const auto windowed = windowCanonicalAudio(prepared, contentEntry.sourceWindow);
+        if (windowed.buffer == nullptr) {
             AppLogger::log("ProjectSession: Invalid source window for clip "
                 + juce::String(static_cast<juce::int64>(contentEntry.contentKey.objectId)) + ", skipping");
             return false;
@@ -521,8 +548,8 @@ Result<ProjectSession::OpenedProjectFacts> ProjectSession::commitPreparedOpen(Pr
 
         // 应用存储元数据与音频数据（保存的窗口秒值与 native 来源原样恢复）
         clip->applyImportedSource(contentEntry.sourceWindow, prepared.nativeSource,
-                                  prepared.canonicalFirstSample + canonicalBegin);
-        clip->applyAudioBuffer(windowedBuffer, canonicalRate);
+                                  prepared.canonicalFirstSample + windowed.canonicalBegin);
+        clip->applyAudioBuffer(windowed.buffer, canonicalRate);
 
         // 应用 notes（持久化 topology 状态随 notes 提交一并恢复）
         clip->applyNotes(contentEntry.notes, contentEntry.noteTopologyInitialized);

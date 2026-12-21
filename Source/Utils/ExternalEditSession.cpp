@@ -14,11 +14,24 @@ constexpr const char* kEditFileName = "edit.xml";
 constexpr const char* kCurveFileName = "curve.bin";
 constexpr const char* kAudioFileName = "audio.wav";
 constexpr const char* kPendingFileName = "external-edit-current.txt";
+constexpr const char* kReturnPortFileName = "return.port";
+constexpr const char* kReturnEndpointHost = "127.0.0.1";
 
 juce::File editFile(const juce::File& directory)
 {
     return directory.getChildFile(kEditFileName);
 }
+
+class ReturnNotifier final : public juce::InterprocessConnection
+{
+public:
+    ReturnNotifier() : juce::InterprocessConnection(true) {}
+    ~ReturnNotifier() override { disconnect(1000, juce::InterprocessConnection::Notify::no); }
+
+    void connectionMade() override {}
+    void connectionLost() override {}
+    void messageReceived(const juce::MemoryBlock&) override {}
+};
 
 juce::File curveFile(const juce::File& directory)
 {
@@ -484,16 +497,42 @@ juce::File ExternalEditSession::findStandaloneExecutable()
 
 bool ExternalEditSession::launchStandalone(const juce::File& directory)
 {
-    pendingPointerFile().getParentDirectory().createDirectory();
-    pendingPointerFile().replaceWithText(directory.getFullPathName());
-
     const auto standalone = findStandaloneExecutable();
     if (!standalone.exists())
         return false;
 
+    pendingPointerFile().getParentDirectory().createDirectory();
+    pendingPointerFile().replaceWithText(directory.getFullPathName());
+
     const juce::String parameters = juce::String(kExternalEditArgument) + " "
         + directory.getFullPathName().quoted();
     return juce::Process::openDocument(standalone.getFullPathName(), parameters);
+}
+
+juce::File ExternalEditSession::returnEndpointFile(const juce::File& directory)
+{
+    return directory.getChildFile(kReturnPortFileName);
+}
+
+bool ExternalEditSession::writeReturnEndpoint(const juce::File& directory, int port)
+{
+    if (port <= 0 || port > 65535)
+        return false;
+    return returnEndpointFile(directory).replaceWithText(juce::String(port));
+}
+
+bool ExternalEditSession::notifyReturned(const juce::File& directory)
+{
+    const auto port = returnEndpointFile(directory).loadFileAsString().trim().getIntValue();
+    if (port <= 0 || port > 65535)
+        return false;
+
+    ReturnNotifier connection;
+    if (!connection.connectToSocket(kReturnEndpointHost, port, 1000))
+        return false;
+
+    juce::MemoryBlock message("returned", 8);
+    return connection.sendMessage(message);
 }
 
 juce::File ExternalEditSession::sessionDirectoryFromCommandLine()

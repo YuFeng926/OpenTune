@@ -89,6 +89,33 @@ std::shared_ptr<const std::vector<float>> makeTrackedPcm(
         });
 }
 
+// 升序遍历 canonical chunk 与 target support 求交：cursor 是单调游标，
+// 停在不早于 support.begin 的首个候选；每次调用只走真实相交的 chunk。
+template <typename Iterator, typename Visitor>
+void forEachChunkIntersectingSupport(Iterator& cursor, Iterator end,
+                                     int64_t firstCanonicalSample,
+                                     const PlaybackSampleGeometry::SampleSpan& support,
+                                     Visitor&& visit)
+{
+    while (cursor != end && firstCanonicalSample + cursor->endSampleExclusive <= support.begin)
+        ++cursor;
+    for (auto it = cursor; it != end; ++it) {
+        if (firstCanonicalSample + it->startSample >= support.end)
+            break;
+        visit(*it);
+    }
+}
+
+template <typename Iterator>
+Iterator firstChunkIntersectingSupport(Iterator begin, Iterator end, int64_t firstCanonicalSample,
+                                       const PlaybackSampleGeometry::SampleSpan& support)
+{
+    return std::lower_bound(begin, end, support.begin,
+        [firstCanonicalSample](const auto& chunk, int64_t globalBegin) {
+            return firstCanonicalSample + chunk.endSampleExclusive <= globalBegin;
+        });
+}
+
 } // namespace
 
 std::atomic<size_t>& RenderCache::renderCachePcmLimitBytes() {
@@ -292,24 +319,29 @@ std::vector<float> RenderCache::resampleCanonicalRange(
         return {};
 
     jassertquiet(context.size() == inputLength);
-    for (const auto& edit : canonicalSnapshot.chunks) {
-        if (!edit.audio || edit.audio->empty())
-            continue;
-        const int64_t editGlobalBegin = source.firstCanonicalSample + edit.startSample;
-        const int64_t editGlobalEnd = source.firstCanonicalSample + edit.endSampleExclusive;
-        const int64_t overlapBegin = std::max(editGlobalBegin, support.begin);
-        const int64_t overlapEnd = std::min(editGlobalEnd, support.end);
-        if (overlapEnd <= overlapBegin)
-            continue;
-        const int64_t sourceOffset = overlapBegin - editGlobalBegin;
-        const int64_t sourceLength = static_cast<int64_t>(edit.audio->size());
-        if (sourceOffset < 0 || sourceOffset >= sourceLength)
-            continue;
-        const size_t copyCount = static_cast<size_t>(std::min(
-            overlapEnd - overlapBegin, sourceLength - sourceOffset));
-        std::copy_n(edit.audio->data() + sourceOffset, copyCount,
-                    context.data() + static_cast<size_t>(overlapBegin - support.begin));
-    }
+    auto editCursor = firstChunkIntersectingSupport(
+        canonicalSnapshot.chunks.begin(), canonicalSnapshot.chunks.end(),
+        source.firstCanonicalSample, support);
+    forEachChunkIntersectingSupport(editCursor, canonicalSnapshot.chunks.end(),
+                                    source.firstCanonicalSample, support,
+        [&](const PublishedChunk& edit) {
+            if (!edit.audio || edit.audio->empty())
+                return;
+            const int64_t editGlobalBegin = source.firstCanonicalSample + edit.startSample;
+            const int64_t editGlobalEnd = source.firstCanonicalSample + edit.endSampleExclusive;
+            const int64_t overlapBegin = std::max(editGlobalBegin, support.begin);
+            const int64_t overlapEnd = std::min(editGlobalEnd, support.end);
+            if (overlapEnd <= overlapBegin)
+                return;
+            const int64_t sourceOffset = overlapBegin - editGlobalBegin;
+            const int64_t sourceLength = static_cast<int64_t>(edit.audio->size());
+            if (sourceOffset < 0 || sourceOffset >= sourceLength)
+                return;
+            const size_t copyCount = static_cast<size_t>(std::min(
+                overlapEnd - overlapBegin, sourceLength - sourceOffset));
+            std::copy_n(edit.audio->data() + sourceOffset, copyCount,
+                        context.data() + static_cast<size_t>(overlapBegin - support.begin));
+        });
 
 #if defined(OPENTUNE_RENDER_COMMIT_TEST_HOOKS)
     recordRenderCommitSrcHook();
@@ -344,6 +376,7 @@ RenderCache::PreparedOwner RenderCache::buildPrepared(
     if (targetSr > 0.0 && !canonicalSnapshot->chunks.empty()) {
         preparedSnapshot->chunks.reserve(canonicalSnapshot->chunks.size());
 
+        auto editCursor = canonicalSnapshot->chunks.begin();
         for (const auto& chunk : canonicalSnapshot->chunks) {
             if (!chunk.audio || chunk.audio->empty()) continue;
 
@@ -363,18 +396,6 @@ RenderCache::PreparedOwner RenderCache::buildPrepared(
             if (pc.endSampleExclusive <= pc.startSample)
                 continue;
 
-            if (aliasCanonical) {
-                pc.audio = chunk.audio;
-                pc.sourceRevision = chunk.contentRevision;
-                preparedSnapshot->chunks.push_back(std::move(pc));
-                continue;
-            }
-
-            const int64_t outputLength64 = pc.endSampleExclusive - pc.startSample;
-            if (outputLength64 > static_cast<int64_t>(std::numeric_limits<int>::max()))
-                continue;
-            const int outputLength = static_cast<int>(outputLength64);
-
             // Real FIR support of the continuous canonical signal for this
             // target chunk. Performance depends on the chunk and its filter
             // support, never on the total source length.
@@ -384,16 +405,28 @@ RenderCache::PreparedOwner RenderCache::buildPrepared(
                 continue;
 
             PreparedDependencies dependencies = source;
-            for (const auto& edit : canonicalSnapshot->chunks) {
-                if (!edit.audio || edit.audio->empty())
-                    continue;
-                const int64_t editGlobalBegin = source.firstCanonicalSample + edit.startSample;
-                const int64_t editGlobalEnd = source.firstCanonicalSample + edit.endSampleExclusive;
-                if (editGlobalEnd <= support.begin || editGlobalBegin >= support.end)
-                    continue;
-                dependencies.edits.push_back(
-                    { edit.audio, edit.startSample, edit.endSampleExclusive, edit.audioRevision });
+            forEachChunkIntersectingSupport(editCursor, canonicalSnapshot->chunks.end(),
+                                            source.firstCanonicalSample, support,
+                [&](const PublishedChunk& edit) {
+                    if (!edit.audio || edit.audio->empty())
+                        return;
+                    dependencies.edits.push_back(
+                        { edit.audio, edit.startSample, edit.endSampleExclusive, edit.audioRevision });
+                });
+            pc.support = support;
+
+            if (aliasCanonical) {
+                pc.audio = chunk.audio;
+                pc.sourceRevision = chunk.contentRevision;
+                pc.dependencies = std::move(dependencies);
+                preparedSnapshot->chunks.push_back(std::move(pc));
+                continue;
             }
+
+            const int64_t outputLength64 = pc.endSampleExclusive - pc.startSample;
+            if (outputLength64 > static_cast<int64_t>(std::numeric_limits<int>::max()))
+                continue;
+            const int outputLength = static_cast<int>(outputLength64);
 
             // Reuse only when every value dependency of this target chunk is
             // unchanged: canonical input identity/origin, native halo
@@ -460,9 +493,52 @@ bool RenderCache::prepareForPlaybackSampleRate(double targetSr) {
     }
 }
 
+bool RenderCache::preparedChunkStillValid(const PlaybackSnapshot& playback,
+                                          const PublishedPreparedChunk& chunk,
+                                          uint64_t expectedContentRevision) const noexcept
+{
+    if (chunk.audio == nullptr || chunk.audio->empty())
+        return false;
+    if (chunk.sourceRevision == expectedContentRevision)
+        return true;
+
+    const auto& deps = chunk.dependencies;
+    if (deps.canonicalBuffer != playback.source.canonicalBuffer
+        || deps.firstCanonicalSample != playback.source.firstCanonicalSample
+        || !(deps.nativeSource == playback.source.nativeSource))
+        return false;
+    const auto* canonical = playback.canonical.get();
+    if (canonical == nullptr || chunk.support.empty())
+        return false;
+
+    auto cursor = firstChunkIntersectingSupport(
+        canonical->chunks.begin(), canonical->chunks.end(),
+        deps.firstCanonicalSample, chunk.support);
+    size_t index = 0;
+    bool valid = true;
+    forEachChunkIntersectingSupport(cursor, canonical->chunks.end(),
+                                    deps.firstCanonicalSample, chunk.support,
+        [&](const PublishedChunk& edit) {
+            if (!valid || !edit.audio || edit.audio->empty())
+                return;
+            if (index >= deps.edits.size())
+            {
+                valid = false;
+                return;
+            }
+            const auto& expected = deps.edits[index++];
+            if (expected.audio != edit.audio
+                || expected.startSample != edit.startSample
+                || expected.endSampleExclusive != edit.endSampleExclusive
+                || expected.audioRevision != edit.audioRevision)
+                valid = false;
+        });
+    return valid && index == deps.edits.size();
+}
+
 // ============================================================================
 // overlayPreparedAudio — 音频线程直接从 prepared snapshot replace（非叠加）
-// 只复制 sourceRevision == expectedContentRevision 的 chunk。
+// 快照身份匹配直接有效；否则按实际依赖键校验。
 // ============================================================================
 
 void RenderCache::overlayPreparedAudio(juce::AudioBuffer<float>& destination,
@@ -500,8 +576,11 @@ void RenderCache::overlayPreparedAudio(juce::AudioBuffer<float>& destination,
         const auto& chunk = *it;
         if (chunk.endSampleExclusive <= requestStart) continue;
         if (chunk.startSample >= requestEnd) break;
-        if (chunk.sourceRevision != expectedContentRevision) continue;
-        if (!chunk.audio || chunk.audio->empty()) continue;
+
+        auto isChunkValid = [&](const PublishedPreparedChunk& c) {
+            return preparedChunkStillValid(*playback, c, expectedContentRevision);
+        };
+        if (!isChunkValid(chunk)) continue;
 
         const int64_t overlapStart = std::max(requestStart, chunk.startSample);
         const int64_t overlapEnd = std::min(requestEnd, chunk.endSampleExclusive);
@@ -514,9 +593,6 @@ void RenderCache::overlayPreparedAudio(juce::AudioBuffer<float>& destination,
         if (chunkSrcOffset < 0 || copyLen <= 0) continue;
         if (chunkSrcOffset + copyLen > static_cast<int>(chunk.audio->size())) continue;
 
-        auto isChunkValid = [expectedContentRevision](const PublishedPreparedChunk& c) {
-            return c.sourceRevision == expectedContentRevision && c.audio && !c.audio->empty();
-        };
         const bool needFadeLeft = it != snap->chunks.begin()
             && (std::prev(it)->endSampleExclusive != chunk.startSample
                 || !isChunkValid(*std::prev(it)));

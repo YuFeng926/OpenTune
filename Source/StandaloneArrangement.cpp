@@ -88,7 +88,7 @@ StandaloneArrangement::StandaloneArrangement()
     }
 
     const juce::ScopedWriteLock lock(stateLock_);
-    publishPlaybackSnapshotLocked();
+    publishPlaybackGeometryLocked();
 }
 
 StandaloneArrangement::~StandaloneArrangement() = default;
@@ -144,13 +144,13 @@ void StandaloneArrangement::configurePlaybackSources(ContentRenderService* rende
 
     playbackSourceService_ = renderService;
     playbackSampleRate_ = playbackSampleRate;
-    publishPlaybackSnapshotLocked();
+    publishPlaybackGeometryLocked();
 }
 
 void StandaloneArrangement::refreshPlaybackSnapshot()
 {
     const juce::ScopedWriteLock lock(stateLock_);
-    publishPlaybackSnapshotLocked();
+    publishPlaybackGeometryLocked();
 }
 
 int StandaloneArrangement::getActiveTrackId() const
@@ -182,7 +182,7 @@ bool StandaloneArrangement::setTrackMuted(int trackId, bool muted)
         return true;
     track.isMuted = muted;
     bumpTrackStateLocked();
-    publishPlaybackSnapshotLocked();
+    publishPlaybackMixLocked();
     return true;
 }
 
@@ -208,7 +208,7 @@ bool StandaloneArrangement::setTrackSolo(int trackId, bool solo)
         return true;
     track.isSolo = solo;
     bumpTrackStateLocked();
-    publishPlaybackSnapshotLocked();
+    publishPlaybackMixLocked();
     return true;
 }
 
@@ -235,7 +235,7 @@ bool StandaloneArrangement::setTrackVolume(int trackId, double volume)
         return true;
     track.volume = clamped;
     bumpTrackStateLocked();
-    publishPlaybackSnapshotLocked();
+    publishPlaybackMixLocked();
     return true;
 }
 
@@ -554,7 +554,7 @@ void StandaloneArrangement::clear()
 
     ++structureRevision_;
     bumpTrackStateLocked();
-    publishPlaybackSnapshotLocked();
+    publishPlaybackGeometryLocked();
 }
 
 bool StandaloneArrangement::insertPlacement(int trackId, Placement& placement)
@@ -606,7 +606,7 @@ bool StandaloneArrangement::insertPlacement(int trackId, int insertIndex, Placem
     if (track.selectedPlacementId == 0) {
         track.selectedPlacementId = placement.placementId;
     }
-    publishPlaybackSnapshotLocked();
+    publishPlaybackGeometryLocked();
     return true;
 }
 
@@ -644,7 +644,7 @@ bool StandaloneArrangement::insertPlacements(int trackId, std::vector<Placement>
     ++structureRevision_;
     if (track.selectedPlacementId == 0)
         track.selectedPlacementId = track.placements[track.placements.size() - placements.size()].placementId;
-    publishPlaybackSnapshotLocked();
+    publishPlaybackGeometryLocked();
     return true;
 }
 
@@ -683,7 +683,7 @@ bool StandaloneArrangement::deletePlacementById(int trackId,
                                                            deletedIndex,
                                                            static_cast<int>(track.placements.size())));
     ++structureRevision_;
-    publishPlaybackSnapshotLocked();
+    publishPlaybackGeometryLocked();
     return true;
 }
 
@@ -773,7 +773,7 @@ StandaloneArrangement::PlacementMoveResult StandaloneArrangement::applyPlacement
     }
     selectedPlacements_ = std::move(movedSelection);
     ++structureRevision_;
-    publishPlaybackSnapshotLocked();
+    publishPlaybackGeometryLocked();
     return PlacementMoveResult::Applied;
 }
 
@@ -795,7 +795,7 @@ bool StandaloneArrangement::setPlacementGain(int trackId, uint64_t placementId, 
         return true;
     placement.gain = newGain;
     ++structureRevision_;
-    publishPlaybackSnapshotLocked();
+    publishPlaybackMixLocked();
     return true;
 }
 
@@ -827,7 +827,10 @@ bool StandaloneArrangement::setPlacementTrim(int trackId, uint64_t placementId, 
         placement.geometryRevision = assignGeometryRevisionLocked();
     ++structureRevision_;
 
-    publishPlaybackSnapshotLocked();
+    if (geometryChanged)
+        publishPlaybackGeometryLocked();
+    else
+        publishPlaybackMixLocked();
     return true;
 }
 
@@ -851,7 +854,7 @@ bool StandaloneArrangement::setPlacementFade(int trackId, uint64_t placementId, 
     placement.fadeInDuration = fadeInDuration;
     placement.fadeOutDuration = fadeOutDuration;
     ++structureRevision_;
-    publishPlaybackSnapshotLocked();
+    publishPlaybackMixLocked();
     return true;
 }
 
@@ -900,7 +903,7 @@ bool StandaloneArrangement::setPlacementTrimAndTimelineStart(int trackId,
     placement.geometryRevision = assignGeometryRevisionLocked();
     ++structureRevision_;
 
-    publishPlaybackSnapshotLocked();
+    publishPlaybackGeometryLocked();
     return true;
 }
 
@@ -942,7 +945,10 @@ bool StandaloneArrangement::setPlacementTrimState(int trackId, uint64_t placemen
     if (geometryChanged)
         placement.geometryRevision = assignGeometryRevisionLocked();
     ++structureRevision_;
-    publishPlaybackSnapshotLocked();
+    if (geometryChanged)
+        publishPlaybackGeometryLocked();
+    else
+        publishPlaybackMixLocked();
     return true;
 }
 
@@ -1071,19 +1077,14 @@ void StandaloneArrangement::buildPlaybackGeometry(std::vector<PlaybackPlacement>
     }
 }
 
-void StandaloneArrangement::publishPlaybackSnapshotLocked()
+void StandaloneArrangement::publishPlaybackGeometryLocked()
 {
-    playbackSnapshot_.collect();
-    auto snapshot = std::make_shared<PlaybackSnapshot>();
-    snapshot->epoch = nextPlaybackEpoch_++;
+    auto geometry = std::make_shared<PlaybackGeometry>();
 
     for (int trackId = 0; trackId < kTrackCount; ++trackId) {
         const auto& sourceTrack = tracks_[static_cast<size_t>(trackId)];
-        auto& publishedTrack = snapshot->tracks[static_cast<size_t>(trackId)];
-        publishedTrack.isMuted = sourceTrack.isMuted;
-        publishedTrack.isSolo = sourceTrack.isSolo;
-        publishedTrack.volume = sourceTrack.volume;
-        publishedTrack.placements.reserve(sourceTrack.placements.size());
+        auto& placements = geometry->tracks[static_cast<size_t>(trackId)];
+        placements.reserve(sourceTrack.placements.size());
         for (const auto& p : sourceTrack.placements) {
             if (p.isRetired) {
                 continue;
@@ -1094,9 +1095,6 @@ void StandaloneArrangement::publishPlaybackSnapshotLocked()
             projected.timelineStartSeconds = p.timelineStartSeconds;
             projected.durationSeconds = p.durationSeconds;
             projected.clipInSeconds = p.clipInSeconds;
-            projected.gain = p.gain;
-            projected.fadeInDuration = p.fadeInDuration;
-            projected.fadeOutDuration = p.fadeOutDuration;
 
             // Freeze the immutable source view for the current playback rate.
             // Geometry is assigned below at that rate by the shared segment builder.
@@ -1111,9 +1109,40 @@ void StandaloneArrangement::publishPlaybackSnapshotLocked()
                 }
             }
 
-            publishedTrack.placements.push_back(std::move(projected));
+            placements.push_back(std::move(projected));
         }
-        buildPlaybackGeometry(publishedTrack.placements, playbackSampleRate_);
+        buildPlaybackGeometry(placements, playbackSampleRate_);
+    }
+
+    playbackGeometry_ = std::move(geometry);
+    publishPlaybackMixLocked();
+}
+
+void StandaloneArrangement::publishPlaybackMixLocked()
+{
+    playbackSnapshot_.collect();
+    auto snapshot = std::make_shared<PlaybackSnapshot>();
+    snapshot->epoch = nextPlaybackEpoch_++;
+    snapshot->geometry = playbackGeometry_;
+
+    for (int trackId = 0; trackId < kTrackCount; ++trackId) {
+        const auto& sourceTrack = tracks_[static_cast<size_t>(trackId)];
+        auto& publishedTrack = snapshot->tracks[static_cast<size_t>(trackId)];
+        publishedTrack.isMuted = sourceTrack.isMuted;
+        publishedTrack.isSolo = sourceTrack.isSolo;
+        publishedTrack.volume = sourceTrack.volume;
+        publishedTrack.placements.reserve(sourceTrack.placements.size());
+        for (const auto& p : sourceTrack.placements) {
+            if (p.isRetired) {
+                continue;
+            }
+
+            PlaybackPlacementMix mix;
+            mix.gain = p.gain;
+            mix.fadeInDuration = p.fadeInDuration;
+            mix.fadeOutDuration = p.fadeOutDuration;
+            publishedTrack.placements.push_back(mix);
+        }
         snapshot->anySoloed = snapshot->anySoloed || sourceTrack.isSolo;
     }
 
@@ -1154,7 +1183,7 @@ bool StandaloneArrangement::retirePlacement(int trackId, uint64_t placementId)
     if (track.selectedPlacementId == placementId)
         track.selectedPlacementId = 0;
     ++structureRevision_;
-    publishPlaybackSnapshotLocked();
+    publishPlaybackGeometryLocked();
     return true;
 }
 
@@ -1168,7 +1197,7 @@ bool StandaloneArrangement::revivePlacement(int trackId, uint64_t placementId)
     if (!placement.isRetired) return false;
     placement.isRetired = false;
     ++structureRevision_;
-    publishPlaybackSnapshotLocked();
+    publishPlaybackGeometryLocked();
     return true;
 }
 
@@ -1277,7 +1306,7 @@ bool StandaloneArrangement::removeTrackAndShift(int trackId, int visibleCount)
     ++structureRevision_;
     bumpTrackStateLocked();
 
-    publishPlaybackSnapshotLocked();
+    publishPlaybackGeometryLocked();
     return true;
 }
 

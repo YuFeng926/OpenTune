@@ -20,8 +20,17 @@ bool ForegroundGenerationSignature::operator==(const ForegroundGenerationSignatu
     return pixelsPerSecond == o.pixelsPerSecond
         && renderScale == o.renderScale
         && trackHeight == o.trackHeight
-        && contentRevision == o.contentRevision;
+        && sceneRevision == o.sceneRevision;
 }
+
+namespace {
+void clearForeground(TimelineCompositeCache::TileEntry& entry)
+{
+    entry.foreground = juce::Image();
+    entry.hasForegroundSignature = false;
+    entry.foregroundWaveformLevels.clear();
+}
+} // namespace
 
 void TimelineCompositeCache::prepare(
     const BackgroundGenerationSignature& bgSig,
@@ -108,6 +117,29 @@ void TimelineCompositeCache::prepareTile(
         foregroundBuilder(g, {0, 0, kTileWidthPx, kWorldTileHeight}, key);
         entry.foregroundSignature = fgSig;
         entry.hasForegroundSignature = true;
+    }
+}
+
+void TimelineCompositeCache::invalidateForegroundTiles(const std::vector<TileKey>& keys)
+{
+    for (const auto& key : keys) {
+        const auto it = tiles_.find(key);
+        if (it != tiles_.end())
+            clearForeground(it->second);
+    }
+}
+
+void TimelineCompositeCache::applyWaveformLevels(const std::map<ContentKey, int>& currentLevels)
+{
+    for (auto& kv : tiles_) {
+        auto& entry = kv.second;
+        for (const auto& level : currentLevels) {
+            const auto it = entry.foregroundWaveformLevels.find(level.first);
+            if (it != entry.foregroundWaveformLevels.end() && it->second != level.second) {
+                clearForeground(entry);
+                break;
+            }
+        }
     }
 }
 

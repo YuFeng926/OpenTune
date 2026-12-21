@@ -175,8 +175,11 @@ public:
         std::function<void()> clearNoteDraft;
         std::function<DrawNoteCommitResult(const DrawNoteEditInput&, uint64_t, juce::String)> commitDrawNote;
         std::function<void(const DrawNoteCommitResult&, const std::vector<Note>&, int)> applyDrawNoteResult;
-        // Uses the revision captured by beginNoteDraft for note-based correction edits.
-        std::function<bool(uint64_t, const std::vector<Note>&, const std::vector<F0FrameRange>&)> commitNoteCorrectionDraft;
+        // 手势已算好的唯一一份计划：revision 校验后原子提交，提交不再规划。
+        std::function<bool(uint64_t expectedNotesRevision,
+                           uint64_t plannedContentRevision,
+                           std::vector<Note> workingNotes,
+                           const ContentCorrectionRangesPlan& plan)> commitNoteCorrectionPlan;
         std::function<bool(uint64_t, int, NoteResizeEdge, double, double, juce::String)>
             commitNoteResize;
         // === OpenDyne（NotesPrimary）提交与配置回调 ===
@@ -195,8 +198,10 @@ public:
         std::function<bool()> shouldSnapWholeNoteMoveToStandardPitch;
 
         std::function<std::shared_ptr<const EditableContentSnapshot>()> getEditableContentSnapshot;
-        std::function<ContentNoteValueEditPlan(const std::vector<Note>&,
-                                               const ContentNoteValueEditRequest&)> planNoteValueEdit;
+        // 唯一音符值编辑原语（就地改字段 + 返回变化索引）。
+        std::function<void(std::vector<Note>&,
+                           const ContentNoteValueEditRequest&,
+                           std::vector<std::size_t>&)> applyNoteValueEditsInPlace;
         std::function<std::optional<ContentCorrectionRangesPlan>(const EditableContentSnapshot&,
                                                                  const std::vector<Note>&,
                                                                  const std::vector<F0FrameRange>&,
@@ -353,9 +358,6 @@ private:
     void beginNotePitchDrag(const std::vector<Note>& notes, int anchorNoteIndex);
     void dragNotePitch(const juce::MouseEvent& e, const PointerView& view, bool allowAudition = true);
     bool endNotePitchDrag(const juce::MouseEvent& e);
-    // 只聚合实际变化的音符，最终采样的写区与预览共用。
-    std::vector<F0FrameRange> noteDragEditRanges(const std::vector<Note>& notes) const;
-    void updateNoteBasedCorrectionPreview(const std::vector<Note>& notes, const PointerView& view);
     void handlePitchToolMouseDown(const juce::MouseEvent& e, const PointerView& view);
     void handlePitchToolDoubleClick(const juce::MouseEvent& e);
     void handlePitchToolMouseUp(const juce::MouseEvent& e);
@@ -401,8 +403,13 @@ private:
     void resetSelectedNotesVolumeByKeyboard();
     bool applyNoteDefaultActionByKeyboard();
     void switchToolFromKeyboard(ToolId tool);
-    bool commitKeyboardNoteEdit(const std::vector<Note>& work, const std::vector<int>& changedIndices,
-                                const juce::String& undoDescription);
+    // 唯一拖动骨架：本次事件只改变化索引，派生一份 W/N 并只规划一次；
+    // 预览与松手提交消费同一份 correctionPlan。
+    void applyNoteEditsToGesture(const ContentNoteValueEditRequest& request, const PointerView& view);
+    // 键盘编辑：同一 begin → 派生 W/N → 一次规划 → 提交 → clear 流程。
+    bool commitNoteCorrectionFromChange(std::vector<Note> afterNotes,
+                                        const std::vector<int>& changedIndices,
+                                        const juce::String& undoDescription);
     // Hit-test handles within ±5 px of a TimeGrid handle's output_seconds.
     // Returns 0 if no hit.
     static uint64_t hitTestTimeGridHandle(const juce::MouseEvent& e, const PointerView& view);

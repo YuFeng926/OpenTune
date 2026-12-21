@@ -148,19 +148,18 @@ bool freezeRenderBoundaries(int64_t audioNumSamples,
 }
 
 bool preparePublishedAudioFromSynthesis(const FrozenRenderBoundaries& boundaries,
-                                        const std::vector<float>& synthesizedAudio,
+                                        std::vector<float>&& synthesizedAudio,
                                         std::vector<float>& publishedAudio)
 {
-    publishedAudio.clear();
-
     if (boundaries.publishSampleCount <= 0 || boundaries.synthSampleCount <= 0)
         return false;
 
     if (synthesizedAudio.size() != static_cast<size_t>(boundaries.synthSampleCount))
         return false;
 
-    publishedAudio.assign(synthesizedAudio.begin(),
-                          synthesizedAudio.begin() + static_cast<size_t>(boundaries.publishSampleCount));
+    // 所有权直接移入发布缓冲；末块把补零到 synth 长度的尾部裁回发布长度。
+    synthesizedAudio.resize(static_cast<size_t>(boundaries.publishSampleCount));
+    publishedAudio = std::move(synthesizedAudio);
     return true;
 }
 
@@ -499,6 +498,20 @@ std::vector<float> applyPerNoteEq(const std::vector<Note>& notes,
 }
 
 } // namespace
+
+#if defined(OPENTUNE_RENDER_COMMIT_TEST_HOOKS)
+bool testPreparePublishedAudioFromSynthesis(int64_t publishSampleCount,
+                                            int64_t synthSampleCount,
+                                            std::vector<float>&& synthesizedAudio,
+                                            std::vector<float>& publishedAudio)
+{
+    FrozenRenderBoundaries boundaries;
+    boundaries.publishSampleCount = publishSampleCount;
+    boundaries.synthSampleCount = synthSampleCount;
+    return preparePublishedAudioFromSynthesis(
+        boundaries, std::move(synthesizedAudio), publishedAudio);
+}
+#endif
 
 ProcessRenderRuntime& ProcessRenderRuntime::getInstance()
 {
@@ -1942,8 +1955,9 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
             synthAudio = std::move(synth).value();
         }
 
-        // ---- 阶段 B：混音与裁剪（不持锁）----
-        bool prepared = preparePublishedAudioFromSynthesis(boundaries, synthAudio, publishedAudio);
+        // ---- 阶段 B：裁剪（不持锁）----
+        bool prepared = preparePublishedAudioFromSynthesis(
+            boundaries, std::move(synthAudio), publishedAudio);
         if (!prepared)
         {
             failFrozen("Vocoder synthesis output length mismatch (expected="

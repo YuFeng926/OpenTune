@@ -135,11 +135,44 @@ TrackPanelComponent::TrackPanelComponent()
 
 TrackPanelComponent::~TrackPanelComponent()
 {
+    stopTimer();
     // Clear LookAndFeel to avoid dangling pointers
     for (auto& track : tracks_)
     {
         track.volumeSlider.setLookAndFeel(nullptr);
     }
+}
+
+// 电平表唯一共享呈现节拍：面板实际显示时以 30Hz 运行，隐藏即停。
+void TrackPanelComponent::updateLevelMeterTimer()
+{
+    if (isShowing())
+    {
+        if (!isTimerRunning())
+            startTimerHz(30);
+    }
+    else
+    {
+        stopTimer();
+    }
+}
+
+void TrackPanelComponent::visibilityChanged()
+{
+    updateLevelMeterTimer();
+}
+
+void TrackPanelComponent::parentHierarchyChanged()
+{
+    updateLevelMeterTimer();
+}
+
+void TrackPanelComponent::timerCallback()
+{
+    // 逐轨只推进可见的电平表；隐藏轨道不推进、不重绘。
+    for (auto& track : tracks_)
+        if (track.levelMeter.isVisible())
+            track.levelMeter.advance();
 }
 
 void TrackPanelComponent::applyTheme()

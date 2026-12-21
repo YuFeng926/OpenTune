@@ -172,14 +172,16 @@ SelectedNoteDeletePlan planSelectedNoteDelete(
         if (isManualCorrectionSource(segment.source))
             manualSegments.push_back(segment);
 
-    std::vector<PitchCorrectionSegment> afterSegments = displayedSegments;
+    std::vector<PitchCorrectionSegment> replacements;
     for (const auto& write : affectedRanges) {
         auto replacement = keepSupportedPieces(
             displayedSegments, afterNotes, manualSegments, timeline,
             write.startFrame, write.endFrameExclusive, notesPrimary);
-        afterSegments = replaceSegmentsInFrameRange(
-            afterSegments, replacement, write.startFrame, write.endFrameExclusive);
+        for (auto& piece : replacement)
+            replacements.push_back(std::move(piece));
     }
+    std::vector<PitchCorrectionSegment> afterSegments =
+        replaceSegmentsInFrameRanges(displayedSegments, replacements, affectedRanges);
 
     for (const auto& write : affectedRanges) {
         auto beforePieces = clipSegmentsToFrameRange(

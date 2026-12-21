@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <set>
 #include <vector>
 
 namespace OpenTune {
@@ -28,13 +29,9 @@ class ContentRenderService : public std::enable_shared_from_this<ContentRenderSe
 public:
     using ExecutionLease = RenderExecutionLease;
 
-    /** Canonical Stage1 完整物化后，把一次 Stage2 重建放入现有 RenderWorker 队列。
-        Stage2 只读 canonical PCM 做时值重建，不参与渲染路由。 */
-    bool enqueueStage2RebuildWhenCanonicalSettled(
-        ContentKey contentKey,
-        std::shared_ptr<const EditableContentSnapshot> contentSnapshot,
-        std::shared_ptr<const juce::AudioBuffer<float>> audioBuffer,
-        double audioSampleRate);
+    /** Canonical Stage1 未结算时保存 Stage2 请求；结算后从最新已发布播放源按
+        有效快照入队一次，同一 contentKey 由 worker 合并。 */
+    bool enqueueStage2RebuildWhenCanonicalSettled(ContentKey contentKey);
 
     ContentRenderService();
     ~ContentRenderService();
@@ -105,9 +102,11 @@ private:
     // 唯一入队原语；请求组装只在 submitRenderRequest。返回 reconcile 是否改变了工作态。
     bool enqueueRender(RenderJob job,
                        const std::vector<PlaybackSampleGeometry::SampleSpan>& requestRanges);
+    bool flushStage2RebuildRequest(ContentKey contentKey);
 
     std::atomic<uint64_t> leaseEpoch_{0};
     PlaybackSourcePublisher playbackSources_;
+    std::set<ContentKey> pendingStage2Keys_;
     RenderCacheRegistry renderCaches_;
     StretcherPool stretchers_;
     TimeStretchCache timeStretchCache_;

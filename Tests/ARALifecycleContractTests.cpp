@@ -37,6 +37,11 @@
 
 extern const ARA::ARAFactory* JUCE_CALLTYPE createARAFactory();
 
+namespace OpenTuneTest {
+bool runExternalEditReturnNotifyTest();
+bool runExternalEditRetryOnRequestTest();
+}
+
 #if defined(__APPLE__)
 #include <CoreFoundation/CoreFoundation.h>
 #elif JUCE_WINDOWS || JUCE_LINUX || JUCE_BSD
@@ -258,9 +263,9 @@ struct PluginProcessorARALifecycleTestAccess
         return processor.localNotePitchAudition_.get();
     }
 
-    static bool timerRunning(const OpenTuneAudioProcessor& processor)
+    static bool hasCaptureSession(const OpenTuneAudioProcessor& processor)
     {
-        return processor.isTimerRunning();
+        return processor.getCaptureSession() != nullptr;
     }
 
     static uint64_t session(const OpenTuneAudioProcessor& processor)
@@ -518,12 +523,12 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
     {
         auto processor = std::make_unique<OpenTune::OpenTuneAudioProcessor>();
         processor->prepareToPlay(initialSampleRate, blockSize);
-        expect(ProcessorAccess::timerRunning(*processor), "unbound_capture_timer_missing");
+        expect(ProcessorAccess::hasCaptureSession(*processor), "unbound_capture_session_missing");
         processor->releaseResources();
         if (!expect(processor->bindToARA(documentControllerRef, playbackRole, playbackRole) != nullptr,
                     "late_timer_binding_failed"))
             return false;
-        expect(!ProcessorAccess::timerRunning(*processor), "prepare_then_bind_left_capture_timer_running");
+        expect(!ProcessorAccess::hasCaptureSession(*processor), "prepare_then_bind_left_capture_session");
     }
     {
         auto processor = std::make_unique<OpenTune::OpenTuneAudioProcessor>();
@@ -531,7 +536,7 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
                     "early_timer_binding_failed"))
             return false;
         processor->prepareToPlay(initialSampleRate, blockSize);
-        expect(!ProcessorAccess::timerRunning(*processor), "bind_then_prepare_started_ara_timer");
+        expect(!ProcessorAccess::hasCaptureSession(*processor), "bind_then_prepare_created_ara_capture_session");
         processor->releaseResources();
     }
 
@@ -4251,12 +4256,16 @@ int main(int argc, char** argv)
     if (OpenTuneTest::isLifecycleChildInvocation(argc, argv))
         return runChild(argc, argv);
 
+    int result = 0;
+    if (!OpenTuneTest::runExternalEditReturnNotifyTest())
+        result = 1;
+    if (!OpenTuneTest::runExternalEditRetryOnRequestTest())
+        result = 1;
     const auto runScenario = [argv](std::string scenario)
     {
         char* childArgv[2] = { argv[0], scenario.data() };
         return OpenTuneTest::run(2, childArgv, "ARALifecycleContractTests", runChild);
     };
-    int result = 0;
     for (const char* scenario : {"document", "shutdown", "zero-role"})
     {
         const int code = runScenario(scenario);

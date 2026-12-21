@@ -26,24 +26,18 @@ static constexpr int MAX_TRACKS = MaxTracks;    // 最大轨道数量
 static constexpr int DEFAULT_VISIBLE_TRACKS = kDefaultVisibleTracks; // 默认显示轨道数量
 
     // 环形LED电平表 - 包裹在音量旋钮外圈
-    class CircularLevelMeter : public juce::Component, private juce::Timer
+    // 不自带 timer：衰减/重绘由 TrackPanelComponent 唯一的共享呈现节拍调用 advance() 推进。
+    class CircularLevelMeter : public juce::Component
     {
     public:
-        CircularLevelMeter()
-        {
-            startTimerHz(30);  // 30Hz 刷新率
-        }
-
-        ~CircularLevelMeter() override
-        {
-            stopTimer();
-        }
-
         // 设置电平值 (dB)
         void setLevel(float newLevelDB)
         {
             targetLevel_ = juce::jlimit(-60.0f, 6.0f, newLevelDB);
         }
+
+        // 当前显示电平 (dB)
+        float getCurrentLevel() const { return currentLevel_; }
 
         void paint(juce::Graphics& g) override
         {
@@ -145,11 +139,9 @@ static constexpr int DEFAULT_VISIBLE_TRACKS = kDefaultVisibleTracks; // 默认�
             }
         }
 
-    private:
-        float targetLevel_ = -60.0f;
-        float currentLevel_ = -60.0f;
-
-        void timerCallback() override
+        // 共享节拍的单次推进：平滑衰减并仅在可见变化时重绘。
+        // 数值语义与原 30Hz timerCallback 完全一致（逐值相等）。
+        void advance()
         {
             const float previousLevel = currentLevel_;
 
@@ -162,6 +154,10 @@ static constexpr int DEFAULT_VISIBLE_TRACKS = kDefaultVisibleTracks; // 默认�
             if (std::abs(currentLevel_ - previousLevel) > 0.1f)
                 repaint();
         }
+
+    private:
+        float targetLevel_ = -60.0f;
+        float currentLevel_ = -60.0f;
     };
 
     // Mute/Solo 控制的图标按钮
@@ -459,7 +455,7 @@ private:
     }
 };
 
-class TrackPanelComponent : public juce::Component
+class TrackPanelComponent : public juce::Component, private juce::Timer
 {
 public:
     class Listener
@@ -542,6 +538,12 @@ private:
     bool dispatchPointerBinding(const KeyShortcutConfig::KeyBinding& binding);
     void showTrackMenu(int trackIndex, const juce::PopupMenu::Options& options);
     void onLongPress();
+
+    // 电平表唯一共享呈现节拍：仅在面板实际显示时以 30Hz 运行，逐轨只推进可见电平表。
+    void timerCallback() override;
+    void visibilityChanged() override;
+    void parentHierarchyChanged() override;
+    void updateLevelMeterTimer();
 
     // 触摸长按轨道头 = 右键菜单。菜单放在手指旁边，避免抬起手指时误选菜单项。
     juce::TimedCallback longPressTimer_ { [this] { onLongPress(); } };

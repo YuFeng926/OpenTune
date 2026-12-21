@@ -147,9 +147,9 @@ public:
                             bool prepareOutput);
 
     // 音频线程直接 copy prepared overlay（无插值）。只能读取已 prepared 的目标率数据。
-    // 只复制 sourceRevision == expectedContentRevision 的 chunk：版本不匹配的
-    // prepared 数据不得覆盖当前 dry。targetSampleRate 与 prepared 率按 double
-    // 精确相等比较。
+    // sourceRevision 匹配当前快照身份时直接有效；不匹配时按实际依赖键
+    // （canonical 源身份 + 相交 edit chunk 的版本与范围）逐项校验。
+    // targetSampleRate 与 prepared 率按 double 精确相等比较。
     void overlayPreparedAudio(juce::AudioBuffer<float>& destination,
                               int destStartSample,
                               int numSamples,
@@ -205,8 +205,9 @@ private:
         int64_t startSample{0};
         int64_t endSampleExclusive{0};
         std::shared_ptr<const std::vector<float>> audio;
-        uint64_t sourceRevision{0};  // 当前 canonical chunk 可见的 contentRevision
+        uint64_t sourceRevision{0};  // 构建时快照身份（整内容 contentRevision）
         PreparedDependencies dependencies;
+        PlaybackSampleGeometry::SampleSpan support;  // 该 chunk 的 canonical 输入支撑范围
     };
 
     struct PublishedPreparedSnapshot {
@@ -259,6 +260,10 @@ private:
                                 const PreparedDependencies& source,
                                 double targetSr,
                                 bool prepareOutput);
+    // 音频线程只读校验：快照身份匹配走 fast path，否则比较实际依赖键。
+    bool preparedChunkStillValid(const PlaybackSnapshot& playback,
+                                 const PublishedPreparedChunk& chunk,
+                                 uint64_t expectedContentRevision) const noexcept;
     bool appendCanonicalContextFromNative(std::vector<float>& context,
                                           const NativePcmSource& nativeSource,
                                           int64_t globalBegin,

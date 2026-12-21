@@ -257,6 +257,12 @@ public:
         const std::vector<Note>& after,
         const std::vector<NoteRangeSeconds>& noteRanges);
 
+    // 唯一音符值编辑原语：按请求就地改音符字段并返回本次实际变化的索引。
+    static void applyNoteValueEditsInPlace(
+        std::vector<Note>& notes,
+        const ContentNoteValueEditRequest& request,
+        std::vector<std::size_t>& changedPositions);
+
     // Shared note-field rules used by editor tools and Control API operation planning.
     ContentNoteValueEditPlan planNoteValueEdit(
         std::vector<Note> notes,

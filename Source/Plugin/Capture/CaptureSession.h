@@ -94,6 +94,11 @@ struct ProcessorBindings
     GetPlaybackReadSourceFn getPlaybackReadSource;
     /** 片段视图发布（消息线程）后置 Capture 离散位；编辑器心跳消费。 */
     std::function<void()> notifySegmentsPublished;
+    /** Ask the processor to run tick() on the message thread. Called from the audio
+     *  thread on the first latch transition (after the writer bit is released) and
+     *  from stopCapture() on a successful transition; the bound callback must be
+     *  lock-free, allocation-free and non-blocking. */
+    std::function<void()> requestAdvance;
 };
 
 /**
@@ -107,7 +112,6 @@ struct SegmentsView
 {
     struct Replacement
     {
-        ContentKey contentKey;
         PlaybackSampleGeometry::Placement placement;
         double outputAnchorSeconds{0.0};
         PlaybackReadSource source;
@@ -115,7 +119,8 @@ struct SegmentsView
 
     std::vector<CaptureSegment*> snapshot;
     std::vector<std::shared_ptr<CaptureSegment>> owners;
-    std::vector<Replacement> replacements;
+    // 与 snapshot 同索引、同序：nullopt 表示该 segment 没有可播放的发布替换。
+    std::vector<std::optional<Replacement>> replacements;
 };
 
 /**
@@ -177,9 +182,10 @@ public:
                       double hostSampleRate,
                       bool isPlaying) noexcept;
 
-    /** Periodic message-thread tick (~30 Hz from the processor timer). Ends takes on host
-     *  stop or window exhaustion, finalizes Pending captures, promotes Processing -> Edited
-     *  when usable OriginalF0 exists, and reclaims retired segments. */
+    /** Message-thread tick driven by capture events (audio-thread latch wake,
+     *  user stop, finalize/render completion). Ends takes on host stop or window
+     *  exhaustion, finalizes Pending captures, drops span-exhausted takes, and
+     *  reclaims retired segments. */
     void tick();
 
     // ─── Notification injection (message thread) ───────────────────────────
@@ -312,6 +318,13 @@ private:
 
     /** 消息线程：置 Capture 离散位（与分段视图发布同一绑定，不重建音频视图）。 */
     void notifyCaptureDiscreteState() const;
+
+    /** Wake the processor's event-driven advance (message thread or audio thread). */
+    void requestAdvance() noexcept
+    {
+        if (bindings_.requestAdvance)
+            bindings_.requestAdvance();
+    }
 
     // Configured at prepareToPlay
     double currentSampleRate_ = 0.0;

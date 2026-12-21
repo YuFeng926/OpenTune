@@ -1,13 +1,16 @@
 #include "../Source/Render/ContentRenderService.h"
 #include "../Source/Render/RenderChunkPlanner.h"
+#include "../Source/Render/Stage2TimeStretchRebuilder.h"
 #include "../Source/Inference/TimeStretchCache.h"
 #include "../Source/Inference/VocoderInferenceService.h"
 #include "../Source/Runtime/ProcessRenderRuntime.h"
+#include "../Source/Utils/PlaybackAudioReader.h"
 #include "TestAccess.h"
 #include "LifecycleTestTrace.h"
 #include "LifecycleWatchdog.h"
 #include "../Source/Utils/PlaybackSampleGeometry.h"
 #include <juce_events/juce_events.h>
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -1861,6 +1864,514 @@ bool runPreparedFailureRetryContract()
         "prepared_failure_retry_contract");
 }
 
+// 有序队列：Stage1 按 (cache, startSample) 有序插入与同步，Stage2 原位替换，
+// 混合调度执行顺序与旧线性查找实现逐项一致。
+bool runOrderedRenderQueueContract()
+{
+    using namespace OpenTune;
+    struct Executed
+    {
+        RenderJob::Kind kind;
+        const RenderCache* cache;
+        int64_t startSample;
+        uint64_t contentRevision;
+    };
+    int owner = 0;
+    std::vector<Executed> executed;
+    RenderWorker worker;
+    worker.attachExecutionLease({&owner, nullptr, [&](RenderJob& job) {
+        executed.push_back({job.kind, job.renderCache.get(), job.startSample, job.contentRevision});
+        if (job.kind == RenderJob::Kind::Stage1Render && job.renderCache != nullptr)
+            job.renderCache->completeChunkRenderFailure(job.startSample, job.targetRevision);
+    }, [](const RenderJob&, const juce::String&) {}});
+    worker.pause();
+
+    const auto snapshot = std::make_shared<EditableContentSnapshot>();
+    snapshot->contentRevision = 1;
+    const auto makeStage1 = [&](std::shared_ptr<RenderCache> cache,
+                                const RenderCache::PendingJob& pending) {
+        RenderJob job;
+        job.kind = RenderJob::Kind::Stage1Render;
+        job.renderCache = std::move(cache);
+        job.contentSnapshot = snapshot;
+        job.contentRevision = 1;
+        job.startSample = pending.startSample;
+        job.endSampleExclusive = pending.endSampleExclusive;
+        job.targetRevision = pending.targetRevision;
+        return job;
+    };
+    const auto makeStage2 = [](const ContentKey& key, uint64_t revision) {
+        RenderJob job;
+        job.kind = RenderJob::Kind::Stage2Rebuild;
+        job.contentKey = key;
+        job.contentSnapshot = std::make_shared<EditableContentSnapshot>();
+        job.contentRevision = revision;
+        return job;
+    };
+
+    auto cacheA = std::make_shared<RenderCache>();
+    cacheA->reconcileFullPlanAndRequest({{0, 64}, {64, 128}, {128, 192}}, {{0, 192}}, 1);
+    auto cacheB = std::make_shared<RenderCache>();
+    cacheB->reconcileFullPlanAndRequest({{0, 64}, {64, 128}}, {{0, 128}}, 1);
+    const auto pendingA = cacheA->getPendingJobs();
+    const auto pendingB = cacheB->getPendingJobs();
+    if (!checkRenderContract(pendingA.size() == 3 && pendingB.size() == 2, "ordered_queue_setup"))
+        return false;
+
+    const ContentKey stage2Key{DomainKind::StandaloneClip, 77, 0};
+    bool ok = worker.enqueue(makeStage2(stage2Key, 1))
+        && worker.enqueue(makeStage1(cacheA, pendingA[2]))
+        && worker.enqueue(makeStage1(cacheA, pendingA[0]))
+        && worker.enqueue(makeStage1(cacheA, pendingA[1]))
+        && worker.enqueue(makeStage1(cacheA, pendingA[1]))
+        && worker.queueDepth() == 4
+        && worker.enqueue(makeStage1(cacheB, pendingB[1]))
+        && worker.enqueue(makeStage1(cacheB, pendingB[0]))
+        && worker.enqueue(makeStage2(stage2Key, 2))
+        && worker.queueDepth() == 6;
+    if (!checkRenderContract(ok, "ordered_queue_enqueue_contract"))
+        return false;
+
+    worker.resume();
+    worker.drain();
+    worker.pause();
+    const RenderJob::Kind s1 = RenderJob::Kind::Stage1Render;
+    const RenderJob::Kind s2 = RenderJob::Kind::Stage2Rebuild;
+    const std::vector<Executed> expectedFirst{
+        {s2, nullptr, 0, 2},
+        {s1, cacheA.get(), 0, 1},
+        {s1, cacheA.get(), 64, 1},
+        {s1, cacheA.get(), 128, 1},
+        {s1, cacheB.get(), 0, 1},
+        {s1, cacheB.get(), 64, 1}};
+    if (!checkRenderContract(executed.size() == expectedFirst.size()
+            && std::equal(executed.begin(), executed.end(), expectedFirst.begin(),
+                [](const Executed& a, const Executed& b) {
+                    return a.kind == b.kind && a.cache == b.cache
+                        && a.startSample == b.startSample
+                        && a.contentRevision == b.contentRevision;
+                }),
+            "ordered_queue_execution_order"))
+        return false;
+
+    // 场景二：reconcile 同步按 start 有序归并，保留 Stage2 邻接位置。
+    executed.clear();
+    const ContentKey stage2Key2{DomainKind::StandaloneClip, 78, 0};
+    auto cacheC = std::make_shared<RenderCache>();
+    auto snapC = std::make_shared<EditableContentSnapshot>();
+    snapC->contentRevision = 6;
+    RenderJob templateJob;
+    templateJob.kind = RenderJob::Kind::Stage1Render;
+    templateJob.renderCache = cacheC;
+    templateJob.contentSnapshot = snapC;
+    templateJob.contentRevision = 6;
+    cacheC->reconcileFullPlanAndRequest({{0, 64}, {64, 128}}, {{0, 128}}, 5);
+    ok = worker.enqueue(makeStage2(stage2Key2, 1));
+    worker.reconcileAndSyncStage1Queue(templateJob, [&] {
+        cacheC->reconcileFullPlanAndRequest({{0, 64}, {64, 128}}, {{0, 128}}, 6);
+    });
+    ok = ok && worker.queueDepth() == 3;
+    if (!checkRenderContract(ok, "ordered_queue_sync_enqueue"))
+        return false;
+
+    auto snapC7 = std::make_shared<EditableContentSnapshot>();
+    snapC7->contentRevision = 7;
+    templateJob.contentSnapshot = snapC7;
+    templateJob.contentRevision = 7;
+    worker.reconcileAndSyncStage1Queue(templateJob, [&] {
+        cacheC->reconcileFullPlanAndRequest({{64, 128}}, {{64, 128}}, 7);
+    });
+    ok = worker.queueDepth() == 2 && worker.enqueue(makeStage2(stage2Key2, 2));
+    if (!checkRenderContract(ok, "ordered_queue_sync_shrink"))
+        return false;
+
+    worker.resume();
+    worker.drain();
+    const std::vector<Executed> expectedSecond{
+        {s2, nullptr, 0, 2},
+        {s1, cacheC.get(), 64, 7}};
+    return checkRenderContract(executed.size() == expectedSecond.size()
+            && std::equal(executed.begin(), executed.end(), expectedSecond.begin(),
+                [](const Executed& a, const Executed& b) {
+                    return a.kind == b.kind && a.cache == b.cache
+                        && a.startSample == b.startSample
+                        && a.contentRevision == b.contentRevision;
+                }),
+        "ordered_queue_sync_execution_order");
+}
+
+// vocoder 输出经 Result 与发布缓冲只移动所有权；裁剪结果与旧复制路径逐值相等。
+bool runVocoderPublishOwnershipContract()
+{
+    using namespace OpenTune;
+    std::vector<float> synth(1024);
+    for (size_t i = 0; i < synth.size(); ++i)
+        synth[i] = 0.001f * static_cast<float>(i);
+    const std::vector<float> expected(synth.begin(), synth.begin() + 1000);
+    const float* synthData = synth.data();
+    auto result = Result<std::vector<float>>::success(std::move(synth));
+    if (!checkRenderContract(result.ok() && result.value().data() == synthData,
+                             "vocoder_result_copied_audio"))
+        return false;
+
+    std::vector<float> published;
+    if (!checkRenderContract(
+            testPreparePublishedAudioFromSynthesis(
+                1000, 1024, std::move(result).value(), published),
+            "vocoder_publish_slice_failed"))
+        return false;
+    if (!checkRenderContract(published.size() == expected.size()
+            && std::equal(published.begin(), published.end(), expected.begin()),
+            "vocoder_publish_samples_mismatch"))
+        return false;
+
+    std::vector<float> fullSynth(512, 0.375f);
+    const float* fullData = fullSynth.data();
+    std::vector<float> fullPublished;
+    if (!checkRenderContract(
+            testPreparePublishedAudioFromSynthesis(
+                512, 512, std::move(fullSynth), fullPublished)
+                && fullPublished.data() == fullData
+                && std::all_of(fullPublished.begin(), fullPublished.end(),
+                               [](float value) { return value == 0.375f; }),
+            "vocoder_publish_move_not_exact"))
+        return false;
+
+    std::vector<float> wrong(7, 1.0f);
+    std::vector<float> untouched(3, 0.25f);
+    return checkRenderContract(
+        !testPreparePublishedAudioFromSynthesis(7, 8, std::move(wrong), untouched)
+            && wrong.size() == 7 && untouched.size() == 3 && untouched.front() == 0.25f,
+        "vocoder_publish_invalid_length_accepted");
+}
+
+// E1：Stage1 未结算时修改 TimeGrid，Stage2 请求保存一次；结算后按最新已发布
+// 快照生成一次，发布源自带时间拉伸缓存，导出包含修音结果。
+bool runStage2PendingTimeGridContract()
+{
+    using namespace OpenTune;
+    using Result = RenderCache::ChunkRenderResult;
+    const ContentKey key{DomainKind::StandaloneClip, 971, 0};
+    constexpr int kSamples = 16384;
+    auto pcm = std::make_shared<juce::AudioBuffer<float>>(1, kSamples);
+    for (int i = 0; i < kSamples; ++i)
+        pcm->setSample(0, i, 0.5f);
+    const NativePcmSource native{pcm, RenderCache::kSampleRate, 0, 1};
+    const double durationSeconds =
+        TimeCoordinate::samplesToSeconds(kSamples, RenderCache::kSampleRate);
+    const auto identityGrid = TimeGridSnapshot::makeIdentity(durationSeconds);
+    if (!checkRenderContract(identityGrid != nullptr, "e1_identity_grid_failed"))
+        return false;
+
+    std::vector<TimeHandle> handles = identityGrid->handles();
+    TimeHandle warpHandle;
+    warpHandle.id = 99;
+    warpHandle.source_seconds = 0.15;
+    warpHandle.output_seconds = 0.2;
+    warpHandle.kind = HandleKind::UserAdded;
+    handles.insert(handles.begin() + 1, warpHandle);
+    const auto warpedGrid = TimeGridSnapshot::makeFromHandles(std::move(handles));
+    if (!checkRenderContract(warpedGrid != nullptr && !warpedGrid->isIdentity(),
+                             "e1_warped_grid_failed"))
+        return false;
+
+    const auto makeSnapshot = [&](std::shared_ptr<const TimeGridSnapshot> grid,
+                                  uint64_t contentRevision,
+                                  uint64_t timeGridRevision) {
+        auto snapshot = std::make_shared<EditableContentSnapshot>();
+        snapshot->audioBuffer = pcm;
+        snapshot->audioSampleRate = RenderCache::kSampleRate;
+        snapshot->audioRevision = 1;
+        snapshot->nativeSource = native;
+        snapshot->firstCanonicalSample = 0;
+        snapshot->timeGrid = std::move(grid);
+        snapshot->contentRevision = contentRevision;
+        snapshot->timeGridRevision = timeGridRevision;
+        return snapshot;
+    };
+
+    ContentRenderService service;
+    auto cache = service.getOrCreateRenderCache(key);
+    int owner = 0;
+    std::atomic<int> stage2Runs{0};
+    service.attachExecutionLease({&owner, nullptr, [&](RenderJob& job) {
+        if (job.kind != RenderJob::Kind::Stage2Rebuild)
+            return;
+        stage2Runs.fetch_add(1);
+        Stage2TimeStretchRebuilder::Request request;
+        request.contentKey = job.contentKey;
+        request.contentSnapshot = job.contentSnapshot;
+        request.audioBuffer = job.audioBuffer;
+        request.audioSampleRate = job.audioSampleRate;
+        Stage2TimeStretchRebuilder::rebuild(service, request);
+    }});
+
+    PlaybackReadSource source;
+    source.contentSnapshot = makeSnapshot(identityGrid, 1, 0);
+    source.renderCache = cache;
+    source.nativeSource = native;
+    source.canonicalBuffer = pcm;
+    source.canonicalSampleRate = RenderCache::kSampleRate;
+    source.firstCanonicalSample = 0;
+    service.publishPlaybackSource(key, source);
+
+    PlaybackReadSource published;
+    bool ok = service.getPlaybackReadSource(key, published)
+        && published.timeStretchCache == &service.getTimeStretchCache();
+    if (!checkRenderContract(ok, "e1_published_source_missing_stretch_cache"))
+        return false;
+
+    cache->reconcileFullPlanAndRequest({{0, kSamples}}, {{0, kSamples}}, 1);
+    ok = !cache->isCanonicalSettled();
+    if (!checkRenderContract(ok, "e1_stage1_not_pending"))
+        return false;
+
+    service.republishPlaybackSource(key, makeSnapshot(warpedGrid, 2, 1));
+    service.getTimeStretchCache().invalidate(key);
+    ok = service.enqueueStage2RebuildWhenCanonicalSettled(key);
+    if (!checkRenderContract(ok && !cache->isCanonicalSettled()
+                                 && stage2Runs.load() == 0
+                                 && service.renderQueueDepth() == 0,
+                             "e1_pending_request_not_saved"))
+        return false;
+
+    const auto jobs = cache->getPendingJobs();
+    if (!checkRenderContract(jobs.size() == 1 && cache->claimPendingJob(jobs.front()),
+                             "e1_stage1_claim_failed"))
+        return false;
+    const auto result = runChunkCompletion(*cache, 0, kSamples,
+                                           std::vector<float>(kSamples, 1.0f),
+                                           jobs.front().targetRevision);
+    if (!checkRenderContract(result == Result::Published && cache->isCanonicalSettled(),
+                             "e1_stage1_settle_failed"))
+        return false;
+
+    // 模拟最后一个 Stage1 chunk 的完成回调（消息线程同步入队）。
+    ok = service.enqueueStage2RebuildWhenCanonicalSettled(key);
+    service.drainRenderWorker();
+    ok = ok && stage2Runs.load() == 1;
+    if (!checkRenderContract(ok, "e1_stage2_not_generated_once"))
+        return false;
+
+    PlaybackReadSource readSource;
+    ok = service.getPlaybackReadSource(key, readSource)
+        && readSource.timeStretchCache == &service.getTimeStretchCache()
+        && readSource.contentSnapshot->contentRevision == 2
+        && readSource.contentSnapshot->timeGridRevision == 1;
+    if (!checkRenderContract(ok, "e1_published_source_not_latest_timegrid"))
+        return false;
+
+    juce::AudioBuffer<float> exported(1, kSamples);
+    exported.clear();
+    const PlaybackReadRequest request(readSource, 0, TimeCoordinate::kRenderSampleRate,
+                                      kSamples, 0.0);
+    const int wrote = readExportPlaybackAudio(request, exported, 0);
+    ok = wrote > 0 && exported.getMagnitude(0, 0, wrote) > 0.1f;
+    if (!checkRenderContract(ok, "e1_export_missing_stage2_audio"))
+        return false;
+
+    service.detachExecutionLease(&owner);
+    return true;
+}
+
+// E3：多 chunk 依赖求交结果与全量参考重算逐样本相等；远离编辑的 chunk 复用 PCM。
+bool runPreparedDependencyIntersectionContract()
+{
+    using namespace OpenTune;
+    using Access = RenderCacheLifecycleTestAccess;
+    using Result = RenderCache::ChunkRenderResult;
+    const auto baseline = RenderCache::renderCacheCurrentBytes().load(std::memory_order_acquire);
+    constexpr int kChunk = 256;
+    constexpr int kChunks = 6;
+    auto pcm = std::make_shared<juce::AudioBuffer<float>>(1, kChunk * kChunks);
+    for (int i = 0; i < pcm->getNumSamples(); ++i)
+        pcm->setSample(0, i, 0.1f + static_cast<float>(i % 17) * 0.01f);
+    const NativePcmSource native{pcm, RenderCache::kSampleRate, 0, 1};
+    std::vector<RenderCache::PlannedChunk> plan;
+    for (int i = 0; i < kChunks; ++i)
+        plan.push_back({static_cast<int64_t>(i * kChunk),
+                        static_cast<int64_t>((i + 1) * kChunk)});
+
+    const auto settleAll = [kChunk](RenderCache& cache,
+                                    const std::vector<RenderCache::PendingJob>& jobs,
+                                    float editedValue) {
+        for (const auto& job : jobs) {
+            const auto index = job.startSample / kChunk;
+            const float value = index == 2 ? editedValue : 1.0f + 0.1f * static_cast<float>(index);
+            if (!cache.claimPendingJob(job)
+                || runChunkCompletion(cache, job.startSample, job.endSampleExclusive,
+                                      std::vector<float>(static_cast<size_t>(
+                                          job.endSampleExclusive - job.startSample), value),
+                                      job.targetRevision) != Result::Published)
+                return false;
+        }
+        return true;
+    };
+    bool ok = false;
+    {
+        RenderCache cache;
+        cache.setCanonicalSource(pcm, 0, native, true);
+        cache.reconcileFullPlanAndRequest(plan, {{0, kChunk * kChunks}}, 1);
+        ok = settleAll(cache, cache.getPendingJobs(), 2.0f)
+            && cache.prepareForPlaybackSampleRate(48000.0);
+        auto before = Access::readPlayback(cache);
+        const auto beforeIt = before->prepared.find(48000.0);
+        ok = ok && beforeIt != before->prepared.end() && beforeIt->second.ready
+            && beforeIt->second.prepared->chunks.size() == kChunks;
+        if (!checkRenderContract(ok, "e3_initial_prepare_failed"))
+            return false;
+        const auto beforeChunks = beforeIt->second.prepared->chunks;
+
+        cache.reconcileFullPlanAndRequest(plan, {{kChunk * 2, kChunk * 3}}, 2);
+        const auto editJobs = cache.getPendingJobs();
+        ok = editJobs.size() == 1 && editJobs.front().startSample == kChunk * 2
+            && cache.claimPendingJob(editJobs.front())
+            && runChunkCompletion(cache, kChunk * 2, kChunk * 3,
+                                  std::vector<float>(kChunk, 9.0f),
+                                  editJobs.front().targetRevision) == Result::Published
+            && cache.isCanonicalSettled()
+            && cache.prepareForPlaybackSampleRate(48000.0);
+        if (!checkRenderContract(ok, "e3_edit_rebuild_failed"))
+            return false;
+
+        RenderCache reference;
+        reference.setCanonicalSource(pcm, 0, native, true);
+        reference.reconcileFullPlanAndRequest(plan, {{0, kChunk * kChunks}}, 2);
+        ok = settleAll(reference, reference.getPendingJobs(), 9.0f)
+            && reference.prepareForPlaybackSampleRate(48000.0);
+        if (!checkRenderContract(ok, "e3_reference_build_failed"))
+            return false;
+
+        auto after = Access::readPlayback(cache);
+        const auto afterIt = after->prepared.find(48000.0);
+        auto expected = Access::readPlayback(reference);
+        const auto expectedIt = expected->prepared.find(48000.0);
+        ok = afterIt != after->prepared.end() && expectedIt != expected->prepared.end()
+            && afterIt->second.prepared->chunks.size() == kChunks
+            && expectedIt->second.prepared->chunks.size() == kChunks;
+        for (int i = 0; ok && i < kChunks; ++i)
+            ok = *afterIt->second.prepared->chunks[i].audio
+                == *expectedIt->second.prepared->chunks[i].audio;
+        if (!checkRenderContract(ok, "e3_prepared_values_changed"))
+            return false;
+        // 尾块与编辑 chunk2 的 FIR 支撑不相交，保持原有 PCM 复用。
+        ok = afterIt->second.prepared->chunks.back().audio
+                    == beforeChunks.back().audio;
+        if (!checkRenderContract(ok, "e3_back_chunk_not_reused"))
+            return false;
+    }
+    return checkRenderContract(
+        RenderCache::renderCacheCurrentBytes().load(std::memory_order_acquire) == baseline,
+        "e3_pcm_not_reclaimed");
+}
+
+// E4：prepared 读取按实际依赖键校验。局部编辑未重新发布 prepared 时，未编辑
+// chunk 继续播放已处理音频；编辑已发布但重建失败时，仅编辑及其依赖相邻 chunk
+// 失效，远处未编辑 chunk 继续有效。
+bool runPreparedDependencyValidityContract()
+{
+    using namespace OpenTune;
+    using Access = RenderCacheLifecycleTestAccess;
+    using Result = RenderCache::ChunkRenderResult;
+    const auto baseline = RenderCache::renderCacheCurrentBytes().load(std::memory_order_acquire);
+    struct LimitRestore {
+        size_t previous;
+        ~LimitRestore() {
+            RenderCache::renderCachePcmLimitBytes().store(previous, std::memory_order_release);
+        }
+    } restore{RenderCache::renderCachePcmLimitBytes().load(std::memory_order_acquire)};
+    auto& limit = RenderCache::renderCachePcmLimitBytes();
+
+    constexpr int kChunks = 6;
+    auto pcm = std::make_shared<juce::AudioBuffer<float>>(1, 256 * kChunks);
+    for (int i = 0; i < pcm->getNumSamples(); ++i)
+        pcm->setSample(0, i, 1.0f);
+    const NativePcmSource native{pcm, RenderCache::kSampleRate, 0, 1};
+    std::vector<RenderCache::PlannedChunk> plan;
+    for (int i = 0; i < kChunks; ++i)
+        plan.push_back({static_cast<int64_t>(i * 256), static_cast<int64_t>((i + 1) * 256)});
+    const auto completeAt = [](RenderCache& cache, int64_t start, int64_t end, float value) {
+        const auto jobs = cache.getPendingJobs();
+        for (const auto& job : jobs) {
+            if (job.startSample != start)
+                continue;
+            return cache.claimPendingJob(job)
+                && runChunkCompletion(cache, start, end,
+                                      std::vector<float>(static_cast<size_t>(end - start), value),
+                                      job.targetRevision) == Result::Published;
+        }
+        return false;
+    };
+    bool ok = false;
+    {
+        RenderCache cache;
+        cache.setCanonicalSource(pcm, 0, native, true);
+        cache.reconcileFullPlanAndRequest(plan, {{0, 256 * kChunks}}, 1);
+        ok = true;
+        for (int i = 0; ok && i < kChunks; ++i)
+            ok = completeAt(cache, i * 256, (i + 1) * 256,
+                            i == 0 ? 2.0f : 1.0f + 0.1f * static_cast<float>(i));
+        ok = ok && cache.prepareForPlaybackSampleRate(48000.0);
+        if (!checkRenderContract(ok, "e4_setup_failed"))
+            return false;
+
+        // 局部编辑待 Stage1：播放源版本已是 2，prepared 仍是版本 1。
+        cache.reconcileFullPlanAndRequest(plan, {{0, 256}}, 2);
+        {
+            auto published = Access::readPlayback(cache);
+            const auto viewIt = published->prepared.find(48000.0);
+            ok = viewIt != published->prepared.end() && viewIt->second.ready
+                && viewIt->second.prepared->chunks.size() == kChunks;
+            if (!checkRenderContract(ok, "e4_pending_prepared_missing"))
+                return false;
+            const auto& chunk = viewIt->second.prepared->chunks.back();
+            const int samples = static_cast<int>(chunk.endSampleExclusive - chunk.startSample);
+            juce::AudioBuffer<float> destination(1, samples);
+            destination.clear();
+            cache.overlayPreparedAudio(destination, 0, samples, chunk.startSample, 48000.0, 2);
+            ok = destination.getMagnitude(0, 0, samples) > 0.5f;
+            if (!checkRenderContract(ok, "e4_edited_pending_dropped_unedited_chunk"))
+                return false;
+        }
+
+        // 编辑结算时只够分配新 canonical chunk，prepared 重建因预算失败：
+        // canonical 前进到版本 2，旧 prepared 保留但 ready=false。
+        limit.store(RenderCache::renderCacheCurrentBytes().load(std::memory_order_acquire) + 1100,
+                    std::memory_order_release);
+        ok = completeAt(cache, 0, 256, 4.0f);
+        {
+            auto published = Access::readPlayback(cache);
+            const auto viewIt = published->prepared.find(48000.0);
+            ok = ok && published->canonical->chunks.size() == kChunks
+                && published->canonical->chunks.front().audio->front() == 4.0f
+                && viewIt != published->prepared.end() && !viewIt->second.ready
+                && viewIt->second.prepared->chunks.size() == kChunks;
+            if (!checkRenderContract(ok, "e4_failed_prepared_rebuild_setup_failed"))
+                return false;
+            const auto& chunks = viewIt->second.prepared->chunks;
+            const int editedSamples =
+                static_cast<int>(chunks[0].endSampleExclusive - chunks[0].startSample);
+            const int keptSamples =
+                static_cast<int>(chunks.back().endSampleExclusive - chunks.back().startSample);
+            juce::AudioBuffer<float> editedDestination(1, editedSamples);
+            juce::AudioBuffer<float> keptDestination(1, keptSamples);
+            editedDestination.clear();
+            keptDestination.clear();
+            cache.overlayPreparedAudio(editedDestination, 0, editedSamples,
+                                       chunks[0].startSample, 48000.0, 2);
+            cache.overlayPreparedAudio(keptDestination, 0, keptSamples,
+                                       chunks.back().startSample, 48000.0, 2);
+            ok = editedDestination.getMagnitude(0, 0, editedSamples) == 0.0f
+                && keptDestination.getMagnitude(0, 0, keptSamples) > 0.5f;
+            if (!checkRenderContract(ok, "e4_dependency_key_not_used_on_read"))
+                return false;
+        }
+    }
+    return checkRenderContract(
+        RenderCache::renderCacheCurrentBytes().load(std::memory_order_acquire) == baseline,
+        "e4_pcm_not_reclaimed");
+}
+
 int runChild(int argc, char** argv)
 {
     juce::ignoreUnused(argc, argv);
@@ -1893,6 +2404,10 @@ int runChild(int argc, char** argv)
     if (!runLargePlanQueuedRevisionReplacementContract() || !runStage2QueuedReplacementContract()
         || !runRenderFailureNotificationContract())
         return 1;
+    if (!runOrderedRenderQueueContract())
+        return 1;
+    if (!runVocoderPublishOwnershipContract())
+        return 1;
     if (!runBoundaryIdentityPublishesRawContract())
         return 1;
     if (!runClaimBeyondAudioSettlesFailureContract())
@@ -1904,6 +2419,9 @@ int runChild(int argc, char** argv)
     if (!runNonIdentityPreparedOutputContract())
         return 1;
     if (!runPreparedFailureRetryContract())
+        return 1;
+    if (!runStage2PendingTimeGridContract() || !runPreparedDependencyIntersectionContract()
+        || !runPreparedDependencyValidityContract())
         return 1;
     OpenTuneTest::trace("RenderRuntimeLifecycleTests", "render_cache_capacity_passed", {
         {"renderCacheBytes", OpenTuneTest::jsonNumber(static_cast<long long>(

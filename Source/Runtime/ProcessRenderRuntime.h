@@ -358,6 +358,10 @@ struct RenderCommitProbe
 };
 void recordRenderCommitSrcHook() noexcept;
 void recordRenderCommitCandidatePcmHook(const float* pcm) noexcept;
+bool testPreparePublishedAudioFromSynthesis(int64_t publishSampleCount,
+                                            int64_t synthSampleCount,
+                                            std::vector<float>&& synthesizedAudio,
+                                            std::vector<float>& publishedAudio);
 #endif
 
 } // namespace OpenTune

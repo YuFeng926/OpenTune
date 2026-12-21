@@ -140,7 +140,6 @@ void NoteDragState::clear()
     anchorNoteIndex = -1;
     isDraggingNotes = false;
     lastAuditionTargetHz = 0.0f;
-    previewCurve.reset();
 }
 
 void NoteResizeState::clear()
@@ -185,12 +184,20 @@ void FrameSelection::merge(const FrameSelection& other)
         addRange(r.first, r.second);
 }
 
+void NoteInteractionDraft::rebuildNoteIndex()
+{
+    noteIndex = std::make_shared<const NoteIndex>(NoteIndex::build(workingNotes));
+}
+
 void NoteInteractionDraft::clear()
 {
     active = false;
     expectedNotesRevision = 0;
-    baselineNotes.clear();
+    plannedContentRevision = 0;
+    baselineSnapshot.reset();
     workingNotes.clear();
+    noteIndex.reset();
+    correctionPlan.reset();
 }
 
 void EmptySpaceMouseIntent::clear()
