@@ -135,6 +135,8 @@ OTCP 错误返回 `isError: true`，`error.source` 为 `otcp`，保留原始 `co
 | `not_sent` | 业务请求尚未发送，可依据错误修正参数、实例或连接条件 |
 | `unknown` | 请求已发送，回复缺失；先读回工程、任务或文件状态，再决定下一步 |
 
+工具输入的 schema 只描述成员名、类型、必填与说明；数值范围、长度、唯一性与组合约束由 OpenTune 的参数解析器校验，违反时返回 OTCP `INVALID_ARGUMENT`（`source: "otcp"`）。
+
 同一 MCP 进程按实例复用一个认证连接，默认保留一个在途位置给 `job_cancel`。实例默认支持 4 个认证会话，第五个客户端获得原始 `BUSY(session_limit)`。连接断开后，下一次新调用重新发现并认证；已发送请求的执行状态保持 `unknown`。
 
 stdin EOF、transport 关闭及 SIGINT/SIGTERM 释放 MCP 连接。退出 OpenTune 使用显式工具 `app_quit`。首次使用应用时，关闭 onboarding 会触发现有示例工程导览，`ui_get_state` 显示其 busy 状态。

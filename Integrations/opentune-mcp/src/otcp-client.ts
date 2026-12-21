@@ -2,7 +2,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import { createConnection, type Socket } from 'node:net';
 import { z } from 'zod';
-import { Discovery, type DiscoveryRecord } from './discovery.js';
+import { Discovery, flavor, instanceId, pid, serverProof, type DiscoveryRecord } from './discovery.js';
 import { AdapterError, OtcpError } from './errors.js';
 
 const response = z.object({
@@ -10,8 +10,7 @@ const response = z.object({
   error: z.object({ code: z.number().int(), message: z.string(), data: z.unknown().optional() }).optional(),
 }).refine(v => Object.hasOwn(v, 'result') !== Object.hasOwn(v, 'error'));
 const hello = z.object({
-  instanceId: z.string(), pid: z.number().int(), protocol: z.string(), flavor: z.string(),
-  serverProof: z.string(), capabilities: z.array(z.string()),
+  instanceId, pid, protocol: z.string(), flavor, serverProof, capabilities: z.array(z.string()),
   limits: z.object({
     maxLineBytes: z.number().int().positive(), maxInFlightPerSession: z.number().int().min(2),
   }),
@@ -46,7 +45,7 @@ class Connection {
           const proof = Buffer.from(h.serverProof);
           if (proof.length !== expected.length || !timingSafeEqual(proof, expected))
             throw new AdapterError('AUTHENTICATION_FAILED', 'OpenTune server identity verification failed.');
-          if (h.instanceId !== record.instanceId || h.pid !== record.pid || h.protocol !== '2.0' || h.flavor !== 'standalone')
+          if (h.instanceId !== record.instanceId || h.pid !== record.pid || h.protocol !== '2.0')
             throw new AdapterError('INSTANCE_CHANGED', 'OpenTune handshake does not match the selected instance.');
           this.capabilities = new Set(h.capabilities);
           this.maxLineBytes = h.limits.maxLineBytes;

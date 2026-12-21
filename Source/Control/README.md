@@ -32,6 +32,7 @@
    `ControlServer`、`ControlSocket`、`ControlDiscovery`、`ControlLogTail`）。
 2. **方法表**：`ControlDispatcher` 是监听器的请求处理器，`Ops/OpsRegistry` 是方法表与共享的读取助手。
    参数在连接线程上按形状与范围校验；产品状态只在消息线程上访问，`ControlOpContext` 拒绝其他线程。
+   参数约束只由本目录的解析器定义一次；`Integrations/opentune-mcp` 的工具 schema 只描述成员名、类型、必填与说明，不重复范围和组合约束。
 3. **作业注册表**：`ControlJobs` 只保存 id、种类、状态、进度、结果、取消标记与保留期。
 4. **适配**：`Ops/**` 与 `Edit/**` 把协议参数换成一个产品命令调用，再把返回值、撤销身份和写入信封
    转成 wire 结果。适配层调用产品共享规划器与命令，不排队、不重试。

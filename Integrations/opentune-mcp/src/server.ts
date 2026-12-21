@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import { Discovery } from './discovery.js';
+import { Discovery, instanceListOutput } from './discovery.js';
 import { AdapterError, OtcpError } from './errors.js';
 import { OtcpClient } from './otcp-client.js';
 import { readTools } from './tools/read.js';
@@ -50,9 +50,7 @@ export function createServer(discovery: Discovery, client = new OtcpClient(disco
   server.registerTool('instances_list', {
     description: 'List local OpenTune discovery records and invalid-file statuses. Records mean discovered; business calls authenticate the selected instance. Credentials stay internal.',
     inputSchema: z.strictObject({}),
-    outputSchema: z.object({ instances: z.array(z.object({ instanceId: z.string(), pid: z.number(), appVersion: z.string(),
-      build: object, flavor: z.literal('standalone'), startedAtMs: z.number(), connectionState: z.literal('discovered'),
-    })).optional(), issues: z.array(z.object({ file: z.string(), status: z.string() })).optional(), error: errorSchema.optional() }),
+    outputSchema: instanceListOutput.extend({ error: errorSchema.optional() }),
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, async () => {
     try { return toolResult(await discovery.list()); }

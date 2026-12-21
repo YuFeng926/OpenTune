@@ -7,17 +7,30 @@ import { z } from 'zod';
 import { AdapterError } from './errors.js';
 
 const secret = z.string().regex(/^(?:[0-9a-f]{2}){16,64}$/);
+export const instanceId = z.string().min(1).max(128);
+export const pid = z.number().int().positive();
+export const flavor = z.literal('standalone');
+export const serverProof = secret;
+export const build = z.object({ commit: z.string().regex(/^[0-9a-f]{40}$/), tag: z.string().nullable() });
 const recordSchema = z.object({
   protocolMajors: z.array(z.number().int()).refine(v => v.includes(2)),
-  instanceId: z.string().min(1).max(128), pid: z.number().int().positive(),
+  instanceId, pid,
   processStartTimeMs: z.number().int().nonnegative(),
-  port: z.number().int().min(1).max(65535), token: secret, serverProof: secret,
+  port: z.number().int().min(1).max(65535), token: secret, serverProof,
   launchNonce: z.string().nullable(), appVersion: z.string().min(1).max(64),
-  build: z.object({ commit: z.string().regex(/^[0-9a-f]{40}$/), tag: z.string().nullable() }),
+  build,
   buildTag: z.string().nullable(), sourceUrl: z.string(),
-  startedAtMs: z.number().int().nonnegative(), flavor: z.literal('standalone'),
+  startedAtMs: z.number().int().nonnegative(), flavor,
 });
 export type DiscoveryRecord = z.infer<typeof recordSchema>;
+const issue = z.object({ file: z.string(), status: z.string() });
+export const instanceOutput = z.object({
+  instanceId: z.string(), pid: z.number(), appVersion: z.string(),
+  build: z.record(z.string(), z.unknown()), flavor, startedAtMs: z.number(), connectionState: z.literal('discovered'),
+});
+export const instanceListOutput = z.object({
+  instances: z.array(instanceOutput).optional(), issues: z.array(issue).optional(),
+});
 
 export function discoveryDirectory(override?: string, env = process.env, platform = process.platform): string {
   const paths = platform === 'win32' ? path.win32 : path.posix;
