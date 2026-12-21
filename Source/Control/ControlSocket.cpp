@@ -72,6 +72,16 @@ NativeSocket createStreamSocket()
     // handle, so a send from a completing thread would wait for the connection thread's poll.
     return WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
 }
+
+NativeSocket createDatagramSocket()
+{
+    // Loopback wakeup channel: non-inheritable, like the stream sockets.
+    const NativeSocket socket = WSASocketW(AF_INET, SOCK_DGRAM, IPPROTO_UDP, nullptr, 0,
+                                           WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+    if (socket != INVALID_SOCKET)
+        SetHandleInformation(reinterpret_cast<HANDLE>(socket), HANDLE_FLAG_INHERIT, 0);
+    return socket;
+}
 #else
 using NativeSocket = int;
 constexpr NativeSocket INVALID_SOCKET = -1;
@@ -124,6 +134,14 @@ NativeSocket createStreamSocket()
         setsockopt(socket, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
 #endif
     }
+    return socket;
+}
+
+NativeSocket createDatagramSocket()
+{
+    const NativeSocket socket = ::socket(AF_INET, SOCK_DGRAM, 0);
+    if (socket >= 0)
+        makeCloseOnExec(socket);
     return socket;
 }
 #endif
@@ -274,26 +292,51 @@ bool ControlSocket::peerIsLoopback() const
     return (ntohl(address.sin_addr.s_addr) >> 24) == 127u;
 }
 
-int ControlSocket::poll(bool wantRead, bool wantWrite, int timeoutMs) const
+int ControlSocket::poll(bool wantRead, bool wantWrite, int timeoutMs, const ControlSocket* wakeupSocket) const
 {
     if (!isValid())
         return -1;
 #if defined(_WIN32)
-    WSAPOLLFD entry{};
-    entry.fd = toNative(handle_);
-    entry.events = static_cast<SHORT>((wantRead ? POLLRDNORM : 0) | (wantWrite ? POLLWRNORM : 0));
-    if (entry.events == 0) {
-        Sleep(static_cast<DWORD>(timeoutMs));
+    WSAPOLLFD entries[2]{};
+    int entryCount = 0;
+    int mainIndex = -1;
+    const short mainEvents = static_cast<short>((wantRead ? POLLRDNORM : 0) | (wantWrite ? POLLWRNORM : 0));
+    // WSAPoll rejects a zero events mask, so the main socket is only polled when read or write is
+    // requested; error conditions are still reported without being requested.
+    if (mainEvents != 0) {
+        mainIndex = entryCount++;
+        entries[mainIndex].fd = toNative(handle_);
+        entries[mainIndex].events = mainEvents;
+    }
+    int wakeupIndex = -1;
+    if (wakeupSocket != nullptr) {
+        wakeupIndex = entryCount++;
+        entries[wakeupIndex].fd = toNative(wakeupSocket->handle_);
+        entries[wakeupIndex].events = POLLRDNORM;
+    }
+    if (entryCount == 0) {
+        // No requested event and no wakeup socket: the no-event wait stays a plain sleep.
+        Sleep(timeoutMs < 0 ? INFINITE : static_cast<DWORD>(timeoutMs));
         return 0;
     }
-    const int count = WSAPoll(&entry, 1, timeoutMs);
+    const int count = WSAPoll(entries, static_cast<ULONG>(entryCount), timeoutMs < 0 ? -1 : timeoutMs);
     if (count == SOCKET_ERROR)
         return -1;
     const short readFlags = POLLRDNORM | POLLRDBAND;
     const short writeFlags = POLLWRNORM;
 #else
-    pollfd entry{toNative(handle_), static_cast<short>((wantRead ? POLLIN : 0) | (wantWrite ? POLLOUT : 0)), 0};
-    const int count = ::poll(&entry, 1, timeoutMs);
+    pollfd entries[2]{};
+    const int mainIndex = 0;
+    entries[mainIndex].fd = toNative(handle_);
+    entries[mainIndex].events = static_cast<short>((wantRead ? POLLIN : 0) | (wantWrite ? POLLOUT : 0));
+    int wakeupIndex = -1;
+    int entryCount = 1;
+    if (wakeupSocket != nullptr) {
+        wakeupIndex = entryCount++;
+        entries[wakeupIndex].fd = toNative(wakeupSocket->handle_);
+        entries[wakeupIndex].events = POLLIN;
+    }
+    const int count = ::poll(entries, static_cast<nfds_t>(entryCount), timeoutMs < 0 ? -1 : timeoutMs);
     if (count < 0)
         return errno == EINTR ? 0 : -1;
     const short readFlags = POLLIN;
@@ -302,12 +345,20 @@ int ControlSocket::poll(bool wantRead, bool wantWrite, int timeoutMs) const
     if (count == 0)
         return 0;
     int result = 0;
-    if ((entry.revents & readFlags) != 0)
-        result |= readable;
-    if ((entry.revents & writeFlags) != 0)
-        result |= writable;
-    if ((entry.revents & (POLLHUP | POLLERR | POLLNVAL)) != 0)
-        result |= hangUp | readable;
+    if (mainIndex >= 0) {
+        const short revents = entries[mainIndex].revents;
+        if ((revents & readFlags) != 0)
+            result |= readable;
+        if ((revents & writeFlags) != 0)
+            result |= writable;
+        if ((revents & (POLLHUP | POLLERR | POLLNVAL)) != 0)
+            result |= hangUp | readable;
+    }
+    if (wakeupIndex >= 0) {
+        const short revents = entries[wakeupIndex].revents;
+        if ((revents & (readFlags | POLLHUP | POLLERR | POLLNVAL)) != 0)
+            result |= wakeupReadable;
+    }
     return result;
 }
 
@@ -370,6 +421,78 @@ void ControlSocket::close()
     if (!isValid())
         return;
     closeNative(toNative(std::exchange(handle_, invalidHandle)));
+}
+
+ControlWakeup::~ControlWakeup()
+{
+    close();
+}
+
+std::shared_ptr<ControlWakeup> ControlWakeup::create(std::string& error)
+{
+    const NativeSocket socket = createDatagramSocket();
+    if (socket == INVALID_SOCKET) {
+        error = "cannot create the wakeup socket (error " + std::to_string(lastSocketError()) + ")";
+        return nullptr;
+    }
+    ControlSocket wakeupSocket(fromNative(socket));
+    if (!makeNonBlocking(socket)) {
+        error = "cannot make the wakeup socket non-blocking (error " + std::to_string(lastSocketError()) + ")";
+        return nullptr;
+    }
+    sockaddr_in address{};
+    if (!loopbackAddress(address, 0)) {
+        error = "cannot form the loopback address";
+        return nullptr;
+    }
+    if (::bind(socket, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0) {
+        error = "cannot bind the wakeup socket to 127.0.0.1 (error " + std::to_string(lastSocketError()) + ")";
+        return nullptr;
+    }
+    sockaddr_in bound{};
+#if defined(_WIN32)
+    int boundLength = sizeof(bound);
+#else
+    socklen_t boundLength = sizeof(bound);
+#endif
+    if (getsockname(socket, reinterpret_cast<sockaddr*>(&bound), &boundLength) != 0 || bound.sin_family != AF_INET
+        || bound.sin_port == 0) {
+        error = "cannot read the wakeup socket address (error " + std::to_string(lastSocketError()) + ")";
+        return nullptr;
+    }
+    sockaddr_in self{};
+    if (!loopbackAddress(self, ntohs(bound.sin_port))) {
+        error = "cannot form the loopback address";
+        return nullptr;
+    }
+    if (::connect(socket, reinterpret_cast<const sockaddr*>(&self), sizeof(self)) != 0) {
+        error = "cannot connect the wakeup socket (error " + std::to_string(lastSocketError()) + ")";
+        return nullptr;
+    }
+    auto wakeup = std::shared_ptr<ControlWakeup>(new ControlWakeup());
+    wakeup->socket_ = std::move(wakeupSocket);
+    return wakeup;
+}
+
+void ControlWakeup::signal()
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    const char byte = 1;
+    // One byte per signal: a full socket already has a pending wakeup, a closed one is a no-op.
+    socket_.send(&byte, 1);
+}
+
+void ControlWakeup::drain()
+{
+    char buffer[64];
+    while (socket_.receive(buffer, sizeof(buffer)) > 0) {
+    }
+}
+
+void ControlWakeup::close()
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    socket_.close();
 }
 
 } // namespace OpenTune

@@ -6,6 +6,7 @@
 #include "ControlProtocol.h"
 #include "ControlSocket.h"
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -23,31 +24,36 @@ struct ControlSessionChannel;
 /**
  * Completion handle of one request given to a ControlRequestHandler.
  *
- * Copies share one state. The first respond call sends the response and ends the request's in-flight
- * slot; later calls are ignored. If the last copy is destroyed without a response, the server sends
- * INTERNAL (executed true), so that a lost request never occupies a slot forever. When the connection
- * has closed meanwhile, the response is discarded. A response
- * longer than maxLineBytes is replaced by INTERNAL, because the server never sends such a line.
+ * Copies share one state. The first respond call queues the response for the connection thread and
+ * ends the request's in-flight slot; later calls are ignored. If the last copy is destroyed without
+ * a response, INTERNAL (executed true) is queued, so that a lost request never occupies a slot
+ * forever. When the connection has already closed meanwhile, the response is discarded and a send
+ * callback runs on the calling thread. The connection thread is the only encoder and writer of
+ * responses: a response longer than maxLineBytes is replaced by INTERNAL, because the server never
+ * sends such a line.
  *
  * Threading: usable from any thread; never blocks on the network.
  */
 class ControlCompletion
 {
 public:
-    /** Called exactly once, after the final response's whole line including LF left the connection, or
-        when sending ended early because the send failed or the connection closed. */
+    /** Called exactly once, on the connection thread, after the final response's whole line including
+        LF left the connection, or when sending ended early because the send failed or the connection
+        closed. If the connection was already closed when respondFinalResult was called, it runs
+        immediately on the calling thread. Always runs outside the channel mutex. */
     using SendCallback = std::function<void()>;
 
-    /** Sends {"result": result}; result must be an object. */
+    /** Queues {"result": result}; result must be an object. */
     void respondResult(const JsonValue& result) const;
 
-    /** Final response of the connection. Calls sent once its own terminal state is reached (written for
-        the whole line including LF, or when sending ends by failure or closure), and never twice. Runs
-        outside the channel mutex. The connection uses its existing bounded final flush and closes,
-        including when the peer stops reading. */
+    /** Queues the final response of the connection. Calls sent once its own terminal state is
+        reached (written for the whole line including LF, or when sending ends by failure or closure),
+        and never twice. The connection thread encodes and sends it after every reply queued before
+        it, then uses its existing bounded final flush and closes, including when the peer stops
+        reading. */
     void respondFinalResult(const JsonValue& result, SendCallback sent) const;
 
-    /** Sends an error response (see controlErrorResponse for the rules on detail). */
+    /** Queues an error response (see controlErrorResponse for the rules on detail). */
     void respondError(std::string_view kind, std::string_view reason, std::string_view detail, bool executed,
                       std::optional<bool> retryable = std::nullopt, const JsonValue* extraData = nullptr) const;
 
@@ -124,9 +130,13 @@ struct ControlServerConfig
  * by the operating system, applies the checks before authentication and validates session.hello,
  * enforces NDJSON framing, request order and connection limits, and writes and deletes the discovery file.
  *
- * One accepting thread and one thread per connection. Every network wait is a poll of at most 250 ms
- * that also checks the stop flag, and all sockets are non-blocking, so stop() finishes within a
- * bound even while clients are silent, slow or not reading.
+ * One accepting thread and one thread per connection. Each connection thread is the only encoder and
+ * writer of its responses; completion handles only queue a structured reply and wake the connection
+ * thread through its wakeup socket. Every network wait uses an absolute deadline and a wakeup
+ * socket: the accepting thread waits without a deadline and stop() wakes it; each connection waits
+ * for socket readability/writability, its hello or idle deadline and its wakeup socket, which stop()
+ * also signals. All sockets are non-blocking, so stop() finishes within a bound even while clients
+ * are silent, slow or not reading.
  *
  * Threading: start() and stop() are called from one owner thread (in OpenTune the message thread).
  * The accessors are thread-safe.
@@ -150,16 +160,26 @@ public:
     bool start(std::string& error);
 
     /**
-     * Sets the stop flag (new requests are answered with SHUTTING_DOWN
-     * and nothing new is accepted), tells the handler (serverStopping()), then lets every session
-     * answer the lines that already arrived, send its pending output for a bounded time and close
-     * (responses of requests still in flight after that are discarded). Joins the threads with a
-     * bounded wait and deletes the discovery file. Idempotent.
+     * Sets the stop flag (new requests are answered with SHUTTING_DOWN and nothing new is accepted),
+     * wakes the accepting thread, tells the handler (serverStopping()), wakes every connection
+     * thread, then lets every session answer the lines that already arrived, send its pending output
+     * for a bounded time and close (responses of requests still in flight after that are discarded).
+     * Joins the threads with a bounded wait and deletes the discovery file. Idempotent.
      */
     void stop();
 
     /** The instance id (not secret), empty before start(). */
     std::string instanceId() const;
+
+    /** For tests: how many waits of the accepting thread and of the connection handshake/session
+        loops ended because their poll returned 0 (deadline reached), not because an event woke
+        them. A silent instance keeps both at 0. */
+    struct WaitStats
+    {
+        std::uint64_t listenerDeadlineWakes = 0;
+        std::uint64_t connectionDeadlineWakes = 0;
+    };
+    WaitStats waitStats() const;
 
     /** Internal: state shared with the connection threads, and one connection thread. */
     struct Shared;

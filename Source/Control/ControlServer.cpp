@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <climits>
 #include <condition_variable>
 #include <deque>
 #include <unordered_set>
@@ -20,8 +21,6 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-/** Longest single network wait; every wait also checks the stop flag at least this often. */
-constexpr int kPollIntervalMs = 250;
 /** Bytes read from a connection at a time. */
 constexpr std::size_t kReadChunkBytes = 64 * 1024;
 /** While more response bytes than this wait to be sent, the server stops reading requests. */
@@ -38,17 +37,21 @@ constexpr std::size_t kCloseDrainBytes = 64 * 1024;
 /** How long stop() waits for connection threads before it detaches the ones still running. */
 constexpr int kStopJoinTimeoutMs = 2000;
 static_assert(kStopFlushMs < kCloseFlushMs, "closing for a stop must not wait longer than a normal close");
-static_assert(kPollIntervalMs + kStopFlushMs < kStopJoinTimeoutMs,
-              "a connection must notice the stop and close before stop() stops waiting for it");
+static_assert(kStopFlushMs < kStopJoinTimeoutMs,
+              "a connection must close for a stop before stop() stops waiting for it");
 /** Size of the 128-bit values and of the token, in bytes. */
 constexpr std::size_t kTokenBytes = 32;
 constexpr std::size_t kServerProofBytes = 16;
 constexpr std::size_t kInstanceIdBytes = 16;
 
+/** Milliseconds from now until deadline: 0 when it has passed, otherwise the remaining time
+    (clamped to INT_MAX for poll, without a periodic upper bound). */
 int millisecondsUntil(Clock::time_point deadline)
 {
     const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
-    return remaining <= 0 ? 0 : static_cast<int>(std::min<long long>(remaining + 1, kPollIntervalMs));
+    if (remaining <= 0)
+        return 0;
+    return static_cast<int>(std::min<long long>(remaining + 1, INT_MAX));
 }
 
 } // namespace
@@ -70,6 +73,12 @@ struct ControlServer::Shared
     /** Set by stop() after the handler ended its waiting requests: sessions answer what already
         arrived, send their pending output and close. */
     std::atomic<bool> closing{false};
+    /** Wakes the accepting thread out of its wait when the server stops. */
+    std::shared_ptr<ControlWakeup> listenerWakeup;
+    /** Network waits of the accepting thread / of the connection threads that ended at their
+        absolute deadline (poll returned 0). */
+    std::atomic<std::uint64_t> listenerDeadlineWakes{0};
+    std::atomic<std::uint64_t> connectionDeadlineWakes{0};
 
     mutable std::mutex mutex;
     std::condition_variable connectionFinished;
@@ -89,120 +98,44 @@ struct ControlServer::Connection
 {
     std::thread thread;
     std::atomic<bool> finished{false};
+    /** Wakes this connection's worker when a reply is queued or the server stops. */
+    std::shared_ptr<ControlWakeup> wakeup;
 };
 
-/** Output side of one connection, shared with the completions of its requests. */
+/**
+ * State of one connection shared with the completions of its requests. The connection thread is
+ * the only encoder and writer of responses; completions only enqueue structured replies here and
+ * signal the connection's wakeup socket.
+ */
 struct ControlSessionChannel
 {
+    /** One structured response waiting for the connection thread to encode and send it. */
+    struct Reply
+    {
+        ControlRequestId id;
+        bool isError = false;
+        JsonValue result;
+        std::string kind;
+        std::string reason;
+        std::string detail;
+        bool executed = false;
+        std::optional<bool> retryable;
+        std::optional<JsonValue> extraData;
+        /** Carries the connection's send callback: the connection closes after sending it. */
+        ControlCompletion::SendCallback sent;
+    };
+
     std::mutex mutex;
-    /** The connection thread's socket while it may be written; nullptr once closing. */
-    ControlSocket* socket = nullptr;
     /** False once the connection closes: later responses are discarded. */
     bool open = true;
     /** True after a send failed. */
     bool broken = false;
-    std::string pending;
-    std::size_t pendingSent = 0;
-    struct SendNotice
-    {
-        std::size_t end;
-        ControlCompletion::SendCallback callback;
-    };
-    std::deque<SendNotice> notices;
-    bool finalReply = false;
+    /** Replies queued by completions for the connection thread. */
+    std::deque<Reply> replies;
     std::unordered_set<std::string> inFlight;
     Clock::time_point lastActivity = Clock::now();
-    int maxLineBytes = 0;
-
-    std::size_t unsentBytesLocked() const { return pending.size() - pendingSent; }
-
-    /** Sends as much of the pending output as the socket takes without blocking. */
-    void flush()
-    {
-        std::vector<ControlCompletion::SendCallback> ready;
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            while (socket != nullptr && !broken && pendingSent < pending.size()) {
-                const long sent = socket->send(pending.data() + pendingSent, pending.size() - pendingSent);
-                if (sent == ControlSocket::wouldBlock)
-                    break;
-                if (sent <= 0) {
-                    broken = true;
-                    break;
-                }
-                pendingSent += static_cast<std::size_t>(sent);
-            }
-            while (!notices.empty() && (notices.front().end <= pendingSent || broken)) {
-                ready.push_back(std::move(notices.front().callback));
-                notices.pop_front();
-            }
-            if (pendingSent == pending.size()) {
-                pending.clear();
-                pendingSent = 0;
-            } else if (pendingSent > kOutputHighWaterBytes) {
-                for (auto& notice : notices)
-                    notice.end -= pendingSent;
-                pending.erase(0, pendingSent);
-                pendingSent = 0;
-            }
-        }
-        for (auto& callback : ready)
-            callback();
-    }
-
-    void queueLineLocked(std::string_view line)
-    {
-        if (!open || broken)
-            return;
-        pending.append(line.data(), line.size());
-        pending += '\n';
-    }
-
-    void sendLine(std::string_view line)
-    {
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            queueLineLocked(line);
-        }
-        flush();
-    }
-
-    /** Ends a request's in-flight slot and sends its response. */
-    void complete(const std::string& idKey, const std::string& line, ControlCompletion::SendCallback sent)
-    {
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            inFlight.erase(idKey);
-            if (inFlight.empty())
-                lastActivity = Clock::now();
-            queueLineLocked(line);
-            if (sent && open && !broken) {
-                finalReply = true;
-                notices.push_back({pending.size(), std::move(sent)});
-                sent = {};
-            }
-        }
-        flush();
-        // Without a notice the line was queued on a connection that is already closing or broken: that
-        // closed connection is this callback's terminal state, so it runs here, once.
-        if (sent)
-            sent();
-    }
-
-    void close()
-    {
-        std::deque<SendNotice> closed;
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            open = false;
-            socket = nullptr;
-            pending.clear();
-            pendingSent = 0;
-            closed.swap(notices);
-        }
-        for (auto& notice : closed)
-            notice.callback();
-    }
+    /** Signaled by completions after they queued a reply. */
+    std::shared_ptr<ControlWakeup> wakeup;
 };
 
 struct ControlCompletion::State
@@ -216,14 +149,57 @@ struct ControlCompletion::State
     ~State()
     {
         if (!done.exchange(true))
-            deliver(controlErrorResponse(id, "INTERNAL", {}, "the request ended without a response", true));
+            deliverError("INTERNAL", {}, "the request ended without a response", true, std::nullopt, nullptr);
     }
 
-    void deliver(std::string line, ControlCompletion::SendCallback sent = {})
+    void deliverResult(const JsonValue& result, ControlCompletion::SendCallback sent)
     {
-        if (line.size() > static_cast<std::size_t>(channel->maxLineBytes))
-            line = controlErrorResponse(id, "INTERNAL", {}, "the response would exceed maxLineBytes", true);
-        channel->complete(idKey, line, std::move(sent));
+        ControlSessionChannel::Reply reply;
+        reply.id = id;
+        reply.result = result;
+        enqueue(std::move(reply), std::move(sent));
+    }
+
+    void deliverError(std::string_view kind, std::string_view reason, std::string_view detail, bool executed,
+                      std::optional<bool> retryable, const JsonValue* extraData)
+    {
+        ControlSessionChannel::Reply reply;
+        reply.id = id;
+        reply.isError = true;
+        reply.kind = std::string(kind);
+        reply.reason = std::string(reason);
+        reply.detail = std::string(detail);
+        reply.executed = executed;
+        reply.retryable = retryable;
+        if (extraData != nullptr)
+            reply.extraData = *extraData;
+        enqueue(std::move(reply), {});
+    }
+
+    /** Ends this request's in-flight slot and hands the reply to the connection thread. When the
+        connection is already closed or broken, the reply is dropped and a send callback runs here,
+        once; otherwise the connection thread encodes, sends and wakes the callback. */
+    void enqueue(ControlSessionChannel::Reply reply, ControlCompletion::SendCallback sent)
+    {
+        ControlCompletion::SendCallback immediate;
+        bool queued = false;
+        {
+            std::lock_guard<std::mutex> lock(channel->mutex);
+            channel->inFlight.erase(idKey);
+            if (channel->inFlight.empty())
+                channel->lastActivity = Clock::now();
+            if (channel->open && !channel->broken) {
+                reply.sent = std::move(sent);
+                channel->replies.push_back(std::move(reply));
+                queued = true;
+            } else {
+                immediate = std::move(sent);
+            }
+        }
+        if (immediate)
+            immediate();
+        if (queued)
+            channel->wakeup->signal();
     }
 
     std::shared_ptr<ControlSessionChannel> channel;
@@ -238,14 +214,14 @@ void ControlCompletion::respondResult(const JsonValue& result) const
 {
     if (state_->done.exchange(true))
         return;
-    state_->deliver(controlResultResponse(state_->id, result));
+    state_->deliverResult(result, {});
 }
 
 void ControlCompletion::respondFinalResult(const JsonValue& result, SendCallback sent) const
 {
     if (state_->done.exchange(true))
         return;
-    state_->deliver(controlResultResponse(state_->id, result), std::move(sent));
+    state_->deliverResult(result, std::move(sent));
 }
 
 void ControlCompletion::respondError(std::string_view kind, std::string_view reason, std::string_view detail,
@@ -254,37 +230,37 @@ void ControlCompletion::respondError(std::string_view kind, std::string_view rea
 {
     if (state_->done.exchange(true))
         return;
-    state_->deliver(controlErrorResponse(state_->id, kind, reason, detail, executed, retryable, extraData));
+    state_->deliverError(kind, reason, detail, executed, retryable, extraData);
 }
 
 /**
  * Runs one accepted connection on its own thread: the rules before authentication, session.hello,
  * then the session until the peer closes, the session idles out, a fatal framing error occurs or the
- * server stops.
+ * server stops. This thread is the only writer and the only encoder of responses; it waits on the
+ * socket, an absolute deadline when one applies, and its wakeup socket.
  */
 class ControlConnectionWorker
 {
 public:
     /** authenticated is set (under the shared mutex) when the connection becomes a session. */
     ControlConnectionWorker(std::shared_ptr<ControlServer::Shared> shared, ControlSocket socket,
-                            Clock::time_point acceptedAt, bool& authenticated)
+                            std::shared_ptr<ControlWakeup> wakeup, Clock::time_point acceptedAt,
+                            bool& authenticated)
         : shared_(std::move(shared))
         , socket_(std::move(socket))
+        , wakeup_(std::move(wakeup))
         , channel_(std::make_shared<ControlSessionChannel>())
         , acceptedAt_(acceptedAt)
         , readBuffer_(kReadChunkBytes)
         , authenticated_(authenticated)
     {
-        channel_->socket = &socket_;
-        channel_->maxLineBytes = shared_->limits.maxLineBytes;
+        channel_->wakeup = wakeup_;
     }
 
-    /** However run() ended, an exception included, the channel stops referring to socket_ here:
-        completions that arrive later (from any thread) find it closed and discard their responses. */
-    ~ControlConnectionWorker()
-    {
-        channel_->close();
-    }
+    /** However run() ended, an exception included, the channel stops accepting replies and runs the
+        callbacks still pending here: completions that arrive later find it closed and discard their
+        responses. */
+    ~ControlConnectionWorker() { closeChannel(); }
 
     ControlConnectionWorker(const ControlConnectionWorker&) = delete;
     ControlConnectionWorker& operator=(const ControlConnectionWorker&) = delete;
@@ -301,6 +277,12 @@ private:
         CloseAfterResponse
     };
 
+    struct SendNotice
+    {
+        std::size_t end;
+        ControlCompletion::SendCallback callback;
+    };
+
     bool stopping() const { return shared_->stopping.load(); }
     bool closing() const { return shared_->closing.load(); }
 
@@ -312,52 +294,204 @@ private:
         return *stopDeadline_;
     }
 
-    void sendError(const ControlRequestId& id, std::string_view kind, std::string_view reason, std::string_view detail,
-                   std::optional<bool> retryable = std::nullopt)
+    /** Waits for socket events and the wakeup socket, counting a wait that ended at its deadline. */
+    int waitFor(bool wantRead, bool wantWrite, int timeoutMs)
     {
-        channel_->sendLine(controlErrorResponse(id, kind, reason, detail, false, retryable));
+        const int ready = socket_.poll(wantRead, wantWrite, timeoutMs, &wakeup_->socket());
+        if (ready == 0)
+            ++shared_->connectionDeadlineWakes;
+        return ready;
     }
 
-    /** Waits until pending output has left (or the deadline passes), then closes the connection. With
-        flush false nothing more is sent: used for every close that must not send a byte. While the
-        server stops, the wait ends by the stop deadline (kStopFlushMs). */
-    void closeConnection(bool flush)
+    bool isBroken() const
+    {
+        std::lock_guard<std::mutex> lock(channel_->mutex);
+        return channel_->broken;
+    }
+
+    void appendLine(std::string_view line)
+    {
+        pending_.append(line.data(), line.size());
+        pending_ += '\n';
+    }
+
+    /** Appends one control line generated on this thread (protocol errors, hello responses) to the
+        output buffer and flushes it. */
+    void sendLine(std::string_view line)
     {
         {
             std::lock_guard<std::mutex> lock(channel_->mutex);
-            channel_->open = false;
+            if (!channel_->open || channel_->broken)
+                return;
         }
-        if (flush) {
+        appendLine(line);
+        flush();
+    }
+
+    /** Encodes one structured reply on this thread and appends its line and LF to the output buffer.
+        A line longer than maxLineBytes is replaced by INTERNAL with the same id and send callback.
+        Returns true when the reply is final (it carries the connection's send callback). */
+    bool appendReply(ControlSessionChannel::Reply reply)
+    {
+        std::string line = reply.isError
+                               ? controlErrorResponse(reply.id, reply.kind, reply.reason, reply.detail,
+                                                      reply.executed, reply.retryable,
+                                                      reply.extraData ? &*reply.extraData : nullptr)
+                               : controlResultResponse(reply.id, reply.result);
+        if (line.size() > static_cast<std::size_t>(shared_->limits.maxLineBytes))
+            line = controlErrorResponse(reply.id, "INTERNAL", {}, "the response would exceed maxLineBytes", true);
+        appendLine(line);
+        if (!reply.sent)
+            return false;
+        notices_.push_back({pending_.size(), std::move(reply.sent)});
+        return true;
+    }
+
+    /** Encodes and flushes every reply queued so far. Returns true when a final reply was among them. */
+    bool sendQueuedReplies()
+    {
+        std::deque<ControlSessionChannel::Reply> replies;
+        {
+            std::lock_guard<std::mutex> lock(channel_->mutex);
+            replies.swap(channel_->replies);
+        }
+        if (replies.empty())
+            return false;
+        bool final = false;
+        for (auto& reply : replies) {
+            if (appendReply(std::move(reply)))
+                final = true;
+        }
+        flush();
+        return final;
+    }
+
+    /** Sends as much of the pending output as the socket takes without blocking, runs the send
+        notices whose lines have left (or all of them once the send failed) outside the channel
+        mutex, and compacts the buffer. */
+    void flush()
+    {
+        bool broken = isBroken();
+        while (!broken && pendingSent_ < pending_.size()) {
+            const long sent = socket_.send(pending_.data() + pendingSent_, pending_.size() - pendingSent_);
+            if (sent == ControlSocket::wouldBlock)
+                break;
+            if (sent <= 0) {
+                broken = true;
+                {
+                    std::lock_guard<std::mutex> lock(channel_->mutex);
+                    channel_->broken = true;
+                }
+                break;
+            }
+            pendingSent_ += static_cast<std::size_t>(sent);
+        }
+        std::vector<ControlCompletion::SendCallback> ready;
+        while (!notices_.empty() && (notices_.front().end <= pendingSent_ || broken)) {
+            ready.push_back(std::move(notices_.front().callback));
+            notices_.pop_front();
+        }
+        if (pendingSent_ == pending_.size()) {
+            pending_.clear();
+            pendingSent_ = 0;
+        } else if (pendingSent_ > kOutputHighWaterBytes) {
+            for (auto& notice : notices_)
+                notice.end -= pendingSent_;
+            pending_.erase(0, pendingSent_);
+            pendingSent_ = 0;
+        }
+        for (auto& callback : ready)
+            callback();
+    }
+
+    /** Terminal channel state: later completions discard their responses and run their send
+        callbacks on their own thread. Runs the callbacks still pending here, once each, outside the
+        channel mutex. Idempotent. */
+    void closeChannel()
+    {
+        std::deque<ControlSessionChannel::Reply> replies;
+        {
+            std::lock_guard<std::mutex> lock(channel_->mutex);
+            channel_->open = false;
+            replies.swap(channel_->replies);
+        }
+        std::vector<ControlCompletion::SendCallback> callbacks;
+        for (auto& reply : replies) {
+            if (reply.sent)
+                callbacks.push_back(std::move(reply.sent));
+        }
+        for (auto& notice : notices_)
+            callbacks.push_back(std::move(notice.callback));
+        notices_.clear();
+        pending_.clear();
+        pendingSent_ = 0;
+        for (auto& callback : callbacks)
+            callback();
+    }
+
+    void sendError(const ControlRequestId& id, std::string_view kind, std::string_view reason, std::string_view detail,
+                   std::optional<bool> retryable = std::nullopt)
+    {
+        sendLine(controlErrorResponse(id, kind, reason, detail, false, retryable));
+    }
+
+    /** Waits until the pending output has left (or the absolute deadline passes), then closes the
+        connection. With flush false nothing more is sent and the queued replies are dropped with
+        their callbacks run. While the server stops, the wait ends by the stop deadline
+        (kStopFlushMs). Waits also watch the wakeup socket so a stop can wake them. */
+    void closeConnection(bool flushPending)
+    {
+        if (flushPending) {
+            // Stop accepting responses first, then encode everything already queued on this thread
+            // and send it within the deadline.
+            std::deque<ControlSessionChannel::Reply> replies;
+            {
+                std::lock_guard<std::mutex> lock(channel_->mutex);
+                channel_->open = false;
+                replies.swap(channel_->replies);
+            }
+            for (auto& reply : replies)
+                appendReply(std::move(reply));
             auto deadline = Clock::now() + std::chrono::milliseconds(kCloseFlushMs);
             for (;;) {
                 if (stopping())
                     deadline = std::min(deadline, stopDeadline());
-                std::size_t unsent = 0;
-                channel_->flush();
-                {
-                    std::lock_guard<std::mutex> lock(channel_->mutex);
-                    unsent = channel_->broken ? 0 : channel_->unsentBytesLocked();
-                }
-                if (unsent == 0 || Clock::now() >= deadline)
+                flush();
+                if (pendingSent_ == pending_.size() || isBroken() || Clock::now() >= deadline)
                     break;
-                socket_.poll(false, true, millisecondsUntil(deadline));
+                const int ready = socket_.poll(false, true, millisecondsUntil(deadline), &wakeup_->socket());
+                if (ready < 0)
+                    break;
+                if ((ready & ControlSocket::wakeupReadable) != 0)
+                    wakeup_->drain();
             }
         }
-        channel_->close();
+        closeChannel();
         socket_.shutdownSend();
         if (!stopping())
             drainBeforeClose();
         socket_.close();
     }
 
+    /** Reads and discards client data until the client closes, kCloseDrainBytes, the drain deadline
+        or a server stop. The wait watches the wakeup socket, so stop() ends it promptly. */
     void drainBeforeClose()
     {
         const auto deadline = Clock::now() + std::chrono::milliseconds(kCloseDrainMs);
         std::size_t drained = 0;
-        while (drained < kCloseDrainBytes && !stopping()) {
-            const int wait = millisecondsUntil(deadline);
-            if (wait <= 0 || socket_.poll(true, false, wait) <= 0)
+        while (drained < kCloseDrainBytes) {
+            if (stopping())
                 return;
+            const int wait = millisecondsUntil(deadline);
+            if (wait <= 0)
+                return;
+            const int ready = socket_.poll(true, false, wait, &wakeup_->socket());
+            if (ready <= 0)
+                return;
+            if ((ready & ControlSocket::wakeupReadable) != 0) {
+                wakeup_->drain();
+                continue;
+            }
             const long received = socket_.receive(readBuffer_.data(), readBuffer_.size());
             if (received == ControlSocket::wouldBlock)
                 continue;
@@ -378,13 +512,17 @@ private:
                 closeConnection(false);
                 return false;
             }
-            const int ready = socket_.poll(true, false, millisecondsUntil(deadline));
+            const int ready = waitFor(true, false, millisecondsUntil(deadline));
             if (ready < 0) {
                 closeConnection(false);
                 return false;
             }
             if (ready == 0)
                 continue;
+            if ((ready & ControlSocket::wakeupReadable) != 0) {
+                wakeup_->drain();
+                continue;
+            }
             // Never read more than preAuthReadBytes before authentication.
             const std::size_t room = std::min(readLimit - buffer_.size(), readBuffer_.size());
             const long received = socket_.receive(readBuffer_.data(), room);
@@ -447,11 +585,11 @@ private:
         std::string detail;
         switch (method->checkHello(parsed.value.find("params"), shared_->token, detail)) {
             case ControlHelloVerdict::AuthFailed:
-                channel_->sendLine(controlAuthFailedResponse(request.id));
+                sendLine(controlAuthFailedResponse(request.id));
                 closeConnection(true);
                 return false;
             case ControlHelloVerdict::ProtocolMismatch:
-                channel_->sendLine(controlProtocolMismatchResponse(request.id));
+                sendLine(controlProtocolMismatchResponse(request.id));
                 closeConnection(true);
                 return false;
             case ControlHelloVerdict::InvalidParams:
@@ -483,7 +621,7 @@ private:
             std::lock_guard<std::mutex> lock(channel_->mutex);
             channel_->lastActivity = Clock::now();
         }
-        channel_->sendLine(controlResultResponse(request.id, helloResult()));
+        sendLine(controlResultResponse(request.id, helloResult()));
         return true;
     }
 
@@ -495,6 +633,11 @@ private:
         }
         const auto idleTimeout = std::chrono::milliseconds(shared_->limits.idleTimeoutMs);
         for (;;) {
+            // Replies queued by completions are encoded and sent here, on the connection thread.
+            if (sendQueuedReplies()) {
+                closeConnection(true);
+                return;
+            }
             // While the server stops but before closing, the session keeps reading: handleLine answers
             // new requests with SHUTTING_DOWN, and responses the handler sends from serverStopping()
             // still go out.
@@ -502,38 +645,38 @@ private:
                 closeForStop();
                 return;
             }
-            std::size_t unsent = 0;
             bool broken = false;
             bool idle = false;
-            bool finalReply = false;
             Clock::time_point idleDeadline;
             {
                 std::lock_guard<std::mutex> lock(channel_->mutex);
-                unsent = channel_->unsentBytesLocked();
                 broken = channel_->broken;
                 idle = channel_->inFlight.empty();
-                finalReply = channel_->finalReply;
                 idleDeadline = channel_->lastActivity + idleTimeout;
-            }
-            if (finalReply) {
-                closeConnection(true);
-                return;
             }
             // Idle: no request in flight and no complete line for idleTimeoutMs.
             if (broken || (idle && Clock::now() >= idleDeadline)) {
                 closeConnection(false);
                 return;
             }
+            const std::size_t unsent = pending_.size() - pendingSent_;
             const bool wantRead = unsent < kOutputHighWaterBytes;
-            const int wait = idle ? millisecondsUntil(idleDeadline) : kPollIntervalMs;
-            const int ready = socket_.poll(wantRead, unsent > 0, std::max(wait, 1));
+            // With requests in flight there is no deadline: completion reply enqueues and stop()
+            // signal the wakeup socket.
+            const int wait = idle ? millisecondsUntil(idleDeadline) : -1;
+            const int ready = waitFor(wantRead, unsent > 0, wait);
             if (ready < 0) {
                 closeConnection(false);
                 return;
             }
-            if ((ready & ControlSocket::writable) != 0) {
-                channel_->flush();
+            if (ready == 0)
+                continue;
+            if ((ready & ControlSocket::wakeupReadable) != 0) {
+                wakeup_->drain();
+                continue;
             }
+            if ((ready & ControlSocket::writable) != 0)
+                flush();
             if ((ready & ControlSocket::readable) == 0 || (!wantRead && (ready & ControlSocket::hangUp) == 0))
                 continue;
             const long received = socket_.receive(readBuffer_.data(), readBuffer_.size());
@@ -554,19 +697,20 @@ private:
     /**
      * After the handler ended its waiting requests, answers the
      * complete lines that already arrived with SHUTTING_DOWN (handleLine does so while the server
-     * stops), without waiting for more, then sends the pending output and closes, all within
-     * kStopFlushMs.
+     * stops), without waiting for more, then sends the queued and pending output and closes, all
+     * within kStopFlushMs.
      */
     void closeForStop()
     {
         const auto deadline = stopDeadline();
         Next next = Next::Continue;
         while (next == Next::Continue && Clock::now() < deadline) {
-            {
-                std::lock_guard<std::mutex> lock(channel_->mutex);
-                if (channel_->broken || channel_->unsentBytesLocked() >= kOutputHighWaterBytes)
-                    break;
+            if (sendQueuedReplies()) {
+                closeConnection(true);
+                return;
             }
+            if (isBroken() || pending_.size() - pendingSent_ >= kOutputHighWaterBytes)
+                break;
             // wouldBlock: nothing more has arrived; 0 or failed: the peer closed or the connection failed.
             const long received = socket_.receive(readBuffer_.data(), readBuffer_.size());
             if (received <= 0)
@@ -650,7 +794,7 @@ private:
             }
         }
         if (!refused.empty()) {
-            channel_->sendLine(refused);
+            sendLine(refused);
             return Next::Continue;
         }
         if (stopping()) {
@@ -687,6 +831,7 @@ private:
 
     std::shared_ptr<ControlServer::Shared> shared_;
     ControlSocket socket_;
+    std::shared_ptr<ControlWakeup> wakeup_;
     std::shared_ptr<ControlSessionChannel> channel_;
     Clock::time_point acceptedAt_;
     std::vector<char> readBuffer_;
@@ -695,6 +840,10 @@ private:
     std::size_t scanned_ = 0;
     bool& authenticated_;
     std::optional<Clock::time_point> stopDeadline_;
+    /** Output bytes of this connection; only this thread encodes, appends and sends them. */
+    std::string pending_;
+    std::size_t pendingSent_ = 0;
+    std::deque<SendNotice> notices_;
 };
 
 namespace {
@@ -704,11 +853,12 @@ void runConnection(std::shared_ptr<ControlServer::Shared> shared, std::shared_pt
 {
     bool authenticated = false;
     try {
-        ControlConnectionWorker worker(shared, std::move(socket), acceptedAt, authenticated);
+        ControlConnectionWorker worker(shared, std::move(socket), record->wakeup, acceptedAt, authenticated);
         worker.run();
     } catch (...) {
         shared->log("control API: a connection ended with an unexpected error");
     }
+    record->wakeup->close();
     // finished is set first, so that stop() never detaches a thread it could join.
     record->finished = true;
     {
@@ -746,6 +896,14 @@ std::string ControlServer::instanceId() const
 {
     std::lock_guard<std::mutex> lock(shared_->mutex);
     return shared_->instanceId;
+}
+
+ControlServer::WaitStats ControlServer::waitStats() const
+{
+    WaitStats stats;
+    stats.listenerDeadlineWakes = shared_->listenerDeadlineWakes.load();
+    stats.connectionDeadlineWakes = shared_->connectionDeadlineWakes.load();
+    return stats;
 }
 
 bool ControlServer::start(std::string& error)
@@ -788,6 +946,16 @@ bool ControlServer::start(std::string& error)
         return false;
     }
     networkingAcquired_ = true;
+    {
+        std::string wakeupError;
+        auto wakeup = ControlWakeup::create(wakeupError);
+        if (!wakeup) {
+            error = "cannot create the listener wakeup: " + wakeupError;
+            shutDown();
+            return false;
+        }
+        shared_->listenerWakeup = std::move(wakeup);
+    }
     ControlSocket listener = ControlSocket::listenOnLoopback(error);
     if (!listener.isValid()) {
         shutDown();
@@ -843,14 +1011,19 @@ void ControlServer::stop()
 void ControlServer::shutDown()
 {
     stopped_ = true;
-    // From here on new requests are answered with
-    // SHUTTING_DOWN; the handler ends its waiting requests with SHUTTING_DOWN; only then do the
-    // sessions send their last responses and close.
+    // From here on new requests are answered with SHUTTING_DOWN; the accepting thread wakes and
+    // ends; the handler ends its waiting requests with SHUTTING_DOWN (their replies queue and wake
+    // the connection threads); only then do the sessions send their last responses and close.
     shared_->stopping = true;
+    if (shared_->listenerWakeup)
+        shared_->listenerWakeup->signal();
     shared_->handler->serverStopping();
     shared_->closing = true;
     if (acceptThread_.joinable())
         acceptThread_.join();
+    // connections_ is safe to touch now: only the accepting thread modified it.
+    for (auto& connection : connections_)
+        connection->wakeup->signal();
     {
         std::unique_lock<std::mutex> lock(shared_->mutex);
         shared_->connectionFinished.wait_for(lock, std::chrono::milliseconds(kStopJoinTimeoutMs),
@@ -861,9 +1034,9 @@ void ControlServer::shutDown()
         if (connection->finished) {
             connection->thread.join();
         } else {
-            // Cannot happen while every wait is bounded. The thread owns its share of the shared state
-            // (handler included); it may still call the log sink, whose captures must stay valid for
-            // that (see ControlServerConfig::log).
+            // Cannot happen while every wait has a bounded deadline or is woken by stop(). The
+            // thread owns its share of the shared state (handler included); it may still call the
+            // log sink, whose captures must stay valid for that (see ControlServerConfig::log).
             connection->thread.detach();
             allJoined = false;
         }
@@ -872,6 +1045,11 @@ void ControlServer::shutDown()
     if (!allJoined)
         shared_->log("control API: a connection thread did not end in time and was detached");
     discovery_.withdraw();
+    if (shared_->listenerWakeup) {
+        shared_->listenerWakeup->close();
+        shared_->listenerWakeup.reset();
+    }
+    // Networking stays acquired while a detached connection thread may still use sockets.
     if (networkingAcquired_ && allJoined)
         ControlSocket::releaseNetworking();
     networkingAcquired_ = false;
@@ -879,14 +1057,23 @@ void ControlServer::shutDown()
 
 void ControlServer::acceptLoop(ControlSocket listener)
 {
+    auto& wakeup = *shared_->listenerWakeup;
     while (!shared_->stopping) {
         reapFinishedConnections();
-        const int ready = listener.poll(true, false, kPollIntervalMs);
+        const int ready = listener.poll(true, false, -1, &wakeup.socket());
         if (ready < 0) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(kPollIntervalMs));
+            shared_->log("control API: the listening socket failed");
+            break;
+        }
+        if (ready == 0) {
+            ++shared_->listenerDeadlineWakes;
             continue;
         }
-        if (ready == 0)
+        if ((ready & ControlSocket::wakeupReadable) != 0) {
+            wakeup.drain();
+            continue;
+        }
+        if ((ready & ControlSocket::readable) == 0)
             continue;
         for (;;) {
             ControlSocket connection = listener.accept();
@@ -908,10 +1095,20 @@ void ControlServer::admit(ControlSocket connection)
         // Close at once, without a byte, when enough connections already wait.
         if (shared_->pendingConnections >= shared_->limits.maxPreAuthConnections)
             return;
+    }
+    std::string wakeupError;
+    auto wakeup = ControlWakeup::create(wakeupError);
+    if (!wakeup) {
+        shared_->log("control API: cannot create a connection wakeup: " + wakeupError);
+        return;
+    }
+    auto record = std::make_shared<Connection>();
+    record->wakeup = wakeup;
+    {
+        std::lock_guard<std::mutex> lock(shared_->mutex);
         ++shared_->pendingConnections;
         ++shared_->runningConnections;
     }
-    auto record = std::make_shared<Connection>();
     try {
         record->thread = std::thread(runConnection, shared_, record, std::move(connection), Clock::now());
     } catch (...) {
@@ -920,6 +1117,7 @@ void ControlServer::admit(ControlSocket connection)
             --shared_->pendingConnections;
             --shared_->runningConnections;
         }
+        record->wakeup->close();
         shared_->log("control API: cannot start a connection thread");
         return;
     }

@@ -2561,7 +2561,8 @@ if(OPENTUNE_BUILD_TESTS)
                 ControlProjectJobTests
                 ControlMethodRegistryTests
                 ContentEditOpsTests
-                ContentReadOpsTests)
+                ContentReadOpsTests
+                ControlServerNetworkTests)
             add_executable(OpenTune${control_test}
                 Tests/${control_test}.cpp
                 Tests/HeadlessEditorFactory.cpp)
