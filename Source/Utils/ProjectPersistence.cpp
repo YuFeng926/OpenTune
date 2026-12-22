@@ -9,6 +9,7 @@
 #include <functional>
 #include <limits>
 #include "LocalizationManager.h"
+#include "PitchShiftSettings.h"
 
 namespace OpenTune {
 
@@ -486,10 +487,8 @@ juce::ValueTree ProjectPersistence::contentToValueTree(const ProjectContentEntry
     // OriginalF0State
     tree.setProperty("originalF0State", static_cast<int>(mat.originalF0State), nullptr);
 
-    // SilentGaps
-    if (!mat.silentGaps.empty()) {
-        tree.addChild(silentGapsToValueTree(mat.silentGaps), -1, nullptr);
-    }
+    // SilentGaps：v10 起总是写出节点，analyzed 属性是“分析已完成”的唯一落盘真值。
+    tree.addChild(silentGapsToValueTree(mat.silentGaps, mat.silentGapsAnalyzed), -1, nullptr);
 
     // ReferenceFeatures：只有 Ready/Failed 落盘，NotRequested 与在途态 Extracting 不写节点
     if (mat.referenceFeatures.status == static_cast<uint8_t>(ReferenceFeatureStatus::Ready)
@@ -570,8 +569,32 @@ ProjectContentEntry ProjectPersistence::contentFromValueTree(const juce::ValueTr
     // OriginalF0State
     m.originalF0State = static_cast<uint8_t>(static_cast<int>(tree.getProperty("originalF0State", 0)));
 
-    // SilentGaps
-    m.silentGaps = silentGapsFromValueTree(tree.getChildWithName("SilentGaps"));
+    // SilentGaps：v10 以节点上的 analyzed 属性为准；v3–v9 无该属性，
+    // 非空列表视为已完成（保持旧行为），空/缺失视为未完成（打开时重检一次）。
+    const auto silentGapsTree = tree.getChildWithName("SilentGaps");
+    m.silentGaps = silentGapsFromValueTree(silentGapsTree);
+    m.silentGapsAnalyzed = formatVersion >= 10
+        ? static_cast<int>(silentGapsTree.getProperty("analyzed", 0)) != 0
+        : !m.silentGaps.empty();
+
+    // v3–v9 旧移调语义：移调只缩放 correction segment 的 f0Data，baseF0Data 仍是
+    // 移调前的基线值；打开后手工参数重算优先读 baseF0Data，会回到移调前音高。
+    // v10 起新移调在同一写调用内同时按 delta 缩放 f0Data 与 baseF0Data。为让旧档
+    // 落到同一坐标系，这里在该 content 唯一的反序列化入口，把旧档正的有声基线
+    // 按存档移调比率一次性换算（f0Data 存档已是缩放后值，保持不变）。
+    // 只在旧格式读取时执行一次；v10 数据已是同一坐标系，禁止二次缩放。
+    if (formatVersion < 10) {
+        const PitchShiftSettings shiftSettings{m.pitchShiftSettings.semitone, m.pitchShiftSettings.cents};
+        if (!shiftSettings.isIdentity()) {
+            const float pitchRatio = static_cast<float>(shiftSettings.getPitchRatio());
+            for (auto& seg : m.correctionSegments) {
+                for (float& baseF0 : seg.baseF0Data) {
+                    if (baseF0 > 0.0f)
+                        baseF0 *= pitchRatio;
+                }
+            }
+        }
+    }
 
     // ReferenceFeatures
     auto rfTree = tree.getChildWithName("ReferenceFeatures");
@@ -982,9 +1005,11 @@ std::vector<ProjectPlacementEntry> ProjectPersistence::placementsFromValueTree(c
 // SilentGaps 序列化
 // ============================================================================
 
-juce::ValueTree ProjectPersistence::silentGapsToValueTree(const std::vector<ProjectContentEntry::SilentGapEntry>& gaps)
+juce::ValueTree ProjectPersistence::silentGapsToValueTree(const std::vector<ProjectContentEntry::SilentGapEntry>& gaps,
+                                                         bool analyzed)
 {
     juce::ValueTree tree("SilentGaps");
+    tree.setProperty("analyzed", analyzed ? 1 : 0, nullptr);
     for (const auto& gap : gaps) {
         juce::ValueTree gt("SilentGap");
         gt.setProperty("startSample", static_cast<int64_t>(gap.startSample), nullptr);

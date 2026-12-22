@@ -118,6 +118,25 @@ Iterator firstChunkIntersectingSupport(Iterator begin, Iterator end, int64_t fir
 
 } // namespace
 
+template <typename Visitor>
+void RenderCache::forEachPreparedEditDependency(const PublishedRenderSnapshot& canonicalSnapshot,
+                                                const PreparedSourceKey& source,
+                                                const PlaybackSampleGeometry::SampleSpan& support,
+                                                Visitor&& visitor) const
+{
+    auto cursor = firstChunkIntersectingSupport(
+        canonicalSnapshot.chunks.begin(), canonicalSnapshot.chunks.end(),
+        source.firstCanonicalSample, support);
+    forEachChunkIntersectingSupport(cursor, canonicalSnapshot.chunks.end(),
+                                    source.firstCanonicalSample, support,
+        [&](const PublishedChunk& edit) {
+            if (!edit.audio || edit.audio->empty())
+                return;
+            visitor(PreparedEditDependency{edit.audio, edit.startSample,
+                                           edit.endSampleExclusive, edit.audioRevision});
+        });
+}
+
 std::atomic<size_t>& RenderCache::renderCachePcmLimitBytes() {
     static std::atomic<size_t> value{kDefaultRenderCachePcmLimitBytes};
     return value;
@@ -177,30 +196,32 @@ RenderCache::CanonicalOwner RenderCache::buildCanonicalSnapshotFor(const Chunk* 
         pc.startSample = candidate.startSample;
         pc.endSampleExclusive = candidate.endSampleExclusive;
         pc.audio = candidate.audio;
-        pc.contentRevision = candidate.lastRequestedContentRevision;
         pc.audioRevision = candidate.audioRevision;
         snapshot->chunks.push_back(pc);
     }
+    // 结算时所有 chunk 共享同一个整内容版本；快照版本取正在结算的 chunk 所携带的请求版本。
+    snapshot->contentRevision = projected->lastRequestedContentRevision;
     return snapshot;
+}
+
+bool RenderCache::PreparedSourceKey::operator==(const PreparedSourceKey& other) const noexcept
+{
+    return canonicalBuffer == other.canonicalBuffer
+        && firstCanonicalSample == other.firstCanonicalSample
+        && nativeSource == other.nativeSource;
+}
+
+bool RenderCache::PreparedEditDependency::operator==(const PreparedEditDependency& other) const noexcept
+{
+    return audio == other.audio
+        && startSample == other.startSample
+        && endSampleExclusive == other.endSampleExclusive
+        && audioRevision == other.audioRevision;
 }
 
 bool RenderCache::PreparedDependencies::operator==(const PreparedDependencies& other) const noexcept
 {
-    if (canonicalBuffer != other.canonicalBuffer
-        || firstCanonicalSample != other.firstCanonicalSample
-        || !(nativeSource == other.nativeSource)
-        || edits.size() != other.edits.size())
-        return false;
-    for (size_t i = 0; i < edits.size(); ++i) {
-        const auto& lhs = edits[i];
-        const auto& rhs = other.edits[i];
-        if (lhs.audio != rhs.audio
-            || lhs.startSample != rhs.startSample
-            || lhs.endSampleExclusive != rhs.endSampleExclusive
-            || lhs.audioRevision != rhs.audioRevision)
-            return false;
-    }
-    return true;
+    return source == other.source && edits == other.edits;
 }
 
 void RenderCache::setCanonicalSource(
@@ -209,8 +230,8 @@ void RenderCache::setCanonicalSource(
     NativePcmSource nativeSource,
     bool prepareOutput)
 {
-    const PreparedDependencies source{std::move(canonicalBuffer), firstCanonicalSample,
-                                      std::move(nativeSource), {}};
+    const PreparedSourceKey source{std::move(canonicalBuffer), firstCanonicalSample,
+                                   std::move(nativeSource)};
     for (;;) {
         const auto base = playbackOwner();
         bool allReady = true;
@@ -283,7 +304,7 @@ void recordRenderCommitCandidatePcmHook(const float* pcm) noexcept;
 // boundaries, then every intersecting published edited chunk overlaid.
 std::vector<float> RenderCache::resampleCanonicalRange(
     const PublishedRenderSnapshot& canonicalSnapshot,
-    const PreparedDependencies& source,
+    const PreparedSourceKey& source,
     const PlaybackSampleGeometry::SampleSpan& support,
     int64_t targetBegin,
     int outputLength,
@@ -353,119 +374,111 @@ std::vector<float> RenderCache::resampleCanonicalRange(
 
 RenderCache::PreparedOwner RenderCache::buildPrepared(
     const CanonicalOwner& canonicalSnapshot, const PreparedOwner& oldPrepared,
-    const PreparedDependencies& source, double targetSr, bool prepareOutput)
+    const PreparedSourceKey& source, double targetSr, bool prepareOutput)
 {
-    if (!prepareOutput) {
-        return std::make_shared<PublishedPreparedSnapshot>();
-    }
-
-    // Only a non-alias build can use the resampler. No cache writer lock here.
-    const bool aliasCanonical = targetSr == kSampleRate;
-    std::unique_lock<std::mutex> buildGuard(preparedBuildMutex_, std::defer_lock);
-    std::map<int64_t, const PublishedPreparedChunk*> previous;
-    if (targetSr > 0.0 && !aliasCanonical && !canonicalSnapshot->chunks.empty()) {
-        buildGuard.lock();
-        if (oldPrepared != nullptr) {
-            for (const auto& chunk : oldPrepared->chunks)
-                previous.emplace(chunk.startSample, &chunk);
-        }
-    }
-
     auto preparedSnapshot = std::make_shared<PublishedPreparedSnapshot>();
-
-    if (targetSr > 0.0 && !canonicalSnapshot->chunks.empty()) {
-        preparedSnapshot->chunks.reserve(canonicalSnapshot->chunks.size());
-
-        auto editCursor = canonicalSnapshot->chunks.begin();
-        for (const auto& chunk : canonicalSnapshot->chunks) {
-            if (!chunk.audio || chunk.audio->empty()) continue;
-
-            // Canonical chunk indices stay content-local; the global canonical
-            // origin maps them onto the playback grid with one fixed phase.
-            const int64_t globalBegin = source.firstCanonicalSample + chunk.startSample;
-            const int64_t globalEnd = source.firstCanonicalSample + chunk.endSampleExclusive;
-
-            PublishedPreparedChunk pc;
-            if (aliasCanonical) {
-                pc.startSample = globalBegin;
-                pc.endSampleExclusive = globalEnd;
-            } else {
-                pc.startSample = PlaybackSampleGeometry::projectRenderBoundary(globalBegin, kSampleRate, targetSr);
-                pc.endSampleExclusive = PlaybackSampleGeometry::projectRenderBoundary(globalEnd, kSampleRate, targetSr);
+    if (prepareOutput) {
+        // Only a non-alias build can use the resampler. No cache writer lock here.
+        const bool aliasCanonical = targetSr == kSampleRate;
+        std::unique_lock<std::mutex> buildGuard(preparedBuildMutex_, std::defer_lock);
+        std::map<int64_t, const PublishedPreparedChunk*> previous;
+        if (targetSr > 0.0 && !aliasCanonical && !canonicalSnapshot->chunks.empty()) {
+            buildGuard.lock();
+            if (oldPrepared != nullptr) {
+                for (const auto& chunk : oldPrepared->chunks)
+                    previous.emplace(chunk.startSample, &chunk);
             }
-            if (pc.endSampleExclusive <= pc.startSample)
-                continue;
+        }
 
-            // Real FIR support of the continuous canonical signal for this
-            // target chunk. Performance depends on the chunk and its filter
-            // support, never on the total source length.
-            const auto support = preparedResampler_.requiredInputRange(
-                kSampleRate, targetSr, pc.startSample, pc.endSampleExclusive);
-            if (support.empty())
-                continue;
+        if (targetSr > 0.0 && !canonicalSnapshot->chunks.empty()) {
+            preparedSnapshot->chunks.reserve(canonicalSnapshot->chunks.size());
 
-            PreparedDependencies dependencies = source;
-            forEachChunkIntersectingSupport(editCursor, canonicalSnapshot->chunks.end(),
-                                            source.firstCanonicalSample, support,
-                [&](const PublishedChunk& edit) {
-                    if (!edit.audio || edit.audio->empty())
-                        return;
-                    dependencies.edits.push_back(
-                        { edit.audio, edit.startSample, edit.endSampleExclusive, edit.audioRevision });
-                });
-            pc.support = support;
+            for (const auto& chunk : canonicalSnapshot->chunks) {
+                if (!chunk.audio || chunk.audio->empty()) continue;
 
-            if (aliasCanonical) {
-                pc.audio = chunk.audio;
-                pc.sourceRevision = chunk.contentRevision;
+                // Canonical chunk indices stay content-local; the global canonical
+                // origin maps them onto the playback grid with one fixed phase.
+                const int64_t globalBegin = source.firstCanonicalSample + chunk.startSample;
+                const int64_t globalEnd = source.firstCanonicalSample + chunk.endSampleExclusive;
+
+                PublishedPreparedChunk pc;
+                if (aliasCanonical) {
+                    pc.startSample = globalBegin;
+                    pc.endSampleExclusive = globalEnd;
+                } else {
+                    pc.startSample = PlaybackSampleGeometry::projectRenderBoundary(globalBegin, kSampleRate, targetSr);
+                    pc.endSampleExclusive = PlaybackSampleGeometry::projectRenderBoundary(globalEnd, kSampleRate, targetSr);
+                }
+                if (pc.endSampleExclusive <= pc.startSample)
+                    continue;
+
+                // Real FIR support of the continuous canonical signal for this
+                // target chunk. Performance depends on the chunk and its filter
+                // support, never on the total source length.
+                const auto support = preparedResampler_.requiredInputRange(
+                    kSampleRate, targetSr, pc.startSample, pc.endSampleExclusive);
+                if (support.empty())
+                    continue;
+
+                PreparedDependencies dependencies;
+                dependencies.source = source;
+                forEachPreparedEditDependency(*canonicalSnapshot, source, support,
+                    [&](const PreparedEditDependency& edit) {
+                        dependencies.edits.push_back(edit);
+                    });
+                pc.support = support;
+
+                if (aliasCanonical) {
+                    pc.audio = chunk.audio;
+                    pc.dependencies = std::move(dependencies);
+                    preparedSnapshot->chunks.push_back(std::move(pc));
+                    continue;
+                }
+
+                const int64_t outputLength64 = pc.endSampleExclusive - pc.startSample;
+                if (outputLength64 > static_cast<int64_t>(std::numeric_limits<int>::max()))
+                    continue;
+                const int outputLength = static_cast<int>(outputLength64);
+
+                // Reuse only when every value dependency of this target chunk is
+                // unchanged: canonical input identity/origin, native halo
+                // identity, and each intersecting edited chunk's PCM/range/version.
+                auto prevIt = previous.find(pc.startSample);
+                if (prevIt != previous.end()
+                    && prevIt->second->endSampleExclusive == pc.endSampleExclusive
+                    && prevIt->second->audio
+                    && prevIt->second->dependencies == dependencies)
+                {
+                    pc.audio = prevIt->second->audio;
+                    pc.dependencies = std::move(dependencies);
+                    preparedSnapshot->chunks.push_back(std::move(pc));
+                    continue;
+                }
+
+                const size_t reservedBytes = static_cast<size_t>(outputLength) * sizeof(float);
+                if (!reserveRenderCacheBytes(reservedBytes))
+                    return {};
+
+                std::vector<float> resampled;
+                try {
+                    resampled = resampleCanonicalRange(
+                        *canonicalSnapshot, source, support, pc.startSample, outputLength, targetSr);
+                } catch (...) {
+                    releaseRenderCacheBytes(reservedBytes);
+                    throw;
+                }
+
+                pc.audio = makeTrackedPcm(std::move(resampled), reservedBytes);
+                if (!pc.audio)
+                    return {};
                 pc.dependencies = std::move(dependencies);
+
                 preparedSnapshot->chunks.push_back(std::move(pc));
-                continue;
             }
-
-            const int64_t outputLength64 = pc.endSampleExclusive - pc.startSample;
-            if (outputLength64 > static_cast<int64_t>(std::numeric_limits<int>::max()))
-                continue;
-            const int outputLength = static_cast<int>(outputLength64);
-
-            // Reuse only when every value dependency of this target chunk is
-            // unchanged: canonical input identity/origin, native halo
-            // identity, and each intersecting edited chunk's PCM/range/version.
-            auto prevIt = previous.find(pc.startSample);
-            if (prevIt != previous.end()
-                && prevIt->second->endSampleExclusive == pc.endSampleExclusive
-                && prevIt->second->audio
-                && prevIt->second->dependencies == dependencies)
-            {
-                pc.audio = prevIt->second->audio;
-                pc.sourceRevision = chunk.contentRevision;
-                pc.dependencies = std::move(dependencies);
-                preparedSnapshot->chunks.push_back(std::move(pc));
-                continue;
-            }
-
-            const size_t reservedBytes = static_cast<size_t>(outputLength) * sizeof(float);
-            if (!reserveRenderCacheBytes(reservedBytes))
-                return {};
-
-            std::vector<float> resampled;
-            try {
-                resampled = resampleCanonicalRange(
-                    *canonicalSnapshot, source, support, pc.startSample, outputLength, targetSr);
-            } catch (...) {
-                releaseRenderCacheBytes(reservedBytes);
-                throw;
-            }
-
-            pc.audio = makeTrackedPcm(std::move(resampled), reservedBytes);
-            if (!pc.audio)
-                return {};
-            pc.sourceRevision = chunk.contentRevision;
-            pc.dependencies = std::move(dependencies);
-
-            preparedSnapshot->chunks.push_back(std::move(pc));
         }
     }
+    // 视图级唯一写点：该视图全部 chunk 共享同一冻结整内容版本。
+    preparedSnapshot->frozenRevision = canonicalSnapshot->contentRevision;
     return preparedSnapshot;
 }
 
@@ -494,46 +507,41 @@ bool RenderCache::prepareForPlaybackSampleRate(double targetSr) {
 }
 
 bool RenderCache::preparedChunkStillValid(const PlaybackSnapshot& playback,
+                                          const PreparedRateView& view,
                                           const PublishedPreparedChunk& chunk,
                                           uint64_t expectedContentRevision) const noexcept
 {
-    if (chunk.audio == nullptr || chunk.audio->empty())
-        return false;
-    if (chunk.sourceRevision == expectedContentRevision)
-        return true;
-
-    const auto& deps = chunk.dependencies;
-    if (deps.canonicalBuffer != playback.source.canonicalBuffer
-        || deps.firstCanonicalSample != playback.source.firstCanonicalSample
-        || !(deps.nativeSource == playback.source.nativeSource))
+    if (chunk.audio == nullptr || chunk.audio->empty() || chunk.support.empty())
         return false;
     const auto* canonical = playback.canonical.get();
-    if (canonical == nullptr || chunk.support.empty())
+    if (canonical == nullptr)
         return false;
 
-    auto cursor = firstChunkIntersectingSupport(
-        canonical->chunks.begin(), canonical->chunks.end(),
-        deps.firstCanonicalSample, chunk.support);
-    size_t index = 0;
-    bool valid = true;
-    forEachChunkIntersectingSupport(cursor, canonical->chunks.end(),
-                                    deps.firstCanonicalSample, chunk.support,
-        [&](const PublishedChunk& edit) {
-            if (!valid || !edit.audio || edit.audio->empty())
-                return;
-            if (index >= deps.edits.size())
-            {
-                valid = false;
-                return;
-            }
-            const auto& expected = deps.edits[index++];
-            if (expected.audio != edit.audio
-                || expected.startSample != edit.startSample
-                || expected.endSampleExclusive != edit.endSampleExclusive
-                || expected.audioRevision != edit.audioRevision)
-                valid = false;
-        });
-    return valid && index == deps.edits.size();
+    const auto& deps = chunk.dependencies;
+    bool keyMatches = deps.source == playback.source;
+    if (keyMatches)
+    {
+        size_t index = 0;
+        forEachPreparedEditDependency(*canonical, playback.source, chunk.support,
+            [&](const PreparedEditDependency& edit) {
+                if (!keyMatches)
+                    return;
+                if (index >= deps.edits.size() || !(deps.edits[index] == edit))
+                {
+                    keyMatches = false;
+                    return;
+                }
+                ++index;
+            });
+        keyMatches = keyMatches && index == deps.edits.size();
+    }
+    if (keyMatches)
+        return true;
+    // 未就绪视图保留的是冻结旧版本：只允许持有该旧版本的请求按版本读取；
+    // 同版本失败重试（expected == current）不得放行旧 prepared。
+    return !view.ready
+        && view.prepared->frozenRevision == expectedContentRevision
+        && expectedContentRevision < canonical->contentRevision;
 }
 
 // ============================================================================
@@ -578,7 +586,7 @@ void RenderCache::overlayPreparedAudio(juce::AudioBuffer<float>& destination,
         if (chunk.startSample >= requestEnd) break;
 
         auto isChunkValid = [&](const PublishedPreparedChunk& c) {
-            return preparedChunkStillValid(*playback, c, expectedContentRevision);
+            return preparedChunkStillValid(*playback, rateIt->second, c, expectedContentRevision);
         };
         if (!isChunkValid(chunk)) continue;
 
@@ -698,6 +706,7 @@ void RenderCache::clear() {
     std::map<double, PreparedRateView> emptyViews;
     for (const auto& [rate, view] : base->prepared) {
         juce::ignoreUnused(view);
+        // 空视图无 chunk，preparedChunkStillValid 不会读取其 frozenRevision（保持默认 0）。
         auto emptyPrepared = std::make_shared<PublishedPreparedSnapshot>();
         emptyViews.emplace(rate, PreparedRateView{std::move(emptyPrepared), true});
     }

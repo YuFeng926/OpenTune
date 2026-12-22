@@ -120,8 +120,9 @@ public:
     ProjectOperation(const ProjectOperation&) = delete;
     ProjectOperation& operator=(const ProjectOperation&) = delete;
 
-    /** Settles the editor's pending edits, takes the save snapshot and prepares the worker's task. No worker runs. */
-    void prepareSave(const SaveRequest& request);
+    /** Settles the editor's pending edits, takes the save snapshot and prepares the worker's task. No worker runs.
+        On failure the operation stays Idle and no SaveTask exists: the caller must not begin(). */
+    OpenTune::Result<void> prepareSave(const SaveRequest& request);
 
     /** Settles the editor's pending edits and captures the open admission policy. Does not read the file, check
         existence or dirty state, check busy or commit. */

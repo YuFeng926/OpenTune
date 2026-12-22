@@ -43,14 +43,17 @@ bool OpenTuneEditorRenderer::processBlock(juce::AudioBuffer<float>& buffer,
     return true;
 }
 
-void OpenTuneEditorRenderer::didRemovePlaybackRegion(ARA::PlugIn::PlaybackRegion*) noexcept
+void OpenTuneEditorRenderer::didRemovePlaybackRegion(ARA::PlugIn::PlaybackRegion* playbackRegion) noexcept
 {
-    document_.verifyActiveAuditionOwnership();
+    // 该 region 已从本 renderer 摘除：只有它自身是活动试听目标时才需要核验。
+    // ARA 回调给 SDK 基类指针；本插件创建的所有 PlaybackRegion 都是 JUCE wrapper。
+    document_.revokeAuditionIfOwnerLostTarget(static_cast<juce::ARAPlaybackRegion*>(playbackRegion));
 }
 
 void OpenTuneEditorRenderer::didRemoveRegionSequence(ARA::PlugIn::RegionSequence*) noexcept
 {
-    document_.verifyActiveAuditionOwnership();
+    // 整条 sequence 摘除，事件无法限定 region：核验活动目标是否仍有归属。
+    document_.revokeAuditionIfOwnerLostTarget(nullptr);
 }
 
 } // namespace OpenTune

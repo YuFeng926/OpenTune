@@ -103,7 +103,9 @@ Fixture makeFixture()
     fx.state.notes.front().startTime = 0.064;
     fx.state.notes.front().endTime = 0.7;
 
-    fx.owner = std::make_shared<const EditableContentSnapshot>(makeContentSnapshot(fx.state));
+    auto owner = std::make_shared<EditableContentSnapshot>(makeContentSnapshot(fx.state));
+    owner->noteIndex = std::make_shared<const NoteIndex>(NoteIndex::build(owner->notes));
+    fx.owner = std::move(owner);
     fx.projection = ContentTimelineProjection{10.0, kContentSeconds, 0.0, kContentSeconds};
     return fx;
 }
@@ -395,11 +397,16 @@ bool testF0VisualCacheStoreKeys()
     // 通过真实的规划入口生成拖拽曲线，绘制期间只借用草稿音符。
     InteractionState state;
     auto& draft = state.noteDraft;
-    draft.active = true;
-    draft.expectedNotesRevision = fx.owner->notesRevision;
-    draft.workingNotes = fx.owner->notes;
-    draft.workingNotes.front().pitch = 330.0f;
-    draft.workingNotes.front().pitchOffset = 2.0f;
+    draft.begin(fx.owner);
+    std::vector<Note> beforeValueEdit;
+    std::vector<std::size_t> changedValuePositions;
+    draft.applyValueEdits({ 0 }, fx.owner->notes,
+                          [](std::vector<Note>& notesInDraft, std::vector<std::size_t>& changed) {
+                              notesInDraft.front().pitch = 330.0f;
+                              notesInDraft.front().pitchOffset = 2.0f;
+                              changed.push_back(0);
+                          },
+                          beforeValueEdit, changedValuePositions);
     const NoteIndex draftNotesIndex = NoteIndex::build(draft.workingNotes);
     auto plan = ContentEditCommands::planNoteCorrectionInRanges(
         *fx.owner, draft.workingNotes, draftNotesIndex, {{8, 24}}, {{0.064, 0.7}}, 1.0f, {});
@@ -519,6 +526,150 @@ bool testF0VisualCacheStoreKeys()
     return failures == 0;
 }
 
+// UI-01/03：草稿 resize 单事件只改目标/相邻音符并增量维护 noteIndex（不重建整表、不改发布快照）。
+bool sameDraftNote(const Note& left, const Note& right)
+{
+    return left.startTime == right.startTime && left.endTime == right.endTime
+        && left.pitch == right.pitch && left.pitchOffset == right.pitchOffset
+        && left.dirty == right.dirty;
+}
+
+bool sameDraftNotes(const std::vector<Note>& left, const std::vector<Note>& right)
+{
+    if (left.size() != right.size())
+        return false;
+    for (std::size_t i = 0; i < left.size(); ++i)
+        if (!sameDraftNote(left[i], right[i]))
+            return false;
+    return true;
+}
+
+void testNoteDraftResizeIncremental()
+{
+    std::vector<Note> notes;
+    for (int i = 0; i < 48; ++i) {
+        Note note;
+        const double start = static_cast<double>((i * 29) % 48) * 0.25;
+        note.startTime = start;
+        note.endTime = start + 0.5 + static_cast<double>((i * 7) % 4) * 0.25;
+        note.pitch = 110.0f + static_cast<float>(i);
+        notes.push_back(note);
+    }
+    auto snapshot = std::make_shared<EditableContentSnapshot>();
+    snapshot->notes = notes;
+    snapshot->notesRevision = 17;
+    snapshot->contentRevision = 5;
+    snapshot->noteIndex = std::make_shared<const NoteIndex>(NoteIndex::build(notes));
+    const auto publishedIndex = snapshot->noteIndex;
+    const std::vector<std::size_t> publishedRange = publishedIndex->positionsInRange(1.0, 8.0);
+    const std::vector<std::size_t> publishedPoint = publishedIndex->positionsAtPoint(2.0);
+
+    InteractionState state;
+    auto& draft = state.noteDraft;
+    draft.begin(snapshot);
+    check(draft.active && draft.workingNotes.size() == notes.size()
+              && draft.noteIndex == publishedIndex && draft.notesRevision != 0
+              && draft.expectedNotesRevision == 17 && draft.plannedContentRevision == 5,
+          "draft begin materializes working notes and bumps notesRevision");
+    const uint64_t afterBeginRevision = draft.notesRevision;
+
+    const int target = 5;  // 非端点的存储索引，两侧都有邻居
+    struct Step
+    {
+        NoteResizeEdge edge;
+        double clampedTime;
+    };
+    const Step steps[] = {
+        { NoteResizeEdge::Left, 0.30 }, { NoteResizeEdge::Left, 0.60 },
+        { NoteResizeEdge::Left, 0.42 }, { NoteResizeEdge::Right, 2.60 },
+        { NoteResizeEdge::Right, 1.90 }, { NoteResizeEdge::Left, 0.31 },
+    };
+    bool ok = true;
+    bool sawChange = false;
+    uint64_t revision = afterBeginRevision;
+    const NoteIndex* exclusiveIndex = nullptr;
+    for (const auto& step : steps) {
+        const auto edit = draft.applyResizeEdit(snapshot->notes, target, step.edge,
+                                                 step.clampedTime, 0.02);
+        // 局部失效载荷：只含被改动的目标/让位邻居（≤3），不是整表。
+        if (edit.beforeNotes.size() > 3 || edit.afterNotes.size() > 3)
+            ok = false;
+        // 每事件结果等于从基线整表规划的结果。
+        const auto fullPlan = planNoteResizeEdit(snapshot->notes, target, step.edge,
+                                                 step.clampedTime, 0.02);
+        if (!sameDraftNotes(draft.workingNotes, fullPlan.afterNotes))
+            ok = false;
+        // 索引指针：首次编辑懒复制一次后保持稳定（原地增量，不是每事件重建）。
+        if (draft.noteIndex == nullptr || draft.noteIndex == publishedIndex)
+            ok = false;
+        if (exclusiveIndex == nullptr)
+            exclusiveIndex = draft.noteIndex.get();
+        else if (draft.noteIndex.get() != exclusiveIndex)
+            ok = false;
+        // 草稿索引与 workingNotes 同源：顺序、位置映射、抽样查询与 fresh build 逐值一致。
+        const NoteIndex fresh = NoteIndex::build(draft.workingNotes);
+        if (draft.noteIndex->size() != fresh.size()) {
+            ok = false;
+        } else {
+            for (std::size_t position = 0; ok && position < fresh.size(); ++position) {
+                if (draft.noteIndex->storageAt(position) != fresh.storageAt(position)
+                    || draft.noteIndex->positionOf(fresh.storageAt(position)) != position)
+                    ok = false;
+            }
+        }
+        for (int q = 0; q <= 20 && ok; ++q) {
+            const double t = static_cast<double>(q) * 0.25;
+            if (draft.noteIndex->positionsAtPoint(t) != fresh.positionsAtPoint(t)
+                || draft.noteIndex->positionsInRange(t, t + 1.0) != fresh.positionsInRange(t, t + 1.0))
+                ok = false;
+        }
+        if (edit.changed) {
+            sawChange = true;
+            if (draft.notesRevision <= revision)
+                ok = false;
+        }
+        revision = draft.notesRevision;
+    }
+    check(ok && sawChange && draft.notesRevision > afterBeginRevision,
+          "draft resize updates one note boundary and its index incrementally");
+    // 已发布快照索引与快照音符未被原地修改。
+    check(snapshot->noteIndex == publishedIndex
+              && snapshot->noteIndex.get() != exclusiveIndex
+              && snapshot->noteIndex->positionsInRange(1.0, 8.0) == publishedRange
+              && snapshot->noteIndex->positionsAtPoint(2.0) == publishedPoint
+              && sameDraftNotes(snapshot->notes, notes),
+          "resize edits leave the published snapshot index and notes untouched");
+
+    // 值编辑入口（pitch/mod/drift）不改 start/end，noteIndex 对象不变，推进 notesRevision。
+    const NoteIndex* indexBeforeValueEdit = draft.noteIndex.get();
+    const uint64_t revisionBeforeValueEdit = draft.notesRevision;
+    ContentNoteValueEditRequest request;
+    ContentNoteValueEdit valueEdit;
+    valueEdit.kind = ContentNoteValueEdit::Kind::SetPitchOffset;
+    valueEdit.position = static_cast<std::size_t>(target);
+    valueEdit.pitchOffset = 0.5f;
+    request.edits.push_back(valueEdit);
+    std::vector<Note> beforeValue;
+    std::vector<std::size_t> changedPositions;
+    draft.applyValueEdits({ target }, snapshot->notes,
+                          [&request](std::vector<Note>& notesInDraft,
+                                     std::vector<std::size_t>& changed) {
+                              ContentEditCommands::applyNoteValueEditsInPlace(notesInDraft, request, changed);
+                          },
+                          beforeValue, changedPositions);
+    check(draft.notesRevision > revisionBeforeValueEdit
+              && draft.noteIndex.get() == indexBeforeValueEdit
+              && !changedPositions.empty()
+              && draft.workingNotes[static_cast<std::size_t>(target)].pitchOffset == 0.5f,
+          "value edit bumps notesRevision without touching the note index");
+
+    const uint64_t revisionBeforeClear = draft.notesRevision;
+    draft.clear();
+    check(!draft.active && draft.noteIndex == nullptr && draft.workingNotes.empty()
+              && draft.notesRevision > revisionBeforeClear,
+          "clear resets the draft and bumps notesRevision");
+}
+
 } // namespace
 
 int main()
@@ -526,6 +677,7 @@ int main()
     testF0VisualCacheDirectEquivalence();
     testF0VisualCacheGuardWindowEmission();
     testF0VisualCacheStoreKeys();
+    testNoteDraftResizeIncremental();
 
     if (failures != 0)
     {

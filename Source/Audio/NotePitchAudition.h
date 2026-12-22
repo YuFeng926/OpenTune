@@ -13,12 +13,6 @@
 
 namespace OpenTune {
 
-/// Rendered audition snippet: pitch-shifted mono preview at a fixed sample rate.
-struct NotePitchPreview {
-    std::vector<float> mono;
-    double sampleRate = 0.0;
-};
-
 /// Render one output-side note pitch audition snippet (no cache writes, no disk).
 ///
 /// Reads channel 0 of @p source between @p startSeconds and @p endSeconds
@@ -29,12 +23,15 @@ struct NotePitchPreview {
 /// @p originalF0OriginSeconds phase into account. The preview range is
 /// shifted to a constant @p targetHz by PhaseVocoderPitchShifter on the native
 /// source rate, while all frames outside the range keep their original F0 as
-/// neutral phase context. The result is resampled to @p outputSampleRate.
-/// The returned preview is at least 0.3 s long (or the note duration, whichever
+/// neutral phase context. The result is resampled to @p outputSampleRate, so the
+/// returned samples are expressed at that rate: the caller mixes them into
+/// blocks running at @p outputSampleRate. The rate is validated once, when the
+/// request is made; it is not carried alongside the samples.
+/// The returned snippet is at least 0.3 s long (or the note duration, whichever
 /// is longer) and clamped to the source buffer duration. Returns an empty
-/// preview on invalid input, when every frame in the preview range is unvoiced,
+/// vector on invalid input, when every frame in the preview range is unvoiced,
 /// or when @p stopRequested is observed set (cooperative cancellation).
-NotePitchPreview renderNotePitchPreview(
+std::vector<float> renderNotePitchPreview(
     const juce::AudioBuffer<float>& source,
     double sourceSampleRate,
     double startSeconds,
@@ -67,12 +64,18 @@ public:
                              PlaybackReadSource source, double startSeconds,
                              double endSeconds, float targetHz,
                              const std::atomic<double>& preparedSampleRate);
+    // The prepared rate is read under controlMutex_; updatePreparedSampleRate /
+    // updateLocalPreparedSampleRate revoke the mismatched route and write the new
+    // rate in that same critical section, so the audio path keeps no second rate copy.
     uint64_t requestLocal(PlaybackReadSource source, double startSeconds,
-                          double endSeconds, float targetHz, double outputSampleRate);
+                          double endSeconds, float targetHz,
+                          const std::atomic<double>& preparedSampleRate);
     void stopSession(uint64_t sessionToken);
     void stopLocal();
     void updatePreparedSampleRate(std::atomic<uint64_t>& grantSlot,
                                   std::atomic<double>& preparedSampleRate, double sampleRate);
+    // Same rule as updatePreparedSampleRate, bound to the local route's grant slot.
+    void updateLocalPreparedSampleRate(std::atomic<double>& preparedSampleRate, double sampleRate);
     void revokeRegion(uint64_t regionId);
     void revokeAll();
     void close();
@@ -92,7 +95,7 @@ public:
         explicit operator bool() const noexcept { return owner_ != nullptr; }
         bool isActive() const noexcept;
         bool isContentActive(const ContentKey& key) const noexcept;
-        void mix(juce::AudioBuffer<float>& output, int numSamples, double outputSampleRate) noexcept;
+        void mix(juce::AudioBuffer<float>& output, int numSamples) noexcept;
 
     private:
         friend class NotePitchAudition;
@@ -110,7 +113,6 @@ private:
 
     struct Snippet {
         std::vector<float> mono;
-        double sampleRate = 0.0;
         ContentKey contentKey;
     };
 
@@ -152,7 +154,7 @@ private:
     static constexpr int unpackSlot(uint64_t packed) noexcept { return static_cast<int>(packed & 3u); }
 
     void run() override;
-    void publish(const Request& request, NotePitchPreview preview);
+    void publish(const Request& request, std::vector<float> mono);
     uint64_t requestLocked(std::atomic<uint64_t>& grantSlot, uint64_t regionId, Request&& request);
     void cancelPendingLocked();
     void stopLocked();

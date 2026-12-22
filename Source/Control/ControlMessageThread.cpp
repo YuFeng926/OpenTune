@@ -193,26 +193,22 @@ void ControlMessageThread::Handle::submit(std::function<void()> fn, int timeoutM
         } else {
             state->deadline = shared->deadlines.emplace(state->expiresAt, state);
             const bool posted = juce::MessageManager::callAsync([shared, state, fn = std::move(fn)] {
-                std::function<void(CallResult)> expiredCompletion;
                 bool expired = false;
                 {
                     std::lock_guard<std::mutex> lock(shared->mutex);
                     if (state->phase != AsyncCallState::Phase::Queued)
                         return;
-                    shared->deadlines.erase(state->deadline);
+                    // A queued request past its deadline stays queued and registered so the
+                    // deadline worker remains the only producer of TimedOut and its completion.
                     expired = Clock::now() >= state->expiresAt;
-                    if (expired) {
-                        state->phase = AsyncCallState::Phase::TimedOut;
-                        expiredCompletion = std::move(state->completion);
-                    } else {
+                    if (!expired) {
+                        shared->deadlines.erase(state->deadline);
                         state->phase = AsyncCallState::Phase::Running;
                     }
                 }
                 shared->changed.notify_all();
-                if (expired) {
-                    completeAsync(std::move(expiredCompletion), CallResult::TimedOut);
+                if (expired)
                     return;
-                }
 
                 bool threw = false;
                 try {

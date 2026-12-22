@@ -136,8 +136,8 @@ public:
 
     void didUpdatePlaybackRegionProperties(juce::ARAPlaybackRegion* playbackRegion) override;
     void willDestroyPlaybackRegion(juce::ARAPlaybackRegion* playbackRegion) override;
-    void didAddPlaybackRegionToAudioModification(juce::ARAAudioModification* audioModification,
-                                                 juce::ARAPlaybackRegion* playbackRegion) override;
+    void didAddPlaybackRegionToRegionSequence(juce::ARARegionSequence* regionSequence,
+                                              juce::ARAPlaybackRegion* playbackRegion) override;
 
     void didAddAudioSourceToDocument(juce::ARADocument* document, juce::ARAAudioSource* audioSource) override;
     void didUpdateAudioSourceProperties(juce::ARAAudioSource* audioSource) override;
@@ -151,8 +151,6 @@ public:
                                                  bool deactivate) override;
     void didDeactivateAudioSourceForUndoHistory(juce::ARAAudioSource* audioSource,
                                                 bool deactivate) override;
-    void willRemovePlaybackRegionFromAudioModification(juce::ARAAudioModification* audioModification,
-                                                       juce::ARAPlaybackRegion* playbackRegion) override;
 
     void willDestroyAudioSource(juce::ARAAudioSource* audioSource) override;
 
@@ -454,7 +452,10 @@ private:
     void removePlaybackRegion(juce::ARAPlaybackRegion* playbackRegion);
 
     friend class OpenTuneEditorRenderer;
-    void verifyActiveAuditionOwnership();
+    // “归属可能缩减”事件的唯一核验入口：活动试听目标是否仍由持其 grant 的
+    // editor renderer 拥有，判否即撤销。changedRegion 非空时只有它本身是当前
+    // 活动目标才核验；nullptr 表示事件无法限定 region（整条 sequence 被摘除）。
+    void revokeAuditionIfOwnerLostTarget(juce::ARAPlaybackRegion* changedRegion = nullptr);
 
     NotePitchAudition notePitchAudition_;
 

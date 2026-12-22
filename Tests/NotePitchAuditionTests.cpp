@@ -12,6 +12,16 @@
 #include <mutex>
 #include <new>
 #include <thread>
+#include <type_traits>
+
+namespace OpenTune {
+// The local route must read the prepared rate under controlMutex_; taking a plain
+// double would let a caller snapshot the old rate before prepareToPlay changes it.
+using LocalRequestSignature = uint64_t (NotePitchAudition::*)(
+    PlaybackReadSource, double, double, float, const std::atomic<double>&);
+static_assert(std::is_same_v<decltype(&NotePitchAudition::requestLocal), LocalRequestSignature>,
+              "requestLocal must take the prepared rate by atomic reference");
+}
 
 namespace {
 thread_local bool countAllocations = false;
@@ -65,14 +75,16 @@ juce::AudioBuffer<float> makeSineSource(int numSamples)
     return buffer;
 }
 
-OpenTune::NotePitchPreview render(const juce::AudioBuffer<float>& source, double origin,
-                                  int voicedFrame, double start, double end,
-                                  int hop = 160, double f0SampleRate = kSampleRate)
+std::vector<float> render(const juce::AudioBuffer<float>& source, double origin,
+                          int voicedFrame, double start, double end,
+                          int hop = 160, double f0SampleRate = kSampleRate,
+                          double outputSampleRate = kSampleRate)
 {
     std::array<float, 64> f0{};
     f0[voicedFrame] = 200.0f;
     return OpenTune::renderNotePitchPreview(source, kSampleRate, start, end, 300.0f,
-                                            kSampleRate, f0.data(), static_cast<int>(f0.size()),
+                                            outputSampleRate, f0.data(),
+                                            static_cast<int>(f0.size()),
                                             hop, f0SampleRate, origin);
 }
 } // namespace
@@ -108,7 +120,7 @@ struct AuditionRealtimeTestAccess {
 
     void publish(float value, ContentKey key = {})
     {
-        engine.publish(takeRequest(key), {std::vector<float>(4096, value), rate.load()});
+        engine.publish(takeRequest(key), std::vector<float>(4096, value));
         expect(engine.ready_.load() != 0, "current request published");
     }
 
@@ -223,14 +235,14 @@ struct AuditionRealtimeTestAccess {
         const ContentKey key{DomainKind::StandaloneClip, 41, 0};
         PlaybackReadSource source;
         source.contentKey = key;
-        engine.requestLocal(source, 0, 1, 440.0f, kSampleRate);
+        engine.requestLocal(source, 0, 1, 440.0f, rate);
         publish(0.5f, key);
         output.clear();
         bool suppressed = false;
         expectNoAllocation([&] {
             auto first = engine.beginLocalBlock(kSampleRate);
             suppressed = first && first.isActive() && first.isContentActive(key) && !first.isContentActive({});
-            first.mix(output, 64, kSampleRate);
+            first.mix(output, 64);
         }, "local claim and mix allocated on audio thread");
         expect(suppressed, "local suppression is active before the first dry mix");
         expect(output.getMagnitude(0, 0, 64) == 0.5f, "local first block is audible");
@@ -243,10 +255,99 @@ struct AuditionRealtimeTestAccess {
         auto fade = engine.beginLocalBlock(kSampleRate);
         expect(fade && fade.isActive(), "unmixed block returned its lease");
         output.clear();
-        fade.mix(output, 160, kSampleRate);
+        fade.mix(output, 160);
         auto silent = engine.beginLocalBlock(kSampleRate);
         expect(output.getMagnitude(0, 0, 160) > 0.0f && silent && !silent.isActive()
                    && !silent.isContentActive(key), "local fade releases dry suppression");
+    }
+
+    // The local route follows the same single link: after a revoke the stale
+    // voice is released by the next audio block and never sounds at the new rate.
+    void localRateChange()
+    {
+        const ContentKey key{DomainKind::StandaloneClip, 42, 0};
+        PlaybackReadSource source;
+        source.contentKey = key;
+        rate = 48000.0;
+        engine.requestLocal(source, 0, 1, 440.0f, rate);
+        publish(0.5f, key);
+        output.clear();
+        auto first = engine.beginLocalBlock(48000.0);
+        expect(first && first.isActive() && first.isContentActive(key),
+               "local 48 kHz block is active before the dry mix");
+        first.mix(output, 64);
+        expect(output.getMagnitude(0, 0, 64) == 0.5f, "local 48 kHz block is audible");
+
+        engine.revokeAll();
+        output.clear();
+        auto revoked = engine.beginLocalBlock(44100.0);
+        expect(revoked && !revoked.isActive() && !revoked.isContentActive(key)
+                   && !engine.isActive(),
+               "revoked local route has no active voice at the new rate");
+        revoked.mix(output, 64);
+        expect(output.getMagnitude(0, 0, 64) == 0.0f, "revoked local route stays silent");
+
+        rate = 44100.0;
+        engine.requestLocal(source, 0, 1, 440.0f, rate);
+        publish(0.5f, key);
+        output.clear();
+        auto fresh = engine.beginLocalBlock(44100.0);
+        expect(fresh && fresh.isActive(), "new-rate local request is active");
+        fresh.mix(output, 64);
+        expect(output.getMagnitude(0, 0, 64) == 0.5f, "new-rate local request is audible");
+    }
+
+    // prepareToPlay's local rate route: one critical section withdraws a mismatched
+    // route and writes the prepared rate; a same-rate prepare keeps the route.
+    void localPreparedSampleRateRule()
+    {
+        const ContentKey key{DomainKind::StandaloneClip, 43, 0};
+        PlaybackReadSource source;
+        source.contentKey = key;
+        rate = 44100.0;
+        engine.requestLocal(source, 0, 1, 440.0f, rate);
+        publish(0.25f, key);
+        const auto firstGrant = engine.localGrant_.load();
+        expect(firstGrant != 0 && engine.ready_.load() != 0, "local route armed at 44.1 kHz");
+
+        engine.updateLocalPreparedSampleRate(rate, 44100.0);
+        expect(rate == 44100.0 && engine.localGrant_.load() == firstGrant
+                   && view.phase == 2 * firstGrant && engine.ready_.load() != 0,
+               "same-rate local prepare keeps the active route");
+
+        engine.updateLocalPreparedSampleRate(rate, 48000.0);
+        expect(rate == 48000.0 && engine.localGrant_.load() == 0 && view.phase == 0
+                   && engine.ready_.load() == 0 && occupied() == 0 && !engine.isActive()
+                   && !view.suppressedRegion(),
+               "local rate change withdraws the 44.1 kHz route and writes the new rate");
+        output.clear();
+        auto stale = engine.beginLocalBlock(48000.0);
+        expect(stale && !stale.isActive() && !stale.isContentActive(key),
+               "withdrawn local route has no voice at 48 kHz");
+        stale.mix(output, 64);
+        expect(output.getMagnitude(0, 0, 64) == 0.0f, "withdrawn local route stays silent");
+
+        engine.requestLocal(source, 0, 1, 440.0f, rate);
+        publish(0.5f, key);
+        output.clear();
+        auto fresh = engine.beginLocalBlock(48000.0);
+        expect(fresh && fresh.isActive() && fresh.isContentActive(key),
+               "new-rate local request is active after the rate change");
+        fresh.mix(output, 64);
+        expect(output.getMagnitude(0, 0, 64) == 0.5f, "new-rate local request is audible");
+
+        engine.updateLocalPreparedSampleRate(rate, 0.0);
+        expect(rate == 0.0 && engine.localGrant_.load() == 0 && engine.ready_.load() == 0
+                   && view.phase == 0 && !view.suppressedRegion(),
+               "invalid prepared rate revokes the local route");
+
+        rate = 48000.0;
+        engine.requestLocal(source, 0, 1, 440.0f, rate);
+        publish(0.5f, key);
+        engine.updateLocalPreparedSampleRate(rate, -1.0);
+        expect(rate == -1.0 && engine.localGrant_.load() == 0 && engine.ready_.load() == 0
+                   && view.phase == 0 && !view.suppressedRegion(),
+               "negative prepared rate revokes the local route");
     }
 
     void abandonedGrants()
@@ -327,30 +428,52 @@ struct AuditionRealtimeTestAccess {
                    && view.suppressedRegion() == region + 1, "next block takes over without old tail");
     }
 
-    void foreignRateReady()
-    {
-        rate = 48000.0;
-        request();
-        const auto generation = grant.load();
-        engine.publish(takeRequest(), {std::vector<float>(64, 0.25f), 44100.0});
-        expect(generation != 0 && engine.ready_ != 0 && occupied() == 1,
-               "foreign-rate PCM published on a valid 48 kHz grant");
-        expect(mix(generation, 16, false) == 0 && engine.ready_ == 0 && occupied() == 0
-                   && !engine.isActive() && view.phase == 2 * generation && !view.suppressedRegion(),
-               "foreign-rate claim returns its slot without sounding or suppressing");
-    }
-
-    void voiceReleasedOnRateChange()
+    // The prepared rate is the single rate source. A rate change revokes the
+    // route on the control thread; an unclaimed publication must not survive
+    // that withdrawal, because the audio thread no longer re-checks the rate.
+    void rateChangeWithdrawsPendingPublication()
     {
         rate = 48000.0;
         request();
         publish(0.25f);
-        expect(mix(grant, 16, false) == 0.25f && view.suppressedRegion() == region,
-               "voice sounds at the prepared rate");
-        rate = 44100.0;
-        expect(mix(grant, 16, false) == 0 && !engine.isActive() && occupied() == 0
-                   && view.phase == 2 * grant.load() && !view.suppressedRegion(),
-               "output-rate change releases the voice and drops suppression");
+        const auto withdrawn = grant.load();
+        expect(withdrawn != 0 && engine.ready_ != 0 && occupied() == 1,
+               "48 kHz request published before the rate change");
+        engine.updatePreparedSampleRate(grant, rate, 44100.0);
+        expect(grant == 0 && view.phase == 0 && engine.ready_ == 0 && occupied() == 0
+                   && !engine.isActive() && !view.suppressedRegion(),
+               "rate change withdraws the route and recycles its unclaimed publication");
+        expect(mix(withdrawn, 16, false) == 0 && engine.ready_ == 0,
+               "withdrawn grant stays silent");
+
+        request();
+        publish(0.5f);
+        expect(mix(grant, 16, false) == 0.5f && view.suppressedRegion() == region,
+               "new-rate request sounds and suppresses after the withdrawal");
+    }
+
+    // A real rate change withdraws the route while the already sounding voice
+    // stays in its audio-side slot: the control thread never clears voices.
+    void rateChangeKeepsVoiceSlot()
+    {
+        rate = 48000.0;
+        const auto old = request();
+        publish(0.25f);
+        const auto oldGrant = grant.load();
+        expect(oldGrant != 0 && mix(oldGrant, 16, false) == 0.25f
+                   && view.suppressedRegion() == region, "voice sounds at the prepared rate");
+        engine.updatePreparedSampleRate(grant, rate, 44100.0);
+        expect(grant == 0 && view.phase == 0 && !view.suppressedRegion()
+                   && engine.ready_ == 0 && occupied() == 1 && engine.isActive(),
+               "rate change revokes suppression but leaves the audio-side voice in its slot");
+        expect(mix(oldGrant, 16, false) == 0 && engine.isActive(),
+               "revoked grant cannot mix the retained voice");
+
+        request();
+        publish(0.5f);
+        expect(mix(grant, 16, false) == 0.5f && position(old) == -1 && occupied() == 1
+                   && view.suppressedRegion() == region,
+               "new-rate mix replaces the stale-generation voice without stacking 0.75");
     }
 
     void revokeDuringClaim(bool switchRoute, bool sounding)
@@ -398,7 +521,7 @@ struct AuditionRealtimeTestAccess {
         juce::WaitableEvent resume;
         std::thread worker([&] {
             resume.wait();
-            engine.publish(old, {std::vector<float>(256, 0.25f), kSampleRate});
+            engine.publish(old, std::vector<float>(256, 0.25f));
         });
         engine.revokeRegion(region);
         engine.requestForRoute(nextGrant, region + 1, {}, 0, 1, 440.0f, rate);
@@ -414,7 +537,7 @@ struct AuditionRealtimeTestAccess {
     void lateRelease()
     {
         request();
-        engine.publish(takeRequest(), {{0.25f, 0.25f}, kSampleRate});
+        engine.publish(takeRequest(), {0.25f, 0.25f});
         const auto old = grant.load();
         expect(mix(old, 1, false) == 0.25f, "old voice has one sample left");
         CallbackBarrier gate(engine, Point::BeforeFinalPhaseDemote);
@@ -704,31 +827,38 @@ int main()
     // A positive origin shifts frames later. Zero-origin lookup skips frame 9,
     // the most recent frame at the requested start.
     const auto positive = render(source, 0.0049, 9, 0.10, 0.14);
-    expect(!positive.mono.empty(), "positive origin includes boundary frame 9");
-    expect(positive.sampleRate == kSampleRate, "positive-origin preview is at 16000 Hz");
+    expect(!positive.empty(), "positive origin includes boundary frame 9");
+    // The snippet is expressed at the output rate; the requested rate is the
+    // only rate contract, so the length follows the output-rate projection.
+    const auto upsampled = render(source, 0.0049, 9, 0.10, 0.14, 160, kSampleRate, 32000.0);
+    expect(!upsampled.empty()
+               && static_cast<int64_t>(upsampled.size())
+                      == OpenTune::TimeCoordinate::sampleRateProject(
+                             static_cast<int64_t>(positive.size()), kSampleRate, 32000.0),
+           "cross-rate preview length follows the output-rate projection");
 
     // A negative origin shifts frames earlier. Zero-origin lookup includes an
     // extra frame before the start and mistakes its voicing for in-range F0.
-    expect(render(source, -0.0049, 10, 0.106, 0.14).mono.empty(),
+    expect(render(source, -0.0049, 10, 0.106, 0.14).empty(),
            "negative origin excludes out-of-range frame 10");
 
-    expect(!render(source, 0.0049, 14, 0.10, 0.135).mono.empty(),
+    expect(!render(source, 0.0049, 14, 0.10, 0.135).empty(),
            "extended preview includes frame 14");
-    expect(!render(source, 0, 10, 0.10, 0.14).mono.empty(),
+    expect(!render(source, 0, 10, 0.10, 0.14).empty(),
            "zero origin includes frame 10 at the start");
-    expect(render(source, 0, 10, 0.10, 0.14, 0).mono.empty(), "zero F0 hop returns empty");
-    expect(render(source, 0, 10, 0.10, 0.14, 160, 0).mono.empty(), "zero F0 rate returns empty");
+    expect(render(source, 0, 10, 0.10, 0.14, 0).empty(), "zero F0 hop returns empty");
+    expect(render(source, 0, 10, 0.10, 0.14, 160, 0).empty(), "zero F0 rate returns empty");
 
     // End the source at 0.135 s so the minimum preview length cannot extend
     // the shift window. Frame 14 is covered only by the extra end frame.
     source.setSize(1, 2160, true);
-    expect(!render(source, 0.0049, 14, 0.10, 0.135).mono.empty(),
+    expect(!render(source, 0.0049, 14, 0.10, 0.135).empty(),
            "source-clamped preview includes the extra end frame 14");
 
     // The F0 track spans [0, 64 × 10 ms) = 0.64 s. A start at the track end
     // has no covering frame; the last frame must not stand in for it.
     const auto longSource = makeSineSource(16000);
-    expect(render(longSource, 0, 63, 0.64, 0.70).mono.empty(),
+    expect(render(longSource, 0, 63, 0.64, 0.70).empty(),
            "start past the F0 track end has no covering frame");
 
     using Probe = OpenTune::AuditionRealtimeTestAccess;
@@ -739,11 +869,13 @@ int main()
     Probe{}.fadeBoundary(96000.0, 960);
     Probe{}.fadeBoundary(192000.0, 1920);
     Probe{}.localBlocks();
+    Probe{}.localRateChange();
+    Probe{}.localPreparedSampleRateRule();
     Probe{}.stopRestart();
     Probe{}.abandonedGrants();
     Probe{}.leaseHandoff();
-    Probe{}.foreignRateReady();
-    Probe{}.voiceReleasedOnRateChange();
+    Probe{}.rateChangeWithdrawsPendingPublication();
+    Probe{}.rateChangeKeepsVoiceSlot();
     for (const bool switchRoute : {false, true}) {
         Probe{}.revokeDuringClaim(switchRoute, false);
         Probe{}.revokeDuringClaim(switchRoute, true);

@@ -168,6 +168,8 @@ ContentState sliceContentState(const ContentState& source,
         slicedGap.minLevel_dB = gap.minLevel_dB;
         sliced.analysis.silentGaps.push_back(slicedGap);
     }
+    // 切片继承父内容的分析完成真值：父已分析时，切片结果同样是一次完整分析。
+    sliced.analysis.silentGapsAnalyzed = source.analysis.silentGapsAnalyzed;
 
     std::shared_ptr<const PitchCurveSnapshot> sourceCurve = source.analysis.pitchCurve
         ? source.analysis.pitchCurve->getSnapshot()

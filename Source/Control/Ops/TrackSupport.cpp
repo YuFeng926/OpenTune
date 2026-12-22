@@ -21,28 +21,32 @@ std::optional<Error> controlCheckTrackSlot(ControlOpContext& context, int trackI
     return std::nullopt;
 }
 
-std::vector<ControlTrackState> controlCaptureTracks(ControlOpContext& context, int visibleCount)
+bool controlAnyTrackSolo(ControlOpContext& context)
 {
-    std::vector<ControlTrackState> tracks;
     const auto* arrangement = context.processor().getStandaloneArrangement();
     if (arrangement == nullptr)
-        return tracks;
-    bool anySolo = false;
+        return false;
     for (int trackId = 0; trackId < arrangement->getNumTracks(); ++trackId)
-        anySolo = anySolo || arrangement->isTrackSolo(trackId);
-    for (int trackId = 0; trackId < arrangement->getNumTracks(); ++trackId) {
-        ControlTrackState track;
-        track.trackId = trackId;
-        track.muted = arrangement->isTrackMuted(trackId);
-        track.solo = arrangement->isTrackSolo(trackId);
-        track.volumeLinear = std::max(0.0, static_cast<double>(arrangement->getTrackVolume(trackId)));
-        track.colourRgb = arrangement->getTrackColour(trackId).getARGB() & 0xffffffu;
-        track.visible = trackId < visibleCount;
-        // As project.get reports it: a track is audible unless it is muted, or another track solos and it does not.
-        track.audible = !track.muted && (track.solo || !anySolo);
-        tracks.push_back(track);
-    }
-    return tracks;
+        if (arrangement->isTrackSolo(trackId))
+            return true;
+    return false;
+}
+
+ControlTrackState controlCaptureTrack(ControlOpContext& context, int trackId, int visibleCount, bool anySolo)
+{
+    ControlTrackState track;
+    const auto* arrangement = context.processor().getStandaloneArrangement();
+    if (arrangement == nullptr)
+        return track;
+    track.trackId = trackId;
+    track.muted = arrangement->isTrackMuted(trackId);
+    track.solo = arrangement->isTrackSolo(trackId);
+    track.volumeLinear = std::max(0.0, static_cast<double>(arrangement->getTrackVolume(trackId)));
+    track.colourRgb = arrangement->getTrackColour(trackId).getARGB() & 0xffffffu;
+    track.visible = trackId < visibleCount;
+    // As project.get reports it: a track is audible unless it is muted, or another track solos and it does not.
+    track.audible = !track.muted && (track.solo || !anySolo);
+    return track;
 }
 
 Result<int> controlEditorVisibleTrackCount(ControlOpContext& context)
@@ -59,13 +63,22 @@ Result<int> controlEditorVisibleTrackCount(ControlOpContext& context)
     return std::max(0, *count);
 }
 
-std::vector<ControlPlacementRef> controlPlacementsOnTrack(ControlOpContext& context, int trackId)
+std::vector<ControlPlacementRef> controlTrackPlacements(ControlOpContext& context, int trackId)
 {
-    auto placements = controlLivePlacements(context);
-    placements.erase(std::remove_if(placements.begin(), placements.end(),
-                                    [trackId](const ControlPlacementRef& ref) { return ref.trackId != trackId; }),
-                     placements.end());
-    return placements;
+    std::vector<ControlPlacementRef> out;
+    const auto* arrangement = context.processor().getStandaloneArrangement();
+    if (arrangement == nullptr)
+        return out;
+    const int count = arrangement->getNumPlacements(trackId);
+    for (int index = 0; index < count; ++index) {
+        ControlPlacementRef ref;
+        if (!arrangement->getPlacementByIndex(trackId, index, ref.placement) || ref.placement.isRetired)
+            continue;
+        ref.trackId = trackId;
+        ref.placementId = controlPlacementId(context, ref.placement.placementId);
+        out.push_back(std::move(ref));
+    }
+    return out;
 }
 
 JsonValue controlTrackRef(int trackId)

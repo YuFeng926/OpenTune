@@ -101,7 +101,7 @@ std::vector<float> resampleMono(const float* input, size_t inputLength,
 
 } // namespace
 
-NotePitchPreview renderNotePitchPreview(
+std::vector<float> renderNotePitchPreview(
     const juce::AudioBuffer<float>& source,
     double sourceSampleRate,
     double startSeconds,
@@ -115,25 +115,24 @@ NotePitchPreview renderNotePitchPreview(
     double originalF0OriginSeconds,
     const std::atomic<bool>* stopRequested)
 {
-    NotePitchPreview preview;
     const auto cancelled = [stopRequested]() {
         return stopRequested != nullptr
             && stopRequested->load(std::memory_order_relaxed);
     };
 
     if (cancelled())
-        return preview;
+        return {};
     if (targetHz <= 0.0f)
-        return preview;
+        return {};
     if (outputSampleRate <= 0.0 || sourceSampleRate <= 0.0)
-        return preview;
+        return {};
     if (!(endSeconds > startSeconds) || startSeconds < 0.0)
-        return preview;
+        return {};
     if (source.getNumSamples() <= 0)
-        return preview;
+        return {};
     if (originalF0 == nullptr || numOriginalF0Frames <= 0
         || originalF0HopSize <= 0 || !(originalF0SampleRate > 0.0))
-        return preview;
+        return {};
 
     const int64_t sourceNumSamples = source.getNumSamples();
     const double sourceDuration = TimeCoordinate::samplesToSeconds(
@@ -145,7 +144,7 @@ NotePitchPreview renderNotePitchPreview(
     previewEnd = std::max(previewEnd,
         std::min(previewStart + kMinPreviewSeconds, sourceDuration));
     if (!(previewEnd > previewStart))
-        return preview;
+        return {};
 
     const int64_t startSample = TimeCoordinate::secondsToSamplesFloor(
         previewStart, sourceSampleRate);
@@ -154,7 +153,7 @@ NotePitchPreview renderNotePitchPreview(
         sourceNumSamples);
     const int64_t outputCount = endSample - startSample;
     if (outputCount <= 0)
-        return preview;
+        return {};
 
     // Target curve has the full source F0 length. Frames outside the preview
     // range copy originalF0 (neutral) so phase replay starts close to the
@@ -164,7 +163,7 @@ NotePitchPreview renderNotePitchPreview(
     for (int i = 0; i < numOriginalF0Frames; ++i)
     {
         if ((i & 0xFFF) == 0 && cancelled())
-            return preview;
+            return {};
         targetF0.push_back(originalF0[static_cast<size_t>(i)]);
     }
     const double shiftStartSeconds = TimeCoordinate::samplesToSeconds(
@@ -188,7 +187,7 @@ NotePitchPreview renderNotePitchPreview(
     for (int i = firstFrame; i < lastFrame; ++i)
     {
         if (((i - firstFrame) & 0xFFF) == 0 && cancelled())
-            return preview;
+            return {};
         if (originalF0[static_cast<size_t>(i)] > 0.0f)
         {
             targetF0[static_cast<size_t>(i)] = targetHz;
@@ -200,10 +199,10 @@ NotePitchPreview renderNotePitchPreview(
         }
     }
     if (!hasVoicedFrame)
-        return preview; // Never play unshifted audio as a "preview".
+        return {}; // Never play unshifted audio as a "preview".
 
     if (cancelled())
-        return preview;
+        return {};
 
     PhaseVocoderPitchShifter shifter(sourceSampleRate);
     std::vector<float> shifted = shifter.render(
@@ -218,10 +217,10 @@ NotePitchPreview renderNotePitchPreview(
         originalF0OriginSeconds,
         stopRequested);
     if (shifted.size() != static_cast<size_t>(outputCount))
-        return preview;
+        return {};
 
     if (cancelled())
-        return preview;
+        return {};
 
     // Resample only the returned preview to the output rate.
     std::vector<float> output = (outputSampleRate == sourceSampleRate)
@@ -230,7 +229,7 @@ NotePitchPreview renderNotePitchPreview(
             static_cast<int>(sourceSampleRate),
             static_cast<int>(outputSampleRate), stopRequested);
     if (output.empty() || cancelled())
-        return preview;
+        return {};
 
     // Fixed gain + 10 ms half-cosine fade in/out. If the snippet is too short
     // for two fades, use half the length per fade.
@@ -241,7 +240,7 @@ NotePitchPreview renderNotePitchPreview(
     const int fadeLen = std::max(1, std::min(fadeSamples, halfFade));
     for (int i = 0; i < numSamples; ++i) {
         if ((i & 0xFFF) == 0 && cancelled())
-            return preview;
+            return {};
         float env = 1.0f;
         if (i < fadeLen) {
             const double t = static_cast<double>(i) / fadeLen; // 0..1
@@ -253,9 +252,7 @@ NotePitchPreview renderNotePitchPreview(
         output[static_cast<size_t>(i)] *= kPreviewGain * env;
     }
 
-    preview.mono = std::move(output);
-    preview.sampleRate = outputSampleRate;
-    return preview;
+    return output;
 }
 
 // ============================================================================
@@ -272,11 +269,13 @@ NotePitchAudition::~NotePitchAudition()
 }
 
 uint64_t NotePitchAudition::requestLocal(PlaybackReadSource source, double startSeconds,
-                                         double endSeconds, float targetHz, double outputSampleRate)
+                                         double endSeconds, float targetHz,
+                                         const std::atomic<double>& preparedSampleRate)
 {
     std::lock_guard lock(controlMutex_);
     return requestLocked(localGrant_, kLocalRegionId,
-                         {std::move(source), startSeconds, endSeconds, targetHz, outputSampleRate});
+                         {std::move(source), startSeconds, endSeconds, targetHz,
+                          preparedSampleRate.load(std::memory_order_acquire)});
 }
 
 uint64_t NotePitchAudition::requestForRoute(std::atomic<uint64_t>& grantSlot, uint64_t regionId,
@@ -369,6 +368,12 @@ void NotePitchAudition::updatePreparedSampleRate(std::atomic<uint64_t>& grantSlo
     if (activeGrant_ == &grantSlot && (sampleRate <= 0.0 || sampleRate != activeSampleRate_))
         revokeLocked();
     preparedSampleRate.store(sampleRate, std::memory_order_release);
+}
+
+void NotePitchAudition::updateLocalPreparedSampleRate(std::atomic<double>& preparedSampleRate,
+                                                      double sampleRate)
+{
+    updatePreparedSampleRate(localGrant_, preparedSampleRate, sampleRate);
 }
 
 void NotePitchAudition::revokeRegion(uint64_t regionId)
@@ -519,17 +524,17 @@ void NotePitchAudition::run()
 
         const auto& curve = *source.contentSnapshot->pitchCurve;
         const auto& track = curve.getOriginalF0();
-        auto preview = renderNotePitchPreview(
+        auto mono = renderNotePitchPreview(
             *source.canonicalBuffer, source.canonicalSampleRate,
             request.startSeconds, request.endSeconds, request.targetHz, request.outputSampleRate,
             track.data(), static_cast<int>(track.size()),
             curve.getHopSize(), curve.getSampleRate(), curve.getOriginSeconds(), &stopRequested_);
-        if (!preview.mono.empty())
-            publish(request, std::move(preview));
+        if (!mono.empty())
+            publish(request, std::move(mono));
     }
 }
 
-void NotePitchAudition::publish(const Request& request, NotePitchPreview preview)
+void NotePitchAudition::publish(const Request& request, std::vector<float> mono)
 {
     std::lock_guard lock(controlMutex_);
     if (closed_ || routeGeneration_ != request.generation || serial_ != request.serial
@@ -541,7 +546,7 @@ void NotePitchAudition::publish(const Request& request, NotePitchPreview preview
     const int slotIndex = claimBuildSlot();
     jassert(slotIndex >= 0);
     auto& slot = slots_[static_cast<size_t>(slotIndex)];
-    slot.snippet = {std::move(preview.mono), preview.sampleRate, request.source.contentKey};
+    slot.snippet = {std::move(mono), request.source.contentKey};
     slot.generation = request.generation;
     slot.serial = request.serial;
     slot.state.store(SlotState::InUse, std::memory_order_release);
@@ -559,7 +564,7 @@ void NotePitchAudition::receiveReady(uint64_t grant, uint64_t stopThreshold,
 
     const int index = unpackSlot(packed);
     auto& slot = slots_[static_cast<size_t>(index)];
-    if (slot.serial <= stopThreshold || slot.snippet.sampleRate != outputSampleRate) {
+    if (slot.serial <= stopThreshold) {
         returnSlot(index);
         return;
     }
@@ -588,11 +593,7 @@ bool NotePitchAudition::prepareVoices(uint64_t grant, double outputSampleRate,
 
     const auto stopThreshold = stopThrough_.load(std::memory_order_acquire);
     for (auto& voice : voices_) {
-        if (voice.slotIndex < 0)
-            continue;
-        if (slots_[static_cast<size_t>(voice.slotIndex)].snippet.sampleRate != outputSampleRate)
-            releaseVoice(voice);
-        else if (voice.serial <= stopThreshold)
+        if (voice.slotIndex >= 0 && voice.serial <= stopThreshold)
             voice.fadeOut(outputSampleRate);
     }
     receiveReady(grant, stopThreshold, outputSampleRate);
@@ -642,6 +643,8 @@ void NotePitchAudition::mixForGrant(uint64_t grant, juce::AudioBuffer<float>& ou
 
 NotePitchAudition::LocalBlock NotePitchAudition::beginLocalBlock(double outputSampleRate) noexcept
 {
+    if (outputSampleRate <= 0.0)
+        return {};
     if (mixing_.test_and_set(std::memory_order_acquire))
         return {};
     prepareVoices(localGrant_.load(std::memory_order_acquire), outputSampleRate, false);
@@ -671,15 +674,13 @@ void NotePitchAudition::LocalBlock::release() noexcept
         owner->mixing_.clear(std::memory_order_release);
 }
 
-void NotePitchAudition::LocalBlock::mix(juce::AudioBuffer<float>& output, int numSamples,
-                                       double outputSampleRate) noexcept
+void NotePitchAudition::LocalBlock::mix(juce::AudioBuffer<float>& output, int numSamples) noexcept
 {
     if (owner_ == nullptr)
         return;
 
     const auto grant = owner_->localGrant_.load(std::memory_order_acquire);
-    if (outputSampleRate > 0.0 && grant != 0
-        && owner_->phase_.load(std::memory_order_acquire) == 2 * grant + 1)
+    if (grant != 0 && owner_->phase_.load(std::memory_order_acquire) == 2 * grant + 1)
         owner_->mixVoices(grant, output, numSamples);
     release();
 }

@@ -39,8 +39,11 @@ int controlTrackSlotCount(ControlOpContext& context);
 /** Returns NOT_FOUND(unknown_handle) when trackId does not name a track slot, and nullopt otherwise. */
 std::optional<Error> controlCheckTrackSlot(ControlOpContext& context, int trackId);
 
-/** Every slot in order, with visibility from the first visibleCount slots and audibility from the solo flags. */
-std::vector<ControlTrackState> controlCaptureTracks(ControlOpContext& context, int visibleCount);
+/** Whether any track slot is soloed (the audible rule shared with project.get). */
+bool controlAnyTrackSolo(ControlOpContext& context);
+
+/** One slot as the protocol reports it, in one read; undefined for a track slot out of range. */
+ControlTrackState controlCaptureTrack(ControlOpContext& context, int trackId, int visibleCount, bool anySolo);
 
 /**
  * The number of track slots the editor shows, for a method that changes it (track.add, track.duplicate,
@@ -50,7 +53,7 @@ std::vector<ControlTrackState> controlCaptureTracks(ControlOpContext& context, i
 Result<int> controlEditorVisibleTrackCount(ControlOpContext& context);
 
 /** The live clips on one track, in the order of the track. */
-std::vector<ControlPlacementRef> controlPlacementsOnTrack(ControlOpContext& context, int trackId);
+std::vector<ControlPlacementRef> controlTrackPlacements(ControlOpContext& context, int trackId);
 
 /** {trackId}. */
 JsonValue controlTrackRef(int trackId);

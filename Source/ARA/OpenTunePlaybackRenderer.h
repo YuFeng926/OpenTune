@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <unordered_set>
 #include <vector>
 
 #if JucePlugin_Enable_ARA
@@ -65,8 +66,15 @@ public:
         // RenderCache prepared view is not ready. The plan carries the region
         // topology but must not render.
         bool sourceViewsPrepared{true};
-        std::vector<PlaybackRegionRenderItem> items;
+        // Immutable item handles shared between plans: content refresh copies
+        // handles and only rebuilds the affected items.
+        std::vector<std::shared_ptr<const PlaybackRegionRenderItem>> items;
     };
+
+    // Message-thread derived index over currentPlan_: content key -> ordered
+    // item keys and continuity key -> ordered predecessor candidates. It owns
+    // no item payload; entries are inserted/erased only while publishing a plan.
+    struct PlanIndex;
 
     ~OpenTunePlaybackRenderer() override;
 
@@ -79,13 +87,6 @@ public:
     void refreshRenderPlanForContent(const ContentKey& key);
     void refreshRenderPlanForContent(const std::vector<ContentKey>& keys);
     void applyPendingSampleRateUpdate();
-
-    // Message-thread pure projection: orders items by playback position,
-    // resolves each item's actual predecessor, and derives the fixed mapping at
-    // targetSampleRate. Exposed for contract tests.
-    static void assignContinuityAndPlacements(
-        std::vector<PlaybackRegionRenderItem>& items,
-        double targetSampleRate);
 
     void prepareToPlay(double sampleRate,
                        int maximumSamplesPerBlock,
@@ -174,24 +175,20 @@ private:
     // Message thread: last published plan, source for content-only updates.
     // Independent of the three-slot handoff protocol.
     std::shared_ptr<const RenderPlan> currentPlan_;
+    std::unique_ptr<PlanIndex> planIndex_;
+    // Message thread: SDK-owned playback regions of this renderer, synced by
+    // the topology entry. Content refresh filters projections against it.
+    std::unordered_set<juce::ARAPlaybackRegion*> ownedRegions_;
     // Debug-only pin for the single audio thread that owns readerSlot_.
 #if JUCE_DEBUG
     juce::Thread::ThreadID renderThreadId_{};
 #endif
 
-    // Message thread: reads DC projections and source views into an immutable plan.
-    std::shared_ptr<RenderPlan> buildRenderPlan(
-        std::vector<juce::ARAPlaybackRegion*> playbackRegions,
-        double targetSampleRate) const;
     // Single item builder shared by the full and incremental paths (A1 rate
     // lookup lives inside here).
     bool makeRenderItem(const OpenTuneDocumentController::PlaybackRegionProjection& projection,
                         double targetSampleRate,
                         PlaybackRegionRenderItem& item) const;
-    // Shared ordered placement/continuity pass: the full path sorts first, the
-    // incremental path keeps the existing order.
-    static void assignPlacementsInOrder(std::vector<PlaybackRegionRenderItem>& items,
-                                        double targetSampleRate);
     void publishRenderPlanFor(std::vector<juce::ARAPlaybackRegion*> playbackRegions,
                               double targetSampleRate);
     void publishRegionTopologyChange();

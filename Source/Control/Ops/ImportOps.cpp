@@ -290,7 +290,15 @@ private:
             auto contentRef = JsonValue::object();
             contentRef.appendMember("contentId", JsonValue::string(contentId));
             envelope_->addCreated("content", std::move(contentRef), JsonValue::string("Content of " + label));
-            envelope_->touchPlacement(item.placementId);
+            StandaloneArrangement::Placement inserted;
+            if (auto* arrangement = context.processor().getStandaloneArrangement();
+                arrangement != nullptr && arrangement->getPlacementById(item.trackId, item.placementId, inserted)) {
+                ControlPlacementRef ref;
+                ref.trackId = item.trackId;
+                ref.placement = inserted;
+                ref.placementId = placementId;
+                envelope_->touchPlacement(ref);
+            }
             if (const auto content = controlLiveSnapshot(context, item.contentKey))
                 envelope_->contentChanged(std::nullopt, controlContentVersions(contentId, *content), true);
         }

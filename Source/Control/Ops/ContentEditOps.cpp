@@ -428,7 +428,6 @@ Result<JsonValue> runEditNotes(ControlOpContext& context, const EditNotesParams&
     std::string revisionAfter = versions.revision();
     std::optional<ControlContentVersions> committedVersions;
     std::shared_ptr<const EditableContentSnapshot> afterSnapshot;
-    std::vector<ContentNoteChange> noteChanges;
     NoteIndex dryRunAfterIndex;
     const NoteIndex* afterIndex = nullptr;
     if (plannedOps == 0) {
@@ -446,19 +445,17 @@ Result<JsonValue> runEditNotes(ControlOpContext& context, const EditNotesParams&
         after = afterSnapshot->notes;
         committedVersions = controlContentVersions(ref.contentId, *afterSnapshot);
         revisionAfter = committedVersions->revision();
-        noteChanges = edit.noteChanges;
         afterIndex = afterSnapshot->noteIndex.get();
         const auto undoId = controlUndoId(
             context.instanceShort(), processor.getUndoManager().entryIdOf(edit.undoAction));
         const std::vector<std::string> names{undoActionName(*edit.undoAction)};
         envelope.setUndoable(undoId, description.toStdString(), names);
     } else {
-        noteChanges = ContentEditCommands::contentNoteChanges(before, after, noteRanges);
         dryRunAfterIndex = NoteIndex::build(after);
         afterIndex = &dryRunAfterIndex;
     }
     const auto omitted = controlListNoteChanges(envelope, ref.contentId, before, beforeIndex, after, *afterIndex,
-                                                noteChanges, versions.revision(), revisionAfter, kMaxListedNotes);
+                                                revisionAfter, kMaxListedNotes);
     JsonValue result;
     if (params.dryRun) {
         envelope.contentChanged(versions, versions, true);

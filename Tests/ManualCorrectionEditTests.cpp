@@ -4,6 +4,7 @@
 #include "PluginProcessor.h"
 #include "ProcessorFixture.h"
 #include "TestAssert.h"
+#include "NoteCompare.h"
 #include "Utils/NoteDraftEdit.h"
 #include "Utils/UndoManager.h"
 #include <algorithm>
@@ -787,13 +788,7 @@ bool testFrameEmptyShortNoteParameterEditCommits()
     const auto& after = *edit.contentSnapshot;
     const auto& curveBefore = before->pitchCurve->getCorrectionSegments();
     const auto& curveAfter = after.pitchCurve->getCorrectionSegments();
-    const bool curveUntouched = curveBefore.size() == curveAfter.size()
-        && std::equal(curveBefore.begin(), curveBefore.end(), curveAfter.begin(),
-                      [](const PitchCorrectionSegment& left, const PitchCorrectionSegment& right) {
-                          return left.startFrame == right.startFrame
-                              && left.endFrame == right.endFrame
-                              && left.f0Data == right.f0Data;
-                      });
+    const bool curveUntouched = OpenTune::TestSupport::sameSegments(curveBefore, curveAfter);
     if (after.notes.size() != 1
         || after.notes[0].retuneSpeed != 0.8f
         || after.notesRevision != before->notesRevision + 1
@@ -812,6 +807,88 @@ bool testFrameEmptyShortNoteParameterEditCommits()
     return restored->notes.size() == 1
         && restored->notes[0].retuneSpeed == 0.15f
         && restored->notesRevision > after.notesRevision;
+}
+
+// 同值重算不落库（处理器级）：真实参数编辑后再用同值编辑，只报 Applied，不产生第二次提交。
+bool checkSameValueParameterEditDoesNotCommit(OpenTuneAudioProcessor& processor,
+                                             bool withCrossingManualSegment)
+{
+    const int frameCount = 100;
+    Note note;
+    note.startTime = 0.2;
+    note.endTime = 0.5;
+    note.pitch = note.originalPitch = 220.0f;
+    note.retuneSpeed = 0.15f;
+    note.vibratoDepth = 0.0f;
+    note.vibratoRate = 7.5f;
+    std::vector<PitchCorrectionSegment> segments;
+    if (withCrossingManualSegment) {
+        PitchCorrectionSegment manual(16, 30, std::vector<float>(14, 250.0f),
+                                      PitchCorrectionSegment::Source::HandDraw);
+        manual.baseF0Data = manual.f0Data;
+        segments.push_back(manual);
+    }
+    const auto key = createCurveClip(
+        processor, 10, 1000.0, frameCount,
+        std::vector<float>(static_cast<std::size_t>(frameCount), 220.0f),
+        {note}, segments, true, withCrossingManualSegment ? 13 : 11);
+    if (!key.isValid()) {
+        std::cerr << "same-value parameter fixture could not be created\n";
+        return false;
+    }
+
+    const auto before = processor.getContentSnapshot(key);
+    const auto first = processor.editSelectedNoteParameter(
+        key, {0}, before->notesRevision,
+        AudioEditingScheme::ParameterId::RetuneSpeed, 0.8f, 0.15f, "Edit note");
+    if (first.status != AudioEditingScheme::ParameterEditStatus::Applied
+        || !first.changed || first.contentSnapshot == nullptr
+        || first.contentSnapshot->notes[0].retuneSpeed != 0.8f) {
+        std::cerr << "first parameter edit must commit\n";
+        return false;
+    }
+    if (withCrossingManualSegment
+        && (first.affectedRanges.size() != 1
+            || first.affectedRanges[0].startFrame != 16
+            || first.affectedRanges[0].endFrameExclusive != 50)) {
+        std::cerr << "crossing manual segment must extend the write range to the whole segment\n";
+        return false;
+    }
+
+    auto& history = processor.getUndoManager();
+    const int undoSize = history.size();
+    const auto committed = processor.getContentSnapshot(key);
+    if (committed == nullptr)
+        return false;
+
+    // 同值编辑：字段不变、重算段与前像逐字段相同 → Applied 但没有提交。
+    const auto again = processor.editSelectedNoteParameter(
+        key, {0}, committed->notesRevision,
+        AudioEditingScheme::ParameterId::RetuneSpeed, 0.8f, 0.15f, "Edit note");
+    if (again.status != AudioEditingScheme::ParameterEditStatus::Applied
+        || again.changed || again.contentSnapshot != nullptr
+        || !again.affectedRanges.empty()) {
+        std::cerr << "same-value parameter edit must not report a change\n";
+        return false;
+    }
+    const auto current = processor.getContentSnapshot(key);
+    return current == committed
+        && history.size() == undoSize
+        && current->notesRevision == committed->notesRevision
+        && current->pitchRevision == committed->pitchRevision
+        && current->contentRevision == committed->contentRevision;
+}
+
+bool testSameValueParameterEditDoesNotCommit()
+{
+    ProcessorFixture fixture;
+    return checkSameValueParameterEditDoesNotCommit(fixture.processor, false);
+}
+
+bool testSameValueParameterEditWithManualSegmentDoesNotCommit()
+{
+    ProcessorFixture fixture;
+    return checkSameValueParameterEditDoesNotCommit(fixture.processor, true);
 }
 
 // ── 规划级数值语义：line-anchor 内核的数值契约 ──────────────────────────────────
@@ -1139,6 +1216,14 @@ int main()
     }
     if (!testFrameEmptyShortNoteParameterEditCommits()) {
         std::cerr << "Frame-empty short note parameter commit check failed\n";
+        return 1;
+    }
+    if (!testSameValueParameterEditDoesNotCommit()) {
+        std::cerr << "Same-value parameter edit commit check failed\n";
+        return 1;
+    }
+    if (!testSameValueParameterEditWithManualSegmentDoesNotCommit()) {
+        std::cerr << "Same-value parameter edit across manual segment check failed\n";
         return 1;
     }
     if (!testNoteDraftChangedRangesExcludeGaps()) {

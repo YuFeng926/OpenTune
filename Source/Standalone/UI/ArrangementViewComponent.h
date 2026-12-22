@@ -227,8 +227,52 @@ private:
     const PlayHeadState& playHeadState_;
     juce::ListenerList<Listener> listeners_;
 
+    // 单个 placement 的内容身份：rebuildContentMetrics 一次遍历生成，operator== 是
+    // 「内容是否变化」的唯一判据；同一列表也是 syncWaveformSources 的比较与源同步输入。
+    struct PlacementContentIdentity {
+        ContentKey contentKey;
+        uint64_t placementId = 0;
+        int trackId = -1;
+        uint32_t trackColourARGB = 0;
+        double timelineStartSeconds = 0.0;
+        double durationSeconds = 0.0;
+        double clipInSeconds = 0.0;
+        float gain = 1.0f;
+        double fadeInDuration = 0.0;
+        double fadeOutDuration = 0.0;
+        juce::String name;
+        std::shared_ptr<const juce::AudioBuffer<float>> audioBuffer;
+        uint64_t audioRevision = 0;
+
+        double timelineEndSeconds() const noexcept { return timelineStartSeconds + durationSeconds; }
+
+        // 前景瓦片绘制输入（音频身份除外）：任一项变化才需要按旧/新范围失效瓦片。
+        bool sameTileInputs(const PlacementContentIdentity& other) const
+        {
+            return contentKey == other.contentKey
+                && placementId == other.placementId
+                && trackId == other.trackId
+                && trackColourARGB == other.trackColourARGB
+                && timelineStartSeconds == other.timelineStartSeconds
+                && durationSeconds == other.durationSeconds
+                && clipInSeconds == other.clipInSeconds
+                && gain == other.gain
+                && fadeInDuration == other.fadeInDuration
+                && fadeOutDuration == other.fadeOutDuration
+                && name == other.name;
+        }
+
+        bool operator==(const PlacementContentIdentity& other) const
+        {
+            return sameTileInputs(other)
+                && audioBuffer == other.audioBuffer
+                && audioRevision == other.audioRevision;
+        }
+        bool operator!=(const PlacementContentIdentity& other) const { return !(*this == other); }
+    };
+
     bool buildWaveformCaches(double timeBudgetMs, std::set<ContentKey>& completedContents);
-    void syncWaveformSources();
+    void syncWaveformSources(std::vector<PlacementContentIdentity> next);
     void applyWaveformLevelsForContents(const std::set<ContentKey>& contents);
     void refreshForegroundForWaveformLevels(const std::set<ContentKey>& contents);
     void appendPlacementTileKeys(int trackId, double startSeconds, double endSeconds,
@@ -298,23 +342,16 @@ private:
     int visibleTrackCount_{kDefaultVisibleTracks};  // synced from TrackPanel via PluginEditor
 
     struct ContentMetrics {
-        uint64_t contentRevision = 0;
         double maxEndTimeSeconds = 60.0 * 5.0;
         int totalContentWidthPx = 0;
     };
 
     ContentMetrics contentMetrics_;
 
-    // 源集合（placement → contentKey → audioBuffer）同步记录：只在内容修订变化时同步，
-    // 按 placement 前后范围失效受影响瓦片。
-    struct SyncedPlacement {
-        uint64_t fingerprint = 0;
-        int trackId = 0;
-        double startSeconds = 0.0;
-        double endSeconds = 0.0;
-    };
-    std::map<uint64_t, SyncedPlacement> syncedPlacements_;
-    // 供契约测试断言：源集合同步只由内容修订变化驱动。
+    // 当前已同步的内容身份列表（按轨道、placement 顺序）；与 rebuild 的 next 比较，
+    // 变化时整体交给 syncWaveformSources。
+    std::vector<PlacementContentIdentity> placementIdentities_;
+    // 供契约测试断言：源集合同步只由内容身份变化驱动。
     uint64_t waveformSourceSyncCount_ = 0;
 
     // ---- Composite cache (new tile pipeline) ----

@@ -27,8 +27,11 @@ public:
         /** Queues a message-thread operation. onStopped runs exactly once if it cannot start,
             on the rejecting/stopping thread; it must only use independent reply state. */
         bool post(std::function<void()> fn, std::function<void()> onStopped = {}) const;
-        /** Fixes a deadline at submission. Queued work times out; started work reports its actual
-            result. Completion runs on the deadline worker, message thread or rejecting thread. */
+        /** Fixes a deadline at submission. Queued work that reaches its deadline is completed with
+            TimedOut on the deadline worker; work that starts before the deadline runs on the
+            message thread and reports its actual result there. Rejected or stopped submissions
+            complete on the rejecting/stopping thread. A close racing an expiry may settle it as
+            Stopped on the closing thread. */
         void submit(std::function<void()> fn, int timeoutMs, std::function<void(CallResult)> completion) const;
         bool isAlive() const;
 

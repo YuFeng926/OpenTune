@@ -143,7 +143,21 @@ int main()
     const int64_t numSamples = buffer->getNumSamples();
 
     WaveformMipmap mipmap;
-    mipmap.setAudioSource(buffer);
+    mipmap.setAudioSource(buffer, 1);
+
+    // 源变化判据：buffer 身份 + audioRevision；等长新 buffer 同样算变化。
+    {
+        WaveformMipmap sourceProbe;
+        sourceProbe.setAudioSource(buffer, 1);
+        check(!sourceProbe.isSourceChanged(buffer, 1),
+              "same buffer with same revision is unchanged");
+        check(sourceProbe.isSourceChanged(buffer, 2),
+              "same buffer with new revision is changed");
+        auto equalLengthCopy = std::make_shared<juce::AudioBuffer<float>>(
+            buffer->getNumChannels(), buffer->getNumSamples());
+        check(sourceProbe.isSourceChanged(equalLengthCopy, 1),
+              "new buffer of equal length with same revision is changed");
+    }
 
     testEmptyRangeConvention(mipmap, numSamples);
 
@@ -222,7 +236,7 @@ int main()
         }
 
         WaveformMipmap warm;
-        warm.setAudioSource(bigBuffer);
+        warm.setAudioSource(bigBuffer, 1);
         const int64_t windowStart = bigSamples / 5;
         const int64_t windowEnd = windowStart + bigSamples / 5;
 
@@ -287,7 +301,7 @@ int main()
         // 窗口起点语义：置债后从窗口起点开始建，不从头扫前缀。
         {
             WaveformMipmap warm;
-            warm.setAudioSource(bigBuffer);
+            warm.setAudioSource(bigBuffer, 1);
             const int64_t winStart = bigSamples * 2 / 3;
             const int64_t winEnd = winStart + bigSamples / 4;
 
@@ -321,7 +335,7 @@ int main()
         // 跨层窗口优先：窗口涉及的最细层在粗层全曲未完成前即可推进。
         {
             WaveformMipmap warm;
-            warm.setAudioSource(bigBuffer);
+            warm.setAudioSource(bigBuffer, 1);
             const int64_t winStart = bigSamples / 3;
             const int64_t winEnd = winStart + bigSamples / 6;
             warm.requestPreheat(winStart, winEnd, 3);
@@ -357,7 +371,7 @@ int main()
         // 右窗 → 左窗跳转：新窗独立建完，旧窗已建块保留、未建块不动。
         {
             WaveformMipmap warm;
-            warm.setAudioSource(bigBuffer);
+            warm.setAudioSource(bigBuffer, 1);
             const int64_t rightStart = bigSamples * 2 / 3;
             const int64_t rightEnd = rightStart + bigSamples / 4;
             warm.requestPreheat(rightStart, rightEnd, 1);
@@ -403,7 +417,7 @@ int main()
         // 同内容多 placement：两个独立窗口各自推进、各自清偿，不合并不互斥。
         {
             WaveformMipmap warm;
-            warm.setAudioSource(bigBuffer);
+            warm.setAudioSource(bigBuffer, 1);
             const int64_t winA0 = bigSamples / 12;
             const int64_t winA1 = winA0 + bigSamples / 96;
             const int64_t winB0 = bigSamples * 2 / 3;
@@ -431,8 +445,8 @@ int main()
             WaveformMipmapCache cache;
             const ContentKey keyA{DomainKind::StandaloneClip, 77, 0};
             const ContentKey keyB{DomainKind::StandaloneClip, 78, 0};
-            cache.setAudioSource(keyA, bigBuffer);
-            cache.setAudioSource(keyB, bigBuffer);
+            cache.setAudioSource(keyA, bigBuffer, 1);
+            cache.setAudioSource(keyB, bigBuffer, 1);
 
             const int64_t tailStart = bigSamples * 2 / 3;
             const int64_t tailEnd = tailStart + bigSamples / 4;
@@ -465,8 +479,8 @@ int main()
             WaveformMipmapCache cache;
             const ContentKey keyA{DomainKind::StandaloneClip, 97, 0};
             const ContentKey keyB{DomainKind::StandaloneClip, 98, 0};
-            cache.setAudioSource(keyA, bigBuffer);
-            cache.setAudioSource(keyB, bigBuffer);
+            cache.setAudioSource(keyA, bigBuffer, 1);
+            cache.setAudioSource(keyB, bigBuffer, 1);
 
             const int64_t winA0 = 0;
             const int64_t winA1 = bigSamples * 1 / 3;
@@ -505,7 +519,7 @@ int main()
             WaveformMipmapCache cache;
             const ContentKey keyA{DomainKind::StandaloneClip, 95, 0};
             const ContentKey keyB{DomainKind::StandaloneClip, 96, 0};
-            cache.setAudioSource(keyA, bigBuffer);
+            cache.setAudioSource(keyA, bigBuffer, 1);
             auto slowBuffer = std::make_shared<juce::AudioBuffer<float>>(
                 1, static_cast<int>(bigSamples) * 4);
             {
@@ -515,7 +529,7 @@ int main()
                 for (int64_t i = 0; i < bigSamples * 4; ++i)
                     data[i] = amplitude(rng);
             }
-            cache.setAudioSource(keyB, slowBuffer);
+            cache.setAudioSource(keyB, slowBuffer, 1);
             while (!cache.get(keyA)->isComplete())
                 cache.buildIncremental(4.0);
             check(!cache.isComplete(), "incomplete key keeps the cache incomplete");
@@ -543,8 +557,8 @@ int main()
         WaveformMipmapCache cache;
         const ContentKey keyA{DomainKind::StandaloneClip, 91, 0};
         const ContentKey keyB{DomainKind::StandaloneClip, 92, 0};
-        cache.setAudioSource(keyA, smallBuffer);
-        cache.setAudioSource(keyB, smallBuffer);
+        cache.setAudioSource(keyA, smallBuffer, 1);
+        cache.setAudioSource(keyB, smallBuffer, 1);
         while (!cache.isComplete())
             cache.buildIncremental(8.0);
         check(cache.isComplete() && !cache.hasPreheatDebt(), "steady state has no debt");
@@ -561,7 +575,7 @@ int main()
             for (int64_t i = 0; i < smallSamples * 2; ++i)
                 data[i] = amplitude(rng);
         }
-        cache.setAudioSource(keyB, otherBuffer);
+        cache.setAudioSource(keyB, otherBuffer, 2);
         check(!cache.isComplete() && !cache.hasPreheatDebt(),
               "incomplete cache without debt still reports no debt");
         check(cache.debtScanCounter_ > counterBefore,

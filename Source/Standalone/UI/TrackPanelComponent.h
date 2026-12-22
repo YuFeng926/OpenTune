@@ -14,6 +14,7 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <cmath>
+#include <vector>
 #include "../../Utils/AppPreferences.h"
 #include "UIColors.h"
 #include "../../Utils/TrackConstants.h"
@@ -455,7 +456,7 @@ private:
     }
 };
 
-class TrackPanelComponent : public juce::Component, private juce::Timer
+class TrackPanelComponent : public juce::Component, private juce::Timer, private juce::ComponentListener
 {
 public:
     class Listener
@@ -539,11 +540,19 @@ private:
     void showTrackMenu(int trackIndex, const juce::PopupMenu::Options& options);
     void onLongPress();
 
+    friend struct TrackPanelLevelTimerTestProbe;
+
     // 电平表唯一共享呈现节拍：仅在面板实际显示时以 30Hz 运行，逐轨只推进可见电平表。
     void timerCallback() override;
     void visibilityChanged() override;
     void parentHierarchyChanged() override;
+    void componentVisibilityChanged(juce::Component&) override;
+    void componentBeingDeleted(juce::Component&) override;
+
+    // 监听祖先链（父容器到顶层）的可见性变化：父容器隐藏 / 顶层最小化都会通知到本面板。
+    void resubscribeDisplayChain();
     void updateLevelMeterTimer();
+    std::vector<juce::Component::SafePointer<juce::Component>> displayChain_;
 
     // 触摸长按轨道头 = 右键菜单。菜单放在手指旁边，避免抬起手指时误选菜单项。
     juce::TimedCallback longPressTimer_ { [this] { onLongPress(); } };

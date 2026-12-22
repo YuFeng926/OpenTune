@@ -113,8 +113,9 @@ public:
         reportToken false leaves the token out of tokens.contents for a write that does not list it. */
     void contentChanged(std::optional<ControlContentVersions> before, std::optional<ControlContentVersions> after,
                         bool reportToken = true);
-    /** A placement whose geometry token is reported after the write. */
-    void touchPlacement(std::uint64_t placementId);
+    /** A live placement whose geometry token is reported after the write. Call in the order the result lists
+        them (live arrangement order); the envelope reads no placement from the arrangement itself. */
+    void touchPlacement(const ControlPlacementRef& placement);
 
     /** The change is one entry of OpenTune's undo history. */
     void setUndoable(std::string undoId, std::string description, std::vector<std::string> innerActions);
@@ -146,10 +147,16 @@ private:
 
     JsonValue build(ControlOpContext& context, State state, JsonValue jobRef);
 
+    struct PlacementToken
+    {
+        std::string placementId;
+        std::string geometryHash;
+    };
+
     std::optional<std::string> arrangementBefore_;
     std::optional<std::string> trackStateBefore_;
     std::vector<ContentFact> contentFacts_;
-    std::vector<std::uint64_t> touchedPlacements_;
+    std::vector<PlacementToken> placementTokens_;
     bool dirtyBefore_ = false;
     JsonValue changes_ = JsonValue::array();
     JsonValue created_ = JsonValue::array();

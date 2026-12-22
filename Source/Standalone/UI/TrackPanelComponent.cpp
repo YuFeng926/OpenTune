@@ -2,6 +2,7 @@
 #include "UIColors.h"
 #include "../../Utils/LocalizationManager.h"
 
+#include <algorithm>
 #include <utility>
 
 namespace OpenTune {
@@ -136,6 +137,10 @@ TrackPanelComponent::TrackPanelComponent()
 TrackPanelComponent::~TrackPanelComponent()
 {
     stopTimer();
+    for (auto& ancestor : displayChain_)
+        if (auto* component = ancestor.getComponent())
+            component->removeComponentListener(this);
+    displayChain_.clear();
     // Clear LookAndFeel to avoid dangling pointers
     for (auto& track : tracks_)
     {
@@ -157,6 +162,21 @@ void TrackPanelComponent::updateLevelMeterTimer()
     }
 }
 
+void TrackPanelComponent::resubscribeDisplayChain()
+{
+    for (auto& ancestor : displayChain_)
+        if (auto* component = ancestor.getComponent())
+            component->removeComponentListener(this);
+    displayChain_.clear();
+
+    // 订阅父容器到顶层组件：父容器隐藏 / 顶层最小化都会广播可见性变化（含 peer 最小化）。
+    for (auto* component = getParentComponent(); component != nullptr; component = component->getParentComponent())
+    {
+        component->addComponentListener(this);
+        displayChain_.push_back(component);
+    }
+}
+
 void TrackPanelComponent::visibilityChanged()
 {
     updateLevelMeterTimer();
@@ -164,6 +184,22 @@ void TrackPanelComponent::visibilityChanged()
 
 void TrackPanelComponent::parentHierarchyChanged()
 {
+    resubscribeDisplayChain();
+    updateLevelMeterTimer();
+}
+
+void TrackPanelComponent::componentVisibilityChanged(juce::Component&)
+{
+    updateLevelMeterTimer();
+}
+
+void TrackPanelComponent::componentBeingDeleted(juce::Component& component)
+{
+    displayChain_.erase(std::remove_if(displayChain_.begin(), displayChain_.end(),
+                                       [&component](const auto& ancestor)
+                                       { return ancestor.getComponent() == &component; }),
+                        displayChain_.end());
+    component.removeComponentListener(this);
     updateLevelMeterTimer();
 }
 

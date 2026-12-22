@@ -71,20 +71,17 @@ bool controlRenderInputChanged(const ControlContentVersions& was, const ControlC
 void controlAddReRenderQueued(ControlWriteEnvelope& envelope, const std::vector<std::string>& contentIds);
 
 /**
- * The changes of notes the write reports: one entry of entity note per ContentNoteChange, with the fields
- * startContentSec and endContentSec (sec; listed only when OpenTune's commit trimmed a note that overlapped its
- * successor, which changes its times but not the note count), targetMidi (midi),
- * offsetCents (cents), retuneSpeed, vibratoDepth, vibratoRateHz (hz) and pitchDriftScale as content.getNotes
- * reports them. A removed-only note is referenced at revisionBefore, a paired or created note at revisionAfter;
- * beforeIndex and afterIndex are their side's NoteIndex (content.getNotes order and positions), and changes
- * pairs indexes of the two sides, as ContentEditCommands::contentNoteChanges() gives them. At most maxListed
+ * The changes of notes the write reports: one entry of entity note per note position, with the fields
+ * startContentSec and endContentSec (sec), targetMidi (midi), offsetCents (cents), retuneSpeed, vibratoDepth,
+ * vibratoRateHz (hz) and pitchDriftScale as content.getNotes reports them. before and after hold the same notes
+ * (jassert), paired by position in each side's own content.getNotes order (beforeIndex and afterIndex);
+ * notes that start together keep their side's stored order. All references are at revision. At most maxListed
  * entries; returns how many changed notes were left out.
  */
 std::size_t controlListNoteChanges(ControlWriteEnvelope& envelope, const std::string& contentId,
                                    const std::vector<Note>& before, const NoteIndex& beforeIndex,
                                    const std::vector<Note>& after, const NoteIndex& afterIndex,
-                                   const std::vector<ContentNoteChange>& changes, const std::string& revisionBefore,
-                                   const std::string& revisionAfter, std::size_t maxListed);
+                                   const std::string& revision, std::size_t maxListed);
 
 /**
  * The members of a clip that differ between two captures of it, named as project.get

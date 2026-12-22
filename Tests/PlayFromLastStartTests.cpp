@@ -659,7 +659,8 @@ struct AuditionRealtimeTestAccess
     {
         PlaybackReadSource source;
         source.contentKey = key;
-        if (audition.requestLocal(source, 0.0, 1.0, 440.0f, sampleRate) == 0)
+        const std::atomic<double> preparedRate{sampleRate};
+        if (audition.requestLocal(source, 0.0, 1.0, 440.0f, preparedRate) == 0)
             return false;
         NotePitchAudition::Request work;
         {
@@ -670,7 +671,7 @@ struct AuditionRealtimeTestAccess
             work.generation = audition.routeGeneration_;
             work.serial = audition.serial_;
         }
-        audition.publish(work, {std::vector<float>(4096, sampleValue), sampleRate});
+        audition.publish(work, std::vector<float>(4096, sampleValue));
         return work.generation != 0
             && NotePitchAudition::unpackGen(audition.ready_.load(std::memory_order_acquire)) == work.generation;
     }
@@ -682,6 +683,11 @@ struct AuditionRealtimeTestAccess
             if (voice.active())
                 ++count;
         return count;
+    }
+
+    static uint64_t localGrant(const NotePitchAudition& audition)
+    {
+        return audition.localGrant_.load(std::memory_order_acquire);
     }
 };
 
@@ -782,6 +788,62 @@ void caseStandaloneLocalAuditionFirstBlockAndRelease()
     processor.releaseResources();
 }
 
+// Real processor prepareToPlay path: the device-rate change and the local route
+// withdrawal happen in one NotePitchAudition critical section, so the old-rate
+// voice can never sound under the new rate and later requests build at the new rate.
+void caseLocalAuditionRateChange(double oldRate, double newRate)
+{
+    const std::string group = "local_audition_rate_change_"
+        + std::to_string(static_cast<int>(oldRate)) + "_to_"
+        + std::to_string(static_cast<int>(newRate));
+    juce::ScopedJuceInitialiser_GUI juceInitialiser;
+    OpenTuneAudioProcessor processor;
+    processor.prepareToPlay(oldRate, kSteadyBlock);
+
+    auto* localAudition = OpenTune::PluginProcessorARALifecycleTestAccess::localAudition(processor);
+    expect(localAudition != nullptr, group + " missing localNotePitchAudition_");
+    if (localAudition == nullptr)
+        return;
+    expect(processor.getSampleRate() == oldRate,
+           group + " initial prepare did not write the old rate");
+
+    const OpenTune::ContentKey key{OpenTune::DomainKind::StandaloneClip, 77, 0};
+    juce::AudioBuffer<float> audio(2, kSteadyBlock);
+    juce::MidiBuffer midi;
+
+    expect(OpenTune::AuditionRealtimeTestAccess::stageLocal(*localAudition, key, 0.4f, oldRate),
+           group + " stageLocal at old rate failed");
+    audio.clear();
+    processor.processBlock(audio, midi);
+    expect(std::abs(audio.getSample(0, 0) - 0.4f) < 1e-4f,
+           group + " old-rate block did not output the old-rate route actual="
+               + fixed(audio.getSample(0, 0), 6));
+
+    processor.prepareToPlay(newRate, kSteadyBlock);
+    expect(processor.getSampleRate() == newRate,
+           group + " prepareToPlay did not write the new rate");
+    expect(localAudition->suppressionView().phase == 0
+               && OpenTune::AuditionRealtimeTestAccess::localGrant(*localAudition) == 0,
+           group + " prepareToPlay did not withdraw the old local route");
+
+    audio.clear();
+    processor.processBlock(audio, midi);
+    expect(audio.getMagnitude(0, 0, kSteadyBlock) == 0.0f
+               && OpenTune::AuditionRealtimeTestAccess::voiceCount(*localAudition) == 0,
+           group + " new-rate block output the old-rate voice");
+
+    expect(OpenTune::AuditionRealtimeTestAccess::stageLocal(
+               *localAudition, key, 0.5f, processor.getSampleRate()),
+           group + " stageLocal at new rate failed");
+    audio.clear();
+    processor.processBlock(audio, midi);
+    expect(std::abs(audio.getSample(0, 0) - 0.5f) < 1e-4f,
+           group + " new request did not sound at the new rate actual="
+               + fixed(audio.getSample(0, 0), 6));
+
+    processor.releaseResources();
+}
+
 } // namespace
 
 int main()
@@ -796,6 +858,8 @@ int main()
     casePlayFromLastStartAfterStop();
     casePauseAtLastStart();
     caseStandaloneLocalAuditionFirstBlockAndRelease();
+    caseLocalAuditionRateChange(44100.0, 48000.0);
+    caseLocalAuditionRateChange(48000.0, 44100.0);
 
     if (gFailures != 0) {
         std::cerr << gFailures << " failure(s)\n";

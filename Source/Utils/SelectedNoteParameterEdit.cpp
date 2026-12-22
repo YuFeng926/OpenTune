@@ -1,4 +1,5 @@
 #include "SelectedNoteParameterEdit.h"
+#include "Content/ContentPatchGeometry.h"
 #include "Content/EditableContentSnapshot.h"
 #include <algorithm>
 #include <utility>
@@ -75,9 +76,13 @@ std::optional<SelectedNoteParameterPatch> planSelectedNoteParameterEdit(
     if (!correction)
         return patch;
 
-    patch.afterSegments = correction->segments;
-    patch.affectedRanges = correction->writes;
-    patch.changed = true;
+    // 产出即变更 → 逐写区实际差分：同值重算的段与写区前像逐字段相同，不产生写区。
+    // 只有音符字段变化时 patch.changed 仍为真（帧空短音、纯音符提交路径）。
+    auto diff = changedSegmentWrites(
+        curveSnapshot->getCorrectionSegments(), correction->segments, correction->writes);
+    patch.afterSegments = std::move(diff.segments);
+    patch.affectedRanges = std::move(diff.writes);
+    patch.changed = patch.changed || !patch.affectedRanges.empty();
     return patch;
 }
 

@@ -22,6 +22,7 @@ EditableContentSnapshot makeContentSnapshot(const ContentState& state)
     snap.originalF0FailureReason = state.analysis.originalF0FailureReason;
     snap.detectedKey = state.analysis.detectedKey;
     snap.silentGaps = state.analysis.silentGaps;
+    snap.silentGapsAnalyzed = state.analysis.silentGapsAnalyzed;
     snap.referenceFeatures = state.analysis.referenceFeatures;
     snap.volumeEnvelope = state.volumeEnvelope;
     snap.notesRevision = state.notesRevision;
@@ -62,6 +63,7 @@ ContentState contentStateFromSnapshot(const EditableContentSnapshot& snapshot)
     state.analysis.originalF0FailureReason = snapshot.originalF0FailureReason;
     state.analysis.detectedKey = snapshot.detectedKey;
     state.analysis.silentGaps = snapshot.silentGaps;
+    state.analysis.silentGapsAnalyzed = snapshot.silentGapsAnalyzed;
     state.analysis.referenceFeatures = snapshot.referenceFeatures;
     return state;
 }

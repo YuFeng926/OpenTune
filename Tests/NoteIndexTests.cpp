@@ -172,6 +172,58 @@ void testLargeIndexPagingAndQueries()
     }
 }
 
+// 增量维护与整表 build 的 oracle 对拍：每一步 updateNote 后顺序/位置映射/查询逐值一致。
+void testIncrementalUpdateMatchesBuild()
+{
+    std::vector<Note> notes;
+    for (int i = 0; i < 64; ++i) {
+        const double start = static_cast<double>((i * 37) % 50) * 0.1;
+        const double length = static_cast<double>((i * 7) % 4) * 0.1;  // includes zero-length
+        notes.push_back(makeNote(start, start + length));
+    }
+
+    NoteIndex incremental = NoteIndex::build(notes);
+    unsigned state = 123456789u;
+    const auto next = [&state]() {
+        state = state * 1664525u + 1013904223u;
+        return state;
+    };
+    const auto sameAsBuild = [&notes, &incremental]() {
+        const NoteIndex built = NoteIndex::build(notes);
+        if (incremental.size() != built.size())
+            return false;
+        for (std::size_t position = 0; position < built.size(); ++position) {
+            if (incremental.storageAt(position) != built.storageAt(position)
+                || incremental.positionOf(built.storageAt(position)) != position)
+                return false;
+        }
+        for (int i = 0; i <= 30; ++i) {
+            const double t = static_cast<double>(i) * 0.25;
+            if (incremental.positionsAtPoint(t) != built.positionsAtPoint(t))
+                return false;
+            if (incremental.positionsInRange(t, t + 1.0) != built.positionsInRange(t, t + 1.0))
+                return false;
+            if (incremental.positionsAtPoint(t) != brutePoint(notes, t, built))
+                return false;
+            if (incremental.positionsInRange(t, t + 1.0) != bruteRange(notes, t, t + 1.0, built))
+                return false;
+        }
+        return true;
+    };
+
+    bool ok = sameAsBuild();
+    for (int step = 0; ok && step < 200; ++step) {
+        const std::size_t storage = next() % notes.size();
+        const double start = static_cast<double>(next() % 60) * 0.1;
+        const double length = static_cast<double>(next() % 5) * 0.1;
+        incremental.updateNote(storage, start, start + length);
+        notes[storage].startTime = start;
+        notes[storage].endTime = start + length;
+        ok = sameAsBuild();
+    }
+    check(ok, "incremental update matches full build oracle after every change");
+}
+
 void testNoteIndexCache()
 {
     NoteIndexCache cache;
@@ -200,6 +252,7 @@ int main()
     testPredicatesAndOrder();
     testMatchesBruteForce();
     testLargeIndexPagingAndQueries();
+    testIncrementalUpdateMatchesBuild();
     testNoteIndexCache();
     if (failures == 0)
         std::printf("NoteIndexTests: all passed\n");

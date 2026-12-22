@@ -1,5 +1,6 @@
 #include "PianoRollToolHandler.h"
 #include "PianoRollTimeMap.h"
+#include "NoteGestureRanges.h"
 #include "PianoRollInteractionPolicy.h"
 #include "../../../Content/ContentPatchGeometry.h"
 #include "../../../Utils/AudioEditingScheme.h"
@@ -1338,45 +1339,27 @@ bool PianoRollToolHandler::commitNoteCorrectionFromChange(std::vector<Note> afte
     }
 
     const auto f0tl = ctx_.getF0Timeline();
-    std::vector<F0FrameRange> writes;
-    std::vector<NoteRangeSeconds> noteRanges;
-    writes.reserve(changedIndices.size());
-    noteRanges.reserve(changedIndices.size());
-    for (const int index : changedIndices) {
-        if (index < 0 || index >= static_cast<int>(afterNotes.size()))
-            continue;
-        const auto& after = afterNotes[static_cast<size_t>(index)];
-        const auto& before = baseline[static_cast<size_t>(index)];
-        // 音符派生的写区一律用帧体（两端 exclusiveFrameAt）。
-        const auto range = noteFrameBody(after, f0tl);
-        if (!range.isEmpty())
-            writes.push_back(range);
-        noteRanges.push_back({std::min(before.startTime, after.startTime),
-                              std::max(before.endTime, after.endTime)});
-    }
-    if (noteRanges.empty()) {
-        ctx_.clearNoteDraft();
-        return false;
-    }
     // 写区为空即失败（旧键盘/双击语义：无 pitchCurve 或空写区不提交）。
-    if (writes.empty()) {
+    const auto ranges = deriveNoteGestureRanges(afterNotes, baseline, changedIndices, f0tl,
+                                                NoteGestureEmptyWriteRule::RequireFrameWrite);
+    if (!ranges) {
         ctx_.clearNoteDraft();
         return false;
     }
 
-    draft.workingNotes = std::move(afterNotes);
     // 唯一一次规划：提交消费的就是这份计划。
     std::optional<ContentCorrectionRangesPlan> plan;
     if (ctx_.planNoteCorrection)
-        plan = ctx_.planNoteCorrection(*draft.baselineSnapshot, draft.workingNotes, writes, noteRanges);
+        plan = ctx_.planNoteCorrection(*draft.baselineSnapshot, afterNotes,
+                                       ranges->writes, ranges->noteRanges);
     if (!plan)
-        plan = ContentCorrectionRangesPlan{nullptr, {}, {}, noteRanges};
+        plan = ContentCorrectionRangesPlan{nullptr, {}, {}, ranges->noteRanges};
 
     ctx_.setUndoDescription(undoDescription);
     const bool committed = ctx_.commitNoteCorrectionPlan
         && ctx_.commitNoteCorrectionPlan(draft.expectedNotesRevision,
                                          draft.plannedContentRevision,
-                                         std::move(draft.workingNotes),
+                                         std::move(afterNotes),
                                          *plan);
     if (!committed)
         ctx_.setUndoDescription({});
@@ -2290,17 +2273,16 @@ void PianoRollToolHandler::handleSelectDrag(const juce::MouseEvent& e, const Poi
     }
 
     if (ctx_.getState().noteResize.isResizing && ctx_.getState().noteResize.noteIndex >= 0) {
-        const auto beforeNotes = displayNotes(ctx_);
-        if (!ctx_.getState().noteResize.isDirty) {
+        const auto& resize = ctx_.getState().noteResize;
+        if (!resize.isDirty)
             ctx_.getState().noteResize.isDirty = true;
-        }
         if (!ctx_.getNoteDraft().active) {
             ctx_.beginNoteDraft();
         }
 
         auto& draft = ctx_.getNoteDraft();
         const auto& baselineNotes = draftBaselineNotes(ctx_);
-        const int resizeIdx = static_cast<int>(ctx_.getState().noteResize.noteIndex);
+        const int resizeIdx = static_cast<int>(resize.noteIndex);
         if (resizeIdx < 0 || resizeIdx >= static_cast<int>(baselineNotes.size())) {
             return;
         }
@@ -2315,18 +2297,15 @@ void PianoRollToolHandler::handleSelectDrag(const juce::MouseEvent& e, const Poi
                                                  editRange.endSeconds,
                                                  *currentTime);
 
-        const auto plan = planNoteResizeEdit(baselineNotes,
-                                             resizeIdx,
-                                             ctx_.getState().noteResize.edge,
-                                             clampedTime,
-                                             kNoteResizeMinDuration);
-        draft.workingNotes = plan.afterNotes;
-        // 唯一改 workingNotes 起点/终点的路径：索引必须随本次事件重建一次
-        // （不依赖 VBlank/paint 重建，pitch/mod/drift 拖拽不经过这里）。
-        draft.rebuildNoteIndex();
+        // 唯一 resize 编辑入口：单音符边界原位改 + 增量索引，不再复制整表。
+        const auto edit = draft.applyResizeEdit(baselineNotes,
+                                                resizeIdx,
+                                                resize.edge,
+                                                clampedTime,
+                                                kNoteResizeMinDuration);
         ctx_.getState().noteResize.clampedTime = clampedTime;
-        auto& notes = draft.workingNotes;
-        if (ctx_.invalidateLiveNotes) ctx_.invalidateLiveNotes(beforeNotes, notes, view.snapshot.get());
+        if (ctx_.invalidateLiveNotes)
+            ctx_.invalidateLiveNotes(edit.beforeNotes, edit.afterNotes, view.snapshot.get());
         return;
     }
 
@@ -2363,35 +2342,28 @@ void PianoRollToolHandler::handleSelectUp(const juce::MouseEvent& e)
         endNotePitchDrag(e);
     }
 
-    auto notes = std::vector<Note>(displayNotes(ctx_));
-    const auto f0tl = ctx_.getF0Timeline();
-
+    // 松手只读当前显示音符判定目标是否移动；提交由 processor 按同一 snapshot 重新规划，
+    // 不再用松手副本覆盖 workingNotes（草稿内容只经唯一编辑入口修改）。
     bool resizeMoved = false;
     const int resizeIdx = static_cast<int>(ctx_.getState().noteResize.noteIndex);
     const auto& resizeBaseline = draftBaselineNotes(ctx_);
+    const auto& displayedNotes = displayNotes(ctx_);
     if (ctx_.getState().noteResize.isResizing
         && resizeIdx >= 0
         && ctx_.getState().noteResize.isDirty
-        && resizeIdx < static_cast<int>(notes.size())
+        && resizeIdx < static_cast<int>(displayedNotes.size())
         && resizeIdx < static_cast<int>(resizeBaseline.size())) {
         const auto& baselineTarget = resizeBaseline[static_cast<size_t>(resizeIdx)];
-        const auto& resizedNote = notes[static_cast<size_t>(resizeIdx)];
+        const auto& resizedNote = displayedNotes[static_cast<size_t>(resizeIdx)];
         // Note::dirty 是历史编辑保留的渲染标记，不是本次 resize 的临时集合；
         // 以 baseline 与当前边界对比判定 resize 目标是否实际移动。
         resizeMoved = baselineTarget.startTime != resizedNote.startTime
             || baselineTarget.endTime != resizedNote.endTime;
     }
 
-    notes.erase(
-        std::remove_if(notes.begin(), notes.end(), [](const Note& n) {
-            return n.startTime >= n.endTime;
-        }),
-        notes.end());
-
     if (ctx_.getState().noteResize.isResizing && resizeMoved) {
         const auto& resize = ctx_.getState().noteResize;
 
-        ctx_.getNoteDraft().workingNotes = notes;
         ctx_.setUndoDescription(LOC_RAW("Resize note"));
 
         ctx_.commitNoteResize(resize.expectedNotesRevision,
@@ -2453,52 +2425,36 @@ void PianoRollToolHandler::applyNoteEditsToGesture(const ContentNoteValueEditReq
 
     const auto& dragged = state.noteDrag.draggedNoteIndices;
     // ① 旧值来自本轮 workingNotes（上一事件的预览值），供脏区失效。
-    // ② 被拖动索引先复位到基线，后续只改真正变化的索引。
+    // ② 复位基线 + 就地值编辑统一走草稿唯一值编辑入口（不改 start/end，索引不变）。
     std::vector<Note> beforeNotes;
-    beforeNotes.reserve(dragged.size());
-    for (const int index : dragged) {
-        if (index < 0 || index >= static_cast<int>(baseline.size()))
-            continue;
-        beforeNotes.push_back(draft.workingNotes[static_cast<size_t>(index)]);
-        draft.workingNotes[static_cast<size_t>(index)] = baseline[static_cast<size_t>(index)];
-    }
-
-    // ③ 唯一值编辑原语。
     std::vector<std::size_t> changedPositions;
-    if (ctx_.applyNoteValueEditsInPlace)
-        ctx_.applyNoteValueEditsInPlace(draft.workingNotes, request, changedPositions);
+    draft.applyValueEdits(dragged, baseline,
+                          [&](std::vector<Note>& notes, std::vector<std::size_t>& changed) {
+                              if (ctx_.applyNoteValueEditsInPlace)
+                                  ctx_.applyNoteValueEditsInPlace(notes, request, changed);
+                          },
+                          beforeNotes, changedPositions);
 
-    // ④ 由变化索引派生 W/N。
+    // ④ 由变化索引派生 W/N（鼠标拖动允许空 W 的纯音符）。
     const auto f0tl = ctx_.getF0Timeline();
-    std::vector<F0FrameRange> writes;
-    std::vector<NoteRangeSeconds> noteRanges;
-    std::vector<Note> afterNotes;
-    writes.reserve(changedPositions.size());
-    noteRanges.reserve(changedPositions.size());
-    afterNotes.reserve(changedPositions.size());
-    for (const auto position : changedPositions) {
-        const auto& after = draft.workingNotes[position];
-        const auto& before = baseline[position];
-        // 音符派生的写区一律用帧体（两端 exclusiveFrameAt）。
-        const auto range = noteFrameBody(after, f0tl);
-        if (!range.isEmpty())
-            writes.push_back(range);
-        noteRanges.push_back({std::min(before.startTime, after.startTime),
-                              std::max(before.endTime, after.endTime)});
-        afterNotes.push_back(after);
-    }
+    const auto ranges = deriveNoteGestureRanges(draft.workingNotes, baseline, changedPositions,
+                                                f0tl, NoteGestureEmptyWriteRule::AllowNoteOnly);
 
     // ⑤ 唯一一次规划：预览画 plan.curve，松手提交同一份 plan。
     draft.correctionPlan.reset();
-    if (!noteRanges.empty() && ctx_.planNoteCorrection) {
+    if (ranges && ctx_.planNoteCorrection) {
         if (auto plan = ctx_.planNoteCorrection(*draft.baselineSnapshot, draft.workingNotes,
-                                                writes, noteRanges))
+                                                ranges->writes, ranges->noteRanges))
             draft.correctionPlan = std::move(*plan);
         else
-            draft.correctionPlan = ContentCorrectionRangesPlan{nullptr, {}, {}, noteRanges};
+            draft.correctionPlan = ContentCorrectionRangesPlan{nullptr, {}, {}, ranges->noteRanges};
     }
 
     // ⑥ 脏区只失效被拖动的旧/新音符（网格来自本事件视图）。
+    std::vector<Note> afterNotes;
+    afterNotes.reserve(changedPositions.size());
+    for (const auto position : changedPositions)
+        afterNotes.push_back(draft.workingNotes[position]);
     if (ctx_.invalidateLiveNotes)
         ctx_.invalidateLiveNotes(beforeNotes, afterNotes, view.snapshot.get());
 }

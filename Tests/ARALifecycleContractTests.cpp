@@ -25,6 +25,8 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <numeric>
+#include <optional>
 #include <string>
 #include <thread>
 #include <type_traits>
@@ -38,6 +40,7 @@
 extern const ARA::ARAFactory* JUCE_CALLTYPE createARAFactory();
 
 namespace OpenTuneTest {
+bool runExternalEditReturnServerTest();
 bool runExternalEditReturnNotifyTest();
 bool runExternalEditRetryOnRequestTest();
 }
@@ -98,7 +101,7 @@ struct OpenTunePlaybackRendererTestAccess
 
         for (const auto& region : projections)
             if (region.regionId == 0 || std::none_of(latest->items.begin(), latest->items.end(),
-                                                     [&](const auto& item) { return item.regionId == region.regionId; }))
+                                                     [&](const auto& item) { return item->regionId == region.regionId; }))
                 return false;
 
         return true;
@@ -203,6 +206,28 @@ struct OpenTuneDocumentControllerTestAccess
         return controller.sourceReadMailbox_->wakePosted.load(std::memory_order_acquire);
     }
 
+    static void enqueueSourceReadResultForTest(
+        const std::shared_ptr<AraSourceReadMailbox>& mailbox, AraSourceReadJobResult result)
+    {
+        OpenTuneDocumentController::enqueueSourceReadResult(mailbox, std::move(result));
+    }
+
+    static std::optional<AraSourceReadJobResult> executeSourceReadJobForTest(
+        OpenTuneDocumentController& controller, AraSourceReadJob job)
+    {
+        return controller.sourceWorker_->execute(job);
+    }
+
+    static bool sourceReadCancelRequested(const OpenTuneDocumentController& controller)
+    {
+        auto* worker = controller.sourceWorker_.get();
+        if (worker == nullptr)
+            return false;
+        std::lock_guard<std::mutex> lock(worker->mutex_);
+        return worker->executingCancel_ != nullptr
+            && worker->executingCancel_->load(std::memory_order_acquire);
+    }
+
     // Real completion path: hands the document one render job exactly as the
     // installed lease would.
     static void processDocumentRenderJob(
@@ -218,7 +243,7 @@ struct OpenTuneDocumentControllerTestAccess
 
 struct AuditionRealtimeTestAccess
 {
-    static bool stagePitch(NotePitchAudition& audition, float value, double sampleRate)
+    static bool stagePitch(NotePitchAudition& audition, float value)
     {
         // The request has no source. Replace just the worker's DSP step.
         NotePitchAudition::Request work;
@@ -229,7 +254,7 @@ struct AuditionRealtimeTestAccess
             work.generation = audition.routeGeneration_;
             work.serial = audition.serial_;
         }
-        audition.publish(work, {std::vector<float>(2048, value), sampleRate});
+        audition.publish(work, std::vector<float>(2048, value));
         return work.generation != 0
             && NotePitchAudition::unpackGen(audition.ready_.load()) == work.generation;
     }
@@ -402,15 +427,24 @@ private:
 
 struct HostArchiving final : ARA::Host::ArchivingControllerInterface
 {
+    struct ReadSpan
+    {
+        ARA::ARASize offset{0};
+        ARA::ARASize count{0};
+    };
+
     juce::MemoryBlock bytes;
     ARA::ARAPersistentID archiveId{};
     std::atomic<uint64_t> bytesRead{0};
+    std::vector<ReadSpan> readSpans;
 
     ARA::ARASize getArchiveSize(ARA::ARAArchiveReaderHostRef) noexcept override { return bytes.getSize(); }
     bool readBytesFromArchive(ARA::ARAArchiveReaderHostRef, ARA::ARASize offset,
                               ARA::ARASize count, ARA::ARAByte destination[]) noexcept override
     {
         bytesRead.fetch_add(static_cast<uint64_t>(count), std::memory_order_relaxed);
+        if (count > 0)
+            readSpans.push_back({offset, count});
         bytes.copyTo(destination, static_cast<int>(offset), count);
         return true;
     }
@@ -428,6 +462,227 @@ struct HostArchiving final : ARA::Host::ArchivingControllerInterface
         return archiveId;
     }
 };
+
+// Legacy render-plan oracle: verbatim HEAD implementation kept in Tests only.
+// Production code must never reference these symbols.
+using LegacyRenderItem = OpenTune::OpenTunePlaybackRenderer::PlaybackRegionRenderItem;
+
+bool legacyRenderItemBefore(const LegacyRenderItem& lhs,
+                            const LegacyRenderItem& rhs) noexcept
+{
+    if (lhs.startInPlaybackTime != rhs.startInPlaybackTime)
+        return lhs.startInPlaybackTime < rhs.startInPlaybackTime;
+    if (lhs.endInPlaybackTime != rhs.endInPlaybackTime)
+        return lhs.endInPlaybackTime < rhs.endInPlaybackTime;
+    if (lhs.startInModificationTime != rhs.startInModificationTime)
+        return lhs.startInModificationTime < rhs.startInModificationTime;
+    if (lhs.endInModificationTime != rhs.endInModificationTime)
+        return lhs.endInModificationTime < rhs.endInModificationTime;
+    return lhs.regionId < rhs.regionId;
+}
+
+bool legacySameContinuityProvenance(const OpenTune::PlaybackReadSource& lhs,
+                                    const OpenTune::PlaybackReadSource& rhs) noexcept
+{
+    // Full native identity: buffer, sampling rate, source grid origin, revision.
+    if (!(lhs.nativeSource == rhs.nativeSource))
+        return false;
+
+    if (lhs.contentSnapshot == nullptr || rhs.contentSnapshot == nullptr
+        || lhs.contentSnapshot->timeGrid == nullptr || rhs.contentSnapshot->timeGrid == nullptr)
+        return false;
+
+    const bool lhsIdentity = lhs.contentSnapshot->timeGrid->isIdentity();
+    const bool rhsIdentity = rhs.contentSnapshot->timeGrid->isIdentity();
+    if (lhsIdentity != rhsIdentity)
+        return false;
+
+    // Identity content maps source time directly, so the same native PCM is
+    // enough for slices from different modifications to share their fixed D.
+    if (lhsIdentity)
+        return true;
+
+    // Non-identity Stage2 output grids are content-local. Only one output
+    // domain may share a mapping; different content origins stay independent.
+    const auto& lhsWindow = lhs.contentSnapshot->sourceWindow;
+    const auto& rhsWindow = rhs.contentSnapshot->sourceWindow;
+    return lhs.contentKey == rhs.contentKey
+        && lhs.contentSnapshot->timeGrid == rhs.contentSnapshot->timeGrid
+        && lhsWindow.sourceStartSeconds == rhsWindow.sourceStartSeconds
+        && lhsWindow.sourceEndSeconds == rhsWindow.sourceEndSeconds;
+}
+
+void legacyAssignContinuityAndPlacements(std::vector<LegacyRenderItem>& items,
+                                         double targetSampleRate)
+{
+    std::sort(items.begin(), items.end(), legacyRenderItemBefore);
+    for (size_t index = 0; index < items.size(); ++index)
+    {
+        auto& item = items[index];
+        bool inheritedFromPredecessor = false;
+
+        // Other regions may overlap between a slice and its predecessor, so the
+        // predecessor is the nearest earlier item with matching provenance and
+        // exact shared playback/modification boundaries.
+        for (size_t earlier = index; earlier > 0; --earlier)
+        {
+            const auto& predecessor = items[earlier - 1];
+            if (!legacySameContinuityProvenance(predecessor.source, item.source)
+                || predecessor.endInPlaybackTime != item.startInPlaybackTime
+                || predecessor.endInModificationTime != item.startInModificationTime)
+                continue;
+
+            // A warped source boundary can move within the shared Stage2
+            // output domain. Its output anchor must also meet the actual
+            // playback boundary under the predecessor's translation.
+            if (!item.source.contentSnapshot->timeGrid->isIdentity()
+                && predecessor.startInPlaybackTime
+                    + (item.placementAnchorSeconds - predecessor.placementAnchorSeconds)
+                    != item.startInPlaybackTime)
+                continue;
+
+            item.placement = OpenTune::PlaybackSampleGeometry::makeContiguousSlice(
+                predecessor.placement,
+                item.startInPlaybackTime,
+                item.endInPlaybackTime);
+            inheritedFromPredecessor = true;
+            break;
+        }
+
+        if (inheritedFromPredecessor)
+            continue;
+
+        item.placement = OpenTune::PlaybackSampleGeometry::makePlacement(
+            targetSampleRate,
+            item.startInPlaybackTime,
+            item.endInPlaybackTime,
+            item.placementAnchorSeconds);
+    }
+}
+
+bool legacyRenderItemFieldsEqual(const LegacyRenderItem& lhs,
+                                 const LegacyRenderItem& rhs)
+{
+    return lhs.regionId == rhs.regionId
+        && lhs.startInPlaybackTime == rhs.startInPlaybackTime
+        && lhs.endInPlaybackTime == rhs.endInPlaybackTime
+        && lhs.startInModificationTime == rhs.startInModificationTime
+        && lhs.endInModificationTime == rhs.endInModificationTime
+        && lhs.placementAnchorSeconds == rhs.placementAnchorSeconds
+        && lhs.semanticAnchorSeconds == rhs.semanticAnchorSeconds
+        && lhs.placement.playbackRate == rhs.placement.playbackRate
+        && lhs.placement.offsetSamples == rhs.placement.offsetSamples
+        && lhs.placement.playbackBeginSample == rhs.placement.playbackBeginSample
+        && lhs.placement.playbackEndSample == rhs.placement.playbackEndSample
+        && lhs.source.contentKey == rhs.source.contentKey
+        && lhs.source.contentSnapshot == rhs.source.contentSnapshot
+        && lhs.source.renderCache == rhs.source.renderCache
+        && lhs.source.nativeSource == rhs.source.nativeSource
+        && lhs.source.canonicalBuffer == rhs.source.canonicalBuffer
+        && lhs.source.canonicalSampleRate == rhs.source.canonicalSampleRate
+        && lhs.source.firstCanonicalSample == rhs.source.firstCanonicalSample
+        && lhs.source.timeStretchCache == rhs.source.timeStretchCache
+        && lhs.source.preparedDry.sampleRate == rhs.source.preparedDry.sampleRate
+        && lhs.source.preparedDry.buffer == rhs.source.preparedDry.buffer
+        && lhs.source.preparedDry.firstPreparedSample == rhs.source.preparedDry.firstPreparedSample;
+}
+
+bool legacyRenderPlanMatches(const OpenTune::OpenTunePlaybackRenderer::RenderPlan& plan)
+{
+    std::vector<LegacyRenderItem> actual;
+    actual.reserve(plan.items.size());
+    for (const auto& handle : plan.items)
+        actual.push_back(*handle);
+    auto expected = actual;
+    legacyAssignContinuityAndPlacements(expected, plan.targetSampleRate);
+    if (expected.size() != actual.size())
+        return false;
+    for (size_t index = 0; index < actual.size(); ++index)
+        if (!legacyRenderItemFieldsEqual(actual[index], expected[index]))
+            return false;
+    return true;
+}
+
+// Legacy synchronous birth oracle: verbatim control flow of the pre-worker
+// message-thread birth conversion. Tests only; production must not reach it.
+struct LegacySynchronousBirthResult
+{
+    std::shared_ptr<const juce::AudioBuffer<float>> canonicalBuffer;
+    int64_t firstCanonicalSample{0};
+    std::vector<OpenTune::SilentGap> silentGaps;
+    std::vector<float> channel0;
+};
+
+LegacySynchronousBirthResult legacySynchronousBirthOracle(
+    const std::shared_ptr<const juce::AudioBuffer<float>>& nativeSourceBuffer,
+    double sourceSampleRate,
+    const OpenTune::SourceWindow& sourceWindow,
+    bool analysisRequested)
+{
+    LegacySynchronousBirthResult result;
+    constexpr int64_t firstSourceSample = 0;
+    const int numChannels = nativeSourceBuffer->getNumChannels();
+    const double canonicalRate = OpenTune::TimeCoordinate::kRenderSampleRate;
+    const int64_t firstCanonicalSample =
+        OpenTune::TimeCoordinate::secondsToSamplesNearest(sourceWindow.sourceStartSeconds, canonicalRate);
+    const int64_t canonicalEndSample = (std::max)(firstCanonicalSample + 1,
+        OpenTune::TimeCoordinate::secondsToSamplesNearest(sourceWindow.sourceEndSeconds, canonicalRate));
+    const int64_t canonicalLength = canonicalEndSample - firstCanonicalSample;
+    result.firstCanonicalSample = firstCanonicalSample;
+
+    std::shared_ptr<const juce::AudioBuffer<float>> canonicalBuffer;
+    if (sourceSampleRate == canonicalRate)
+    {
+        const int64_t localStart = firstCanonicalSample - firstSourceSample;
+        const int64_t available = nativeSourceBuffer->getNumSamples() - localStart;
+        const int64_t copyLength = (std::min)(canonicalLength, available);
+        if (localStart == 0 && copyLength == nativeSourceBuffer->getNumSamples())
+        {
+            canonicalBuffer = nativeSourceBuffer;
+        }
+        else
+        {
+            juce::AudioBuffer<float> sliced(numChannels, static_cast<int>(copyLength));
+            for (int ch = 0; ch < numChannels; ++ch)
+                sliced.copyFrom(ch, 0, *nativeSourceBuffer,
+                                ch % nativeSourceBuffer->getNumChannels(),
+                                static_cast<int>(localStart),
+                                static_cast<int>(copyLength));
+            canonicalBuffer = std::make_shared<const juce::AudioBuffer<float>>(std::move(sliced));
+        }
+    }
+    else
+    {
+        OpenTune::ResamplingManager resamplingManager;
+        juce::AudioBuffer<float> converted(numChannels, static_cast<int>(canonicalLength));
+        for (int ch = 0; ch < numChannels; ++ch)
+        {
+            auto resampledData = resamplingManager.resampleRange(
+                nativeSourceBuffer->getReadPointer(ch),
+                static_cast<size_t>(nativeSourceBuffer->getNumSamples()),
+                sourceSampleRate,
+                canonicalRate,
+                firstSourceSample,
+                firstCanonicalSample,
+                static_cast<int>(canonicalLength));
+            const int toCopy = juce::jmin(static_cast<int>(canonicalLength),
+                                          static_cast<int>(resampledData.size()));
+            converted.copyFrom(ch, 0, resampledData.data(), toCopy);
+        }
+        canonicalBuffer = std::make_shared<const juce::AudioBuffer<float>>(std::move(converted));
+    }
+    result.canonicalBuffer = canonicalBuffer;
+
+    if (analysisRequested)
+    {
+        const int f0Samples = canonicalBuffer->getNumSamples();
+        const float* ch0Read = canonicalBuffer->getReadPointer(0);
+        result.channel0.assign(ch0Read, ch0Read + f0Samples);
+    }
+    if (analysisRequested)
+        result.silentGaps = OpenTune::SilentGapDetector::detectAllGapsAdaptive(*canonicalBuffer);
+    return result;
+}
 
 bool check (bool value, const char* name)
 {
@@ -454,6 +709,26 @@ void pumpMessageQueue()
    #else
     jassertfalse;
    #endif
+}
+
+int pumpMessageQueueCount()
+{
+    int dispatched = 0;
+   #if JUCE_MAC || JUCE_IOS
+    for (;;)
+    {
+        const auto runResult = CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, true);
+        if (runResult == kCFRunLoopRunTimedOut || runResult == kCFRunLoopRunFinished)
+            break;
+        ++dispatched;
+    }
+   #elif JUCE_WINDOWS || JUCE_LINUX || JUCE_BSD
+    while (juce::detail::dispatchNextMessageOnSystemQueue(true))
+        ++dispatched;
+   #else
+    jassertfalse;
+   #endif
+    return dispatched;
 }
 
 bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef documentControllerRef,
@@ -508,7 +783,9 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
             }
             return true;
         };
-        expect(local->requestLocal({}, 0, 1, 440.0f, rate) != 0 && PitchAccess::stagePitch(*local, 0.5f, rate),
+        std::atomic<double> localRate{rate};
+        expect(local->requestLocal({}, 0, 1, 440.0f, localRate) != 0
+                   && PitchAccess::stagePitch(*local, 0.5f),
                "local_processor_preview_not_published");
         processor->setNonRealtime(true);
         expect(processDry(0.2f) && PitchAccess::voiceCount(*local) == 0, "offline_block_consumed_local_preview");
@@ -652,7 +929,7 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
     };
     const auto startFirst = [&] {
         const auto id = request(playbackRegion);
-        expect(id != 0 && PitchAccess::stagePitch(audition, 0.4f, initialSampleRate),
+        expect(id != 0 && PitchAccess::stagePitch(audition, 0.4f),
                "first_preview_publication_failed");
         expectAudible(*firstRenderer, "playing_first_dry_block_suppressed_early", false);
         expect(mix(firstEditor, blockSize) == 0.0f && suppression.suppressedRegion() == firstId,
@@ -679,7 +956,7 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
     expect(request(playbackRegion) == 0, "unprepared_editor_accepted_request");
     prepare(firstEditor, initialSampleRate);
     expect(request(playbackRegion) != 0
-               && PitchAccess::stagePitch(audition, 0.4f, initialSampleRate),
+               && PitchAccess::stagePitch(audition, 0.4f),
            "pending_preview_setup_failed");
     firstInstance->editorRendererInterface->removePlaybackRegion(
         firstInstance->editorRendererRef, playbackRegionRef);
@@ -698,7 +975,7 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
     expectFade();
 
     positionInfo.setIsPlaying(false);
-    expect(request(playbackRegion) != 0 && PitchAccess::stagePitch(audition, 0.4f, initialSampleRate)
+    expect(request(playbackRegion) != 0 && PitchAccess::stagePitch(audition, 0.4f)
                && mix(firstEditor, blockSize) == 0.4f && suppression.suppressedRegion() == firstId,
            "stopped_host_first_block_not_audible");
     positionInfo.setIsPlaying(true);
@@ -751,7 +1028,23 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
                && mix(firstEditor, 1) == 0.4f, "unrelated_update_stopped_previous_generation");
     expectSilent(*firstRenderer, "unrelated_update_released_suppression");
 
-    expect(PitchAccess::stagePitch(audition, 0.6f, initialSampleRate)
+    // 属性更新不是归属事件：宿主真实路径（beginEditing → updatePlaybackRegionProperties
+    // → endEditing）改无关 region 与活动 region 自身的属性，都不得撤销试听。这里只改
+    // 纯元数据字段 name，以免惊动固定 PCM 夹具；回调路径与改时长完全相同。
+    {
+        const auto updateGrant = PitchAccess::grant(firstEditor);
+        hostDocumentController.beginEditing();
+        regionProperties.name = "unrelated-region-rename";
+        hostDocumentController.updatePlaybackRegionProperties(otherRef, &regionProperties);
+        regionProperties.name = "target-region-rename";
+        hostDocumentController.updatePlaybackRegionProperties(playbackRegionRef, &regionProperties);
+        hostDocumentController.endEditing();
+        expect(updateGrant != 0 && PitchAccess::grant(firstEditor) == updateGrant
+                   && suppression.suppressedRegion() == firstId && mix(firstEditor, 1) == 0.4f,
+               "host_property_update_revoked_audition");
+    }
+
+    expect(PitchAccess::stagePitch(audition, 0.6f)
                && mix(firstEditor, 240) > 0.6f && PitchAccess::voiceCount(audition) == 2
                && suppression.suppressedRegion() == firstId, "same_region_crossfade_not_immediate");
     expectSilent(*firstRenderer, "same_region_crossfade_restored_dry_audio");
@@ -763,7 +1056,7 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
     const auto switchedSession = request(other);
     expect(switchedSession != 0 && !suppression.suppressedRegion(), "target_switch_kept_suppression");
     expectAudible(*firstRenderer, "target_switch_did_not_restore_previous_region", true);
-    expect(PitchAccess::stagePitch(audition, 0.6f, initialSampleRate)
+    expect(PitchAccess::stagePitch(audition, 0.6f)
                && mix(firstEditor, 128) == 0.0f && suppression.suppressedRegion() == otherId
                && mix(firstEditor, 128) == 0.6f && PitchAccess::voiceCount(audition) == 1,
            "same_renderer_new_target_kept_old_tail");
@@ -773,7 +1066,7 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
     mix(firstEditor, 512);
 
     startFirst();
-    expect(request(other) != 0 && PitchAccess::stagePitch(audition, 0.6f, initialSampleRate),
+    expect(request(other) != 0 && PitchAccess::stagePitch(audition, 0.6f),
            "same_renderer_replacement_setup_failed");
     firstInstance->editorRendererInterface->removePlaybackRegion(
         firstInstance->editorRendererRef, playbackRegionRef);
@@ -791,7 +1084,7 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
     const auto oldSession = startFirst();
     const auto newSession = request(other);
     expect(newSession > oldSession && !PitchAccess::grant(firstEditor) && PitchAccess::grant(secondEditor)
-               && PitchAccess::stagePitch(audition, 0.6f, switchedSampleRate),
+               && PitchAccess::stagePitch(audition, 0.6f),
            "second_editor_did_not_accept_its_region");
     expect(!suppression.suppressedRegion() && mix(firstEditor, 128) == 0.0f
                && mix(secondEditor, 128) == 0.0f && suppression.suppressedRegion() == otherId,
@@ -856,7 +1149,7 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
     const auto sequence = regionProperties.regionSequenceRef;
     secondInstance->editorRendererInterface->addRegionSequence(secondInstance->editorRendererRef, sequence);
     const auto startOther = [&](uint64_t regionId) {
-        expect(request(other) != 0 && PitchAccess::stagePitch(audition, 0.6f, switchedSampleRate)
+        expect(request(other) != 0 && PitchAccess::stagePitch(audition, 0.6f)
                    && mix(secondEditor, 128) == 0.0f && suppression.suppressedRegion() == regionId
                    && mix(secondEditor, 1) == 0.6f,
                "sequence_owner_did_not_start_audition");
@@ -884,6 +1177,48 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
     hostDocumentController.destroyRegionSequence(destination);
     hostDocumentController.endEditing();
     startOther(otherId);
+
+    // 归属判据必须是精确的“该 region 的 sequence 归此 renderer”，而不是“任何
+    // 变更都撤销”：活动目标移到同一 renderer 拥有的另一条 sequence 仍归其所有，
+    // 移回原 sequence、再摘掉已不包含该 region 的第二条 sequence，试听都不变。
+    hostDocumentController.beginEditing();
+    sequenceProperties.orderIndex = 2;
+    const auto secondOwnedSequence = hostDocumentController.createRegionSequence(nullptr, &sequenceProperties);
+    hostDocumentController.endEditing();
+    if (!expect(secondOwnedSequence != nullptr, "second_owned_sequence_create_failed"))
+        return false;
+    secondInstance->editorRendererInterface->addRegionSequence(secondInstance->editorRendererRef,
+                                                               secondOwnedSequence);
+    const auto sequenceOwnershipGrant = PitchAccess::grant(secondEditor);
+    if (!expect(sequenceOwnershipGrant != 0, "sequence_move_baseline_grant_missing"))
+        return false;
+
+    hostDocumentController.beginEditing();
+    regionProperties.regionSequenceRef = secondOwnedSequence;
+    hostDocumentController.updatePlaybackRegionProperties(otherRef, &regionProperties);
+    hostDocumentController.endEditing();
+    expect(PitchAccess::grant(secondEditor) == sequenceOwnershipGrant
+               && suppression.suppressedRegion() == otherId && mix(secondEditor, 1) == 0.6f,
+           "same_owner_sequence_move_revoked_audition");
+    expectSilent(*secondRenderer, "same_owner_sequence_move_restored_dry_audio");
+
+    hostDocumentController.beginEditing();
+    regionProperties.regionSequenceRef = sequence;
+    hostDocumentController.updatePlaybackRegionProperties(otherRef, &regionProperties);
+    hostDocumentController.endEditing();
+    expect(PitchAccess::grant(secondEditor) == sequenceOwnershipGrant
+               && suppression.suppressedRegion() == otherId && mix(secondEditor, 1) == 0.6f,
+           "same_owner_sequence_move_back_revoked_audition");
+
+    secondInstance->editorRendererInterface->removeRegionSequence(secondInstance->editorRendererRef,
+                                                                  secondOwnedSequence);
+    expect(PitchAccess::grant(secondEditor) == sequenceOwnershipGrant
+               && suppression.suppressedRegion() == otherId && mix(secondEditor, 1) == 0.6f,
+           "uninvolved_sequence_removal_revoked_audition");
+    expectSilent(*secondRenderer, "uninvolved_sequence_removal_restored_dry_audio");
+    hostDocumentController.beginEditing();
+    hostDocumentController.destroyRegionSequence(secondOwnedSequence);
+    hostDocumentController.endEditing();
 
     // Re-create the document wrapper at exactly the same SDK address, without
     // depending on the allocator to recycle an object after host destruction.
@@ -940,12 +1275,12 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
     if (!expect(switchedPlan != nullptr && !switchedPlan->items.empty()
                     && switchedPlan->targetSampleRate == switchedSampleRate
                     && switchedPlan->sourceViewsPrepared
-                    && switchedPlan->items.front().source.preparedDry.sampleRate
+                    && switchedPlan->items.front()->source.preparedDry.sampleRate
                         == switchedSampleRate,
                 "rate_plan_missing"))
         return false;
     const std::weak_ptr<const juce::AudioBuffer<float>> dry44 =
-        switchedPlan->items.front().source.preparedDry.buffer;
+        switchedPlan->items.front()->source.preparedDry.buffer;
     prepare(*firstRenderer, initialSampleRate);
     expectAudible(*firstRenderer, "first_renderer_pcm_missing_at_48k", true);
     expectAudible(*secondRenderer, "second_renderer_muted_by_48k_prepare", true);
@@ -962,7 +1297,7 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
     expect(finalSwitchedPlan != nullptr && !finalSwitchedPlan->items.empty()
                && finalSwitchedPlan->sourceViewsPrepared
                && !dry44.expired()
-               && finalSwitchedPlan->items.front().source.preparedDry.buffer == dry44.lock(),
+               && finalSwitchedPlan->items.front()->source.preparedDry.buffer == dry44.lock(),
            "same_identity_rate_dry_not_reused");
     expectAudible(*firstRenderer, "message_thread_prepare_did_not_publish_ready_plan", false);
 
@@ -1063,6 +1398,11 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
         incrementalRegionProperties.durationInModificationTime = 1.0;
         incrementalRegionProperties.startInPlaybackTime = 2.0;
         incrementalRegionProperties.durationInPlaybackTime = 1.0;
+        ARA::ARAPlaybackRegionProperties afterRegionProperties = regionProperties;
+        afterRegionProperties.startInModificationTime = 0.0;
+        afterRegionProperties.durationInModificationTime = 1.0;
+        afterRegionProperties.startInPlaybackTime = 4.0;
+        afterRegionProperties.durationInPlaybackTime = 1.0;
         hostDocumentController.beginEditing();
         const auto incrementalModification = hostDocumentController.createAudioModification(
             audioSource, nullptr, &incrementalModificationProperties);
@@ -1070,18 +1410,29 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
             ? hostDocumentController.createPlaybackRegion(
                 incrementalModification, nullptr, &incrementalRegionProperties)
             : nullptr;
+        const auto afterRegionRef = hostDocumentController.createPlaybackRegion(
+            modification, nullptr, &afterRegionProperties);
         hostDocumentController.endEditing();
-        if (!expect(incrementalModification != nullptr && incrementalRegionRef != nullptr,
+        if (!expect(incrementalModification != nullptr && incrementalRegionRef != nullptr
+                        && afterRegionRef != nullptr,
                     "incremental_content_setup_failed"))
             return false;
         auto* incrementalRegion = ARA::PlugIn::fromRef<juce::ARAPlaybackRegion>(incrementalRegionRef);
+        auto* afterRegion = ARA::PlugIn::fromRef<juce::ARAPlaybackRegion>(afterRegionRef);
+        const auto afterProjection =
+            controller->getPlaybackRegionProjectionsFor({afterRegion})[0];
+        const auto afterId = afterProjection.regionId;
+        const auto afterKey = afterProjection.contentKey;
 
         firstInstance->playbackRendererInterface->addPlaybackRegion(
             firstInstance->playbackRendererRef, incrementalRegionRef);
+        firstInstance->playbackRendererInterface->addPlaybackRegion(
+            firstInstance->playbackRendererRef, afterRegionRef);
         const auto* beforeReadPlan = RendererAccess::claimPlanForBlock(*firstRenderer);
         const auto* beforeReadSecondPlan = RendererAccess::claimPlanForBlock(*secondRenderer);
-        expect(beforeReadPlan != nullptr && beforeReadPlan->items.size() == 1
-                   && beforeReadPlan->items[0].regionId == firstId,
+        expect(beforeReadPlan != nullptr && beforeReadPlan->items.size() == 2
+                   && beforeReadPlan->items[0]->regionId == firstId
+                   && beforeReadPlan->items[1]->regionId == afterId,
                "incremental_content_pre_read_plan_mismatch");
         if (!expect(controller->requestReadAudioForPlaybackRegion(incrementalRegion) == 1,
                     "incremental_content_read_failed"))
@@ -1105,44 +1456,67 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
         if (!expect(beforePlan != nullptr && beforeSecondPlan != nullptr
                         && beforePlan != beforeReadPlan
                         && beforeSecondPlan == beforeReadSecondPlan
-                        && beforePlan->items.size() == 2
-                        && beforePlan->items[0].regionId == firstId
-                        && beforePlan->items[1].regionId == incrementalId
-                        && beforePlan->items[0].source.contentKey == baseKey
-                        && beforePlan->items[1].source.contentKey == incrementalKey
+                        && beforePlan->items.size() == 3
+                        && beforePlan->items[0]->regionId == firstId
+                        && beforePlan->items[1]->regionId == incrementalId
+                        && beforePlan->items[2]->regionId == afterId
+                        && beforePlan->items[0]->source.contentKey == baseKey
+                        && beforePlan->items[1]->source.contentKey == incrementalKey
+                        && beforePlan->items[2]->source.contentKey == afterKey
                         && beforePlan->targetSampleRate == switchedSampleRate
                         && beforeSecondPlan->items.size() == 1
-                        && beforeSecondPlan->items[0].regionId == firstId,
+                        && beforeSecondPlan->items[0]->regionId == firstId,
                     "incremental_content_initial_plan_mismatch"))
             return false;
-        const auto beforeBaseItem = beforePlan->items[0];
-        const auto beforeIncrementalItem = beforePlan->items[1];
+        const auto beforeBaseHandle = beforePlan->items[0];
+        const auto beforeIncrementalHandle = beforePlan->items[1];
+        const auto beforeAfterHandle = beforePlan->items[2];
+        const bool beforeSourceViewsPrepared = beforePlan->sourceViewsPrepared;
+        const auto beforeBaseItem = *beforeBaseHandle;
+        const auto beforeIncrementalItem = *beforeIncrementalHandle;
+        const auto beforeAfterItem = *beforeAfterHandle;
 
         controller->applyContentToModification(incrementalKey, std::vector<OpenTune::Note>{}, nullptr);
         controller->republishPlaybackSourceForModification(incrementalKey);
         const auto* afterPlan = RendererAccess::claimPlanForBlock(*firstRenderer);
         if (!expect(afterPlan != nullptr && afterPlan != beforePlan
-                        && afterPlan->items.size() == 2
-                        && afterPlan->items[0].regionId == firstId
-                        && afterPlan->items[1].regionId == incrementalId,
+                        && afterPlan->items.size() == 3
+                        && afterPlan->items[0]->regionId == firstId
+                        && afterPlan->items[1]->regionId == incrementalId
+                        && afterPlan->items[2]->regionId == afterId,
                     "content_change_did_not_refresh_incremental_plan"))
             return false;
         expect(RendererAccess::claimPlanForBlock(*secondRenderer) == beforeSecondPlan,
                "content_change_rebuilt_unaffected_renderer_plan");
-        expect(afterPlan->items[0].source.contentSnapshot == beforeBaseItem.source.contentSnapshot
-                   && samePlacement(afterPlan->items[0].placement, beforeBaseItem.placement)
-                   && afterPlan->items[0].startInPlaybackTime == beforeBaseItem.startInPlaybackTime
-                   && afterPlan->items[0].endInPlaybackTime == beforeBaseItem.endInPlaybackTime
-                   && afterPlan->items[0].startInModificationTime == beforeBaseItem.startInModificationTime
-                   && afterPlan->items[0].endInModificationTime == beforeBaseItem.endInModificationTime
-                   && afterPlan->items[1].source.contentSnapshot != nullptr
-                   && afterPlan->items[1].source.contentSnapshot != beforeIncrementalItem.source.contentSnapshot
-                   && afterPlan->items[1].source.contentSnapshot->contentRevision
+        expect(afterPlan->items[0]->source.contentSnapshot == beforeBaseItem.source.contentSnapshot
+                   && samePlacement(afterPlan->items[0]->placement, beforeBaseItem.placement)
+                   && afterPlan->items[0]->startInPlaybackTime == beforeBaseItem.startInPlaybackTime
+                   && afterPlan->items[0]->endInPlaybackTime == beforeBaseItem.endInPlaybackTime
+                   && afterPlan->items[0]->startInModificationTime == beforeBaseItem.startInModificationTime
+                   && afterPlan->items[0]->endInModificationTime == beforeBaseItem.endInModificationTime
+                   && afterPlan->items[1]->source.contentSnapshot != nullptr
+                   && afterPlan->items[1]->source.contentSnapshot != beforeIncrementalItem.source.contentSnapshot
+                   && afterPlan->items[1]->source.contentSnapshot->contentRevision
                         > beforeIncrementalItem.source.contentSnapshot->contentRevision
-                   && samePlacement(afterPlan->items[1].placement, beforeIncrementalItem.placement)
-                   && afterPlan->items[1].startInPlaybackTime == beforeIncrementalItem.startInPlaybackTime
-                   && afterPlan->items[1].endInPlaybackTime == beforeIncrementalItem.endInPlaybackTime,
+                   && samePlacement(afterPlan->items[1]->placement, beforeIncrementalItem.placement)
+                   && afterPlan->items[1]->startInPlaybackTime == beforeIncrementalItem.startInPlaybackTime
+                   && afterPlan->items[1]->endInPlaybackTime == beforeIncrementalItem.endInPlaybackTime
+                   && afterPlan->items[2]->source.contentSnapshot == beforeAfterItem.source.contentSnapshot
+                   && samePlacement(afterPlan->items[2]->placement, beforeAfterItem.placement),
                "content_change_item_update_mismatch");
+        expect(afterPlan->items[0].get() == beforeBaseHandle.get()
+                   && afterPlan->items[1].get() != beforeIncrementalHandle.get()
+                   && afterPlan->items[2].get() == beforeAfterHandle.get(),
+               "content_change_item_handle_reuse_mismatch");
+        expect(std::is_sorted(afterPlan->items.begin(), afterPlan->items.end(),
+                              [](const auto& lhs, const auto& rhs) {
+                                  return legacyRenderItemBefore(*lhs, *rhs);
+                              }),
+               "incremental_content_plan_not_ordered");
+        expect(legacyRenderPlanMatches(*afterPlan),
+               "incremental_content_plan_oracle_mismatch");
+        expect(afterPlan->sourceViewsPrepared == beforeSourceViewsPrepared,
+               "incremental_content_source_view_readiness_changed");
 
         positionInfo.setTimeInSamples(0);
         expectAudible(*firstRenderer, "incremental_content_base_item_lost_pcm", false);
@@ -1163,11 +1537,133 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
         hostDocumentController.destroyAudioModification(incrementalModification);
         hostDocumentController.endEditing();
         const auto* afterRemovalPlan = RendererAccess::claimPlanForBlock(*firstRenderer);
-        expect(afterRemovalPlan != nullptr && afterRemovalPlan->items.size() == 1
-                   && afterRemovalPlan->items[0].regionId == firstId
+        expect(afterRemovalPlan != nullptr && afterRemovalPlan->items.size() == 2
+                   && afterRemovalPlan->items[0]->regionId == firstId
+                   && afterRemovalPlan->items[1]->regionId == afterId
                    && controller->getPlaybackRegionProjectionsForContentKey(incrementalKey).empty()
                    && controller->getPlaybackRegionProjectionsFor({playbackRegion}).size() == 1,
                "layout_change_did_not_rebuild_full_plan");
+
+        firstInstance->playbackRendererInterface->removePlaybackRegion(
+            firstInstance->playbackRendererRef, afterRegionRef);
+        hostDocumentController.beginEditing();
+        hostDocumentController.destroyPlaybackRegion(afterRegionRef);
+        hostDocumentController.endEditing();
+    }
+
+    // A2 slice chain: refreshing a key rebuilds its slice item and recomputes
+    // the chain successor through the shared index; the successor placement
+    // still matches the legacy oracle and its handle is reused when unchanged.
+    {
+        ARA::ARAAudioModificationProperties chainAProperties {};
+        chainAProperties.structSize = sizeof(chainAProperties);
+        chainAProperties.persistentID = "modification-chain-a";
+        auto chainBProperties = chainAProperties;
+        chainBProperties.persistentID = "modification-chain-b";
+        ARA::ARAPlaybackRegionProperties chainARegionProperties = regionProperties;
+        chainARegionProperties.startInModificationTime = 0.0;
+        chainARegionProperties.durationInModificationTime = 0.5;
+        chainARegionProperties.startInPlaybackTime = 6.0;
+        chainARegionProperties.durationInPlaybackTime = 0.5;
+        ARA::ARAPlaybackRegionProperties chainBRegionProperties = regionProperties;
+        chainBRegionProperties.startInModificationTime = 0.5;
+        chainBRegionProperties.durationInModificationTime = 0.5;
+        chainBRegionProperties.startInPlaybackTime = 6.5;
+        chainBRegionProperties.durationInPlaybackTime = 0.5;
+
+        hostDocumentController.beginEditing();
+        const auto chainAModification = hostDocumentController.createAudioModification(
+            audioSource, nullptr, &chainAProperties);
+        const auto chainARegionRef = chainAModification != nullptr
+            ? hostDocumentController.createPlaybackRegion(
+                chainAModification, nullptr, &chainARegionProperties)
+            : nullptr;
+        hostDocumentController.endEditing();
+        if (!expect(chainAModification != nullptr && chainARegionRef != nullptr,
+                    "slice_chain_setup_a_failed"))
+            return false;
+        auto* chainARegion = ARA::PlugIn::fromRef<juce::ARAPlaybackRegion>(chainARegionRef);
+        firstInstance->playbackRendererInterface->addPlaybackRegion(
+            firstInstance->playbackRendererRef, chainARegionRef);
+        if (!expect(controller->requestReadAudioForPlaybackRegion(chainARegion) == 1,
+                    "slice_chain_read_a_failed"))
+            return false;
+        OpenTune::OpenTuneDocumentControllerTestAccess::flushSourceReads(*controller);
+
+        hostDocumentController.beginEditing();
+        const auto chainBModification = hostDocumentController.createAudioModification(
+            audioSource, nullptr, &chainBProperties);
+        const auto chainBRegionRef = chainBModification != nullptr
+            ? hostDocumentController.createPlaybackRegion(
+                chainBModification, nullptr, &chainBRegionProperties)
+            : nullptr;
+        hostDocumentController.endEditing();
+        if (!expect(chainBModification != nullptr && chainBRegionRef != nullptr,
+                    "slice_chain_setup_b_failed"))
+            return false;
+        auto* chainBRegion = ARA::PlugIn::fromRef<juce::ARAPlaybackRegion>(chainBRegionRef);
+        firstInstance->playbackRendererInterface->addPlaybackRegion(
+            firstInstance->playbackRendererRef, chainBRegionRef);
+        if (!expect(controller->requestReadAudioForPlaybackRegion(chainBRegion) == 1,
+                    "slice_chain_read_b_failed"))
+            return false;
+        OpenTune::OpenTuneDocumentControllerTestAccess::flushSourceReads(*controller);
+
+        const auto chainAKey =
+            controller->getPlaybackRegionProjectionsFor({chainARegion})[0].contentKey;
+        const auto chainBKey =
+            controller->getPlaybackRegionProjectionsFor({chainBRegion})[0].contentKey;
+        const auto chainAId =
+            controller->getPlaybackRegionProjectionsFor({chainARegion})[0].regionId;
+        const auto chainBId =
+            controller->getPlaybackRegionProjectionsFor({chainBRegion})[0].regionId;
+        expect(chainAKey != chainBKey, "slice_chain_keys_not_independent");
+
+        const auto* beforeChainPlan = RendererAccess::claimPlanForBlock(*firstRenderer);
+        if (!expect(beforeChainPlan != nullptr && beforeChainPlan->items.size() == 3
+                        && beforeChainPlan->items[0]->regionId == firstId
+                        && beforeChainPlan->items[1]->regionId == chainAId
+                        && beforeChainPlan->items[2]->regionId == chainBId
+                        && legacyRenderPlanMatches(*beforeChainPlan),
+                    "slice_chain_initial_plan_mismatch"))
+            return false;
+        const auto beforeChainAHandle = beforeChainPlan->items[1];
+        const auto beforeChainBHandle = beforeChainPlan->items[2];
+        const auto beforeChainBItem = *beforeChainBHandle;
+        const bool beforeChainPlacementMatches = beforeChainBItem.placement.offsetSamples
+            == beforeChainAHandle->placement.offsetSamples;
+        expect(beforeChainPlacementMatches, "slice_chain_successor_not_contiguous");
+
+        controller->applyContentToModification(chainAKey, std::vector<OpenTune::Note>{}, nullptr);
+        controller->republishPlaybackSourceForModification(chainAKey);
+        const auto* afterChainPlan = RendererAccess::claimPlanForBlock(*firstRenderer);
+        if (!expect(afterChainPlan != nullptr && afterChainPlan->items.size() == 3
+                        && afterChainPlan->items[0]->regionId == firstId
+                        && afterChainPlan->items[1]->regionId == chainAId
+                        && afterChainPlan->items[2]->regionId == chainBId,
+                    "slice_chain_refresh_changed_topology"))
+            return false;
+        expect(afterChainPlan->items[1].get() != beforeChainAHandle.get(),
+               "slice_chain_affected_handle_not_rebuilt");
+        expect(afterChainPlan->items[2].get() == beforeChainBHandle.get(),
+               "slice_chain_successor_handle_not_reused");
+        expect(afterChainPlan->items[2]->placement.offsetSamples
+                   == afterChainPlan->items[1]->placement.offsetSamples,
+               "slice_chain_successor_placement_mismatch");
+        expect(legacyRenderItemFieldsEqual(*afterChainPlan->items[2], beforeChainBItem)
+                   && legacyRenderPlanMatches(*afterChainPlan),
+               "slice_chain_successor_oracle_mismatch");
+
+        firstInstance->playbackRendererInterface->removePlaybackRegion(
+            firstInstance->playbackRendererRef, chainARegionRef);
+        firstInstance->playbackRendererInterface->removePlaybackRegion(
+            firstInstance->playbackRendererRef, chainBRegionRef);
+        hostDocumentController.beginEditing();
+        hostDocumentController.destroyPlaybackRegion(chainARegionRef);
+        hostDocumentController.destroyPlaybackRegion(chainBRegionRef);
+        hostDocumentController.destroyAudioModification(chainAModification);
+        hostDocumentController.destroyAudioModification(chainBModification);
+        hostDocumentController.endEditing();
     }
 
     // W4 + N6, message-thread signals: a listener that unsubscribes inside its
@@ -2357,6 +2853,99 @@ bool runContentVersionRegression(ARA::Host::DocumentController& documentControll
                    == OpenTune::SilentGapDetector::detectAllGapsAdaptive(*canonicalPcm),
            "a4_initial_silent_gaps_changed");
 
+    // Independent oracle: the pre-worker synchronous birth control flow kept
+    // in Tests. Compare every worker output field value for value.
+    juce::AudioBuffer<float> nativePcm(1, sourceSamples);
+    std::copy(sourceFill.begin(), sourceFill.end(), nativePcm.getWritePointer(0));
+    const auto nativeSourceBuffer =
+        std::make_shared<const juce::AudioBuffer<float>>(std::move(nativePcm));
+    const auto& sourceWindow = modificationState->content->sourceWindow;
+    const auto birthOracle = legacySynchronousBirthOracle(
+        nativeSourceBuffer, sourceState->getShape().sourceSampleRate, sourceWindow, true);
+
+    OpenTune::AraSourceReadJob workerJob;
+    workerJob.jobId = 1;
+    workerJob.shape = sourceState->getShape();
+    workerJob.contentVersion = sourceState->getContentVersion();
+    workerJob.nativePcm = nativeSourceBuffer;
+    workerJob.cancel = std::make_shared<std::atomic<bool>>(false);
+    OpenTune::AraSourceReadTask workerTask;
+    workerTask.contentKey = contentKey;
+    workerTask.wrapperGeneration = modificationState->wrapperGeneration;
+    workerTask.birthRevision = modificationState->birthRevision;
+    workerTask.window = sourceWindow;
+    workerTask.analysisRequested = true;
+    workerJob.tasks.push_back(workerTask);
+    const auto workerResult =
+        OpenTuneDocumentControllerTestAccess::executeSourceReadJobForTest(controller, std::move(workerJob));
+    if (!expect(workerResult.has_value() && workerResult->tasks.size() == 1
+                    && workerResult->tasks.front().failure.empty(),
+                "a4_worker_source_read_oracle_setup_failed"))
+        return false;
+    const auto& workerTaskResult = workerResult->tasks.front();
+    bool workerCanonicalMatches = workerTaskResult.canonicalBuffer != nullptr
+        && birthOracle.canonicalBuffer != nullptr
+        && workerTaskResult.canonicalBuffer->getNumChannels()
+            == birthOracle.canonicalBuffer->getNumChannels()
+        && workerTaskResult.canonicalBuffer->getNumSamples()
+            == birthOracle.canonicalBuffer->getNumSamples();
+    if (workerCanonicalMatches)
+    {
+        for (int ch = 0; ch < workerTaskResult.canonicalBuffer->getNumChannels(); ++ch)
+        {
+            const float* actual = workerTaskResult.canonicalBuffer->getReadPointer(ch);
+            const float* expected = birthOracle.canonicalBuffer->getReadPointer(ch);
+            const int samples = workerTaskResult.canonicalBuffer->getNumSamples();
+            if (!std::equal(actual, actual + samples, expected))
+            {
+                workerCanonicalMatches = false;
+                break;
+            }
+        }
+    }
+    expect(workerCanonicalMatches, "a4_worker_canonical_buffer_not_equal_to_sync_oracle");
+    expect(workerTaskResult.silentGaps.size() == birthOracle.silentGaps.size()
+               && std::equal(workerTaskResult.silentGaps.begin(), workerTaskResult.silentGaps.end(),
+                             birthOracle.silentGaps.begin(),
+                             [](const OpenTune::SilentGap& x, const OpenTune::SilentGap& y) {
+                                 return x == y;
+                             }),
+           "a4_worker_silent_gaps_not_equal_to_sync_oracle");
+    expect(workerTaskResult.pcm.channel0 == birthOracle.channel0,
+           "a4_worker_pcm_channel0_not_equal_to_sync_oracle");
+    expect(workerTaskResult.firstCanonicalSample == birthOracle.firstCanonicalSample
+               && modificationState->content->firstCanonicalSample
+                   == birthOracle.firstCanonicalSample,
+           "a4_worker_first_canonical_sample_not_equal_to_sync_oracle");
+    bool materializedCanonicalMatches = canonicalPcm != nullptr
+        && birthOracle.canonicalBuffer != nullptr
+        && canonicalPcm->getNumChannels() == birthOracle.canonicalBuffer->getNumChannels()
+        && canonicalPcm->getNumSamples() == birthOracle.canonicalBuffer->getNumSamples();
+    if (materializedCanonicalMatches)
+    {
+        for (int ch = 0; ch < canonicalPcm->getNumChannels(); ++ch)
+        {
+            const float* actual = canonicalPcm->getReadPointer(ch);
+            const float* expected = birthOracle.canonicalBuffer->getReadPointer(ch);
+            const int samples = canonicalPcm->getNumSamples();
+            if (!std::equal(actual, actual + samples, expected))
+            {
+                materializedCanonicalMatches = false;
+                break;
+            }
+        }
+    }
+    expect(materializedCanonicalMatches
+               && modificationState->content->analysis.silentGaps.size()
+                   == birthOracle.silentGaps.size()
+               && std::equal(modificationState->content->analysis.silentGaps.begin(),
+                             modificationState->content->analysis.silentGaps.end(),
+                             birthOracle.silentGaps.begin(),
+                             [](const OpenTune::SilentGap& x, const OpenTune::SilentGap& y) {
+                                 return x == y;
+                             }),
+           "a4_materialized_birth_not_equal_to_sync_oracle");
+
     auto curve = std::make_shared<OpenTune::PitchCurve>();
     curve->replaceOriginalAnalysis(std::vector<float>(64, 220.0f), {}, 160, 16000.0);
     if (!expect(controller.applyOriginalF0ToModification(contentKey, std::move(curve))
@@ -2505,13 +3094,15 @@ bool runContentVersionRegression(ARA::Host::DocumentController& documentControll
     if (!expect(controller.requestReadAudioForPlaybackRegion(regionProjections[0]) == 1,
                 "a4_cancel_fence_read_failed"))
         return false;
-    std::thread releaser([&audioAccess] {
-        audioAccess.waitForReadEntered();
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    expect(audioAccess.waitForReadEntered(), "a4_cancel_fence_read_not_entered");
+    std::thread releaser([&audioAccess, &controller] {
+        while (!OpenTune::OpenTuneDocumentControllerTestAccess::sourceReadCancelRequested(controller))
+            std::this_thread::yield();
         audioAccess.releaseBlockedRead();
     });
-    expect(audioAccess.waitForReadEntered(), "a4_cancel_fence_read_not_entered");
     documentController.enableAudioSourceSamplesAccess(source, false);
+    expect(audioAccess.insideRead.load(std::memory_order_acquire) == false,
+           "a4_cancel_fence_returned_before_read_exit");
     releaser.join();
     expect(audioAccess.destroyedWhileReading.load() == false
                && audioAccess.destroyCalls.load() > 0,
@@ -3724,6 +4315,53 @@ bool runContentArchiveVersionRegression(ARA::Host::DocumentController& documentC
 
     return passed;
 }
+
+bool runSourceReadMailboxRegression()
+{
+    bool passed = true;
+    const auto expect = [&passed](bool condition, const char* name)
+    {
+        passed = check(condition, name) && passed;
+        return condition;
+    };
+
+    auto mailbox = std::make_shared<OpenTune::AraSourceReadMailbox>();
+    const auto enqueue = [&mailbox](uint64_t jobId)
+    {
+        OpenTune::AraSourceReadJobResult result;
+        result.jobId = jobId;
+        OpenTune::OpenTuneDocumentControllerTestAccess::enqueueSourceReadResultForTest(
+            mailbox, std::move(result));
+    };
+
+    // The mailbox size and wake state are public; the callback is dispatched by
+    // the real message queue and counted through the pump.
+    pumpMessageQueue();
+    enqueue(1);
+    enqueue(2);
+    {
+        std::lock_guard<std::mutex> lock(mailbox->mutex);
+        expect(mailbox->results.size() == 2, "source_read_mailbox_results_missing");
+    }
+    expect(mailbox->wakePosted.load(std::memory_order_acquire),
+           "source_read_mailbox_second_enqueue_dropped_wake_state");
+    expect(pumpMessageQueueCount() == 1,
+           "source_read_mailbox_second_enqueue_posted_extra_wake");
+    expect(!mailbox->wakePosted.load(std::memory_order_acquire),
+           "source_read_mailbox_wake_not_consumed");
+    enqueue(3);
+    expect(mailbox->wakePosted.load(std::memory_order_acquire),
+           "source_read_mailbox_reenqueue_did_not_post_wake");
+    expect(pumpMessageQueueCount() == 1,
+           "source_read_mailbox_reenqueue_posted_wrong_wake_count");
+    expect(!mailbox->wakePosted.load(std::memory_order_acquire),
+           "source_read_mailbox_second_wake_not_consumed");
+    {
+        std::lock_guard<std::mutex> lock(mailbox->mutex);
+        expect(mailbox->results.size() == 3, "source_read_mailbox_results_lost");
+    }
+    return passed;
+}
 }
 
 bool runDocumentScenario()
@@ -3732,6 +4370,9 @@ bool runDocumentScenario()
         return false;
 
     juce::ScopedJuceInitialiser_GUI juceInitialiser;
+    if (!check(runSourceReadMailboxRegression(),
+               "source_read_mailbox_single_wake_contract_failed"))
+        return false;
     if (!check(OpenTune::OpenTuneDocumentControllerTestAccess::hostTransportRetriesRejectedPost(),
                "host_transport_rejected_post_must_allow_retry_then_coalesce"))
         return false;
@@ -4257,6 +4898,8 @@ int main(int argc, char** argv)
         return runChild(argc, argv);
 
     int result = 0;
+    if (!OpenTuneTest::runExternalEditReturnServerTest())
+        result = 1;
     if (!OpenTuneTest::runExternalEditReturnNotifyTest())
         result = 1;
     if (!OpenTuneTest::runExternalEditRetryOnRequestTest())

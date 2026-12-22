@@ -1,6 +1,10 @@
 #include "Standalone/UI/PianoRollComponent.h"
 #include "Standalone/UI/PianoRoll/PianoRollTimeMap.h"
 #include "Standalone/UI/PianoRoll/WaveformPreheatPlanner.h"
+#include "Content/ContentState.h"
+#include "Content/StandaloneClipContent.h"
+#include "PluginProcessor.h"
+#include "Utils/NoteEqSettings.h"
 #include "Utils/PlayHeadState.h"
 #include "Utils/TimeCoordinate.h"
 #include "Utils/UndoManager.h"
@@ -10,6 +14,8 @@
 #include <cmath>
 #include <cstdio>
 #include <algorithm>
+#include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -214,6 +220,117 @@ struct PianoRollComponentTestProbe
     static std::shared_ptr<const NoteIndex> itemIndex(PianoRollComponent& roll,
                                                       const PianoRollRenderer::ContentRenderItem& item)
     { return roll.noteIndexForItem(item); }
+
+    // ── UI-03：命中集缓存（VBlank 唯一写的等价观测入口）──
+    static void refreshHitCache(PianoRollComponent& roll, double timelineSeconds, bool playing)
+    {
+        const auto item = roll.buildContentRenderItem(roll.editedContentKey_);
+        if (!item)
+            return;
+        roll.updatePlayheadHitCache(*item, roll.queryPlayheadHitNotes(*item, timelineSeconds, playing),
+                                    timelineSeconds, playing);
+    }
+    static std::vector<int> cachedHitIndices(PianoRollComponent& roll,
+                                             const PianoRollRenderer::ContentRenderItem& item,
+                                             double timelineSeconds, bool playing)
+    {
+        std::vector<int> out;
+        for (const auto& hit : roll.cachedPlayheadHitNotes(item, timelineSeconds, playing))
+            out.push_back(hit.noteIndex);
+        std::sort(out.begin(), out.end());
+        return out;
+    }
+    static std::vector<int> cachedHitStorageIndices(PianoRollComponent& roll,
+                                                    double timelineSeconds, bool playing)
+    {
+        const auto item = roll.buildContentRenderItem(roll.editedContentKey_);
+        if (!item)
+            return {};
+        return cachedHitIndices(roll, *item, timelineSeconds, playing);
+    }
+    static uint64_t hitQueryCount(const PianoRollComponent& roll) { return roll.playheadHitQueryCount_; }
+    static void resetHitQueryCount(PianoRollComponent& roll) { roll.playheadHitQueryCount_ = 0; }
+    static bool hitCacheEmpty(const PianoRollComponent& roll)
+    {
+        const auto& cache = roll.playheadHitCache_;
+        return cache.key.committed == nullptr && cache.key.noteIndex == nullptr
+            && cache.key.displayNotes == nullptr && cache.hits.empty() && cache.hitBounds.empty();
+    }
+    static std::vector<juce::Rectangle<int>> cachedHitBounds(const PianoRollComponent& roll)
+    {
+        return roll.playheadHitCache_.hitBounds;
+    }
+    static std::vector<PianoRollComponent::PlayheadHitNote> cachedHits(const PianoRollComponent& roll)
+    {
+        return roll.playheadHitCache_.hits;
+    }
+    static const std::vector<Note>& draftWorkingNotes(const PianoRollComponent& roll)
+    {
+        return roll.interactionState_.noteDraft.workingNotes;
+    }
+    static juce::Rectangle<int> highlightBounds(PianoRollComponent& roll, const std::vector<Note>& notes,
+                                                const PianoRollComponent::PlayheadHitNote& hit,
+                                                const TimelineViewportCamera& camera)
+    {
+        return roll.playheadHighlightBounds(notes, hit, camera);
+    }
+    static void setPlayheadForPaint(PianoRollComponent& roll, double seconds, bool playing)
+    {
+        roll.playheadPresentation_.reset(seconds);
+        roll.playheadIsPlayingForPaint_ = playing;
+    }
+    static void beginNoteDraft(PianoRollComponent& roll) { roll.beginNoteDraft(); }
+    static void clearNoteDraft(PianoRollComponent& roll) { roll.clearNoteDraft(); }
+    static void replaceDraftIndex(PianoRollComponent& roll)
+    {
+        auto& draft = roll.interactionState_.noteDraft;
+        draft.noteIndex = std::make_shared<const NoteIndex>(NoteIndex::build(draft.workingNotes));
+        ++draft.notesRevision;
+    }
+    static std::weak_ptr<const NoteIndex> draftIndex(const PianoRollComponent& roll)
+    {
+        return roll.interactionState_.noteDraft.noteIndex;
+    }
+    static bool draftActive(const PianoRollComponent& roll)
+    {
+        return roll.interactionState_.noteDraft.active;
+    }
+    static void applyEqSettings(PianoRollComponent& roll, const EqSettings& settings)
+    {
+        roll.applyEqSettingsToSelection(settings);
+    }
+    static void restoreDraftSnapshotIndex(PianoRollComponent& roll)
+    {
+        auto& draft = roll.interactionState_.noteDraft;
+        draft.noteIndex = draft.baselineSnapshot ? draft.baselineSnapshot->noteIndex : nullptr;
+    }
+    static bool mutateDraftHitNoteInPlaceAndBumpRevision(PianoRollComponent& roll, double timelineSeconds)
+    {
+        auto& draft = roll.interactionState_.noteDraft;
+        for (auto& note : draft.workingNotes) {
+            if (timelineSeconds >= note.startTime && timelineSeconds < note.endTime) {
+                // 原地改写出一个旧命中音符的几何，并推进草稿内容版本（等价 resize 编辑入口效果）。
+                note.startTime = 20.0;
+                note.endTime = 20.5;
+                ++draft.notesRevision;
+                return true;
+            }
+        }
+        return false;
+    }
+    static void primeEqTargets(PianoRollComponent& roll, std::vector<int> indices, uint64_t revision)
+    {
+        roll.eqEditTargetIndices_ = std::move(indices);
+        roll.eqEditRevision_ = revision;
+    }
+    static PianoRollComponent::ViewportState surfaceView(const PianoRollComponent& roll)
+    {
+        return roll.surfaceView_;
+    }
+    static void scrollHorizontally(PianoRollComponent& roll, double pixels)
+    {
+        roll.handleHorizontalScrollPixels(pixels);
+    }
 
     // ── UI-06：按层脏位（唯一入口）──
     static bool notesDirty(const PianoRollComponent& roll) { return roll.contentDirty_; }
@@ -966,6 +1083,16 @@ bool verifyWaveformPreheatColumnEndpoints()
 
 // UI-05：能量渐变与轮廓共用唯一 x→source 映射（PianoRollTimeMap::xToSource）。
 // 非均匀 TimeGrid 下新映射与旧线性反推不同；均匀网格下二者结果一致。
+// UI-05 旧实现（按像素列在音符两端线性反推源时间，再取 F0 帧）原样保留作 oracle。
+int legacyLinearEnergyFrameAtX(const PianoRollTimeMap& map, const F0Timeline& timeline, int x,
+                               double start, double end, int x1, int x2)
+{
+    juce::ignoreUnused(map);
+    const float srcTime = static_cast<float>(start + (end - start)
+        * (static_cast<float>(x - x1) / static_cast<float>(x2 - x1)));
+    return timeline.frameAtOrBefore(srcTime);
+}
+
 bool verifyEnergyFrameMapping()
 {
     const F0Timeline timeline(160, 16000, 800);  // 100 帧/秒，[0,8)s
@@ -981,17 +1108,25 @@ bool verifyEnergyFrameMapping()
         const PianoRollTimeMap map(projection, grid, coords);
         const int x1 = map.sourceToX(start);
         const int x2 = map.sourceToX(end);
-        bool sawDifference = false;
-        for (int x = x1; x < x2; x += 2) {
+        bool sawLinearDifference = false;
+        // 逐列对拍：旧线性参考实现与轮廓同映射两者都逐列检查，不只判“出现过差异”。
+        for (int x = x1; x < x2; ++x) {
             const int frame = energyFrameAtX(map, timeline, x);
-            if (frame != timeline.frameAtOrBefore(map.xToSource(x)))
+            const int legacyFrame = legacyLinearEnergyFrameAtX(map, timeline, x, start, end, x1, x2);
+            if (frame != legacyFrame)
+                sawLinearDifference = true;
+            if (expectSameAsLinear && frame != legacyFrame)
                 return false;
-            const float srcTime = static_cast<float>(start + (end - start)
-                * (static_cast<float>(x - x1) / static_cast<float>(x2 - x1)));
-            if (frame != timeline.frameAtOrBefore(srcTime))
-                sawDifference = true;
+            // 与音符轮廓同映射：轮廓第 f 帧画在 sourceToXExact(timeAtFrame(f))，
+            // 能量渐变在该列取的帧必须是覆盖这一列的轮廓帧跨距。
+            if (frame < 0)
+                return false;
+            const double frameX = map.sourceToXExact(timeline.timeAtFrame(frame));
+            const double nextFrameX = map.sourceToXExact(timeline.timeAtFrame(frame + 1));
+            if (x < frameX - 1e-6 || x >= nextFrameX + 1e-6)
+                return false;
         }
-        return expectSameAsLinear ? !sawDifference : sawDifference;
+        return expectSameAsLinear ? !sawLinearDifference : sawLinearDifference;
     };
 
     const auto identity = TimeGridSnapshot::makeFromHandles({
@@ -1010,7 +1145,7 @@ bool verifyEnergyFrameMapping()
 
 // UI-03：2000 音符 + NoteIndex 快照，唯一命中查询在重叠/零时长/边界时间上
 // 与暴力扫描逐值相等（存储索引集合相等）。
-std::shared_ptr<const EditableContentSnapshot> makeDenseSnapshot()
+std::shared_ptr<EditableContentSnapshot> makeDenseSnapshot()
 {
     constexpr int kNoteCount = 2000;
     auto snapshot = std::make_shared<EditableContentSnapshot>();
@@ -1096,8 +1231,23 @@ bool verifyLayeredDirty()
     roll.setReadContentSnapshot([key, snapshot](ContentKey requested) {
         return requested == key ? snapshot : nullptr;
     });
-    roll.setEditedContentAndProjection(key, snapshot->pitchCurve, snapshot->audioBuffer,
-                                       snapshot->audioSampleRate, placement);
+    const bool initialProjectionChanged =
+        roll.setEditedContentAndProjection(key, snapshot->pitchCurve, snapshot->audioBuffer,
+                                           snapshot->audioSampleRate, placement);
+    if (!initialProjectionChanged) {
+        std::fprintf(stderr, "initial content install must report the projection change\n");
+        return false;
+    }
+    // 无变化调用：返回 false 且不改动已有脏位（真值不变不产生新工作）。
+    if (roll.setEditedContentAndProjection(key, snapshot->pitchCurve, snapshot->audioBuffer,
+                                           snapshot->audioSampleRate, placement)) {
+        std::fprintf(stderr, "no-op content update must return false\n");
+        return false;
+    }
+    if (!Probe::notesDirty(roll) || !Probe::waveformDirty(roll)) {
+        std::fprintf(stderr, "no-op content update must keep the pending layer dirty flags\n");
+        return false;
+    }
     auto& cache = roll.getWaveformMipmapCache();
     while (!cache.isComplete())
         cache.buildIncremental(100.0);
@@ -1146,8 +1296,11 @@ bool verifyLayeredDirty()
         oldCurve.getErasedRanges(), oldCurve.getOriginSeconds());
     Probe::resetWaveformQueryProbe(roll);
     const int contentRastersBeforeCurve = Probe::contentRasters(roll);
-    roll.setEditedContentAndProjection(key, nextCurve, snapshot->audioBuffer,
-                                       snapshot->audioSampleRate, placement);
+    if (roll.setEditedContentAndProjection(key, nextCurve, snapshot->audioBuffer,
+                                           snapshot->audioSampleRate, placement)) {
+        std::fprintf(stderr, "curve-only content update must not report a projection change\n");
+        return false;
+    }
     if (!Probe::notesDirty(roll) || Probe::waveformDirty(roll)) {
         std::fprintf(stderr, "curve-only content update must dirty only the note layer\n");
         return false;
@@ -1159,10 +1312,13 @@ bool verifyLayeredDirty()
         return false;
     }
 
-    // 投影-only：两层 X 映射都变，两层都置脏并重绘。
+    // 投影-only：两层 X 映射都变，两层都置脏并重绘，返回值 true。
     const ContentTimelineProjection shiftedPlacement{2.5, 48.0, 0.0, 48.0};
-    roll.setEditedContentAndProjection(key, nextCurve, snapshot->audioBuffer,
-                                       snapshot->audioSampleRate, shiftedPlacement);
+    if (!roll.setEditedContentAndProjection(key, nextCurve, snapshot->audioBuffer,
+                                            snapshot->audioSampleRate, shiftedPlacement)) {
+        std::fprintf(stderr, "projection-only update must report the projection change\n");
+        return false;
+    }
     if (!Probe::notesDirty(roll) || !Probe::waveformDirty(roll)) {
         std::fprintf(stderr, "projection-only update must dirty both layers\n");
         return false;
@@ -1170,6 +1326,529 @@ bool verifyLayeredDirty()
     Probe::capture(roll, 1.0f);
     if (Probe::notesDirty(roll) || Probe::waveformDirty(roll)) {
         std::fprintf(stderr, "full paint after projection-only update must clear both layer dirty flags\n");
+        return false;
+    }
+
+    // 仅 buffer 变化：返回 false，只脏波形层，音符层不重栅。
+    const auto nextBuffer = std::make_shared<const juce::AudioBuffer<float>>(*snapshot->audioBuffer);
+    Probe::resetWaveformQueryProbe(roll);
+    const int contentRastersBeforeBuffer = Probe::contentRasters(roll);
+    if (roll.setEditedContentAndProjection(key, nextCurve, nextBuffer,
+                                           snapshot->audioSampleRate, shiftedPlacement)) {
+        std::fprintf(stderr, "buffer-only update must not report a projection change\n");
+        return false;
+    }
+    if (Probe::notesDirty(roll) || !Probe::waveformDirty(roll)) {
+        std::fprintf(stderr, "buffer-only update must dirty only the waveform layer\n");
+        return false;
+    }
+    Probe::capture(roll, 1.0f);
+    if (Probe::contentRasters(roll) != contentRastersBeforeBuffer
+        || Probe::waveformQueryCount(roll) != 1 || Probe::notesDirty(roll) || Probe::waveformDirty(roll)) {
+        std::fprintf(stderr, "buffer-only update rasterized the note layer or missed the waveform\n");
+        return false;
+    }
+
+    // 内容切换（同投影、同曲线、同 buffer）：返回 false，两层都脏，paint 后齐清。
+    const ContentKey otherKey{DomainKind::StandaloneClip, 9};
+    roll.setReadContentSnapshot([key, otherKey, snapshot](ContentKey requested)
+                                    -> std::shared_ptr<const EditableContentSnapshot> {
+        return (requested == key || requested == otherKey) ? snapshot : nullptr;
+    });
+    if (roll.setEditedContentAndProjection(otherKey, nextCurve, nextBuffer,
+                                           snapshot->audioSampleRate, shiftedPlacement)) {
+        std::fprintf(stderr, "content switch with same projection must not report a projection change\n");
+        return false;
+    }
+    if (!Probe::notesDirty(roll) || !Probe::waveformDirty(roll)) {
+        std::fprintf(stderr, "content switch must dirty both layers\n");
+        return false;
+    }
+    Probe::capture(roll, 1.0f);
+    if (Probe::notesDirty(roll) || Probe::waveformDirty(roll)) {
+        std::fprintf(stderr, "full paint after content switch must clear both layer dirty flags\n");
+        return false;
+    }
+    return true;
+}
+
+// UI-06：真实 EQ 提交入口（applyEqSettingsToSelection → processor 提交 → installCommittedNotes
+// → requestNotesRedraw 唯一音符层入口）只置音符层脏位，paint 不重栅波形层。
+bool verifyEqCommitLayer()
+{
+    OpenTuneAudioProcessor processor;
+    processor.prepareToPlay(44100.0, 512);
+    auto* repository = processor.getStandaloneContentRepository();
+    if (repository == nullptr) {
+        std::fprintf(stderr, "processor has no standalone content repository\n");
+        return false;
+    }
+    const auto key = repository->createClip();
+    auto* content = repository->findClip(key);
+    if (!key.isValid() || content == nullptr) {
+        std::fprintf(stderr, "failed to create clip content fixture\n");
+        return false;
+    }
+    constexpr double sampleRate = 1000.0;
+    constexpr int hopSize = 256;
+    constexpr int frameCount = 100;
+    ContentState state;
+    state.sampleRate = sampleRate;
+    auto audio = std::make_shared<juce::AudioBuffer<float>>(1, frameCount * hopSize);
+    audio->clear();
+    state.audioBuffer = std::move(audio);
+    auto curve = std::make_shared<PitchCurve>();
+    curve->setSampleRate(sampleRate);
+    curve->setHopSize(hopSize);
+    curve->setOriginalF0(std::vector<float>(frameCount, 220.0f));
+    state.analysis.originalF0State = OriginalF0State::Ready;
+    state.analysis.pitchCurve = std::move(curve);
+    Note note;
+    note.startTime = 0.0;
+    note.endTime = 1.0;
+    note.pitch = 220.0f;
+    note.originalPitch = 220.0f;
+    state.notes = {note};
+    state.noteTopologyInitialized = true;
+    state.notesRevision = 1;
+    content->initializeContent(std::move(state));
+
+    const auto snapshot = processor.getContentSnapshot(key);
+    if (snapshot == nullptr || snapshot->noteIndex == nullptr) {
+        std::fprintf(stderr, "published snapshot must carry the note index\n");
+        return false;
+    }
+
+    PlayHeadState playhead;
+    UndoManager undo;
+    PianoRollComponent roll(playhead, undo, {}, false);
+    roll.setSize(1000, 600);
+    roll.setShowWaveform(true);
+    roll.setShowPianoKeyboard(true);
+    roll.setProcessor(&processor);
+    roll.setReadContentSnapshot([&processor, key](ContentKey requested)
+                                    -> std::shared_ptr<const EditableContentSnapshot> {
+        return requested == key ? processor.getContentSnapshot(key) : nullptr;
+    });
+    constexpr ContentTimelineProjection placement{0.0, 48.0, 0.0, 48.0};
+    roll.setEditedContentAndProjection(key, snapshot->pitchCurve, snapshot->audioBuffer,
+                                       snapshot->audioSampleRate, placement);
+    auto& cache = roll.getWaveformMipmapCache();
+    while (!cache.isComplete())
+        cache.buildIncremental(100.0);
+    Probe::capture(roll, 1.0f);
+    if (Probe::notesDirty(roll) || Probe::waveformDirty(roll)) {
+        std::fprintf(stderr, "full paint must clear both layer dirty flags before EQ\n");
+        return false;
+    }
+
+    Probe::primeEqTargets(roll, {0}, snapshot->notesRevision);
+    EqSettings settings;
+    settings.filters[1].gainDb = 6.0f;
+
+    Probe::resetWaveformQueryProbe(roll);
+    const int contentRastersBefore = Probe::contentRasters(roll);
+    Probe::applyEqSettings(roll, settings);
+    if (!Probe::notesDirty(roll) || Probe::waveformDirty(roll)) {
+        std::fprintf(stderr, "real EQ commit must dirty only the note layer\n");
+        return false;
+    }
+    Probe::capture(roll, 1.0f);
+    if (Probe::contentRasters(roll) <= contentRastersBefore
+        || Probe::waveformQueryCount(roll) != 0 || Probe::notesDirty(roll) || Probe::waveformDirty(roll)) {
+        std::fprintf(stderr, "real EQ commit rasterized the waveform layer or skipped notes\n");
+        return false;
+    }
+    return true;
+}
+
+// UI-06：commitCameraDelta 分层判定——只有音符层脏/只有波形层脏/静态层同帧，
+// 平移与同相机路径都不得把两层互相牵连成全量重栅。
+bool verifyCameraDeltaLayering()
+{
+    const auto snapshot = makeDenseSnapshot();
+    PlayHeadState playhead;
+    UndoManager undo;
+    PianoRollComponent roll(playhead, undo, {}, false);
+    roll.setSize(1000, 600);
+    roll.setShowWaveform(true);
+    roll.setShowPianoKeyboard(true);
+    const ContentKey key{DomainKind::StandaloneClip, 8};
+    constexpr ContentTimelineProjection placement{0.0, 21.0, 0.0, 21.0};
+    roll.setReadContentSnapshot([key, snapshot](ContentKey requested)
+                                    -> std::shared_ptr<const EditableContentSnapshot> {
+        return requested == key ? snapshot : nullptr;
+    });
+    roll.setEditedContentAndProjection(key, snapshot->pitchCurve, snapshot->audioBuffer,
+                                       snapshot->audioSampleRate, placement);
+    auto& cache = roll.getWaveformMipmapCache();
+    while (!cache.isComplete())
+        cache.buildIncremental(100.0);
+    Probe::capture(roll, 1.0f);
+    if (Probe::notesDirty(roll) || Probe::waveformDirty(roll)) {
+        std::fprintf(stderr, "full paint must clear both layer dirty flags before pan tests\n");
+        return false;
+    }
+
+    // (a) 静态层 + 波形层同帧脏、无相机变化：音符层不脏、不重栅。
+    const int contentRastersBeforeStatic = Probe::contentRasters(roll);
+    roll.setShowWaveform(false);
+    roll.setBackgroundBrightness(0.9f);
+    if (Probe::notesDirty(roll) || !Probe::waveformDirty(roll)) {
+        std::fprintf(stderr, "waveform/static setters must dirty only their own layers\n");
+        return false;
+    }
+    Probe::capture(roll, 1.0f);
+    if (Probe::contentRasters(roll) != contentRastersBeforeStatic
+        || Probe::notesDirty(roll) || Probe::waveformDirty(roll)) {
+        std::fprintf(stderr, "static+waveform dirty with an unchanged camera must not rasterize notes\n");
+        return false;
+    }
+    roll.setShowWaveform(true);
+    while (!cache.isComplete())
+        cache.buildIncremental(100.0);
+    Probe::capture(roll, 1.0f);
+
+    // (b) 全部干净的小步水平平移：音符层与波形层都不置全量脏位，只排入条带栅格。
+    Probe::resetWaveformQueryProbe(roll);
+    const int contentRastersBeforePan = Probe::contentRasters(roll);
+    const int staticRastersBeforePan = Probe::staticRasters(roll);
+    const double startBeforePan = roll.viewportState().camera.visibleStartSeconds;
+    Probe::scrollHorizontally(roll, -40.0);
+    if (Probe::notesDirty(roll) || Probe::waveformDirty(roll)) {
+        std::fprintf(stderr, "clean horizontal pan must not mark either layer fully dirty\n");
+        return false;
+    }
+    Probe::capture(roll, 1.0f);
+    const auto pannedView = Probe::surfaceView(roll);
+    if (pannedView.camera.visibleStartSeconds == startBeforePan
+        || pannedView.camera.visibleStartSeconds != roll.viewportState().camera.visibleStartSeconds
+        || Probe::contentRasters(roll) <= contentRastersBeforePan
+        || Probe::staticRasters(roll) <= staticRastersBeforePan
+        || Probe::waveformQueryCount(roll) != 0
+        || Probe::notesDirty(roll) || Probe::waveformDirty(roll)) {
+        std::fprintf(stderr,
+                     "clean horizontal pan mismatch: start %.6f -> %.6f (view %.6f), contentRasters %d->%d, "
+                     "staticRasters %d->%d, wfQuery %d, dirty %d/%d\n",
+                     startBeforePan, pannedView.camera.visibleStartSeconds,
+                     roll.viewportState().camera.visibleStartSeconds,
+                     contentRastersBeforePan, Probe::contentRasters(roll),
+                     staticRastersBeforePan, Probe::staticRasters(roll), Probe::waveformQueryCount(roll),
+                     Probe::notesDirty(roll) ? 1 : 0, Probe::waveformDirty(roll) ? 1 : 0);
+        return false;
+    }
+
+    // (c) 只有波形层脏 + 平移：音符层仍走条带（不置全量脏位），波形走全量查询。
+    Probe::invalidateWaveform(roll);
+    Probe::resetWaveformQueryProbe(roll);
+    const int contentRastersBeforeWavePan = Probe::contentRasters(roll);
+    const double startBeforeWavePan = roll.viewportState().camera.visibleStartSeconds;
+    Probe::scrollHorizontally(roll, -40.0);
+    if (Probe::notesDirty(roll) || !Probe::waveformDirty(roll)) {
+        std::fprintf(stderr, "waveform-only dirty pan must keep the note layer out of full raster\n");
+        return false;
+    }
+    Probe::capture(roll, 1.0f);
+    const auto wavePannedView = Probe::surfaceView(roll);
+    if (wavePannedView.camera.visibleStartSeconds == startBeforeWavePan
+        || wavePannedView.camera.visibleStartSeconds != roll.viewportState().camera.visibleStartSeconds
+        || Probe::contentRasters(roll) <= contentRastersBeforeWavePan
+        || Probe::waveformQueryCount(roll) != 1
+        || Probe::notesDirty(roll) || Probe::waveformDirty(roll)) {
+        std::fprintf(stderr,
+                     "waveform-only dirty pan mismatch: start %.6f -> %.6f (view %.6f), contentRasters %d->%d, "
+                     "wfQuery %d, dirty %d/%d\n",
+                     startBeforeWavePan, wavePannedView.camera.visibleStartSeconds,
+                     roll.viewportState().camera.visibleStartSeconds,
+                     contentRastersBeforeWavePan, Probe::contentRasters(roll), Probe::waveformQueryCount(roll),
+                     Probe::notesDirty(roll) ? 1 : 0, Probe::waveformDirty(roll) ? 1 : 0);
+        return false;
+    }
+
+    // (d) 只有音符层脏 + 平移：音符层全量重建，波形层仍走条带（不触发全量查询）。
+    Probe::invalidateNotes(roll);
+    Probe::resetWaveformQueryProbe(roll);
+    const int contentRastersBeforeNotePan = Probe::contentRasters(roll);
+    Probe::scrollHorizontally(roll, -40.0);
+    if (!Probe::notesDirty(roll) || Probe::waveformDirty(roll)) {
+        std::fprintf(stderr, "note-only dirty pan must keep the waveform out of full raster\n");
+        return false;
+    }
+    Probe::capture(roll, 1.0f);
+    if (Probe::contentRasters(roll) <= contentRastersBeforeNotePan
+        || Probe::waveformQueryCount(roll) != 0
+        || Probe::notesDirty(roll) || Probe::waveformDirty(roll)) {
+        std::fprintf(stderr, "note-only dirty pan must keep the waveform on the strip path\n");
+        return false;
+    }
+
+    // (e) 仅波形层脏 + 静态层同帧脏 + 亚像素相机变化：不得全量提交重栅音符层，
+    // 亚像素残差保留在相机与表面之间等待累积。
+    Probe::invalidateWaveform(roll);
+    roll.setBackgroundBrightness(0.8f);
+    if (Probe::notesDirty(roll) || !Probe::waveformDirty(roll)) {
+        std::fprintf(stderr, "waveform/static setters must dirty only their own layers before subpixel pan\n");
+        return false;
+    }
+    Probe::resetWaveformQueryProbe(roll);
+    const int contentRastersBeforeSubpixel = Probe::contentRasters(roll);
+    const double startBeforeSubpixel = roll.viewportState().camera.visibleStartSeconds;
+    Probe::scrollHorizontally(roll, -0.25);
+    Probe::capture(roll, 1.0f);
+    const auto subpixelView = Probe::surfaceView(roll);
+    if (Probe::contentRasters(roll) != contentRastersBeforeSubpixel
+        || Probe::waveformQueryCount(roll) != 1
+        || Probe::notesDirty(roll) || Probe::waveformDirty(roll)
+        || subpixelView.camera.visibleStartSeconds != startBeforeSubpixel
+        || roll.viewportState().camera.visibleStartSeconds == startBeforeSubpixel) {
+        std::fprintf(stderr,
+                     "waveform/static dirty + subpixel camera change must not rebuild the note layer "
+                     "(contentRasters %d->%d, wfQuery %d, dirty %d/%d)\n",
+                     contentRastersBeforeSubpixel, Probe::contentRasters(roll),
+                     Probe::waveformQueryCount(roll), Probe::notesDirty(roll) ? 1 : 0,
+                     Probe::waveformDirty(roll) ? 1 : 0);
+        return false;
+    }
+    return true;
+}
+
+bool verifyPlayheadHitCacheAndOwnership()
+{
+    const auto bruteHits = [](const std::vector<Note>& notes, double t) {
+        std::vector<int> out;
+        for (int i = 0; i < static_cast<int>(notes.size()); ++i) {
+            const auto& note = notes[static_cast<std::size_t>(i)];
+            if (t >= note.startTime && t < note.endTime)
+                out.push_back(i);
+        }
+        std::sort(out.begin(), out.end());
+        return out;
+    };
+
+    // 无索引快照：查询路径不得按需建索引（item 的索引就是快照索引，空即空）。
+    {
+        const auto noIndexSnapshot = makeSnapshot();
+        PlayHeadState playhead;
+        UndoManager undo;
+        PianoRollComponent roll(playhead, undo, {}, false);
+        roll.setSize(800, 400);
+        const ContentKey key{DomainKind::StandaloneClip, 6};
+        roll.setReadContentSnapshot([key, noIndexSnapshot](ContentKey requested)
+                                        -> std::shared_ptr<const EditableContentSnapshot> {
+            return requested == key ? noIndexSnapshot : nullptr;
+        });
+        constexpr ContentTimelineProjection placement{0.0, 48.0, 0.0, 48.0};
+        roll.setEditedContentAndProjection(key, noIndexSnapshot->pitchCurve, noIndexSnapshot->audioBuffer,
+                                           noIndexSnapshot->audioSampleRate, placement);
+        const auto item = Probe::buildItem(roll, key);
+        if (!item || Probe::itemIndex(roll, *item) != nullptr) {
+            std::fprintf(stderr, "snapshot without a note index must not get an on-demand index\n");
+            return false;
+        }
+    }
+
+    auto snapshot = makeDenseSnapshot();
+    // 高音区（约 midi 95，2000 Hz）落在默认镜头（pps*25、maxMidi 108）可视音高范围内，
+    // 高亮绘制可在帧上观测。
+    for (auto& note : snapshot->notes)
+        note.pitch = note.originalPitch = 2000.0f;
+    const std::vector<Note> committedNotes = snapshot->notes;
+    const auto expectedAtPlayhead = bruteHits(committedNotes, 0.05);
+    if (expectedAtPlayhead.empty()) {
+        std::fprintf(stderr, "dense fixture has no note at 0.05s\n");
+        return false;
+    }
+
+    PlayHeadState playhead;
+    UndoManager undo;
+    PianoRollComponent roll(playhead, undo, {}, false);
+    roll.setSize(800, 400);
+    roll.setShowWaveform(true);
+    roll.setShowPianoKeyboard(true);
+    const ContentKey key{DomainKind::StandaloneClip, 7};
+    constexpr ContentTimelineProjection placement{0.0, 21.0, 0.0, 21.0};
+    roll.setReadContentSnapshot([key, snapshot](ContentKey requested)
+                                    -> std::shared_ptr<const EditableContentSnapshot> {
+        return requested == key ? snapshot : nullptr;
+    });
+    roll.setEditedContentAndProjection(key, snapshot->pitchCurve, snapshot->audioBuffer,
+                                       snapshot->audioSampleRate, placement);
+    auto item = Probe::buildItem(roll, key);
+    if (!item || item->displayNotes == nullptr || !Probe::itemIndex(roll, *item)) {
+        std::fprintf(stderr, "dense render item missing notes/index\n");
+        return false;
+    }
+
+    // paint 只读缓存：缓存为空时既不查询也不绘制命中高亮。
+    Probe::setPlayheadForPaint(roll, 0.05, true);
+    Probe::resetHitQueryCount(roll);
+    const auto frameWithoutHits = Probe::capture(roll, 1.0f);
+    if (Probe::hitQueryCount(roll) != 0) {
+        std::fprintf(stderr, "paint must not query playhead hit notes\n");
+        return false;
+    }
+    if (!Probe::hitCacheEmpty(roll)) {
+        std::fprintf(stderr, "paint must not populate the hit cache\n");
+        return false;
+    }
+
+    // VBlank 等价写点：唯一查询一次，写入缓存。
+    Probe::resetHitQueryCount(roll);
+    Probe::refreshHitCache(roll, 0.05, true);
+    if (Probe::hitQueryCount(roll) != 1) {
+        std::fprintf(stderr, "cache refresh must use exactly one hit query\n");
+        return false;
+    }
+    if (Probe::cachedHitStorageIndices(roll, 0.05, true) != expectedAtPlayhead) {
+        std::fprintf(stderr, "cached hit set differs from the brute-force oracle\n");
+        return false;
+    }
+
+    // paint 读缓存绘制高亮，但仍不查询。
+    Probe::resetHitQueryCount(roll);
+    const auto frameWithHits = Probe::capture(roll, 1.0f);
+    if (Probe::hitQueryCount(roll) != 0) {
+        std::fprintf(stderr, "paint with a populated cache must not query\n");
+        return false;
+    }
+    if (samePixels(frameWithoutHits, frameWithHits)) {
+        std::fprintf(stderr, "cached playhead hits must draw the highlight overlay\n");
+        return false;
+    }
+
+    // 所有权：快照/索引的外部引用释放后，缓存仍持有对象且可读；内容切换清缓存并释放。
+    item.reset();
+    const EditableContentSnapshot* rawSnapshot = snapshot.get();
+    std::weak_ptr<const EditableContentSnapshot> weakSnapshot = snapshot;
+    std::weak_ptr<const NoteIndex> weakSnapshotIndex = snapshot->noteIndex;
+    roll.setReadContentSnapshot([](ContentKey) -> std::shared_ptr<const EditableContentSnapshot> {
+        return nullptr;
+    });
+    snapshot.reset();
+    if (weakSnapshot.expired() || weakSnapshotIndex.expired()) {
+        std::fprintf(stderr, "hit cache must own the committed snapshot and note index\n");
+        return false;
+    }
+    PianoRollRenderer::ContentRenderItem rawItem;
+    rawItem.committedSnapshot = std::shared_ptr<const EditableContentSnapshot>(
+        rawSnapshot, [](const EditableContentSnapshot*) {});
+    rawItem.displayNotes = &rawSnapshot->notes;
+    if (Probe::cachedHitIndices(roll, rawItem, 0.05, true) != expectedAtPlayhead) {
+        std::fprintf(stderr, "cached hits unreadable after external snapshot release\n");
+        return false;
+    }
+    roll.setEditedContentAndProjection(ContentKey{}, nullptr, nullptr, 0.0, {});
+    if (!Probe::hitCacheEmpty(roll) || !weakSnapshot.expired() || !weakSnapshotIndex.expired()) {
+        std::fprintf(stderr, "content switch must clear the hit cache and release its owners\n");
+        return false;
+    }
+
+    // 键含 notesRevision 与 contentRevision：任一变化都使缓存失配，且失配时不查询。
+    auto snapshot2 = makeDenseSnapshot();
+    const auto expected2 = bruteHits(snapshot2->notes, 0.05);
+    roll.setReadContentSnapshot([key, snapshot2](ContentKey requested)
+                                    -> std::shared_ptr<const EditableContentSnapshot> {
+        return requested == key ? snapshot2 : nullptr;
+    });
+    roll.setEditedContentAndProjection(key, snapshot2->pitchCurve, snapshot2->audioBuffer,
+                                       snapshot2->audioSampleRate, placement);
+    Probe::refreshHitCache(roll, 0.05, true);
+    if (Probe::cachedHitStorageIndices(roll, 0.05, true) != expected2) {
+        std::fprintf(stderr, "fresh cache must match the brute-force oracle\n");
+        return false;
+    }
+    const uint64_t notesRevision = snapshot2->notesRevision;
+    const uint64_t contentRevision = snapshot2->contentRevision;
+    snapshot2->notesRevision = notesRevision + 1;
+    Probe::resetHitQueryCount(roll);
+    if (!Probe::cachedHitStorageIndices(roll, 0.05, true).empty() || Probe::hitQueryCount(roll) != 0) {
+        std::fprintf(stderr, "notesRevision change must invalidate cached hits without querying\n");
+        return false;
+    }
+    snapshot2->notesRevision = notesRevision;
+    snapshot2->contentRevision = contentRevision + 1;
+    if (!Probe::cachedHitStorageIndices(roll, 0.05, true).empty()) {
+        std::fprintf(stderr, "contentRevision change must invalidate cached hits\n");
+        return false;
+    }
+    snapshot2->contentRevision = contentRevision;
+    if (Probe::cachedHitStorageIndices(roll, 0.05, true) != expected2) {
+        std::fprintf(stderr, "restored revisions must match the cached hits again\n");
+        return false;
+    }
+
+    // 草稿路径：键用草稿 notesRevision，缓存独立持有草稿索引；begin/clear 清缓存。
+    auto draftSnapshot = makeDenseSnapshot();
+    // 高音区让命中高亮落在默认镜头内，旧损伤 bounds 可观测。
+    for (auto& note : draftSnapshot->notes)
+        note.pitch = note.originalPitch = 2000.0f;
+    const auto expectedDraft = bruteHits(draftSnapshot->notes, 0.05);
+    roll.setReadContentSnapshot([key, draftSnapshot](ContentKey requested)
+                                    -> std::shared_ptr<const EditableContentSnapshot> {
+        return requested == key ? draftSnapshot : nullptr;
+    });
+    roll.setEditedContentAndProjection(key, draftSnapshot->pitchCurve, draftSnapshot->audioBuffer,
+                                       draftSnapshot->audioSampleRate, placement);
+    Probe::beginNoteDraft(roll);
+    if (!Probe::draftActive(roll) || !Probe::hitCacheEmpty(roll)) {
+        std::fprintf(stderr, "draft begin must invalidate the hit cache\n");
+        return false;
+    }
+    Probe::refreshHitCache(roll, 0.05, true);
+    if (Probe::cachedHitStorageIndices(roll, 0.05, true) != expectedDraft) {
+        std::fprintf(stderr, "draft hit cache must match the brute-force oracle\n");
+        return false;
+    }
+    // 草稿音符原地改写后：旧高亮损伤必须仍消费写入时固化的旧版本几何 bounds。
+    const auto oldHitBounds = Probe::cachedHitBounds(roll);
+    const auto oldCachedHits = Probe::cachedHits(roll);
+    if (oldHitBounds.size() != oldCachedHits.size() || oldHitBounds.empty()) {
+        std::fprintf(stderr, "draft hit cache must freeze highlight bounds when written\n");
+        return false;
+    }
+    bool sawNonEmptyOldBound = false;
+    for (const auto& bounds : oldHitBounds)
+        sawNonEmptyOldBound = sawNonEmptyOldBound || !bounds.isEmpty();
+    if (!sawNonEmptyOldBound) {
+        std::fprintf(stderr, "draft hit bounds fixture must be visible at the default camera\n");
+        return false;
+    }
+    if (!Probe::mutateDraftHitNoteInPlaceAndBumpRevision(roll, 0.05)) {
+        std::fprintf(stderr, "draft hit fixture must contain a note at 0.05s to rewrite\n");
+        return false;
+    }
+    if (Probe::cachedHitBounds(roll) != oldHitBounds) {
+        std::fprintf(stderr, "cached hit bounds must keep write-time geometry after in-place draft rewrite\n");
+        return false;
+    }
+    bool sawGeometryChangeFromRewrite = false;
+    const auto& rewrittenDraftNotes = Probe::draftWorkingNotes(roll);
+    const auto camera = roll.viewportState().camera;
+    for (std::size_t i = 0; i < oldCachedHits.size(); ++i) {
+        const auto recomputed = Probe::highlightBounds(roll, rewrittenDraftNotes, oldCachedHits[i], camera);
+        if (recomputed != oldHitBounds[i])
+            sawGeometryChangeFromRewrite = true;
+    }
+    if (!sawGeometryChangeFromRewrite) {
+        std::fprintf(stderr, "in-place draft rewrite must move a previously hit note's geometry\n");
+        return false;
+    }
+    Probe::resetHitQueryCount(roll);
+    if (!Probe::cachedHitStorageIndices(roll, 0.05, true).empty() || Probe::hitQueryCount(roll) != 0) {
+        std::fprintf(stderr, "draft notesRevision change must invalidate cached hits without querying\n");
+        return false;
+    }
+    Probe::replaceDraftIndex(roll);
+    const auto weakDraftIndex = Probe::draftIndex(roll);
+    Probe::refreshHitCache(roll, 0.05, true);
+    Probe::restoreDraftSnapshotIndex(roll);
+    if (weakDraftIndex.expired()) {
+        std::fprintf(stderr, "hit cache must own the draft note index\n");
+        return false;
+    }
+    Probe::clearNoteDraft(roll);
+    if (!Probe::hitCacheEmpty(roll) || !weakDraftIndex.expired()) {
+        std::fprintf(stderr, "draft clear must clear the hit cache and release the draft index\n");
         return false;
     }
     return true;
@@ -1214,8 +1893,23 @@ int main()
         std::fprintf(stderr, "layered dirty invalidation mismatch\n");
         return 1;
     }
+    if (!verifyEqCommitLayer())
+    {
+        std::fprintf(stderr, "real EQ commit layer isolation mismatch\n");
+        return 1;
+    }
+    if (!verifyCameraDeltaLayering())
+    {
+        std::fprintf(stderr, "camera delta layering mismatch\n");
+        return 1;
+    }
+    if (!verifyPlayheadHitCacheAndOwnership())
+    {
+        std::fprintf(stderr, "playhead hit cache/ownership mismatch\n");
+        return 1;
+    }
     std::puts("PianoRollZoomRenderTests passed (zoom gestures plus F0 cross-camera geometry and strips, "
               "OpenTune and OpenDyne, 1x and 1.25x; preheat debt timing; preheat column endpoints; "
-              "playhead hit index; layered content/waveform dirty).");
+              "playhead hit index and cache ownership; layered content/waveform dirty and camera delta).");
     return 0;
 }

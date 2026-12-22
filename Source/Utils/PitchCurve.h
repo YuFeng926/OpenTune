@@ -66,6 +66,23 @@ inline bool isManualCorrectionSource(PitchCorrectionSegment::Source source) noex
         || source == PitchCorrectionSegment::Source::LineAnchor;
 }
 
+// 段内容相等的唯一谓词：逐字段比较（含参数快照与授权位），不含任何容差。
+// 规划端的写区差分与提交端的分段去重共用这一份真值，不得各写一份。
+inline bool sameSegmentContent(const PitchCorrectionSegment& left,
+                               const PitchCorrectionSegment& right) noexcept
+{
+    return left.startFrame == right.startFrame
+        && left.endFrame == right.endFrame
+        && left.source == right.source
+        && left.f0Data == right.f0Data
+        && left.baseF0Data == right.baseF0Data
+        && left.parameterSnapshot.retuneSpeed == right.parameterSnapshot.retuneSpeed
+        && left.parameterSnapshot.vibratoDepth == right.parameterSnapshot.vibratoDepth
+        && left.parameterSnapshot.vibratoRate == right.parameterSnapshot.vibratoRate
+        && left.parameterSnapshot.pitchDriftScale == right.parameterSnapshot.pitchDriftScale
+        && left.parameterSnapshot.parametersAuthored == right.parameterSnapshot.parametersAuthored;
+}
+
 // 持久化加载边界的一次性归一：恢复 f0Data/baseF0Data 与帧跨度的不变量。
 // 负 startFrame、f0Data 为空或区间倒置的段丢弃；f0Data 不足时收缩 endFrame，
 // 超出时截断尾部；baseF0Data 与 f0Data 对齐，错位时丢弃。

@@ -293,11 +293,12 @@ void StandaloneClipContent::applyPitchShiftSettings(PitchShiftSettings settings)
     bumpSnapshotToken();
 }
 
-void StandaloneClipContent::applySilentGaps(std::vector<SilentGap> gaps)
+void StandaloneClipContent::applySilentGaps(std::vector<SilentGap> gaps, bool analyzed)
 {
-    if (content_.analysis.silentGaps == gaps)
+    if (content_.analysis.silentGaps == gaps && content_.analysis.silentGapsAnalyzed == analyzed)
         return;
     content_.analysis.silentGaps = std::move(gaps);
+    content_.analysis.silentGapsAnalyzed = analyzed;
     ++content_.analysis.analysisRevision;
     bumpSnapshotToken();
 }

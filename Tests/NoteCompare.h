@@ -55,8 +55,14 @@ inline bool sameSegment(const PitchCorrectionSegment& left, const PitchCorrectio
 {
     return left.startFrame == right.startFrame
         && left.endFrame == right.endFrame
+        && left.source == right.source
         && left.f0Data == right.f0Data
-        && left.source == right.source;
+        && left.baseF0Data == right.baseF0Data
+        && left.parameterSnapshot.retuneSpeed == right.parameterSnapshot.retuneSpeed
+        && left.parameterSnapshot.vibratoDepth == right.parameterSnapshot.vibratoDepth
+        && left.parameterSnapshot.vibratoRate == right.parameterSnapshot.vibratoRate
+        && left.parameterSnapshot.pitchDriftScale == right.parameterSnapshot.pitchDriftScale
+        && left.parameterSnapshot.parametersAuthored == right.parameterSnapshot.parametersAuthored;
 }
 
 inline bool sameSegments(const std::vector<PitchCorrectionSegment>& left,

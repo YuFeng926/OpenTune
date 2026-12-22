@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -64,44 +65,36 @@ JsonValue contentRef(const std::string& contentId)
     return ref;
 }
 
-template <typename Placements>
-auto findIn(Placements& placements, std::uint64_t placementId) -> decltype(&placements.front())
+/** Records one change of entity placement between two states of the same clip; true when a member differs. */
+bool recordPlacementChange(ControlWriteEnvelope& envelope, const ControlPlacementRef& was,
+                           const ControlPlacementRef& now)
 {
-    for (auto& ref : placements)
-        if (ref.placement.placementId == placementId)
-            return &ref;
-    return nullptr;
+    auto fields = controlPlacementChangeFields(was, now);
+    if (fields.size() == 0)
+        return false;
+    envelope.addChange("placement", placementRef(now.placementId), JsonValue::string(placementLabel(now)),
+                       std::move(fields));
+    return true;
 }
 
-/** Records one change of entity placement for every clip that is in both lists and differs,
-    in the order of after, and touches it so that the result reports its geometryHash. */
-void describeChanges(ControlWriteEnvelope& envelope, const std::vector<ControlPlacementRef>& before,
-                     const std::vector<ControlPlacementRef>& after)
+/** Records a new clip of the arrangement in created and touches it. */
+void recordCreatedClip(ControlWriteEnvelope& envelope, const ControlPlacementRef& clip)
 {
-    for (const auto& now : after) {
-        const auto* was = findIn(before, now.placement.placementId);
-        if (was == nullptr)
-            continue;
-        auto fields = controlPlacementChangeFields(*was, now);
-        if (fields.size() == 0)
-            continue;
-        envelope.addChange("placement", placementRef(now.placementId), JsonValue::string(placementLabel(now)),
-                           std::move(fields));
-        envelope.touchPlacement(now.placement.placementId);
-    }
+    envelope.addCreated("placement", placementRef(clip.placementId), JsonValue::string(placementLabel(clip)));
+    envelope.touchPlacement(clip);
 }
 
-/** Records a new clip of the arrangement in created and touches it; its label once it is found. */
-std::string addCreatedClip(ControlWriteEnvelope& envelope, const std::vector<ControlPlacementRef>& placements,
-                           std::uint64_t placementId)
+/** One live clip of a track; nothing when the clip is not live. */
+std::optional<ControlPlacementRef> readLivePlacement(ControlOpContext& context, int trackId,
+                                                     std::uint64_t placementId)
 {
-    const auto* ref = findIn(placements, placementId);
-    if (ref == nullptr)
-        return {};
-    const auto label = placementLabel(*ref);
-    envelope.addCreated("placement", placementRef(ref->placementId), JsonValue::string(label));
-    envelope.touchPlacement(placementId);
-    return label;
+    const auto* arrangement = context.processor().getStandaloneArrangement();
+    ControlPlacementRef ref;
+    if (arrangement == nullptr || !arrangement->getPlacementById(trackId, placementId, ref.placement))
+        return std::nullopt;
+    ref.trackId = trackId;
+    ref.placementId = controlPlacementId(context, placementId);
+    return ref;
 }
 
 void addIdMapEntry(ControlWriteEnvelope& envelope, const char* relation, const std::vector<std::string>& from,
@@ -129,25 +122,20 @@ bool overlapsOnTrack(const ControlPlacementRef& a, const ControlPlacementRef& b)
                   > kTimelineEpsilon;
 }
 
-/** OVERLAPS_CLIP for every clip of ids that overlaps another clip on its track in placements; data.overlaps lists the
-    clips it overlaps (placementIds). */
-void warnOverlaps(ControlWriteEnvelope& envelope, const std::vector<ControlPlacementRef>& placements,
-                  const std::vector<std::uint64_t>& ids)
+/** OVERLAPS_CLIP for a clip that overlaps another clip of its track in onTrack; data.overlaps lists the clips
+    it overlaps (placementIds), in the order of onTrack. */
+void warnOverlap(ControlWriteEnvelope& envelope, const ControlPlacementRef& clip,
+                 const std::vector<ControlPlacementRef>& onTrack)
 {
-    for (const auto id : ids) {
-        const auto* ref = findIn(placements, id);
-        if (ref == nullptr)
-            continue;
-        auto overlapped = JsonValue::array();
-        for (const auto& other : placements)
-            if (overlapsOnTrack(*ref, other))
-                overlapped.append(JsonValue::string(other.placementId));
-        if (overlapped.size() == 0)
-            continue;
-        auto data = JsonValue::object();
-        data.appendMember("overlaps", std::move(overlapped));
-        envelope.addWarning("OVERLAPS_CLIP", placementRef(ref->placementId), std::move(data));
-    }
+    auto overlapped = JsonValue::array();
+    for (const auto& other : onTrack)
+        if (overlapsOnTrack(clip, other))
+            overlapped.append(JsonValue::string(other.placementId));
+    if (overlapped.size() == 0)
+        return;
+    auto data = JsonValue::object();
+    data.appendMember("overlaps", std::move(overlapped));
+    envelope.addWarning("OVERLAPS_CLIP", placementRef(clip.placementId), std::move(data));
 }
 
 /**
@@ -548,7 +536,6 @@ Result<JsonValue> runSplit(ControlOpContext& context, const EditParams& params, 
     if (split.undoEntryId == 0)
         return controlOpError("UNSUPPORTED", "upstream_absent", "OpenTune did not split the clip at this position");
 
-    const auto after = controlLivePlacements(context);
     // The split retires the source content when no clip shows it any more, and makes two new contents.
     if (controlLiveSnapshot(context, clip.placement.contentKey) == nullptr)
         envelope.contentChanged(originalVersions, std::nullopt, false);
@@ -557,8 +544,9 @@ Result<JsonValue> runSplit(ControlOpContext& context, const EditParams& params, 
             envelope.contentChanged(std::nullopt,
                                     controlContentVersions(controlContentId(context, key), *content), false);
     envelope.addRemoved("placement", placementRef(clip.placementId), JsonValue::string(label));
-    addCreatedClip(envelope, after, outcome.leadingPlacementId);
-    addCreatedClip(envelope, after, outcome.trailingPlacementId);
+    for (const auto placementId : {outcome.leadingPlacementId, outcome.trailingPlacementId})
+        if (const auto created = readLivePlacement(context, clip.trackId, placementId))
+            recordCreatedClip(envelope, *created);
     const auto leading = controlPlacementId(context, outcome.leadingPlacementId);
     const auto trailing = controlPlacementId(context, outcome.trailingPlacementId);
     addIdMapEntry(envelope, "split", {clip.placementId}, {leading, trailing});
@@ -605,7 +593,6 @@ Result<JsonValue> runMerge(ControlOpContext& context, const EditParams& params, 
         return controlOpError("INVALID_ARGUMENT", "merge_not_possible",
                               "OpenTune did not merge the clips: their keys or their pitch analyses do not join");
 
-    const auto after = controlLivePlacements(context);
     // The merge retires the source contents that no clip shows any more, and makes one merged content.
     if (controlLiveSnapshot(context, leading.placement.contentKey) == nullptr)
         envelope.contentChanged(leadingVersions, std::nullopt, false);
@@ -616,7 +603,8 @@ Result<JsonValue> runMerge(ControlOpContext& context, const EditParams& params, 
                                 controlContentVersions(controlContentId(context, outcome.mergedContentKey), *merged),
                                 false);
     addRemoved();
-    addCreatedClip(envelope, after, outcome.mergedPlacementId);
+    if (const auto created = readLivePlacement(context, leading.trackId, outcome.mergedPlacementId))
+        recordCreatedClip(envelope, *created);
     const auto merged = controlPlacementId(context, outcome.mergedPlacementId);
     addIdMapEntry(envelope, "merge", {leading.placementId, trailing.placementId}, {merged});
     envelope.setUndoable(controlUndoId(context.instanceShort(), merge.undoEntryId),
@@ -704,70 +692,99 @@ Result<JsonValue> runDelete(ControlOpContext& context, const EditParams& params,
 Result<JsonValue> runInPlace(ControlOpContext& context, const EditParams& params, const std::vector<ResolvedOp>& ops)
 {
     auto& processor = context.processor();
+    auto* arrangement = processor.getStandaloneArrangement();
+    if (arrangement == nullptr)
+        return controlOpError("INTERNAL", "", "the arrangement is not available");
 
     ControlWriteEnvelope envelope(context);
-    const auto before = controlLivePlacements(context);
     // Every op is planned on a model of the arrangement first, in order, so that a call that fails changes nothing.
-    auto model = before;
+    // The model holds only the clips the call touches, with their state before the call and their live position.
+    struct ModelClip
+    {
+        std::uint64_t placementId = 0;
+        ControlPlacementRef initial;
+        ControlPlacementRef state;
+        int initialTrack = 0;
+        int initialIndex = -1;
+    };
+    std::vector<ModelClip> model;
+    const auto findModel = [&model](std::uint64_t placementId) -> ModelClip* {
+        for (auto& clip : model)
+            if (clip.placementId == placementId)
+                return &clip;
+        return nullptr;
+    };
     std::vector<PlacementEditPlan> plan;
     std::vector<std::uint64_t> reshaped;
     for (const auto& item : ops) {
         const auto& op = *item.op;
-        auto* clip = findIn(model, item.clip.placement.placementId);
-        if (clip == nullptr)
-            return controlOpError("INTERNAL", "", "a clip of the call is not in the arrangement");
+        auto* entry = findModel(item.clip.placement.placementId);
+        if (entry == nullptr) {
+            const int index = arrangement->findPlacementIndexById(item.clip.trackId, item.clip.placement.placementId);
+            if (index < 0)
+                return controlOpError("INTERNAL", "", "a clip of the call is not in the arrangement");
+            ModelClip clip;
+            clip.placementId = item.clip.placement.placementId;
+            clip.initial = item.clip;
+            clip.state = item.clip;
+            clip.initialTrack = item.clip.trackId;
+            clip.initialIndex = index;
+            model.push_back(std::move(clip));
+            entry = &model.back();
+        }
+        auto& clip = entry->state;
         PlacementEditPlan step;
-        step.trackBefore = clip->trackId;
-        step.before = clip->placement;
-        step.trackAfter = clip->trackId;
-        step.after = clip->placement;
+        step.trackBefore = clip.trackId;
+        step.before = clip.placement;
+        step.trackAfter = clip.trackId;
+        step.after = clip.placement;
         auto& p = step.after;
         switch (op.kind) {
             case OpKind::Move: {
-                const int targetTrack = op.toTrackId.value_or(clip->trackId);
+                const int targetTrack = op.toTrackId.value_or(clip.trackId);
                 const double targetStart = op.startTimelineSec.value_or(p.timelineStartSeconds);
-                step = *planPlacementMove(p, clip->trackId, targetTrack, targetStart);
-                clip->trackId = step.trackAfter;
-                clip->placement = step.after;
+                step = *planPlacementMove(p, clip.trackId, targetTrack, targetStart);
+                clip.trackId = step.trackAfter;
+                clip.placement = step.after;
                 break;
             }
             case OpKind::Trim: {
                 const auto snapshot = controlLiveSnapshot(context, p.contentKey);
                 if (snapshot == nullptr)
                     return controlOpError("INTERNAL", "", "the content of the clip is not available");
-                auto trimmed = planPlacementTrim(step.before, *snapshot, clip->trackId, op.trimStart, op.timelineSec);
+                auto trimmed = planPlacementTrim(step.before, *snapshot, clip.trackId, op.trimStart, op.timelineSec);
                 if (!trimmed)
                     return controlOpError("INVALID_ARGUMENT", "trim_out_of_range",
                                           "the edge would leave the audio of the clip's content or pass the clip's other edge");
                 step = std::move(*trimmed);
-                clip->placement = step.after;
+                clip.placement = step.after;
                 auto fadeIn = fadeChange(step.before.fadeInDuration, step.after.fadeInDuration);
                 auto fadeOut = fadeChange(step.before.fadeOutDuration, step.after.fadeOutDuration);
                 if (!fadeIn.isNull() || !fadeOut.isNull()) {
                     auto data = JsonValue::object();
                     data.appendMember("fadeInSec", std::move(fadeIn));
                     data.appendMember("fadeOutSec", std::move(fadeOut));
-                    envelope.addWarning("FADES_RECLAMPED", placementRef(clip->placementId), std::move(data));
+                    envelope.addWarning("FADES_RECLAMPED", placementRef(clip.placementId), std::move(data));
                 }
                 break;
             }
             case OpKind::SetGain: {
                 const double linear = op.gainLinear ? *op.gainLinear : placementGainFromDb(*op.gainDb);
-                auto gainPlan = planPlacementGain(step.before, clip->trackId, linear);
+                auto gainPlan = planPlacementGain(step.before, clip.trackId, linear);
                 if (!gainPlan)
                     return controlOpError("INVALID_ARGUMENT", "invalid_gain", "gain must be finite");
                 step = std::move(*gainPlan);
-                clip->placement = step.after;
+                clip.placement = step.after;
                 break;
             }
             case OpKind::SetFade: {
-                step = planPlacementFade(step.before, clip->trackId, op.fadeInSec, op.fadeOutSec);
-                clip->placement = step.after;
+                step = planPlacementFade(step.before, clip.trackId, op.fadeInSec, op.fadeOutSec);
+                clip.placement = step.after;
                 if (op.fadeInSec && step.after.fadeInDuration < *op.fadeInSec)
-                    warnClamped(envelope, *clip, "fadeInSec", controlJsonSeconds(*op.fadeInSec),
+                    warnClamped(envelope, clip, "fadeInSec", controlJsonSeconds(*op.fadeInSec),
                                 controlJsonSeconds(step.after.fadeInDuration));
                 if (op.fadeOutSec && step.after.fadeOutDuration < *op.fadeOutSec)
-                    warnClamped(envelope, *clip, "fadeOutSec", controlJsonSeconds(*op.fadeOutSec),
+                    warnClamped(envelope, clip, "fadeOutSec", controlJsonSeconds(*op.fadeOutSec),
                                 controlJsonSeconds(step.after.fadeOutDuration));
                 break;
             }
@@ -776,7 +793,7 @@ Result<JsonValue> runInPlace(ControlOpContext& context, const EditParams& params
             case OpKind::Delete:
                 return controlOpError("INTERNAL", "", "op not planned in place");
         }
-        step.trackAfter = clip->trackId;
+        step.trackAfter = clip.trackId;
         const bool geometryChanged = step.trackBefore != step.trackAfter
                                      || step.before.timelineStartSeconds != step.after.timelineStartSeconds
                                      || step.before.durationSeconds != step.after.durationSeconds;
@@ -786,8 +803,55 @@ Result<JsonValue> runInPlace(ControlOpContext& context, const EditParams& params
     }
 
     if (params.dryRun) {
-        describeChanges(envelope, before, model);
-        warnOverlaps(envelope, model, reshaped);
+        // Changes in the order of the arrangement before the call; an untouched clip never differs.
+        std::vector<std::size_t> order(model.size());
+        for (std::size_t i = 0; i < order.size(); ++i)
+            order[i] = i;
+        std::sort(order.begin(), order.end(), [&model](std::size_t a, std::size_t b) {
+            return model[a].initialTrack != model[b].initialTrack ? model[a].initialTrack < model[b].initialTrack
+                                                                  : model[a].initialIndex < model[b].initialIndex;
+        });
+        for (const std::size_t i : order) {
+            if (!recordPlacementChange(envelope, model[i].initial, model[i].state))
+                continue;
+            envelope.touchPlacement(model[i].state);
+        }
+        // Overlaps are reported against every clip of the final track, in the order the call found the clips:
+        // untouched clips stay as they are live, touched ones take their planned state.
+        struct Candidate
+        {
+            int track = 0;
+            int index = -1;
+            ControlPlacementRef ref;
+        };
+        std::map<int, std::vector<Candidate>> candidates;
+        for (const auto id : reshaped) {
+            const auto* clip = findModel(id);
+            if (clip == nullptr)
+                continue;
+            auto found = candidates.find(clip->state.trackId);
+            if (found == candidates.end()) {
+                std::vector<Candidate> entries;
+                const auto live = controlTrackPlacements(context, clip->state.trackId);
+                for (std::size_t pos = 0; pos < live.size(); ++pos) {
+                    if (findModel(live[pos].placement.placementId) != nullptr)
+                        continue;
+                    entries.push_back({clip->state.trackId, static_cast<int>(pos), live[pos]});
+                }
+                for (const auto& touched : model)
+                    if (touched.state.trackId == clip->state.trackId)
+                        entries.push_back({touched.initialTrack, touched.initialIndex, touched.state});
+                std::sort(entries.begin(), entries.end(), [](const Candidate& a, const Candidate& b) {
+                    return a.track != b.track ? a.track < b.track : a.index < b.index;
+                });
+                found = candidates.emplace(clip->state.trackId, std::move(entries)).first;
+            }
+            std::vector<ControlPlacementRef> onTrack;
+            onTrack.reserve(found->second.size());
+            for (const auto& candidate : found->second)
+                onTrack.push_back(candidate.ref);
+            warnOverlap(envelope, clip->state, onTrack);
+        }
         return envelope.predicted(context);
     }
 
@@ -804,9 +868,27 @@ Result<JsonValue> runInPlace(ControlOpContext& context, const EditParams& params
             "INTERNAL", "",
             "OpenTune refused one of the ops after earlier ones changed clips; the changes "
             "made are one undo entry; read the project again");
-    const auto after = controlLivePlacements(context);
-    describeChanges(envelope, before, after);
-    warnOverlaps(envelope, after, reshaped);
+    // Changes in the live order after the call; only the clips the call touched can differ.
+    std::set<int> touchedTracks;
+    for (const auto& clip : model)
+        touchedTracks.insert(clip.state.trackId);
+    for (const int trackId : touchedTracks) {
+        for (const auto& now : controlTrackPlacements(context, trackId)) {
+            const auto* was = findModel(now.placement.placementId);
+            if (was == nullptr || !recordPlacementChange(envelope, was->initial, now))
+                continue;
+            envelope.touchPlacement(now);
+        }
+    }
+    for (const auto id : reshaped) {
+        const auto* clip = findModel(id);
+        if (clip == nullptr)
+            continue;
+        const auto now = readLivePlacement(context, clip->state.trackId, id);
+        if (!now)
+            continue;
+        warnOverlap(envelope, *now, controlTrackPlacements(context, now->trackId));
+    }
     if (changed)
         envelope.setUndoable(controlUndoId(context.instanceShort(), applied.undoEntryId),
                              applied.description.toStdString(), applied.innerNames);
@@ -958,19 +1040,22 @@ Result<JsonValue> runCopy(ControlOpContext& context, const CopyParams& params)
                               "OpenTune could not copy the content of a clip or insert the copied clip");
 
     // created: the new clips, then their contents; idMap relates every source to its copy.
-    const auto after = controlLivePlacements(context);
     std::vector<std::string> labels;
     std::vector<std::string> from;
     std::vector<std::string> to;
     std::vector<ContentKey> contents;
-    std::vector<std::uint64_t> made;
+    std::vector<ControlPlacementRef> made;
     for (std::size_t i = 0; i < copies.size(); ++i) {
-        const auto placementId = copies[i].placement.placementId;
-        made.push_back(placementId);
+        ControlPlacementRef ref;
+        ref.trackId = params.toTrackId;
+        ref.placement = copies[i].placement;
+        ref.placementId = controlPlacementId(context, copies[i].placement.placementId);
+        made.push_back(ref);
         contents.push_back(copies[i].contentKey);
-        labels.push_back(addCreatedClip(envelope, after, placementId));
+        recordCreatedClip(envelope, ref);
+        labels.push_back(placementLabel(ref));
         from.push_back(sources[i].placementId);
-        to.push_back(controlPlacementId(context, placementId));
+        to.push_back(ref.placementId);
     }
     for (std::size_t i = 0; i < contents.size(); ++i) {
         const auto contentId = controlContentId(context, contents[i]);
@@ -983,7 +1068,9 @@ Result<JsonValue> runCopy(ControlOpContext& context, const CopyParams& params)
         if (std::abs(copies[i].placement.timelineStartSeconds - sources[i].placement.timelineStartSeconds)
             <= kTimelineEpsilon)
             envelope.addWarning("STACKED_ON_SOURCE", placementRef(to[i]));
-    warnOverlaps(envelope, after, made);
+    const auto onTarget = controlTrackPlacements(context, params.toTrackId);
+    for (const auto& ref : made)
+        warnOverlap(envelope, ref, onTarget);
     reportRevealedTracks(envelope, copied.revealedTracks);
 
     // No undo entry, as in the UI; deleting the copies takes them back, which needs the end user's consent.

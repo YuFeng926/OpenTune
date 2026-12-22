@@ -67,28 +67,10 @@ void ProjectSession::clearDirty() { dirty_ = false; }
 // 快照抓取
 // ============================================================================
 
-ProjectSnapshot ProjectSession::captureSnapshot(SaveTask::Mode mode) const
+Result<ProjectSnapshot> ProjectSession::captureSnapshot(SaveTask::Mode mode) const
 {
+    const auto language = LocalizationManager::getInstance().resolveLanguage();
     ProjectSnapshot snap;
-
-    // Header
-    snap.header.appVersion = OPENTUNE_VERSION;
-    snap.header.projectName = getProjectName();
-
-    // SaveCopy gets a complete identity in its file without initializing the active session's identity.
-    auto projectId = cachedProjectId_;
-    auto createdAt = cachedCreatedAt_;
-    if (projectId.isEmpty()) {
-        projectId = ProjectSnapshot::generateProjectId();
-        createdAt = ProjectSnapshot::generateTimestamp();
-        if (mode == SaveTask::Mode::Save) {
-            cachedProjectId_ = projectId;
-            cachedCreatedAt_ = createdAt;
-        }
-    }
-    snap.header.projectId = projectId;
-    snap.header.createdAt = createdAt;
-    snap.header.lastSavedAt = ProjectSnapshot::generateTimestamp();
 
     // Core stores
     auto* sourceStore = processorRef_.getSourceStore();
@@ -98,17 +80,24 @@ ProjectSnapshot ProjectSession::captureSnapshot(SaveTask::Mode mode) const
     // All three stores are essential for a valid snapshot
     if (!sourceStore || !contentRepo || !arrangement) {
         AppLogger::error("ProjectSession: Cannot capture snapshot —one or more core stores are unavailable");
-        return ProjectSnapshot{};  // Empty snapshot
+        return Result<ProjectSnapshot>::failure(Error::fromCode(ErrorCode::UnknownError,
+            Loc::get(language, Loc::Keys::kProjectSaveCoreStoresUnavailable).toStdString()));
     }
 
     // Clips (from StandaloneContentRepository) —collect all ContentKeys referenced by placements
+    const auto placementUnreadable = [&](int trackId, int placementIndex) {
+        return Result<ProjectSnapshot>::failure(Error::fromCode(ErrorCode::UnknownError,
+            Loc::format(Loc::get(language, Loc::Keys::kProjectSavePlacementUnreadable),
+                        juce::String(trackId), juce::String(placementIndex)).toStdString()));
+    };
     std::set<ContentKey> activeContentKeys;
     int numTracks = arrangement->getNumTracks();
     for (int trackId = 0; trackId < numTracks; ++trackId) {
         const int numPlacements = arrangement->getNumPlacements(trackId);
         for (int pi = 0; pi < numPlacements; ++pi) {
             StandaloneArrangement::Placement placement;
-            if (!arrangement->getPlacementByIndex(trackId, pi, placement)) { continue; }
+            if (!arrangement->getPlacementByIndex(trackId, pi, placement))
+                return placementUnreadable(trackId, pi);
             if (placement.isRetired) { continue; }
             if (placement.contentKey.domainKind != DomainKind::StandaloneClip) { continue; }
             activeContentKeys.insert(placement.contentKey);
@@ -117,7 +106,11 @@ ProjectSnapshot ProjectSession::captureSnapshot(SaveTask::Mode mode) const
 
     for (const auto& key : activeContentKeys) {
         auto* clip = contentRepo->findClip(key);
-        if (!clip) { continue; }
+        if (!clip) {
+            return Result<ProjectSnapshot>::failure(Error::fromCode(ErrorCode::UnknownError,
+                Loc::format(Loc::get(language, Loc::Keys::kProjectSaveContentMissing),
+                            juce::String(static_cast<juce::int64>(key.objectId))).toStdString()));
+        }
 
         const auto& content = clip->content();
 
@@ -187,6 +180,8 @@ ProjectSnapshot ProjectSession::captureSnapshot(SaveTask::Mode mode) const
             gapEntry.minLevel_dB = gap.minLevel_dB;
             entry.silentGaps.push_back(gapEntry);
         }
+        // 分析完成真值：未完成的工程保存时写出 false，读取端不得视为已完成。
+        entry.silentGapsAnalyzed = content.analysis.silentGapsAnalyzed;
 
         // Reference features
         entry.referenceFeatures.status = static_cast<uint8_t>(content.analysis.referenceFeatures.status);
@@ -205,10 +200,21 @@ ProjectSnapshot ProjectSession::captureSnapshot(SaveTask::Mode mode) const
             sourceIds.insert(content.sourceWindow.sourceId);
     }
 
+    std::set<uint64_t> unloadedSourceIds;
+    for (const auto& source : unloaded_.sources)
+        unloadedSourceIds.insert(source.sourceId);
+
     std::set<uint64_t> capturedSources;
     for (const auto sourceId : sourceIds) {
         SourceStore::SourceSnapshot srcSnap;
-        if (!sourceStore->getSnapshot(sourceId, srcSnap)) { continue; }
+        if (!sourceStore->getSnapshot(sourceId, srcSnap)) {
+            // 重开时记录在 unloaded_ 里的缺失媒体引用按既有语义保留（mediaMissing=true），其余缺失源为失败。
+            if (unloadedSourceIds.count(sourceId) != 0)
+                continue;
+            return Result<ProjectSnapshot>::failure(Error::fromCode(ErrorCode::UnknownError,
+                Loc::format(Loc::get(language, Loc::Keys::kProjectSaveSourceMissing),
+                            juce::String(sourceId)).toStdString()));
+        }
 
         ProjectSourceEntry entry;
         entry.sourceId = srcSnap.sourceId;
@@ -237,7 +243,8 @@ ProjectSnapshot ProjectSession::captureSnapshot(SaveTask::Mode mode) const
         const int numPlacements = arrangement->getNumPlacements(trackId);
         for (int pi = 0; pi < numPlacements; ++pi) {
             StandaloneArrangement::Placement placement;
-            if (!arrangement->getPlacementByIndex(trackId, pi, placement)) { continue; }
+            if (!arrangement->getPlacementByIndex(trackId, pi, placement))
+                return placementUnreadable(trackId, pi);
             if (placement.isRetired) { continue; }
 
             ProjectPlacementEntry pEntry;
@@ -267,7 +274,26 @@ ProjectSnapshot ProjectSession::captureSnapshot(SaveTask::Mode mode) const
     snap.settings.timeSignatureNumerator = processorRef_.getTimeSigNumerator();
     snap.settings.timeSignatureDenominator = processorRef_.getTimeSigDenominator();
 
-    return snap;
+    // Header：快照全部校验通过后才生成身份并固化到会话，失败路径不改变头字段。
+    snap.header.appVersion = OPENTUNE_VERSION;
+    snap.header.projectName = getProjectName();
+
+    // SaveCopy gets a complete identity in its file without initializing the active session's identity.
+    auto projectId = cachedProjectId_;
+    auto createdAt = cachedCreatedAt_;
+    if (projectId.isEmpty()) {
+        projectId = ProjectSnapshot::generateProjectId();
+        createdAt = ProjectSnapshot::generateTimestamp();
+        if (mode == SaveTask::Mode::Save) {
+            cachedProjectId_ = projectId;
+            cachedCreatedAt_ = createdAt;
+        }
+    }
+    snap.header.projectId = projectId;
+    snap.header.createdAt = createdAt;
+    snap.header.lastSavedAt = ProjectSnapshot::generateTimestamp();
+
+    return Result<ProjectSnapshot>::success(std::move(snap));
 }
 
 // ============================================================================
@@ -412,9 +438,10 @@ Result<ProjectSession::PreparedOpen> ProjectSession::prepareOpen(const juce::Fil
         preparedOpen.sources.push_back(std::move(preparedSource));
     }
 
-    // 存档已有静音分析的 clip 直接沿用；没有分析的 clip 在后台按自身 canonical 窗口检测一次。
+    // 静音段分析未完成的 clip 在后台按自身 canonical 窗口检测一次；
+    // 已完成（含零静音段）的 clip 直接沿用存档结果。
     for (auto& contentEntry : preparedOpen.snapshot.contents) {
-        if (!contentEntry.silentGaps.empty())
+        if (contentEntry.silentGapsAnalyzed)
             continue;
         if (contentEntry.sourceId == 0 || !contentEntry.sourceWindow.isValid())
             continue;
@@ -424,8 +451,10 @@ Result<ProjectSession::PreparedOpen> ProjectSession::prepareOpen(const juce::Fil
         const auto windowed = windowCanonicalAudio(source->preparedImport, contentEntry.sourceWindow);
         if (windowed.buffer == nullptr)
             continue;
+        contentEntry.silentGaps.clear();
         for (const auto& gap : SilentGapDetector::detectAllGapsAdaptive(*windowed.buffer))
             contentEntry.silentGaps.push_back({gap.startSample, gap.endSampleExclusive, gap.minLevel_dB});
+        contentEntry.silentGapsAnalyzed = true;
     }
 
     return Result<PreparedOpen>::success(std::move(preparedOpen));
@@ -638,7 +667,7 @@ Result<ProjectSession::OpenedProjectFacts> ProjectSession::commitPreparedOpen(Pr
             gap.minLevel_dB = gapEntry.minLevel_dB;
             silentGaps.push_back(gap);
         }
-        clip->applySilentGaps(std::move(silentGaps));
+        clip->applySilentGaps(std::move(silentGaps), contentEntry.silentGapsAnalyzed);
 
         // 恢复 Reference features
         ReferenceFeatureSet refFeatures;
@@ -766,10 +795,14 @@ Result<ProjectSession::OpenedProjectFacts> ProjectSession::commitPreparedOpen(Pr
 // 分步保存
 // ============================================================================
 
-ProjectSession::SaveTask ProjectSession::prepareSave(const juce::File& targetFile, SaveTask::Mode mode)
+Result<ProjectSession::SaveTask> ProjectSession::prepareSave(const juce::File& targetFile, SaveTask::Mode mode)
 {
+    auto snapshot = captureSnapshot(mode);
+    if (!snapshot.ok())
+        return Result<SaveTask>::failure(snapshot.error());
+
     SaveTask task;
-    task.snapshot = captureSnapshot(mode);
+    task.snapshot = std::move(snapshot).value();
     task.snapshot.header.projectName = targetFile.getFileNameWithoutExtension();
     task.targetFile = targetFile;
 #if JUCE_IOS
@@ -783,7 +816,7 @@ ProjectSession::SaveTask ProjectSession::prepareSave(const juce::File& targetFil
     task.language = LocalizationManager::getInstance().resolveLanguage();
     task.mode = mode;
     task.dirtyGeneration = dirtyGeneration_;
-    return task;
+    return Result<SaveTask>::success(std::move(task));
 }
 
 void ProjectSession::commitSave(const juce::File& file, SaveTask::Mode mode, uint64_t snapshotGeneration)

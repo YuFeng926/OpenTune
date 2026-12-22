@@ -4,6 +4,7 @@
 
 #include "PluginProcessor.h"
 #include "Plugin/Capture/CaptureSession.h"
+#include "Utils/ExternalEditReturnServer.h"
 #include "Utils/ExternalEditSession.h"
 
 #include <juce_events/juce_events.h>
@@ -14,10 +15,22 @@
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
+
+#if defined(__APPLE__)
+#include <CoreFoundation/CoreFoundation.h>
+#elif JUCE_WINDOWS || JUCE_LINUX || JUCE_BSD
+namespace juce::detail
+{
+// 与 ARALifecycleContractTests 相同的 JUCE 8 消息泵驱动：只派发队列，不结束分发循环。
+bool dispatchNextMessageOnSystemQueue(bool returnIfNoPendingMessages);
+}
+#endif
 
 namespace OpenTune
 {
@@ -34,6 +47,145 @@ struct PluginProcessorExternalEditReturnTestAccess
 } // namespace OpenTune
 
 namespace OpenTuneTest {
+
+// 真实消息泵：在本（消息）线程派发系统队列直到条件成立或超时；超时只是失败上限。
+bool pumpReturnNotifyUntil(const std::function<bool()>& condition, int maxMilliseconds)
+{
+    const double deadline =
+        juce::Time::getMillisecondCounterHiRes() + static_cast<double>(maxMilliseconds);
+    for (;;) {
+        if (condition())
+            return true;
+        if (juce::Time::getMillisecondCounterHiRes() >= deadline)
+            return condition();
+       #if defined(__APPLE__)
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, false);
+       #elif JUCE_WINDOWS || JUCE_LINUX || JUCE_BSD
+        if (!juce::detail::dispatchNextMessageOnSystemQueue(true))
+            juce::Thread::sleep(1);
+       #endif
+    }
+}
+
+// Production listener chain: the real ExternalEditReturnServer listens on
+// localhost, the endpoint is written by the production writer, the standalone
+// side calls the production notifyReturned(), and the callback only runs when
+// this message thread dispatches the queued message.
+bool runExternalEditReturnServerTest()
+{
+    bool ok = false;
+    {
+        juce::ScopedJuceInitialiser_GUI juceInitialiser;
+        const auto directory =
+            juce::File::getSpecialLocation(juce::File::currentExecutableFile)
+                .getParentDirectory()
+                .getChildFile("ot-test-data")
+                .getChildFile("OpenTuneReturnServerTest_"
+                              + juce::String::toHexString(juce::Time::currentTimeMillis()));
+
+        struct CallbackState
+        {
+            std::mutex mutex;
+            int count = 0;
+            std::thread::id thread;
+        } state;
+
+        const auto callback = [&state] {
+            std::lock_guard<std::mutex> lock(state.mutex);
+            ++state.count;
+            state.thread = std::this_thread::get_id();
+        };
+        const auto callbackCount = [&state] {
+            std::lock_guard<std::mutex> lock(state.mutex);
+            return state.count;
+        };
+        const auto messageThread = std::this_thread::get_id();
+
+        if (directory.createDirectory()) {
+            // 1) Listen -> write endpoint -> notify -> queued callback delivered on
+            //    the message thread only when this thread dispatches.
+            bool listenOk = false;
+            {
+                OpenTune::ExternalEditReturnServer server(callback);
+                listenOk = server.start() && server.port() > 0
+                    && OpenTune::ExternalEditSession::writeReturnEndpoint(directory, server.port());
+                if (listenOk) {
+                    const bool sent = OpenTune::ExternalEditSession::notifyReturned(directory);
+                    const bool queuedOnly = callbackCount() == 0;
+                    const bool delivered = pumpReturnNotifyUntil(
+                        [&] { return callbackCount() >= 1; }, 2000);
+                    bool onMessageThread = false;
+                    bool once = false;
+                    {
+                        std::lock_guard<std::mutex> lock(state.mutex);
+                        onMessageThread = state.thread == messageThread;
+                        once = state.count == 1;
+                    }
+                    listenOk = sent && queuedOnly && delivered && onMessageThread && once;
+                }
+
+                // stopAndRelease: listener and connections are released; a later
+                // notification cannot connect and never reaches the callback.
+                server.stopAndRelease();
+                const bool lateConnect = OpenTune::ExternalEditSession::notifyReturned(directory);
+                pumpReturnNotifyUntil([&] { return callbackCount() >= 2; }, 100);
+                const bool noLateCallback = callbackCount() == 1;
+                server.stopAndRelease();  // repeated stop is harmless
+                listenOk = listenOk && !lateConnect && noLateCallback;
+            }
+
+            // 2) A notification whose message-thread post races with
+            //    stopAndRelease: the alive guard drops the queued callback.
+            bool lateQueuedOk = false;
+            {
+                OpenTune::ExternalEditReturnServer server(callback);
+                if (server.start() && server.port() > 0
+                    && OpenTune::ExternalEditSession::writeReturnEndpoint(directory, server.port())) {
+                    const bool sent = OpenTune::ExternalEditSession::notifyReturned(directory);
+                    // No dispatch between send and stop: the connection thread may
+                    // already have posted the callback to the message queue.
+                    server.stopAndRelease();
+                    pumpReturnNotifyUntil([&] { return callbackCount() >= 2; }, 200);
+                    lateQueuedOk = sent && callbackCount() == 1;
+                }
+            }
+            // 3) Destruction releases the listener/connections without firing
+            //    pending callbacks; a fresh server on the rewritten endpoint works.
+            bool teardownOk = false;
+            {
+                {
+                    OpenTune::ExternalEditReturnServer server(callback);
+                    if (server.start() && server.port() > 0
+                        && OpenTune::ExternalEditSession::writeReturnEndpoint(directory, server.port()))
+                        OpenTune::ExternalEditSession::notifyReturned(directory);
+                }  // destructor: stopAndRelease, connection threads joined
+                pumpReturnNotifyUntil([&] { return callbackCount() > 1; }, 200);
+                teardownOk = callbackCount() == 1;
+            }
+            bool restartOk = false;
+            {
+                OpenTune::ExternalEditReturnServer server(callback);
+                if (server.start() && server.port() > 0
+                    && OpenTune::ExternalEditSession::writeReturnEndpoint(directory, server.port())) {
+                    const bool sent = OpenTune::ExternalEditSession::notifyReturned(directory);
+                    const bool delivered = pumpReturnNotifyUntil(
+                        [&] { return callbackCount() >= 2; }, 2000);
+                    bool onMessageThread = false;
+                    {
+                        std::lock_guard<std::mutex> lock(state.mutex);
+                        onMessageThread = state.thread == messageThread && state.count == 2;
+                    }
+                    restartOk = sent && delivered && onMessageThread;
+                }
+            }
+            ok = listenOk && lateQueuedOk && teardownOk && restartOk;
+            directory.deleteRecursively();
+        }
+    }
+    if (!ok)
+        std::fputs("ExternalEditReturnServerTests: FAIL\n", stderr);
+    return ok;
+}
 
 bool runExternalEditReturnNotifyTest()
 {

@@ -1104,7 +1104,16 @@ void OpenTuneAudioProcessorEditor::saveProject(juce::File targetFile,
     request.target = path;
     request.mode = ProjectSession::SaveTask::Mode::Save;
     request.policy = ProjectSession::SavePolicy::Replace;
-    operation->prepareSave(request);
+    const auto prepared = operation->prepareSave(request);
+    if (!prepared.ok()) {
+        ConfirmDialogContent::launch(
+            new ConfirmDialogContent(
+                LOC_RAW("Save Project Failed"),
+                projectErrorMessage(prepared.error()),
+                { { LOC(kOK), nullptr, true } }),
+            &contentRoot_);
+        return;
+    }
     projectOperationBusy_ = true;
     projectOperation_ = operation;
 

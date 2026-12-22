@@ -443,6 +443,8 @@ struct ListedEntity
     std::uint64_t placementId = 0;
     std::string handle;
     std::string label;
+    /** The live placement of a placement entity: the token fact of a created one. */
+    ControlPlacementRef placementRef;
     /** A content's versions, captured with the list. */
     bool hasContent = false;
     ControlContentVersions versions;
@@ -458,6 +460,7 @@ std::vector<ListedEntity> listWorld(ControlOpContext& context)
         entity.placementId = placement.placement.placementId;
         entity.handle = placement.placementId;
         entity.label = "Track " + std::to_string(placement.trackId + 1) + " clip";
+        entity.placementRef = placement;
         out.push_back(std::move(entity));
     }
     for (const auto& key : controlLiveContents(context)) {
@@ -507,7 +510,7 @@ std::size_t reportEntities(ControlWriteEnvelope& envelope, const std::vector<Lis
             envelope.addRemoved(entity.placement ? "placement" : "content", std::move(ref), std::move(label));
         if (entity.placement) {
             if (created)
-                envelope.touchPlacement(entity.placementId);
+                envelope.touchPlacement(entity.placementRef);
         } else if (entity.hasContent) {
             envelope.contentChanged(created ? std::nullopt : std::optional<ControlContentVersions>(entity.versions),
                                     created ? std::optional<ControlContentVersions>(entity.versions) : std::nullopt,
@@ -721,7 +724,9 @@ Result<JsonValue> startProjectSave(ControlOpContext& context, const ProjectParts
     start.prepare = [parts, request](ControlOpContext& prepareContext) -> Result<std::shared_ptr<ControlJobTask>> {
         auto operation = std::make_shared<ProjectOperation>(*parts.session, *parts.pool,
                                                             [bridge = parts.bridge] { bridge->settlePendingProjectEdits(); });
-        operation->prepareSave(request);
+        const auto prepared = operation->prepareSave(request);
+        if (!prepared.ok())
+            return controlOpError("INTERNAL", "project_incomplete", prepared.error().context);
         auto job = std::make_shared<ProjectSaveJob>(prepareContext.environment(), request, std::move(operation),
                                                     prepareContext.jobs()->wakeCallback());
         return std::shared_ptr<ControlJobTask>(std::move(job));

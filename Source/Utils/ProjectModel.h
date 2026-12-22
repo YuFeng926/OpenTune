@@ -146,6 +146,9 @@ struct ProjectContentEntry {
         float minLevel_dB{0.0f};
     };
     std::vector<SilentGapEntry> silentGaps;
+    // 静音段分析是否已完成（v10 落盘为 SilentGaps/@analyzed）。
+    // 空列表 + true = 分析过且零静音段；false = 尚未分析。
+    bool silentGapsAnalyzed{false};
 
     // Reference features (用于对齐参考)
     struct ReferenceFeatureEntry {

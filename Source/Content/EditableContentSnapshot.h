@@ -52,6 +52,8 @@ struct EditableContentSnapshot
     std::string originalF0FailureReason;
     DetectedKey detectedKey;
     std::vector<SilentGap> silentGaps;
+    // 与 AnalysisState 同一完成真值：区分“分析完且零静音段”与“尚未分析”。
+    bool silentGapsAnalyzed{false};
     ReferenceFeatureSet referenceFeatures;
     AutomationLane volumeEnvelope;
 

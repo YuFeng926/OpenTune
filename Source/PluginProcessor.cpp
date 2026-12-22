@@ -54,6 +54,7 @@
 #endif
 #if !JucePlugin_Build_Standalone
 #include <juce_events/juce_events.h>
+#include "Utils/ExternalEditReturnServer.h"
 #endif
 
 #if JucePlugin_Enable_ARA
@@ -191,109 +192,6 @@ private:
     std::function<void()> onAdvance_;
     std::atomic<bool> stopping_{false};
     std::thread thread_;
-};
-
-namespace {
-
-class ExternalEditReturnConnection;
-
-struct ExternalEditReturnState
-{
-    std::mutex mutex;
-    std::vector<ExternalEditReturnConnection*> connections;
-    std::atomic<bool> alive{true};
-    std::function<void()> onReturned;
-};
-
-// Server-side connection: the connection thread only posts to the message
-// queue; the returned files remain the single source of truth.
-class ExternalEditReturnConnection final : public juce::InterprocessConnection
-{
-public:
-    explicit ExternalEditReturnConnection(std::shared_ptr<ExternalEditReturnState> state)
-        : juce::InterprocessConnection(false), state_(std::move(state)) {}
-
-    ~ExternalEditReturnConnection() override
-    {
-        disconnect(4000, juce::InterprocessConnection::Notify::no);
-    }
-
-    void connectionMade() override {}
-    void connectionLost() override {}
-
-    void messageReceived(const juce::MemoryBlock&) override
-    {
-        auto state = state_;
-        juce::MessageManager::callAsync([state = std::move(state)] {
-            if (!state->alive.load(std::memory_order_acquire))
-                return;
-            if (state->onReturned)
-                state->onReturned();
-        });
-    }
-
-private:
-    std::shared_ptr<ExternalEditReturnState> state_;
-};
-
-} // namespace
-
-// Localhost listener for the external edit session return notification.
-class ExternalEditReturnServer final : public juce::InterprocessConnectionServer
-{
-public:
-    explicit ExternalEditReturnServer(std::function<void()> onReturned)
-        : state_(std::make_shared<ExternalEditReturnState>())
-    {
-        state_->onReturned = std::move(onReturned);
-    }
-
-    ~ExternalEditReturnServer() override { stopAndRelease(); }
-
-    bool start()
-    {
-        // JUCE's socket listener rejects port 0 even though the OS supports it;
-        // pick from the IANA dynamic range and let the bind result decide.
-        for (int attempt = 0; attempt < 8; ++attempt) {
-            const int candidate = 49152 + juce::Random::getSystemRandom().nextInt(65536 - 49152);
-            if (beginWaitingForSocket(candidate, "127.0.0.1")) {
-                port_ = getBoundPort();
-                if (port_ > 0)
-                    return true;
-                stop();
-            }
-        }
-        return false;
-    }
-
-    int port() const noexcept { return port_; }
-
-    void stopAndRelease() noexcept
-    {
-        state_->alive.store(false, std::memory_order_release);
-        stop();
-        std::vector<ExternalEditReturnConnection*> connections;
-        {
-            std::lock_guard<std::mutex> lock(state_->mutex);
-            connections.swap(state_->connections);
-        }
-        for (auto* connection : connections)
-            delete connection;
-    }
-
-    juce::InterprocessConnection* createConnectionObject() override
-    {
-        if (!state_->alive.load(std::memory_order_acquire))
-            return nullptr;
-        auto* connection = new ExternalEditReturnConnection(state_);
-        std::lock_guard<std::mutex> lock(state_->mutex);
-        state_->connections.push_back(connection);
-        return connection;
-    }
-
-private:
-    std::shared_ptr<ExternalEditReturnState> state_;
-    int port_ = -1;
 };
 
 #endif // !JucePlugin_Build_Standalone
@@ -1013,7 +911,6 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
                 return {};
             auto* actionPtr = action.get();
             ContentEditCommitResult result;
-            result.noteChanges = ContentEditCommands::contentNoteChanges(before->notes, committed->notes, noteRanges);
             result.snapshot = std::move(committed);
             result.undoAction = actionPtr;
             proc_.getUndoManager().addAction(std::move(action));
@@ -1429,7 +1326,7 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
                 canonicalAudio = std::move(derived);
             }
 
-            if (snapshot->silentGaps.empty()
+            if (!snapshot->silentGapsAnalyzed
                 && canonicalAudio != nullptr
                 && canonicalAudio->getNumSamples() > 0)
             {
@@ -1829,11 +1726,13 @@ void OpenTuneAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBloc
                    " firstPrepare=" + juce::String(firstPrepare ? "true" : "false") +
                    " realRateChange=" + juce::String(realRateChange ? "true" : "false"));
 
-    currentSampleRate_ = sampleRate;
-    currentBlockSize_ = samplesPerBlock;
-
+    // Rate change and route withdrawal are one critical section in NotePitchAudition:
+    // the local route is revoked before the new rate becomes visible to requestLocal.
     if (localNotePitchAudition_ != nullptr)
-        localNotePitchAudition_->revokeAll();
+        localNotePitchAudition_->updateLocalPreparedSampleRate(currentSampleRate_, sampleRate);
+    else
+        currentSampleRate_ = sampleRate;
+    currentBlockSize_ = samplesPerBlock;
 
     // Keep the canonical seconds across device-rate changes; only the read address is quantized.
     transportSeconds_ = playHeadState_.getCanonicalPositionSeconds();
@@ -3090,6 +2989,7 @@ std::optional<SplitOutcome> OpenTuneAudioProcessor::splitPlacementAtSeconds(int 
         originalSnapshot->volumeEnvelope, 0.0, splitSourceSeconds);
     leadingPayload.analysis.silentGaps = sliceSilentGaps(
         originalSnapshot->silentGaps, 0, leadingCanonicalSamples);
+    leadingPayload.analysis.silentGapsAnalyzed = originalSnapshot->silentGapsAnalyzed;
     // 派生特征绑定父 content/父绝对窗口，无可靠 slice：清空使其失效并可重新分析。
     leadingPayload.analysis.referenceFeatures.reset();
 
@@ -3110,6 +3010,7 @@ std::optional<SplitOutcome> OpenTuneAudioProcessor::splitPlacementAtSeconds(int 
         originalSnapshot->volumeEnvelope, splitSourceSeconds, parentDurationSeconds);
     trailingPayload.analysis.silentGaps = sliceSilentGaps(
         originalSnapshot->silentGaps, leadingCanonicalSamples, totalCanonicalSamples);
+    trailingPayload.analysis.silentGapsAnalyzed = originalSnapshot->silentGapsAnalyzed;
     trailingPayload.analysis.referenceFeatures.reset();
 
     const ContentKey leadingKey = createStandaloneClipOwner(*standaloneContentRepository_,
@@ -3273,6 +3174,9 @@ std::optional<MergeOutcome> OpenTuneAudioProcessor::mergePlacements(int trackId,
     mergedPayload.noteTopologyInitialized = leadingSnapshot->noteTopologyInitialized
         || trailingSnapshot->noteTopologyInitialized;
     mergedPayload.analysis.silentGaps = mergeSilentGaps(leadingSnapshot->silentGaps, trailingSnapshot->silentGaps, leadingSamples);
+    // 合并后的静音段是两条完整分析结果的拼接，只有两侧都已完成时才是完整分析。
+    mergedPayload.analysis.silentGapsAnalyzed =
+        leadingSnapshot->silentGapsAnalyzed && trailingSnapshot->silentGapsAnalyzed;
     mergedPayload.pitchShiftSettings = leadingSnapshot->pitchShiftSettings;
     mergedPayload.volumeEnvelope = AutomationLane::mergeContiguous(
         leadingSnapshot->volumeEnvelope, trailingSnapshot->volumeEnvelope, leadingDurationSeconds);
@@ -3819,7 +3723,7 @@ void OpenTuneAudioProcessor::mixAuditions(juce::AudioBuffer<float>& buffer, int 
 #endif
     noteAudition_->mixIntoBuffer(buffer, numSamples, sampleRate);
     if (localAudition != nullptr)
-        localAudition->mix(buffer, numSamples, sampleRate);
+        localAudition->mix(buffer, numSamples);
 }
 
 void OpenTuneAudioProcessor::auditionNotePitch(ContentKey key, double startSeconds, double endSeconds, float targetHz)
@@ -3857,8 +3761,10 @@ void OpenTuneAudioProcessor::auditionNotePitch(ContentKey key, double startSecon
         return;
     }
 #endif
+    // 请求在控制锁内读取准备率；prepareToPlay 在同一把锁内经
+    // updateLocalPreparedSampleRate 先撤回不匹配路由，再写率，音频侧不再保留第二份率判定。
     localNotePitchAudition_->requestLocal(std::move(source), startSeconds, endSeconds, targetHz,
-                                          static_cast<double>(getSampleRate()));
+                                          currentSampleRate_);
 }
 
 void OpenTuneAudioProcessor::stopNotePitchAudition()
@@ -4398,6 +4304,7 @@ bool OpenTuneAudioProcessor::prepareImport(juce::AudioBuffer<float>&& inBuffer,
     // 静默段使用 canonical 离散访问坐标。
     if (detectSilentGaps)
         out.silentGaps = SilentGapDetector::detectAllGapsAdaptive(*out.canonicalAudioBuffer);
+    out.silentGapsAnalyzed = detectSilentGaps;
 
     return true;
 }
@@ -4428,6 +4335,7 @@ ContentKey OpenTuneAudioProcessor::ensureSourceAndCreateStandaloneClip(PreparedI
     ++payload.timeGridRevision;
     payload.analysis.setOriginalF0State(OriginalF0State::NotRequested);
     payload.analysis.silentGaps = std::move(prepared.silentGaps);
+    payload.analysis.silentGapsAnalyzed = prepared.silentGapsAnalyzed;
 
     const ContentKey key = createStandaloneClipOwner(*standaloneContentRepository_,
                                                      *contentRenderService_,
@@ -6378,6 +6286,7 @@ ContentKey OpenTuneAudioProcessor::copyContentRange(ContentKey sourceContentKey,
     payload.notes = sliceNotesToLocalRange(sourceSnap->notes, localStartSeconds, localEndSeconds);
     payload.noteTopologyInitialized = sourceSnap->noteTopologyInitialized;
     payload.analysis.silentGaps = sliceSilentGaps(sourceSnap->silentGaps, cropBeginSample, cropEndSample);
+    payload.analysis.silentGapsAnalyzed = sourceSnap->silentGapsAnalyzed;
     payload.pitchShiftSettings = sourceSnap->pitchShiftSettings;
     payload.volumeEnvelope = AutomationLane::sliceToLocalRange(
         sourceSnap->volumeEnvelope, localStartSeconds, localEndSeconds);

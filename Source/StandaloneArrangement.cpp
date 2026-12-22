@@ -1084,8 +1084,11 @@ void StandaloneArrangement::publishPlaybackGeometryLocked()
     for (int trackId = 0; trackId < kTrackCount; ++trackId) {
         const auto& sourceTrack = tracks_[static_cast<size_t>(trackId)];
         auto& placements = geometry->tracks[static_cast<size_t>(trackId)];
+        auto& sourceIndices = geometry->sourcePlacementIndices[static_cast<size_t>(trackId)];
         placements.reserve(sourceTrack.placements.size());
-        for (const auto& p : sourceTrack.placements) {
+        sourceIndices.reserve(sourceTrack.placements.size());
+        for (std::size_t sourceIndex = 0; sourceIndex < sourceTrack.placements.size(); ++sourceIndex) {
+            const auto& p = sourceTrack.placements[sourceIndex];
             if (p.isRetired) {
                 continue;
             }
@@ -1110,6 +1113,7 @@ void StandaloneArrangement::publishPlaybackGeometryLocked()
             }
 
             placements.push_back(std::move(projected));
+            sourceIndices.push_back(sourceIndex);
         }
         buildPlaybackGeometry(placements, playbackSampleRate_);
     }
@@ -1120,6 +1124,7 @@ void StandaloneArrangement::publishPlaybackGeometryLocked()
 
 void StandaloneArrangement::publishPlaybackMixLocked()
 {
+    jassert(playbackGeometry_ != nullptr);
     playbackSnapshot_.collect();
     auto snapshot = std::make_shared<PlaybackSnapshot>();
     snapshot->epoch = nextPlaybackEpoch_++;
@@ -1131,12 +1136,11 @@ void StandaloneArrangement::publishPlaybackMixLocked()
         publishedTrack.isMuted = sourceTrack.isMuted;
         publishedTrack.isSolo = sourceTrack.isSolo;
         publishedTrack.volume = sourceTrack.volume;
-        publishedTrack.placements.reserve(sourceTrack.placements.size());
-        for (const auto& p : sourceTrack.placements) {
-            if (p.isRetired) {
-                continue;
-            }
-
+        const auto& sourceIndices =
+            playbackGeometry_->sourcePlacementIndices[static_cast<size_t>(trackId)];
+        publishedTrack.placements.reserve(sourceIndices.size());
+        for (const auto sourceIndex : sourceIndices) {
+            const auto& p = sourceTrack.placements[sourceIndex];
             PlaybackPlacementMix mix;
             mix.gain = p.gain;
             mix.fadeInDuration = p.fadeInDuration;

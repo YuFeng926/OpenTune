@@ -20,37 +20,28 @@ namespace OpenTune {
  * carries only the audio and RenderCache needed by readCanonicalAudio.
  */
 bool Stage2TimeStretchRebuilder::rebuild(ContentRenderService& crs,
-                                          const Request& request)
+                                          const Stage2Request& request)
 {
     const auto contentKey = request.contentKey;
-    if (!contentKey.isValid()) return false;
-
-    if (!request.contentSnapshot
-        || request.contentSnapshot->timeGrid == nullptr
-        || request.contentSnapshot->timeGrid->empty()
-        || !request.audioBuffer
-        || request.audioBuffer->getNumChannels() <= 0
-        || request.audioBuffer->getNumSamples() <= 0
-        || request.audioSampleRate <= 0.0) {
+    const auto validated = makeStage2Request(contentKey, request);
+    if (!validated) {
         AppLogger::warn("Stage2: invalid request inputs for contentKey objectId="
                         + juce::String(static_cast<juce::int64>(contentKey.objectId)));
         return false;
     }
 
-    const auto& snapshot = *request.contentSnapshot;
+    const auto& snapshot = *validated->contentSnapshot;
+    const auto& audioBuffer = validated->audioBuffer;
+    const double sampleRate = validated->audioSampleRate;
 
-    // 同 revision 的合法 republish 会换 snapshot 指针，指针相等不是新鲜度判据。
-    // 只比较 CRS 已发布 snapshot 的 revision；getPlaybackReadSource 成功即遵守
-    // makePlaybackReadSource 合同（contentSnapshot/timeGrid 非空），不再重复设防。
+    // 同 revision 的合法 republish 会换 snapshot 指针，指针相等不是新鲜度判据；
+    // 新鲜度由发布源构造请求身份后按 Stage2RequestIdentity 统一比较。
     const auto isCurrentPublishedRequest = [&]() {
         PlaybackReadSource published;
-        return crs.getPlaybackReadSource(contentKey, published)
-            && published.contentSnapshot != nullptr
-            && published.contentSnapshot->contentRevision == snapshot.contentRevision
-            && published.contentSnapshot->timeGridRevision == snapshot.timeGridRevision
-            && published.contentSnapshot->audioRevision == snapshot.audioRevision
-            && published.canonicalBuffer == request.audioBuffer
-            && published.canonicalSampleRate == request.audioSampleRate;
+        if (!crs.getPlaybackReadSource(contentKey, published))
+            return false;
+        const auto current = makeStage2Request(contentKey, published);
+        return current.has_value() && sameStage2Request(*validated, *current);
     };
 
     if (!isCurrentPublishedRequest())
@@ -61,7 +52,6 @@ bool Stage2TimeStretchRebuilder::rebuild(ContentRenderService& crs,
         return true;
     }
 
-    const double sampleRate = request.audioSampleRate;
     auto stretcher = crs.getStretcher(contentKey, sampleRate, 1);
     if (stretcher == nullptr) return false;
 
@@ -70,7 +60,7 @@ bool Stage2TimeStretchRebuilder::rebuild(ContentRenderService& crs,
 
     const auto stage1RenderCache = crs.getRenderCache(contentKey);
 
-    const int totalSamples = request.audioBuffer->getNumSamples();
+    const int totalSamples = audioBuffer->getNumSamples();
     constexpr int kBlock = 4096;
 
     juce::AudioBuffer<float> readBuf(1, kBlock);
@@ -98,7 +88,7 @@ bool Stage2TimeStretchRebuilder::rebuild(ContentRenderService& crs,
         const int n = std::min(kBlock, totalSamples - offset);
         readBuf.clear(0, 0, n);
 
-        ::OpenTune::CanonicalReadRequest req(request.audioBuffer,
+        ::OpenTune::CanonicalReadRequest req(audioBuffer,
                                               stage1RenderCache,
                                               static_cast<int64_t>(offset),
                                               n);

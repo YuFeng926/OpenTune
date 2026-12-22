@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -393,6 +394,8 @@ void testOpenPreparesAudioAndSilentGapsInWorker()
         content.sourceId = 1;
         content.sourceWindow = SourceWindow{1, {}, 0.0, 0.1};
         content.silentGaps = archivedGaps;
+        // 非空存档即 v3–v9 语义下的“已完成分析”。
+        content.silentGapsAnalyzed = !archivedGaps.empty();
         auto& track = project.tracks.emplace_back();
         track.trackId = 0;
         auto& placement = track.placements.emplace_back();
@@ -470,6 +473,201 @@ void testOpenPreparesAudioAndSilentGapsInWorker()
                   && archivedSnap->silentGaps[i].endSampleExclusive == archivedGaps[i].endSampleExclusive
                   && archivedSnap->silentGaps[i].minLevel_dB == archivedGaps[i].minLevel_dB,
               "committed silent gaps equal the archived analysis");
+}
+
+// ---------------------------------------------------------------------------
+// 1c. Silent-gap analysis completion truth across project formats (v9 -> v10)
+// ---------------------------------------------------------------------------
+
+void testSilentGapAnalysisCompletionAcrossProjectFormats()
+{
+    ProjectEnvironment env;
+    juce::ThreadPool pool(1);
+    ProjectSession& session = env.session;
+    auto& processor = env.fixture.processor;
+    const auto temp = env.temp.directory;
+
+    const auto wavFile = temp.getChildFile("completion_Media").getChildFile("1.wav");
+    if (!check(writeSignalThenSilenceWav(wavFile, 4410, 1764), "write completion fixture WAV"))
+        return;
+
+    const auto makeProject = [&wavFile](const char* name,
+                                        const std::vector<ProjectContentEntry::SilentGapEntry>& gaps,
+                                        bool analyzed,
+                                        const ContentKey& key) {
+        ProjectSnapshot project;
+        project.header.projectName = name;
+        auto& source = project.sources.emplace_back();
+        source.sourceId = 1;
+        source.displayName = "1.wav";
+        source.originalImportPath = wavFile.getFullPathName();
+        source.relativeMediaPath = "completion_Media/1.wav";
+        auto& content = project.contents.emplace_back();
+        content.contentKey = key;
+        content.sourceId = 1;
+        content.sourceWindow = SourceWindow{1, {}, 0.0, 0.1};
+        content.silentGaps = gaps;
+        content.silentGapsAnalyzed = analyzed;
+        auto& track = project.tracks.emplace_back();
+        track.trackId = 0;
+        auto& placement = track.placements.emplace_back();
+        placement.placementId = 1;
+        placement.contentKey = key;
+        placement.timelineDurationSeconds = 0.1;
+        return project;
+    };
+
+    // 旧版本工程形态：版本号 < 10，SilentGaps 节点按旧写法（零静音段不写节点，
+    // 非空节点不带 analyzed 属性）。
+    const auto writeLegacy = [](ProjectSnapshot project, int version, bool keepSilentGapsNode,
+                                const juce::File& file) {
+        ProjectPersistence persistence;
+        auto tree = persistence.toValueTree(project);
+        tree.setProperty(ProjectPersistence::kProjectFormatVersionAttr, version, nullptr);
+        auto contentNode = tree.getChildWithName("Contents").getChildWithName("Content");
+        auto gapsNode = contentNode.getChildWithName("SilentGaps");
+        if (!keepSilentGapsNode)
+            contentNode.removeChild(gapsNode, nullptr);
+        else
+            gapsNode.removeProperty("analyzed", nullptr);
+        auto xml = tree.createXml();
+        return xml != nullptr && xml->writeToFile(file, {});
+    };
+
+    // (a) v9 zero-gap project without a SilentGaps node: detection runs once, result is
+    // marked complete, resaving writes format v10 with the marker.
+    const ContentKey v9ZeroKey{DomainKind::StandaloneClip, 31, 0};
+    const auto v9ZeroFile = temp.getChildFile("v9-zero-gaps.otproj");
+    if (!check(writeLegacy(makeProject("V9Zero", {}, false, v9ZeroKey), 9, false, v9ZeroFile),
+               "write a v9 project without a SilentGaps node"))
+        return;
+    const auto v9Prepared = ProjectSession::prepareOpen(v9ZeroFile, Language::English);
+    if (!check(v9Prepared.ok() && v9Prepared.value().sources.size() == 1,
+               "prepareOpen of the v9 zero-gap project succeeds"))
+        return;
+    const auto expected = SilentGapDetector::detectAllGapsAdaptive(
+        *v9Prepared.value().sources.front().preparedImport.canonicalAudioBuffer);
+    if (!check(!expected.empty(), "the fixture audio produces at least one silent gap"))
+        return;
+    {
+        const auto& preparedContent = v9Prepared.value().snapshot.contents.front();
+        if (check(preparedContent.silentGapsAnalyzed
+                      && preparedContent.silentGaps.size() == expected.size(),
+                  "v9 zero-gap project detects gaps once and marks analysis complete")) {
+            for (size_t i = 0; i < expected.size(); ++i)
+                check(preparedContent.silentGaps[i].startSample == expected[i].startSample
+                          && preparedContent.silentGaps[i].endSampleExclusive == expected[i].endSampleExclusive
+                          && preparedContent.silentGaps[i].minLevel_dB == expected[i].minLevel_dB,
+                      "v9 zero-gap detection equals the synchronous detector result");
+        }
+    }
+    const auto v9Open = executeOpenOperation(session, pool, v9ZeroFile, true);
+    if (!check(v9Open.log.calls == 1 && v9Open.log.last.outcome == ProjectOperation::Outcome::Succeeded,
+               "opening the v9 zero-gap project succeeds"))
+        return;
+    const auto v9Snap = processor.getContentSnapshot(v9ZeroKey);
+    bool v9GapsMatch = v9Snap != nullptr && v9Snap->silentGapsAnalyzed
+        && v9Snap->silentGaps == expected;
+    if (!check(v9GapsMatch,
+               "opened v9 zero-gap content carries the detected gaps and the completion truth"))
+        return;
+    const auto savedFile = temp.getChildFile("v9-zero-gaps-resaved.otproj");
+    if (!check(saveProject(session, pool, savedFile), "saving the opened v9 project succeeds"))
+        return;
+    {
+        auto xml = juce::XmlDocument::parse(savedFile);
+        auto tree = xml != nullptr ? juce::ValueTree::fromXml(*xml) : juce::ValueTree{};
+        const auto contentNode = tree.getChildWithName("Contents").getChildWithName("Content");
+        const auto gapsNode = contentNode.getChildWithName("SilentGaps");
+        check(static_cast<int>(tree.getProperty(ProjectPersistence::kProjectFormatVersionAttr, 0)) == 10,
+              "resaved project is written as format v10");
+        check(gapsNode.isValid() && static_cast<int>(gapsNode.getProperty("analyzed", 0)) == 1
+                  && gapsNode.getNumChildren() == static_cast<int>(expected.size()),
+              "resaved v10 project writes SilentGaps with the analysis-complete marker");
+    }
+
+    // (b) v9 with non-empty archived gaps: archived result is kept, treated as complete,
+    // and not recomputed (the marker gaps differ from the detector result).
+    const ContentKey v9GapsKey{DomainKind::StandaloneClip, 32, 0};
+    const std::vector<ProjectContentEntry::SilentGapEntry> markerGaps{{10, 20, -77.5f}, {100, 4000, -88.25f}};
+    const auto v9GapsFile = temp.getChildFile("v9-archived-gaps.otproj");
+    if (!check(writeLegacy(makeProject("V9Gaps", markerGaps, false, v9GapsKey), 9, true, v9GapsFile),
+               "write a v9 project with archived silent gaps"))
+        return;
+    const auto v9GapsPrepared = ProjectSession::prepareOpen(v9GapsFile, Language::English);
+    if (!check(v9GapsPrepared.ok(), "prepareOpen with v9 archived gaps succeeds"))
+        return;
+    {
+        const auto& content = v9GapsPrepared.value().snapshot.contents.front();
+        if (check(content.silentGapsAnalyzed && content.silentGaps.size() == markerGaps.size(),
+                  "v9 archived gaps are treated as completed analysis")) {
+            for (size_t i = 0; i < markerGaps.size(); ++i)
+                check(content.silentGaps[i].startSample == markerGaps[i].startSample
+                          && content.silentGaps[i].endSampleExclusive == markerGaps[i].endSampleExclusive
+                          && content.silentGaps[i].minLevel_dB == markerGaps[i].minLevel_dB,
+                      "prepareOpen keeps v9 archived gaps without recomputing");
+        }
+    }
+
+    // (c) v10 empty gaps + complete marker: no detection (the fixture would produce gaps),
+    // and the marker plus empty list survive a read/write round trip.
+    const ContentKey v10EmptyKey{DomainKind::StandaloneClip, 33, 0};
+    const auto v10EmptyFile = temp.getChildFile("v10-empty-analyzed.otproj");
+    if (!check(ProjectPersistence().writeProjectFile(makeProject("V10Empty", {}, true, v10EmptyKey), v10EmptyFile),
+               "write a v10 project with empty completed analysis"))
+        return;
+    const auto v10Prepared = ProjectSession::prepareOpen(v10EmptyFile, Language::English);
+    if (!check(v10Prepared.ok(), "prepareOpen of the v10 empty completed project succeeds"))
+        return;
+    {
+        const auto& content = v10Prepared.value().snapshot.contents.front();
+        check(content.silentGapsAnalyzed && content.silentGaps.empty(),
+              "v10 empty completed analysis skips detection");
+    }
+    {
+        const auto roundTrip = ProjectPersistence().readProjectFile(v10EmptyFile);
+        if (check(roundTrip.ok() && roundTrip.value().contents.size() == 1,
+                  "v10 empty completed project reads back")) {
+            const auto& content = roundTrip.value().contents[0];
+            check(content.silentGapsAnalyzed && content.silentGaps.empty(),
+                  "v10 completed marker and empty gap list round-trip");
+        }
+        auto xml = juce::XmlDocument::parse(v10EmptyFile);
+        auto tree = xml != nullptr ? juce::ValueTree::fromXml(*xml) : juce::ValueTree{};
+        const auto gapsNode = tree.getChildWithName("Contents").getChildWithName("Content")
+                                  .getChildWithName("SilentGaps");
+        check(gapsNode.isValid() && static_cast<int>(gapsNode.getProperty("analyzed", 0)) == 1,
+              "v10 always persists the SilentGaps node and complete marker");
+    }
+
+    // Unfinished analysis must never be saved as complete; reopening detects and marks it.
+    const ContentKey unfinishedKey{DomainKind::StandaloneClip, 34, 0};
+    const auto unfinishedFile = temp.getChildFile("v10-unfinished.otproj");
+    if (!check(ProjectPersistence().writeProjectFile(
+                   makeProject("Unfinished", {}, false, unfinishedKey), unfinishedFile),
+               "write a v10 project with unfinished analysis"))
+        return;
+    {
+        auto xml = juce::XmlDocument::parse(unfinishedFile);
+        auto tree = xml != nullptr ? juce::ValueTree::fromXml(*xml) : juce::ValueTree{};
+        const auto gapsNode = tree.getChildWithName("Contents").getChildWithName("Content")
+                                  .getChildWithName("SilentGaps");
+        check(gapsNode.isValid() && static_cast<int>(gapsNode.getProperty("analyzed", 1)) == 0,
+              "unfinished analysis is persisted with the marker cleared");
+    }
+    const auto unfinishedPrepared = ProjectSession::prepareOpen(unfinishedFile, Language::English);
+    if (!check(unfinishedPrepared.ok(), "prepareOpen of the unfinished project succeeds"))
+        return;
+    {
+        const auto& content = unfinishedPrepared.value().snapshot.contents.front();
+        bool detectedMatch = content.silentGaps.size() == expected.size();
+        for (size_t i = 0; detectedMatch && i < expected.size(); ++i)
+            detectedMatch = content.silentGaps[i].startSample == expected[i].startSample
+                && content.silentGaps[i].endSampleExclusive == expected[i].endSampleExclusive
+                && content.silentGaps[i].minLevel_dB == expected[i].minLevel_dB;
+        check(content.silentGapsAnalyzed && detectedMatch,
+              "unfinished v10 analysis is detected on open and then marked complete");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1422,12 +1620,131 @@ void testDestructorDoesNotJoin()
     }
 }
 
+// ---------------------------------------------------------------------------
+// 12. Save snapshot completeness: incomplete runtime project fails explicitly
+// ---------------------------------------------------------------------------
+
+void testSaveRejectsIncompleteProject()
+{
+    ProjectEnvironment env;
+    juce::ThreadPool pool(1);
+    ProjectSession& session = env.session;
+    auto& processor = env.fixture.processor;
+    const auto temp = env.temp.directory;
+
+    // Deterministic English error text.
+    auto language = std::make_shared<LocalizationManager::LanguageState>();
+    language->language = Language::English;
+    LocalizationManager::ScopedLanguageBinding binding(language);
+
+    const auto oldProject = temp.getChildFile("old-project.otproj");
+    if (!check(ProjectPersistence().writeProjectFile(ProjectSnapshot{}, oldProject),
+               "write the old project file"))
+        return;
+    juce::MemoryBlock oldBytes;
+    if (!check(oldProject.loadFileAsData(oldBytes), "read the old project bytes"))
+        return;
+    session.commitSave(oldProject, ProjectSession::SaveTask::Mode::Save, 0);
+    session.markDirty();
+    if (!check(session.hasProjectPath() && session.getCurrentProjectFile() == oldProject && session.isDirty(),
+               "seed the current project path and dirty state"))
+        return;
+
+    const auto oldProjectUnchanged = [&] {
+        juce::MemoryBlock after;
+        const bool bytesSame = oldProject.loadFileAsData(after) && after == oldBytes;
+        const auto projectFiles = temp.findChildFiles(juce::File::findFiles, false, "*.otproj");
+        return bytesSame
+            && projectFiles.size() == 1 && projectFiles[0] == oldProject
+            && !temp.getChildFile("old-project_Media").exists()
+            && session.hasProjectPath() && session.getCurrentProjectFile() == oldProject && session.isDirty();
+    };
+
+    // Both entry points must fail with the same snapshot error, leaving the operation Idle and writing nothing.
+    const auto checkRejectedSave = [&](const std::string& expectedId) {
+        const auto snapshotResult = session.captureSnapshot();
+        if (!check(!snapshotResult.ok(), "captureSnapshot fails on an incomplete project"))
+            return;
+        const auto& snapshotError = snapshotResult.error();
+        check(!snapshotError.context.empty()
+                  && snapshotError.context.find(expectedId) != std::string::npos,
+              "the save error context names the missing item");
+        const auto preparedBySession = session.prepareSave(oldProject);
+        check(!preparedBySession.ok()
+                  && preparedBySession.error().context == snapshotError.context,
+              "ProjectSession::prepareSave returns the snapshot error");
+
+        int settleCalls = 0;
+        auto operation = std::make_shared<ProjectOperation>(
+            session, pool, [&settleCalls] { ++settleCalls; });
+        const auto preparedByOperation = operation->prepareSave(makeSaveRequest(oldProject));
+        check(!preparedByOperation.ok()
+                  && preparedByOperation.error().context == snapshotError.context,
+              "ProjectOperation::prepareSave returns the snapshot error");
+        check(settleCalls == 1 && operation->advance() == ProjectOperation::Advance::Pending,
+              "a failed prepareSave leaves the operation Idle: advance is Pending");
+        operation.reset();
+        check(oldProjectUnchanged(),
+              "a failed save leaves the old project bytes, path and dirty flag unchanged");
+    };
+
+    // Missing clip: an active placement's content key has no clip in the repository.
+    StandaloneArrangement::Placement clipPlacement;
+    if (!check(insertClipPlacement(processor, 0, 0.0, &clipPlacement), "insert a clip placement"))
+        return;
+    processor.getStandaloneContentRepository()->clear();
+    checkRejectedSave(std::to_string(static_cast<juce::int64>(clipPlacement.contentKey.objectId)));
+
+    processor.getStandaloneArrangement()->clear();
+    processor.getStandaloneContentRepository()->clear();
+    processor.getSourceStore()->clear();
+
+    // Missing source: the clip's source id is not in the source store.
+    SourceStore::CreateSourceRequest sourceRequest;
+    sourceRequest.displayName = "gone.wav";
+    sourceRequest.sampleRate = 44100.0;
+    const auto sourceId = processor.getSourceStore()->createSource(sourceRequest);
+    const auto contentKey = processor.getStandaloneContentRepository()->createClip();
+    auto* clip = processor.getStandaloneContentRepository()->findClip(contentKey);
+    if (!check(sourceId != 0 && clip != nullptr, "create a source and a clip"))
+        return;
+    clip->applyImportedSource(SourceWindow{sourceId, {}, 0.0, 1.0}, NativePcmSource{}, 0);
+    StandaloneArrangement::Placement sourcePlacement;
+    sourcePlacement.contentKey = contentKey;
+    sourcePlacement.timelineStartSeconds = 0.0;
+    sourcePlacement.durationSeconds = 1.0;
+    if (!check(processor.getStandaloneArrangement()->insertPlacement(0, sourcePlacement),
+               "insert a placement for the clip"))
+        return;
+    if (!check(processor.getSourceStore()->deleteSource(sourceId), "remove the clip's source from the store"))
+        return;
+    checkRejectedSave(std::to_string(sourceId));
+
+    // Core stores unavailable: a processor that was never prepared has no source store or content repository.
+    {
+        TempDirectory coreTemp;
+        AppPreferences preferences(makePreferencesOptions(coreTemp.directory));
+        OpenTuneAudioProcessor unpreparedProcessor;
+        ProjectSession coreSession(unpreparedProcessor, preferences);
+        const auto target = coreTemp.directory.getChildFile("core-unavailable.otproj");
+        const auto prepared = coreSession.prepareSave(target);
+        if (check(!prepared.ok() && !prepared.error().context.empty(),
+                  "prepareSave fails when the core stores are unavailable"))
+            check(prepared.error().context.find("Cannot save project: core stores unavailable") != std::string::npos,
+                  "the store-unavailable error names the missing core stores");
+        check(!target.exists()
+                  && !coreTemp.directory.getChildFile("core-unavailable_Media").exists(),
+              "a store-unavailable failure writes no project file or media directory");
+    }
+}
+
 } // namespace
 
 int main()
 {
     testPrepareSave();
     testOpenPreparesAudioAndSilentGapsInWorker();
+    testSilentGapAnalysisCompletionAcrossProjectFormats();
     testSaveCommitLifecycle();
     testSaveAsReplaceAndNoReplace();
     testSaveSnapshotSurvivesNewEditsDuringSave();
@@ -1438,6 +1755,7 @@ int main()
     testOpenCommitFailure();
     testCancel();
     testDestructorDoesNotJoin();
+    testSaveRejectsIncompleteProject();
 
     if (failures == 0)
         std::puts("ProjectOperation tests passed.");

@@ -1001,6 +1001,7 @@ set(OPENTUNE_COMMON_SOURCES
         Source/Render/PlaybackSourcePublisher.h
         Source/Render/PlaybackSourcePublisher.cpp
         Source/Render/RenderJob.h
+        Source/Render/Stage2Request.h
         Source/Render/RenderCacheRegistry.h
         Source/Render/RenderCacheRegistry.cpp
         Source/Render/RenderWorker.h
@@ -2492,6 +2493,43 @@ if(OPENTUNE_BUILD_TESTS)
     target_include_directories(OpenTuneWaveformRangePeakTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
     target_link_libraries(OpenTuneWaveformRangePeakTests PRIVATE juce::juce_audio_basics)
     add_test(NAME WaveformRangePeakTests COMMAND OpenTuneWaveformRangePeakTests)
+
+    # Note gesture W/N derivation (keyboard/double-click vs drag empty-write rules).
+    add_executable(OpenTuneNoteGestureRangesTests
+        Tests/NoteGestureRangesTests.cpp
+    )
+    target_include_directories(OpenTuneNoteGestureRangesTests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/Source
+        ${CMAKE_CURRENT_SOURCE_DIR}/Source/Standalone)
+    target_link_libraries(OpenTuneNoteGestureRangesTests PRIVATE
+        juce::juce_core)
+    add_test(NAME NoteGestureRangesTests COMMAND OpenTuneNoteGestureRangesTests)
+
+    # CT5 timeout race: late message-thread callback vs deadline worker (old reference in Tests).
+    add_executable(OpenTuneControlTimeoutRaceTests
+        Tests/ControlTimeoutRaceTests.cpp
+        Source/Control/ControlMessageThread.cpp
+    )
+    target_include_directories(OpenTuneControlTimeoutRaceTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
+    target_link_libraries(OpenTuneControlTimeoutRaceTests PRIVATE
+        juce::juce_events
+        juce::juce_core)
+    add_test(NAME ControlTimeoutRaceTests COMMAND OpenTuneControlTimeoutRaceTests)
+
+    # UI-07: panel level timer starts/stops from real showing state (parent hide / minimise).
+    add_executable(OpenTuneTrackPanelLevelTimerTests
+        Tests/TrackPanelLevelTimerTests.cpp
+    )
+    target_include_directories(OpenTuneTrackPanelLevelTimerTests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/Source
+        ${CMAKE_CURRENT_SOURCE_DIR}/Source/Standalone)
+    target_link_libraries(OpenTuneTrackPanelLevelTimerTests PRIVATE
+        OpenTuneStandalone
+        OpenTuneResources
+        juce::juce_gui_basics
+        juce::juce_audio_basics)
+    target_compile_definitions(OpenTuneTrackPanelLevelTimerTests PRIVATE JucePlugin_Build_Standalone=1)
+    add_test(NAME TrackPanelLevelTimerTests COMMAND OpenTuneTrackPanelLevelTimerTests)
 
     # 测试运行时 DLL 落地：两个 render 契约测试共用同一个输出目录，推理运行时由
     # 这一条自定义命令产出，构建图里只有唯一生产者，并行构建下不会两条 POST_BUILD

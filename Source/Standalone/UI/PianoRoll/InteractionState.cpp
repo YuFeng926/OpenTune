@@ -1,5 +1,6 @@
 #include "InteractionState.h"
 #include "Utils/Note.h"
+#include "../../../Content/EditableContentSnapshot.h"
 #include <algorithm>
 
 namespace OpenTune {
@@ -184,9 +185,83 @@ void FrameSelection::merge(const FrameSelection& other)
         addRange(r.first, r.second);
 }
 
-void NoteInteractionDraft::rebuildNoteIndex()
+void NoteInteractionDraft::begin(std::shared_ptr<const EditableContentSnapshot> snapshot)
 {
-    noteIndex = std::make_shared<const NoteIndex>(NoteIndex::build(workingNotes));
+    if (!snapshot)
+        return;
+    // 生产快照发布时始终携带 NoteIndex；缺失即前提破坏，不激活也不在运行期建索引。
+    jassert(snapshot->noteIndex != nullptr);
+    if (snapshot->noteIndex == nullptr)
+        return;
+    active = true;
+    baselineSnapshot = std::move(snapshot);
+    expectedNotesRevision = baselineSnapshot->notesRevision;
+    plannedContentRevision = baselineSnapshot->contentRevision;
+    workingNotes = baselineSnapshot->notes;
+    // 索引共享快照只读对象；首次改 start/end 时由 mutableNoteIndex 懒复制一次。
+    noteIndex = baselineSnapshot->noteIndex;
+    editableIndex_.reset();
+    correctionPlan.reset();
+    ++notesRevision;
+}
+
+NoteIndex& NoteInteractionDraft::mutableNoteIndex()
+{
+    if (!editableIndex_) {
+        // begin 已保证快照索引非空：共享只读索引懒复制一次，此后原地增量更新。
+        jassert(noteIndex != nullptr);
+        editableIndex_ = std::make_shared<NoteIndex>(*noteIndex);
+        noteIndex = editableIndex_;
+    }
+    return *editableIndex_;
+}
+
+NoteResizeDraftEdit NoteInteractionDraft::applyResizeEdit(const std::vector<Note>& baselineNotes,
+                                                          int resizeIndex,
+                                                          NoteResizeEdge edge,
+                                                          double clampedTime,
+                                                          double minDuration)
+{
+    NoteResizeDraftEdit result;
+    if (!active || edge == NoteResizeEdge::None || resizeIndex < 0
+        || resizeIndex >= static_cast<int>(workingNotes.size())
+        || baselineNotes.size() != workingNotes.size())
+        return result;
+
+    // 每事件只重算目标与相邻音符：先复位到手势基线，再应用单条边界编辑；
+    // 其余音符保持上一事件结果，与从基线整表规划的结果逐值一致。
+    const int first = std::max(0, resizeIndex - 1);
+    const int last = std::min(static_cast<int>(workingNotes.size()) - 1, resizeIndex + 1);
+    std::vector<Note> before;
+    before.reserve(static_cast<std::size_t>(last - first + 1));
+    for (int i = first; i <= last; ++i) {
+        const auto position = static_cast<std::size_t>(i);
+        before.push_back(workingNotes[position]);
+        workingNotes[position] = baselineNotes[position];
+    }
+
+    NoteIndex& index = mutableNoteIndex();
+    const auto edit = applyNoteResizeEdit(workingNotes, resizeIndex, edge, clampedTime, minDuration);
+    result.dirtyStartTime = edit.dirtyStartTime;
+    result.dirtyEndTime = edit.dirtyEndTime;
+
+    for (int i = first; i <= last; ++i) {
+        const auto position = static_cast<std::size_t>(i);
+        const Note& oldNote = before[static_cast<std::size_t>(i - first)];
+        const Note& newNote = workingNotes[position];
+        const bool geometryChanged = oldNote.startTime != newNote.startTime
+            || oldNote.endTime != newNote.endTime;
+        if (geometryChanged)
+            index.updateNote(position, newNote.startTime, newNote.endTime);
+        if (geometryChanged || oldNote.dirty != newNote.dirty) {
+            result.changed = true;
+            result.beforeNotes.push_back(oldNote);
+            result.afterNotes.push_back(newNote);
+        }
+    }
+    if (result.changed)
+        ++notesRevision;
+    return result;
 }
 
 void NoteInteractionDraft::clear()
@@ -197,7 +272,9 @@ void NoteInteractionDraft::clear()
     baselineSnapshot.reset();
     workingNotes.clear();
     noteIndex.reset();
+    editableIndex_.reset();
     correctionPlan.reset();
+    ++notesRevision;
 }
 
 void EmptySpaceMouseIntent::clear()

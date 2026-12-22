@@ -19,20 +19,6 @@ SelectedNoteTopologyDelete makeTopologyDelete(
     return edit;
 }
 
-bool sameSegment(const PitchCorrectionSegment& left, const PitchCorrectionSegment& right)
-{
-    return left.startFrame == right.startFrame
-        && left.endFrame == right.endFrame
-        && left.source == right.source
-        && left.f0Data == right.f0Data
-        && left.baseF0Data == right.baseF0Data
-        && left.parameterSnapshot.retuneSpeed == right.parameterSnapshot.retuneSpeed
-        && left.parameterSnapshot.vibratoDepth == right.parameterSnapshot.vibratoDepth
-        && left.parameterSnapshot.vibratoRate == right.parameterSnapshot.vibratoRate
-        && left.parameterSnapshot.pitchDriftScale == right.parameterSnapshot.pitchDriftScale
-        && left.parameterSnapshot.parametersAuthored == right.parameterSnapshot.parametersAuthored;
-}
-
 bool hasSupportAtFrame(int frame,
                        const std::vector<Note>& remainingNotes,
                        const std::vector<PitchCorrectionSegment>& manualSegments,
@@ -183,22 +169,11 @@ SelectedNoteDeletePlan planSelectedNoteDelete(
     std::vector<PitchCorrectionSegment> afterSegments =
         replaceSegmentsInFrameRanges(displayedSegments, replacements, affectedRanges);
 
-    for (const auto& write : affectedRanges) {
-        auto beforePieces = clipSegmentsToFrameRange(
-            displayedSegments, write.startFrame, write.endFrameExclusive);
-        auto afterPieces = clipSegmentsToFrameRange(
-            afterSegments, write.startFrame, write.endFrameExclusive);
-        if (beforePieces.size() != afterPieces.size()
-            || !std::equal(beforePieces.begin(), beforePieces.end(), afterPieces.begin(),
-                           sameSegment)) {
-            plan.afterSegments.insert(plan.afterSegments.end(),
-                                      std::make_move_iterator(afterPieces.begin()),
-                                      std::make_move_iterator(afterPieces.end()));
-            plan.writes.push_back(write);
-        }
-    }
-
-    plan.writes = mergeFrameRanges(std::move(plan.writes));
+    // 逐写区实际差分：写区集合是 affectedRanges 的有序子集，段是保留写区内的 after 切片
+    //（写区可以为空段，表示该写区内的修正被清空）。
+    auto diff = changedSegmentWrites(displayedSegments, afterSegments, affectedRanges);
+    plan.afterSegments = std::move(diff.segments);
+    plan.writes = std::move(diff.writes);
     plan.pitchCurveEdited = !plan.writes.empty();
     return plan;
 }

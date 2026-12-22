@@ -1,6 +1,7 @@
 #include "ContentRenderService.h"
 
 #include "RenderChunkPlanner.h"
+#include "Stage2Request.h"
 #include "../Inference/SoundTouchStretcher.h"
 #include "../Runtime/ProcessRenderRuntime.h"
 #include "../Utils/TimeCoordinate.h"
@@ -37,22 +38,19 @@ bool ContentRenderService::flushStage2RebuildRequest(ContentKey contentKey)
     pendingStage2Keys_.erase(contentKey);
 
     PlaybackReadSource source;
-    if (!getPlaybackReadSource(contentKey, source)
-        || source.contentSnapshot == nullptr
-        || source.contentSnapshot->timeGrid == nullptr
-        || source.contentSnapshot->timeGrid->empty()
-        || source.canonicalBuffer == nullptr
-        || !(source.canonicalSampleRate > 0.0)
-        || source.contentSnapshot->timeGrid->isIdentity())
+    if (!getPlaybackReadSource(contentKey, source))
+        return false;
+    const auto request = makeStage2Request(contentKey, source);
+    if (!request || request->contentSnapshot->timeGrid->isIdentity())
         return false;
 
     RenderJob job;
     job.kind = RenderJob::Kind::Stage2Rebuild;
-    job.contentKey = contentKey;
-    job.contentRevision = source.contentSnapshot->contentRevision;
-    job.contentSnapshot = std::move(source.contentSnapshot);
-    job.audioBuffer = std::move(source.canonicalBuffer);
-    job.audioSampleRate = source.canonicalSampleRate;
+    job.contentKey = request->contentKey;
+    job.contentRevision = request->contentSnapshot->contentRevision;
+    job.contentSnapshot = request->contentSnapshot;
+    job.audioBuffer = request->audioBuffer;
+    job.audioSampleRate = request->audioSampleRate;
     return renderWorker_.enqueue(std::move(job));
 }
 

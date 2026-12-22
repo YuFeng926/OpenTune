@@ -6,8 +6,6 @@
 #include "Standalone/StandaloneUiControl.h"
 #include "PluginProcessor.h"
 
-#include <algorithm>
-
 namespace OpenTune {
 
 namespace {
@@ -221,10 +219,12 @@ void ControlWriteEnvelope::contentChanged(std::optional<ControlContentVersions> 
     contentFacts_.push_back({contentId, std::move(before), std::move(after), reportToken});
 }
 
-void ControlWriteEnvelope::touchPlacement(std::uint64_t placementId)
+void ControlWriteEnvelope::touchPlacement(const ControlPlacementRef& placement)
 {
-    if (std::find(touchedPlacements_.begin(), touchedPlacements_.end(), placementId) == touchedPlacements_.end())
-        touchedPlacements_.push_back(placementId);
+    for (const auto& token : placementTokens_)
+        if (token.placementId == placement.placementId)
+            return;
+    placementTokens_.push_back({placement.placementId, controlGeometryHash(placement)});
 }
 
 void ControlWriteEnvelope::setUndoable(std::string undoId, std::string description,
@@ -260,9 +260,8 @@ void ControlWriteEnvelope::setNotUndoable(std::string reason, JsonValue revert)
 JsonValue ControlWriteEnvelope::build(ControlOpContext& context, State state, JsonValue jobRef)
 {
     // The state after the call, as far as the recorded facts need it. The arrangement revision is the
-    // object's own revision; the live placement scan is only for the touched placement tokens, in live order.
-    const auto placements = touchedPlacements_.empty() ? std::vector<ControlPlacementRef>{}
-                                                       : controlLivePlacements(context);
+    // object's own revision; placement tokens are the live placements the method recorded, in the order it
+    // recorded them (live arrangement order).
     const std::string arrangementAfter = controlArrangementRevision(context);
     const std::optional<std::string> trackStateAfter = trackStateBefore_
         ? std::optional<std::string>(controlTrackStateVersion(context))
@@ -339,13 +338,10 @@ JsonValue ControlWriteEnvelope::build(ControlOpContext& context, State state, Js
             tokenContents.append(fact.after->tokensJson());
     tokens.appendMember("contents", std::move(tokenContents));
     auto tokenPlacements = JsonValue::array();
-    for (const auto& placement : placements) {
-        if (std::find(touchedPlacements_.begin(), touchedPlacements_.end(), placement.placement.placementId)
-            == touchedPlacements_.end())
-            continue;
+    for (const auto& token : placementTokens_) {
         auto entry = JsonValue::object();
-        entry.appendMember("placementId", JsonValue::string(placement.placementId));
-        entry.appendMember("geometryHash", JsonValue::string(controlGeometryHash(placement)));
+        entry.appendMember("placementId", JsonValue::string(token.placementId));
+        entry.appendMember("geometryHash", JsonValue::string(token.geometryHash));
         tokenPlacements.append(std::move(entry));
     }
     tokens.appendMember("placements", std::move(tokenPlacements));

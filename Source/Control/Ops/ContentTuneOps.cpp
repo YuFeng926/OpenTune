@@ -357,6 +357,54 @@ JsonValue paramsUsedJson(const NoteGeneratorParams& generator, TuneMode mode)
     return json;
 }
 
+bool sameNote(const Note& a, const Note& b)
+{
+    return a.startTime == b.startTime && a.endTime == b.endTime && a.pitch == b.pitch
+           && a.originalPitch == b.originalPitch && a.pitchOffset == b.pitchOffset && a.retuneSpeed == b.retuneSpeed
+           && a.vibratoDepth == b.vibratoDepth && a.vibratoRate == b.vibratoRate
+           && a.pitchDriftScale == b.pitchDriftScale && a.isVoiced == b.isVoiced;
+}
+
+/**
+ * The notes before the call that regenerate replaced (removed) and the notes after it that are new (created):
+ * the shared regenerate command removes every note that overlaps a committed range and copies the
+ * others unchanged, so a note after the call is new unless it equals one of the notes kept. A note inside a
+ * range is replaced even when the generator happens to make an equal one.
+ */
+void diffNotes(const std::vector<Note>& before, const std::vector<Note>& after,
+               const PitchCurveSnapshot& curve, const std::vector<F0FrameRange>& committed,
+               std::vector<std::size_t>& removed, std::vector<std::size_t>& created)
+{
+    // 与提交 owner 同一判定：音符与提交区间按秒严格相交才算被替换，不做帧投影。
+    const F0Timeline timeline = F0Timeline::forCurve(curve);
+    std::vector<NoteRangeSeconds> committedSeconds;
+    committedSeconds.reserve(committed.size());
+    for (const auto& range : committed)
+        committedSeconds.push_back({timeline.timeAtFrame(range.startFrame),
+                                    timeline.timeAtFrame(range.endFrameExclusive)});
+
+    std::vector<const Note*> kept;
+    for (std::size_t i = 0; i < before.size(); ++i) {
+        const auto& note = before[i];
+        const bool overlaps = std::any_of(committedSeconds.begin(), committedSeconds.end(),
+                                          [&note](const NoteRangeSeconds& range) {
+            return note.endTime > range.startSeconds && note.startTime < range.endSeconds;
+        });
+        if (overlaps)
+            removed.push_back(i);
+        else
+            kept.push_back(&note);
+    }
+    for (std::size_t j = 0; j < after.size(); ++j) {
+        const auto match = std::find_if(kept.begin(), kept.end(),
+                                        [&](const Note* note) { return note != nullptr && sameNote(*note, after[j]); });
+        if (match != kept.end())
+            *match = nullptr;
+        else
+            created.push_back(j);
+    }
+}
+
 /** Lists removed notes (at the revision before) and created notes (at the revision after; for a prediction at
     the current one), at most kMaxListedEntries each; returns {removed, created} omitted counts. removed and
     created hold positions in before and after as stored; the entries carry the content.getNotes index of each
@@ -427,7 +475,7 @@ std::vector<F0FrameRange> frameRanges(const PitchCurveSnapshot& curve, const Aut
         }
     }
 
-    return out;
+    return mergeFrameRanges(std::move(out));
 }
 
 Result<JsonValue> runRegenerate(ControlOpContext& context, const AutoTuneParams& params, const ControlContentRef& ref,
@@ -449,14 +497,12 @@ Result<JsonValue> runRegenerate(ControlOpContext& context, const AutoTuneParams&
     std::vector<Note> afterNotes = beforeNotes;
     std::shared_ptr<const EditableContentSnapshot> afterSnapshot;
     std::string revisionAfter = versions.revision();
-    std::vector<ContentNoteChange> noteChanges;
     if (params.dryRun) {
         // dryRun 只预测：planner 恰好一次，零 commit/undo/dirty。
         const auto plan = ContentEditCommands::planAutoTuneRanges(*ref.snapshot, ranges, generator, scaleSnap);
         if (plan) {
             committed = plan->writes;
             afterNotes = plan->notes;
-            noteChanges = ContentEditCommands::contentNoteChanges(beforeNotes, afterNotes, plan->noteRanges);
         }
         envelope.contentChanged(versions, versions, true);
     } else {
@@ -470,7 +516,6 @@ Result<JsonValue> runRegenerate(ControlOpContext& context, const AutoTuneParams&
             committed = edit.plan->writes;
             afterSnapshot = edit.commit.snapshot;
             afterNotes = afterSnapshot->notes;
-            noteChanges = edit.commit.noteChanges;
             const auto undoId =
                 controlUndoId(context.instanceShort(), processor.getUndoManager().entryIdOf(edit.commit.undoAction));
             const std::vector<std::string> names{undoActionName(*edit.commit.undoAction)};
@@ -487,16 +532,9 @@ Result<JsonValue> runRegenerate(ControlOpContext& context, const AutoTuneParams&
 
     std::vector<std::size_t> removed;
     std::vector<std::size_t> created;
-    for (const auto& change : noteChanges) {
-        if (change.before)
-            removed.push_back(*change.before);
-        if (change.after)
-            created.push_back(*change.after);
-    }
-    // Notes that overlap a write range but do not lie inside one are dropped, not regenerated: the commit removes
-    // every note that overlaps the range and generates only inside it (an OpenTune behaviour). This boundary set
-    // is by write range W, not the note replacement set N: notes N replaces but keeps (frame-empty boundary notes)
-    // are re-added unchanged and are not reported as dropped.
+    diffNotes(beforeNotes, afterNotes, curve, committed, removed, created);
+    // Notes that overlap a range but do not lie inside one are dropped, not regenerated: the commit removes
+    // every note that overlaps the range and generates only inside it (an OpenTune behaviour).
     auto dropped = JsonValue::array();
     const auto& beforeIndex = *ref.snapshot->noteIndex;
     std::optional<NoteIndex> afterIndex;
@@ -506,20 +544,7 @@ Result<JsonValue> runRegenerate(ControlOpContext& context, const AutoTuneParams&
         return beforeIndex.positionOf(a) < beforeIndex.positionOf(b);
     };
     std::sort(removed.begin(), removed.end(), byBeforeOrder);
-    std::vector<std::size_t> boundaryRemoved;
-    if (!committed.empty()) {
-        const F0Timeline timeline = F0Timeline::forCurve(curve);
-        for (std::size_t i = 0; i < beforeNotes.size(); ++i) {
-            const auto& note = beforeNotes[i];
-            if (std::any_of(committed.begin(), committed.end(), [&note, &timeline](const F0FrameRange& range) {
-                    return note.endTime > timeline.timeAtFrame(range.startFrame)
-                        && note.startTime < timeline.timeAtFrame(range.endFrameExclusive);
-                }))
-                boundaryRemoved.push_back(i);
-        }
-        std::sort(boundaryRemoved.begin(), boundaryRemoved.end(), byBeforeOrder);
-    }
-    for (const auto stored : boundaryRemoved) {
+    for (const auto stored : removed) {
         const auto index = beforeIndex.positionOf(stored);
         const auto& note = beforeNotes[stored];
         const auto noteRange = f0FrameRangeForSeconds(curve, note.startTime, note.endTime);
@@ -663,7 +688,6 @@ Result<JsonValue> runSnapNotes(ControlOpContext& context, const AutoTuneParams& 
     std::vector<Note> afterNotes = plan.notes;
     std::shared_ptr<const EditableContentSnapshot> afterSnapshot;
     std::string revisionAfter = versions.revision();
-    std::vector<ContentNoteChange> noteChanges;
     std::optional<ControlContentVersions> committedVersions;
     if (!params.dryRun && changed) {
         // The commit's entries are the API's, not the user's.
@@ -677,20 +701,17 @@ Result<JsonValue> runSnapNotes(ControlOpContext& context, const AutoTuneParams& 
         afterNotes = afterSnapshot->notes;
         committedVersions = controlContentVersions(ref.contentId, *afterSnapshot);
         revisionAfter = committedVersions->revision();
-        noteChanges = edit.noteChanges;
         const auto undoId =
             controlUndoId(context.instanceShort(), processor.getUndoManager().entryIdOf(edit.undoAction));
         const std::vector<std::string> names{undoActionName(*edit.undoAction)};
         envelope.setUndoable(undoId, description.toStdString(), names);
-    } else if (params.dryRun && changed) {
-        noteChanges = ContentEditCommands::contentNoteChanges(beforeNotes, afterNotes, plan.correction.noteRanges);
     }
     std::optional<NoteIndex> builtAfterIndex;
     const NoteIndex& afterIndex = afterSnapshot != nullptr ? *afterSnapshot->noteIndex
                                                            : builtAfterIndex.emplace(NoteIndex::build(afterNotes));
     const auto omittedChanges =
         controlListNoteChanges(envelope, ref.contentId, beforeNotes, beforeIndex, afterNotes, afterIndex,
-                               noteChanges, versions.revision(), revisionAfter, kMaxListedEntries);
+                               revisionAfter, kMaxListedEntries);
     JsonValue result;
     if (params.dryRun) {
         envelope.contentChanged(versions, versions, true);

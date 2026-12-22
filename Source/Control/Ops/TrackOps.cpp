@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <set>
 
 namespace OpenTune {
@@ -54,20 +55,14 @@ JsonValue trackFields(const ControlTrackState& was, const ControlTrackState& now
     return fields;
 }
 
-/** Records one change of entity track for every track whose members differ between the captures, in track order.
-    audible is listed for the tracks that are shown and those the call named (named): soloing a track changes what
-    every other track plays, but a hidden track that the call did not name is not the client's business. */
-void describeTracks(const std::vector<ControlTrackState>& before, const std::vector<ControlTrackState>& after,
-                    ControlWriteEnvelope& envelope, const std::set<int>& named = {})
+/** Records one change of entity track when its members differ, in the order the caller lists the tracks.
+    audible is listed for the tracks that are shown and those the call named. */
+void addTrackChange(ControlWriteEnvelope& envelope, const ControlTrackState& was, const ControlTrackState& now,
+                    bool withAudible)
 {
-    const auto count = std::min(before.size(), after.size());
-    for (std::size_t i = 0; i < count; ++i) {
-        const bool withAudible = after[i].visible || named.count(after[i].trackId) != 0;
-        auto fields = trackFields(before[i], after[i], withAudible);
-        if (fields.size() != 0)
-            envelope.addChange("track", controlTrackRef(after[i].trackId), controlTrackLabel(after[i].trackId),
-                               std::move(fields));
-    }
+    auto fields = trackFields(was, now, withAudible);
+    if (fields.size() != 0)
+        envelope.addChange("track", controlTrackRef(now.trackId), controlTrackLabel(now.trackId), std::move(fields));
 }
 
 std::string fixed2(double value)
@@ -307,8 +302,12 @@ Result<JsonValue> runSet(ControlOpContext& context, const SetParams& params)
     ControlWriteEnvelope envelope(context);
     envelope.watchTrackState(controlTrackStateVersion(context));
     const int visible = shownTracks(context);
-    const auto before = controlCaptureTracks(context, visible);
+    const int slotCount = controlTrackSlotCount(context);
+    const bool anySoloBefore = controlAnyTrackSolo(context);
 
+    // Each setting addresses a track of its own and changes only that track's mixing members, so the
+    // track's state just before its own setting is its state before the call.
+    std::map<int, ControlTrackState> namedBefore;
     for (const auto& setting : params.tracks) {
         std::optional<double> volumeLinear;
         std::optional<RequestedVolume> requested;
@@ -316,6 +315,7 @@ Result<JsonValue> runSet(ControlOpContext& context, const SetParams& params)
             requested = requestedVolume(setting);
             volumeLinear = requested->linear;
         }
+        namedBefore.emplace(setting.trackId, controlCaptureTrack(context, setting.trackId, visible, anySoloBefore));
         if (!bridge->setTrackMix(setting.trackId, setting.muted, setting.solo, volumeLinear, setting.colourRgb))
             return controlOpError("INTERNAL", "", "the editor did not apply the track settings");
 
@@ -331,21 +331,36 @@ Result<JsonValue> runSet(ControlOpContext& context, const SetParams& params)
             envelope.addWarning("CLAMPED", controlTrackRef(setting.trackId), std::move(data));
         }
     }
-    const auto after = controlCaptureTracks(context, visible);
+    const bool anySoloAfter = controlAnyTrackSolo(context);
 
     // The tracks the call named whose own settings changed: what a revert sets back.
     auto revertTracks = JsonValue::array();
     bool changed = false;
-    for (std::size_t i = 0; i < before.size(); ++i)
-        if (trackFields(before[i], after[i]).size() != 0)
-            changed = true;
-    for (const auto& id : named) {
-        const auto index = static_cast<std::size_t>(id);
-        auto setting = revertSetting(before[index], after[index]);
-        if (setting.size() > 1)
-            revertTracks.append(std::move(setting));
+    for (int trackId = 0; trackId < slotCount; ++trackId) {
+        const auto now = controlCaptureTrack(context, trackId, visible, anySoloAfter);
+        if (named.count(trackId) != 0) {
+            const auto& was = namedBefore.at(trackId);
+            auto fields = trackFields(was, now, true);
+            if (fields.size() != 0) {
+                changed = true;
+                envelope.addChange("track", controlTrackRef(trackId), controlTrackLabel(trackId),
+                                   std::move(fields));
+            }
+            auto setting = revertSetting(was, now);
+            if (setting.size() > 1)
+                revertTracks.append(std::move(setting));
+        } else {
+            // A track the call did not name keeps its mix; only its audibility can follow the solo flags.
+            auto was = now;
+            was.audible = !now.muted && (now.solo || !anySoloBefore);
+            if (was.audible != now.audible) {
+                changed = true;
+                if (now.visible)
+                    envelope.addChange("track", controlTrackRef(trackId), controlTrackLabel(trackId),
+                                       trackFields(was, now, true));
+            }
+        }
     }
-    describeTracks(before, after, envelope, named);
     if (changed) {
         auto revert = JsonValue::object();
         revert.appendMember("tracks", std::move(revertTracks));
@@ -382,13 +397,20 @@ Result<JsonValue> runAdd(ControlOpContext& context, const AddParams& params)
         return visible.error();
     ControlWriteEnvelope envelope(context);
     envelope.watchTrackState(controlTrackStateVersion(context));
-    const auto before = controlCaptureTracks(context, visible.value());
     auto* bridge = context.bridge();
     const auto command = bridge->addTracks(params.count);
     if (command != ControlTrackCommandResult::Applied)
         return trackCommandError(command);
-    const auto after = controlCaptureTracks(context, shownTracks(context));
-    describeTracks(before, after, envelope);
+    // Showing more slots changes only the visible member of the tracks that are shown now.
+    const int afterVisible = shownTracks(context);
+    const bool anySolo = controlAnyTrackSolo(context);
+    const int slotCount = controlTrackSlotCount(context);
+    for (int trackId = 0; trackId < slotCount; ++trackId) {
+        const auto now = controlCaptureTrack(context, trackId, afterVisible, anySolo);
+        auto was = now;
+        was.visible = trackId < visible.value();
+        addTrackChange(envelope, was, now, now.visible);
+    }
     envelope.setNotUndoable("no_upstream_undo");
     envelope.addWarning("IRREVERSIBLE", controlTrackRef(visible.value()));
     auto result = envelope.committed(context);
@@ -436,19 +458,21 @@ Result<JsonValue> runDuplicate(ControlOpContext& context, const DuplicateParams&
     const int target = visible.value();
 
     auto* bridge = context.bridge();
-    const auto sources = controlPlacementsOnTrack(context, params.trackId);
+    const auto sources = controlTrackPlacements(context, params.trackId);
 
     ControlWriteEnvelope envelope(context);
     envelope.watchArrangement(controlArrangementRevision(context));
     envelope.watchTrackState(controlTrackStateVersion(context));
-    const auto before = controlCaptureTracks(context, visible.value());
+    const int visibleBefore = visible.value();
+    const bool anySoloBefore = controlAnyTrackSolo(context);
+    const auto targetBefore = controlCaptureTrack(context, target, visibleBefore, anySoloBefore);
 
     const auto command = bridge->duplicateTrack(params.trackId, params.share);
     if (command != ControlTrackCommandResult::Applied) {
         if (command != ControlTrackCommandResult::Failed)
             return trackCommandError(command);
         const auto visibleAfter = shownTracks(context);
-        const auto targetAfter = controlPlacementsOnTrack(context, target);
+        const auto targetAfter = controlTrackPlacements(context, target);
         if (visibleAfter != visible.value() || !targetAfter.empty()) {
             return controlOpErrorAfterChange("INTERNAL", "",
                                              "the editor partially duplicated the track; read the project again");
@@ -456,7 +480,7 @@ Result<JsonValue> runDuplicate(ControlOpContext& context, const DuplicateParams&
         return controlOpError("INTERNAL", "", "the editor did not duplicate the track");
     }
 
-    const auto targetPlacements = controlPlacementsOnTrack(context, target);
+    const auto targetPlacements = controlTrackPlacements(context, target);
     std::vector<std::pair<std::string, std::string>> copies;
     copies.reserve(targetPlacements.size());
     for (std::size_t i = 0; i < targetPlacements.size(); ++i) {
@@ -465,13 +489,25 @@ Result<JsonValue> runDuplicate(ControlOpContext& context, const DuplicateParams&
     }
 
     // The result: the new track's members, the new clips and, with mode clone, their contents.
-    const auto after = controlCaptureTracks(context, shownTracks(context));
-    describeTracks(before, after, envelope);
+    const int afterVisible = shownTracks(context);
+    const bool anySoloAfter = controlAnyTrackSolo(context);
+    const int slotCount = controlTrackSlotCount(context);
+    for (int trackId = 0; trackId < slotCount; ++trackId) {
+        const auto now = controlCaptureTrack(context, trackId, afterVisible, anySoloAfter);
+        ControlTrackState was;
+        if (trackId == target) {
+            was = targetBefore;
+        } else {
+            was = now;
+            was.visible = trackId < visibleBefore;
+            was.audible = !now.muted && (now.solo || !anySoloBefore);
+        }
+        addTrackChange(envelope, was, now, now.visible);
+    }
     for (const auto& placement : targetPlacements) {
-        const auto id = placement.placement.placementId;
         envelope.addCreated("placement", placementRef(placement.placementId),
                             JsonValue::string(placementLabel(placement)));
-        envelope.touchPlacement(id);
+        envelope.touchPlacement(placement);
         if (!params.share) {
             const auto contentId = controlContentId(context, placement.placement.contentKey);
             envelope.addCreated("content", contentRef(contentId),
@@ -554,32 +590,25 @@ Result<JsonValue> runDelete(ControlOpContext& context, const DeleteParams& param
     ControlWriteEnvelope envelope(context);
     envelope.watchArrangement(params.expectedArrangementRevision);
     envelope.watchTrackState(controlTrackStateVersion(context));
-    const auto clipsBefore = controlLivePlacements(context);
-    std::vector<ControlPlacementRef> removed;
+    const auto removed = controlTrackPlacements(context, params.trackId);
     std::vector<std::pair<ContentKey, ControlContentVersions>> removedVersions;
-    for (const auto& ref : clipsBefore)
-        if (ref.trackId == params.trackId) {
-            removed.push_back(ref);
-            const auto key = ref.placement.contentKey;
-            if (std::none_of(removedVersions.begin(), removedVersions.end(),
-                             [&key](const auto& entry) { return entry.first == key; }))
-                if (const auto content = controlLiveSnapshot(context, key))
-                    removedVersions.emplace_back(key, controlContentVersions(controlContentId(context, key), *content));
-        }
+    for (const auto& ref : removed) {
+        const auto key = ref.placement.contentKey;
+        if (std::none_of(removedVersions.begin(), removedVersions.end(),
+                         [&key](const auto& entry) { return entry.first == key; }))
+            if (const auto content = controlLiveSnapshot(context, key))
+                removedVersions.emplace_back(key, controlContentVersions(controlContentId(context, key), *content));
+    }
 
     const auto command = bridge->deleteTrack(params.trackId);
     if (command != ControlTrackCommandResult::Applied)
         return trackCommandError(command);
 
-    const auto clipsAfter = controlLivePlacements(context);
-
-    // The processor retires content when its final active placement leaves the arrangement.
-    std::set<std::uint64_t> stillShown;
-    for (const auto& ref : clipsAfter)
-        stillShown.insert(ref.placement.contentKey.objectId);
+    // The processor retires content when its final active placement leaves the arrangement, so a content of a
+    // removed clip is still shown exactly while its live snapshot remains.
     std::vector<ContentKey> leftProject;
     for (const auto& ref : removed)
-        if (stillShown.count(ref.placement.contentKey.objectId) == 0
+        if (controlLiveSnapshot(context, ref.placement.contentKey) == nullptr
             && std::find(leftProject.begin(), leftProject.end(), ref.placement.contentKey) == leftProject.end())
             leftProject.push_back(ref.placement.contentKey);
 
@@ -597,20 +626,15 @@ Result<JsonValue> runDelete(ControlOpContext& context, const DeleteParams& param
             before != removedVersions.end())
             envelope.contentChanged(before->second, std::nullopt, false);
     }
-    // Changed: every clip that moved to another track.
-    for (const auto& now : clipsAfter) {
-        const auto was = std::find_if(clipsBefore.begin(), clipsBefore.end(), [&now](const ControlPlacementRef& ref) {
-            return ref.placement.placementId == now.placement.placementId;
-        });
-        if (was == clipsBefore.end())
-            continue;
-        auto fields = JsonValue::object();
-        addField(fields, "trackId", JsonValue::integer(was->trackId), JsonValue::integer(now.trackId), nullptr);
-        if (fields.size() == 0)
-            continue;
-        envelope.addChange("placement", placementRef(now.placementId), JsonValue::string(placementLabel(now)),
-                           std::move(fields));
-        envelope.touchPlacement(now.placement.placementId);
+    // Changed: every clip that moved to another track — the shown tracks after the deleted one shifted down.
+    for (int trackId = params.trackId; trackId < visible - 1; ++trackId) {
+        for (const auto& now : controlTrackPlacements(context, trackId)) {
+            auto fields = JsonValue::object();
+            addField(fields, "trackId", JsonValue::integer(trackId + 1), JsonValue::integer(trackId), nullptr);
+            envelope.addChange("placement", placementRef(now.placementId), JsonValue::string(placementLabel(now)),
+                               std::move(fields));
+            envelope.touchPlacement(now);
+        }
     }
 
     // trackIdMap: the deleted track, and every later shown track. removeTrackAndShift() moves only the shown tracks

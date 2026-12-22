@@ -89,9 +89,11 @@ public:
 
     WaveformMipmap() = default;
 
-    void setAudioSource(std::shared_ptr<const juce::AudioBuffer<float>> buffer);
+    void setAudioSource(std::shared_ptr<const juce::AudioBuffer<float>> buffer, uint64_t audioRevision);
     bool hasSource() const noexcept { return audioBuffer_ != nullptr; }
-    bool isSourceChanged(std::shared_ptr<const juce::AudioBuffer<float>> buffer) const noexcept;
+    /// 源变化判据：buffer 身份或内容 audioRevision 任一不同即变化。
+    bool isSourceChanged(std::shared_ptr<const juce::AudioBuffer<float>> buffer,
+                         uint64_t audioRevision) const noexcept;
 
     Level& getLevel(int level) { return levels_[level]; }
     const Level& getLevel(int level) const { return levels_[level]; }
@@ -130,6 +132,7 @@ public:
 
 private:
     std::shared_ptr<const juce::AudioBuffer<float>> audioBuffer_;
+    uint64_t audioRevision_ = 0;
     int64_t numSamples_ = 0;
     int numChannels_ = 0;
     Level levels_[kNumLevels];
@@ -173,7 +176,8 @@ private:
 class WaveformMipmapCache
 {
 public:
-    bool setAudioSource(ContentKey contentKey, std::shared_ptr<const juce::AudioBuffer<float>> buffer);
+    bool setAudioSource(ContentKey contentKey, std::shared_ptr<const juce::AudioBuffer<float>> buffer,
+                        uint64_t audioRevision);
     void remove(ContentKey contentKey);
     void prune(const std::set<ContentKey>& alive);
 

@@ -426,6 +426,10 @@ constexpr const char* kProjectMediaDirectoryCreateFailed = "Failed to create med
 constexpr const char* kProjectSourceFileNotFoundForCopy = "Source file not found for copy: {0}";
 constexpr const char* kProjectSkippedMedia = "References retained for missing or unreadable media:";
 constexpr const char* kProjectMediaCopyFailed = "Failed to copy media file: {0} -> {1}";
+constexpr const char* kProjectSaveCoreStoresUnavailable = "Cannot save project: core stores unavailable";
+constexpr const char* kProjectSavePlacementUnreadable = "Cannot save project: placement on track {0} index {1} cannot be read";
+constexpr const char* kProjectSaveContentMissing = "Cannot save project: content {0} is missing";
+constexpr const char* kProjectSaveSourceMissing = "Cannot save project: source {0} is missing";
 constexpr const char* kEraser = "Eraser";
 
         constexpr const char* kClose = "Close";
@@ -989,6 +993,10 @@ inline juce::String get(Language lang, const char* key)
         { Keys::kProjectSourceFileNotFoundForCopy, "Source file not found for copy: {0}", "找不到要复制的源文件：{0}", "コピーするソースファイルが見つかりません：{0}", "Исходный файл для копирования не найден: {0}", "No se encontró el archivo de origen para copiar: {0}" },
         { Keys::kProjectSkippedMedia, "References retained for missing or unreadable media:", "以下媒体缺失或无法读取，工程已保留相关引用：", "次のメディアは見つからないか読み取れません。参照は保持されています：", "Ссылки на отсутствующие или недоступные для чтения медиафайлы сохранены:", "Se conservaron las referencias a los siguientes archivos ausentes o ilegibles:" },
         { Keys::kProjectMediaCopyFailed, "Failed to copy media file: {0} -> {1}", "复制媒体文件失败：{0} -> {1}", "メディアファイルのコピーに失敗しました：{0} -> {1}", "Не удалось скопировать медиафайл: {0} -> {1}", "No se pudo copiar el archivo multimedia: {0} -> {1}" },
+        { Keys::kProjectSaveCoreStoresUnavailable, "Cannot save project: core stores unavailable", "无法保存工程：核心存储不可用", "プロジェクトを保存できません：コアストアを利用できません", "Нельзя сохранить проект: основные хранилища недоступны", "No se puede guardar el proyecto: los almacenes principales no están disponibles" },
+        { Keys::kProjectSavePlacementUnreadable, "Cannot save project: placement on track {0} index {1} cannot be read", "无法保存工程：轨道 {0} 上索引为 {1} 的片段无法读取", "プロジェクトを保存できません：トラック{0}のインデックス{1}の配置を読み取れません", "Нельзя сохранить проект: размещение на дорожке {0} с индексом {1} не читается", "No se puede guardar el proyecto: no se puede leer la colocación en la pista {0} índice {1}" },
+        { Keys::kProjectSaveContentMissing, "Cannot save project: content {0} is missing", "无法保存工程：内容 {0} 缺失", "プロジェクトを保存できません：コンテンツ{0}が見つかりません", "Нельзя сохранить проект: содержимое {0} отсутствует", "No se puede guardar el proyecto: falta el contenido {0}" },
+        { Keys::kProjectSaveSourceMissing, "Cannot save project: source {0} is missing", "无法保存工程：源 {0} 缺失", "プロジェクトを保存できません：ソース{0}が見つかりません", "Нельзя сохранить проект: источник {0} отсутствует", "No se puede guardar el proyecto: falta el origen {0}" },
         { Keys::kImportFailed, "Import Failed", "导入失败", "インポートに失敗しました", "Ошибка импорта", "Error de importación" },
         { "Export Complete", "Export Complete", "导出完成", "エクスポート完了", "Экспорт завершён", "Exportación completada" },
         { " has been exported to: ", " has been exported to: ", " 已导出到: ", " のエクスポート先：", " экспортирован в: ", " se ha exportado a: " },

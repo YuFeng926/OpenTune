@@ -66,7 +66,7 @@ public:
     void applyOriginalF0State(OriginalF0State state);
     void applyOriginalF0FailureReason(std::string reason);
     void applyPitchShiftSettings(PitchShiftSettings settings);
-    void applySilentGaps(std::vector<SilentGap> gaps);
+    void applySilentGaps(std::vector<SilentGap> gaps, bool analyzed);
     void applyAudioBuffer(std::shared_ptr<const juce::AudioBuffer<float>> buffer, double sampleRate);
 
     // ── Content accessors ───────────────────────────────────

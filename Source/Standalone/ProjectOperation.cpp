@@ -29,22 +29,26 @@ ProjectOperation::ProjectOperation(ProjectSession& session, juce::ThreadPool& wo
 
 ProjectOperation::~ProjectOperation() = default;
 
-void ProjectOperation::prepareSave(const SaveRequest& request)
+OpenTune::Result<void> ProjectOperation::prepareSave(const SaveRequest& request)
 {
     jassert(state_ == State::Idle);
     settlePendingEdits_();
     facts_ = Facts{};
+    auto prepared = session_.prepareSave(request.target, request.mode);
+    if (!prepared.ok())
+        return OpenTune::Result<void>::failure(prepared.error());
     facts_.target = request.target;
     facts_.copy = request.mode == ProjectSession::SaveTask::Mode::Copy;
     facts_.saveAs = request.saveAs;
     facts_.pathChanged = request.pathChanged;
     facts_.replacingAnother = request.replacingAnother;
     facts_.projectChanged = !facts_.copy;
-    saveTask_ = session_.prepareSave(request.target, request.mode);
+    saveTask_ = std::move(prepared).value();
     saveMode_ = request.mode;
     savePolicy_ = request.policy;
     saveGeneration_ = saveTask_.dirtyGeneration;
     state_ = State::Prepared;
+    return OpenTune::Result<void>::success();
 }
 
 ProjectOperation::OpenAdmission ProjectOperation::prepareOpen(const OpenRequest& request)

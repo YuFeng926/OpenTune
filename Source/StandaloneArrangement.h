@@ -144,6 +144,9 @@ public:
     // 冻结的播放几何（不可变），由混音快照共享；只在来源、位置或时间网格变化时重建。
     struct PlaybackGeometry {
         std::array<std::vector<PlaybackPlacement>, kTrackCount> tracks;
+        // 与 tracks 同序的源 placements 下标（几何与混音共同过滤 isRetired 的唯一边）。
+        // 只在 publishPlaybackGeometryLocked 的同一次写循环写入，可由 tracks 源状态重建。
+        std::array<std::vector<std::size_t>, kTrackCount> sourcePlacementIndices;
     };
 
     // 音频线程消费的轨道混音快照（不可变）

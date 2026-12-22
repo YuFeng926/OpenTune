@@ -1468,7 +1468,9 @@ bool testProjectAnalysisFileAndSessionRoundTrip()
     const auto restored = fixture.processor.getContentSnapshot(entry.contentKey);
     if (!expect(restored && restored->originalF0State == OriginalF0State::Ready,
                 "restored content must not request F0 extraction")) return false;
-    const auto saved = session.captureSnapshot();
+    auto prepared = session.captureSnapshot();
+    if (!expect(prepared.ok(), "capture restored analysis")) return false;
+    const auto& saved = prepared.value();
     if (!expect(saved.contents.size() == 1 && saved.contents[0].pitchAnalysis.has_value(),
                 "capture restored analysis")) return false;
     const auto& result = saved.contents.front();
@@ -1538,10 +1540,107 @@ bool testProjectPersistencePitchOriginRoundTrip()
                   "a chained-slice origin must reopen unchanged");
 }
 
+// D6 旧档迁移黄金用例：v9 工程里“非单位移调 + 手工段”的 baseF0Data 仍是移调前基线
+// （旧版移调只缩放 f0Data，baseF0Data 保持旧值）。读取 formatVersion < 10 的工程时，
+// 在该 content 唯一的反序列化入口把正的有声 baseF0Data 乘以存档移调比率
+// PitchShiftSettings::getPitchRatio()，f0Data 保持存档原值；v10 数据已处于同一坐标系，
+// 不再迁移（禁止二次缩放）；单位移调旧档比率 1，不变。
+bool testProjectPersistenceLegacyPitchShiftBaseF0Migration()
+{
+    OpenTune::ProjectPersistence persistence;
+    const auto makeSnapshot = [](int semitone, int cents,
+                                 const std::vector<float>& f0Data,
+                                 const std::vector<float>& baseF0Data) {
+        OpenTune::ProjectSnapshot snapshot;
+        snapshot.header.projectName = "LegacyPitchShift";
+        snapshot.settings.timeSignatureNumerator = 4;
+        snapshot.settings.timeSignatureDenominator = 4;
+        auto& entry = snapshot.contents.emplace_back();
+        entry.contentKey = {DomainKind::StandaloneClip, 1, 0};
+        entry.sourceId = 1;
+        entry.sourceWindow = OpenTune::SourceWindow{1, {}, 0.0, 2.0};
+        entry.pitchShiftSettings.semitone = semitone;
+        entry.pitchShiftSettings.cents = cents;
+        entry.timeGrid.handles.push_back({1, static_cast<uint8_t>(OpenTune::HandleKind::ClipStart), 0.0, 0.0, 0});
+        entry.timeGrid.handles.push_back({2, static_cast<uint8_t>(OpenTune::HandleKind::ClipEnd), 2.0, 2.0, 0});
+        auto& seg = entry.correctionSegments.emplace_back();
+        seg.startFrame = 0;
+        seg.endFrame = static_cast<int>(f0Data.size());
+        seg.source = 2;
+        seg.f0Data = f0Data;
+        seg.baseF0Data = baseF0Data;
+        seg.parametersAuthored = true;
+        return snapshot;
+    };
+    // 旧档形态：版本 9，零静音段不写 SilentGaps 节点（旧写入端语义）。
+    const auto legacyTree = [&persistence](OpenTune::ProjectSnapshot snapshot) {
+        auto tree = persistence.toValueTree(snapshot);
+        tree.setProperty(OpenTune::ProjectPersistence::kProjectFormatVersionAttr, 9, nullptr);
+        auto contentNode = tree.getChildWithName("Contents").getChildWithName("Content");
+        contentNode.removeChild(contentNode.getChildWithName("SilentGaps"), nullptr);
+        return tree;
+    };
+
+    const std::vector<float> archivedF0{440.0f, 0.0f};
+    const std::vector<float> archivedBase{400.0f, 0.0f};
+    const double ratio = std::pow(2.0, 2.0 / 12.0);
+    const float migratedBase = 400.0f * static_cast<float>(ratio);
+
+    const auto legacyLoaded = persistence.fromValueTree(
+        legacyTree(makeSnapshot(2, 0, archivedF0, archivedBase)));
+    if (!expect(legacyLoaded.ok() && legacyLoaded.value().contents.size() == 1
+                    && legacyLoaded.value().contents[0].correctionSegments.size() == 1,
+                "v9 non-identity pitch-shift project loads"))
+        return false;
+    const auto& migratedSegment = legacyLoaded.value().contents[0].correctionSegments.front();
+    if (!expect(migratedSegment.f0Data == archivedF0
+                    && migratedSegment.baseF0Data.size() == 2
+                    && migratedSegment.baseF0Data[1] == 0.0f
+                    && std::abs(migratedSegment.baseF0Data[0] - migratedBase) <= 1e-4f,
+                "v9 legacy baseF0Data migrates by the archived pitch ratio while f0Data is unchanged"))
+        return false;
+
+    // 保存为 v10 后再读：不再二次缩放。
+    juce::TemporaryFile migratedFile(juce::File::getCurrentWorkingDirectory()
+                                         .getChildFile("legacy-pitch-shift-migrated.otproj"));
+    if (!expect(persistence.writeProjectFile(legacyLoaded.value(), migratedFile.getFile()),
+                "write migrated project as v10"))
+        return false;
+    const auto reopened = persistence.readProjectFile(migratedFile.getFile());
+    if (!expect(reopened.ok() && reopened.value().contents.size() == 1
+                    && reopened.value().contents[0].correctionSegments.size() == 1,
+                "migrated v10 project reopens"))
+        return false;
+    const auto& reopenedSegment = reopened.value().contents[0].correctionSegments.front();
+    if (!expect(reopenedSegment.f0Data == archivedF0
+                    && reopenedSegment.baseF0Data.size() == 2
+                    && std::abs(reopenedSegment.baseF0Data[0] - migratedBase) <= 1e-4f,
+                "v10 reopen does not scale baseF0Data a second time"))
+        return false;
+
+    // 单位移调旧档：比率 1，原样保留。
+    const auto identityLoaded = persistence.fromValueTree(
+        legacyTree(makeSnapshot(0, 0, archivedF0, archivedBase)));
+    if (!expect(identityLoaded.ok() && identityLoaded.value().contents.size() == 1
+                    && identityLoaded.value().contents[0].correctionSegments.front().baseF0Data == archivedBase,
+                "identity pitch-shift legacy baseF0Data is unchanged"))
+        return false;
+
+    // v10 新数据：读取不迁移。
+    const auto v10Tree = persistence.toValueTree(makeSnapshot(2, 0, archivedF0, archivedBase));
+    const auto v10Loaded = persistence.fromValueTree(v10Tree);
+    if (!expect(v10Loaded.ok() && v10Loaded.value().contents.size() == 1
+                    && v10Loaded.value().contents[0].correctionSegments.front().baseF0Data == archivedBase,
+                "v10 baseF0Data is not migrated again"))
+        return false;
+
+    return true;
+}
+
 bool testProjectPersistenceReferenceFeaturesProducerVocabulary()
 {
-    if (!expect(OpenTune::ProjectPersistence::kCurrentProjectFormatVersion == 9,
-                "project format version must stay 9"))
+    if (!expect(OpenTune::ProjectPersistence::kCurrentProjectFormatVersion == 10,
+                "project format version must stay 10"))
         return false;
 
     OpenTune::ProjectSnapshot snapshot;
@@ -1826,7 +1925,9 @@ bool testMissingMediaRoundTrip()
             && snap.tracks[1].placements.front().placementId == 31
             && snap.tracks[1].placements.front().contentKey == content.contentKey;
     };
-    auto task = session.prepareSave(file, ProjectSession::SaveTask::Mode::Save);
+    auto preparedTask = session.prepareSave(file, ProjectSession::SaveTask::Mode::Save);
+    if (!expect(preparedTask.ok(), "prepare save with missing media")) return false;
+    auto task = std::move(preparedTask).value();
     if (!expect(retained(task.snapshot) && task.snapshot.sources.front().mediaMissing,
                 "retain unloaded references in snapshot")) return false;
     if (!expect(ProjectSession::executeSaveToFile(task, ProjectSession::SavePolicy::Replace).ok(),
@@ -2314,6 +2415,7 @@ int main()
         && testProjectPersistenceReferenceFeaturesProducerVocabulary()
         && testProjectAnalysisFileAndSessionRoundTrip()
         && testProjectPersistencePitchOriginRoundTrip()
+        && testProjectPersistenceLegacyPitchShiftBaseF0Migration()
         && testProjectSwitchDropsQueuedF0Completion();
     if (!passed)
         std::cerr << "StandaloneArrangementMoveTests failed\n";

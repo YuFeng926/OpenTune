@@ -136,14 +136,14 @@ void describePlacements(const ControlEditState& before, const ControlEditState& 
         const auto* was = findPlacement(before, now.placement.placementId);
         if (was == nullptr) {
             envelope.addCreated("placement", placementRef(now.placementId), JsonValue());
-            envelope.touchPlacement(now.placement.placementId);
+            envelope.touchPlacement(now);
             continue;
         }
         auto fields = controlPlacementChangeFields(*was, now);
         if (fields.size() == 0)
             continue;
         envelope.addChange("placement", placementRef(now.placementId), JsonValue(), std::move(fields));
-        envelope.touchPlacement(now.placement.placementId);
+        envelope.touchPlacement(now);
     }
     for (const auto& was : before.placements)
         if (findPlacement(after, was.placement.placementId) == nullptr)
@@ -339,41 +339,36 @@ void controlAddReRenderQueued(ControlWriteEnvelope& envelope, const std::vector<
 std::size_t controlListNoteChanges(ControlWriteEnvelope& envelope, const std::string& contentId,
                                    const std::vector<Note>& before, const NoteIndex& beforeIndex,
                                    const std::vector<Note>& after, const NoteIndex& afterIndex,
-                                   const std::vector<ContentNoteChange>& changes, const std::string& revisionBefore,
-                                   const std::string& revisionAfter, std::size_t maxListed)
+                                   const std::string& revision, std::size_t maxListed)
 {
+    jassert(before.size() == after.size());
+    const auto count = std::min(before.size(), after.size());
+    // Note indexes count in start-time order, as content.getNotes counts them, each list in its own: the commit
+    // stores the notes sorted, also when they were stored in another order before.
     const float tuningHz = TuningConfig::currentTuningHz();
     std::size_t listed = 0;
     std::size_t omitted = 0;
-    for (const auto& change : changes) {
-        const Note* was = change.before ? &before[*change.before] : nullptr;
-        const Note* now = change.after ? &after[*change.after] : nullptr;
+    for (std::size_t index = 0; index < count; ++index) {
+        const auto& was = before[beforeIndex.storageAt(index)];
+        const auto& now = after[afterIndex.storageAt(index)];
         auto fields = JsonValue::object();
-        // The commit replaces only the notes that overlap its note ranges (sortStoredNotes()): a regenerated note
-        // can start or end at different times than the one it replaces. Listed as content.getNotes reports them.
-        addField(fields, "startContentSec",
-                 was != nullptr ? controlJsonSeconds(std::max(0.0, was->startTime)) : JsonValue(),
-                 now != nullptr ? controlJsonSeconds(std::max(0.0, now->startTime)) : JsonValue(), "sec");
-        addField(fields, "endContentSec",
-                 was != nullptr ? controlJsonSeconds(std::max(0.0, was->endTime)) : JsonValue(),
-                 now != nullptr ? controlJsonSeconds(std::max(0.0, now->endTime)) : JsonValue(), "sec");
-        addField(fields, "targetMidi",
-                 was != nullptr ? controlNoteTargetMidiJson(*was, tuningHz) : JsonValue(),
-                 now != nullptr ? controlNoteTargetMidiJson(*now, tuningHz) : JsonValue(), "midi");
-        addField(fields, "offsetCents", was != nullptr ? controlNoteOffsetCentsJson(*was) : JsonValue(),
-                 now != nullptr ? controlNoteOffsetCentsJson(*now) : JsonValue(), "cents");
-        addField(fields, "retuneSpeed",
-                 was != nullptr ? controlJsonNumber(was->retuneSpeed, 4) : JsonValue(),
-                 now != nullptr ? controlJsonNumber(now->retuneSpeed, 4) : JsonValue(), nullptr);
-        addField(fields, "vibratoDepth",
-                 was != nullptr ? controlJsonNumber(was->vibratoDepth, 4) : JsonValue(),
-                 now != nullptr ? controlJsonNumber(now->vibratoDepth, 4) : JsonValue(), nullptr);
-        addField(fields, "vibratoRateHz",
-                 was != nullptr ? controlJsonNumber(was->vibratoRate, 4) : JsonValue(),
-                 now != nullptr ? controlJsonNumber(now->vibratoRate, 4) : JsonValue(), "hz");
-        addField(fields, "pitchDriftScale",
-                 was != nullptr ? controlJsonNumber(was->pitchDriftScale, 4) : JsonValue(),
-                 now != nullptr ? controlJsonNumber(now->pitchDriftScale, 4) : JsonValue(), nullptr);
+        // The commit trims a note that overlaps its successor (normalizeStoredNotes()): the count of notes stays,
+        // but the times differ from what was read before. Listed as content.getNotes reports them.
+        addField(fields, "startContentSec", controlJsonSeconds(std::max(0.0, was.startTime)),
+                 controlJsonSeconds(std::max(0.0, now.startTime)), "sec");
+        addField(fields, "endContentSec", controlJsonSeconds(std::max(0.0, was.endTime)),
+                 controlJsonSeconds(std::max(0.0, now.endTime)), "sec");
+        addField(fields, "targetMidi", controlNoteTargetMidiJson(was, tuningHz),
+                 controlNoteTargetMidiJson(now, tuningHz), "midi");
+        addField(fields, "offsetCents", controlNoteOffsetCentsJson(was), controlNoteOffsetCentsJson(now), "cents");
+        addField(fields, "retuneSpeed", controlJsonNumber(was.retuneSpeed, 4), controlJsonNumber(now.retuneSpeed, 4),
+                 nullptr);
+        addField(fields, "vibratoDepth", controlJsonNumber(was.vibratoDepth, 4), controlJsonNumber(now.vibratoDepth, 4),
+                 nullptr);
+        addField(fields, "vibratoRateHz", controlJsonNumber(was.vibratoRate, 4), controlJsonNumber(now.vibratoRate, 4),
+                 "hz");
+        addField(fields, "pitchDriftScale", controlJsonNumber(was.pitchDriftScale, 4),
+                 controlJsonNumber(now.pitchDriftScale, 4), nullptr);
         if (fields.size() == 0)
             continue;
         if (listed >= maxListed) {
@@ -381,12 +376,7 @@ std::size_t controlListNoteChanges(ControlWriteEnvelope& envelope, const std::st
             continue;
         }
         ++listed;
-        const Note& note = now != nullptr ? *now : *was;
-        const std::size_t index = now != nullptr ? afterIndex.positionOf(*change.after)
-                                                 : beforeIndex.positionOf(*change.before);
-        // A removed-only note is named at the revision that still held it; paired and created notes at the after one.
-        const auto& revision = now != nullptr ? revisionAfter : revisionBefore;
-        envelope.addChange("note", controlNoteRefJson(contentId, index, revision), controlNoteLabelJson(index, note),
+        envelope.addChange("note", controlNoteRefJson(contentId, index, revision), controlNoteLabelJson(index, now),
                            std::move(fields));
     }
     return omitted;

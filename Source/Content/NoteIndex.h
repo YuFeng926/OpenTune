@@ -36,6 +36,13 @@ public:
     /** Appends, in ascending position order, every note with note.startTime <= t and note.endTime > t. */
     void queryPoint(double t, std::vector<std::size_t>& positions) const;
 
+    /**
+     * Incremental maintenance of an exclusive (unpublished) index: replaces the start/end of the
+     * note at a storage index in place, moving it to its stable (startTime, storageIndex) position
+     * when the start time changes. Published snapshot indexes are immutable and must be copied first.
+     */
+    void updateNote(std::size_t storageIndex, double startTime, double endTime);
+
     std::vector<std::size_t> positionsInRange(double start, double end) const;
     std::vector<std::size_t> positionsAtPoint(double t) const;
 

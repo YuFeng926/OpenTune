@@ -14,6 +14,7 @@
 #include "../Utils/PitchCurve.h"
 
 #include <algorithm>
+#include <iterator>
 #include <utility>
 #include <vector>
 
@@ -51,6 +52,27 @@ inline PitchCorrectionSegment sliceCorrectionSegment(const PitchCorrectionSegmen
     return piece;
 }
 
+// 唯一段裁剪规则：把 [first, last) 中与 range 相交的段裁到交集，越过边界的段
+// 经共享切片原语保留落在交集内的 f0Data/baseF0Data。完全在 range 外或裁剪后为空的段丢弃。
+template <typename Iterator>
+inline void appendClippedSegments(Iterator first, Iterator last,
+                                  const F0FrameRange& range,
+                                  std::vector<PitchCorrectionSegment>& out)
+{
+    for (auto it = first; it != last; ++it) {
+        const auto& seg = *it;
+        if (seg.endFrame <= range.startFrame || seg.startFrame >= range.endFrameExclusive)
+            continue;
+
+        const int clipStart = std::max(seg.startFrame, range.startFrame);
+        const int clipEnd = std::min(seg.endFrame, range.endFrameExclusive);
+        if (clipEnd <= clipStart)
+            continue;
+
+        out.push_back(sliceCorrectionSegment(seg, clipStart, clipEnd));
+    }
+}
+
 // Filters incoming segments to the affected frame range and clips boundary
 // crossings through the shared slice primitive, so each clipped segment keeps
 // the f0Data samples that belong to its retained frame span.
@@ -61,18 +83,64 @@ inline std::vector<PitchCorrectionSegment> clipSegmentsToFrameRange(
     int rangeEndFrameExclusive)
 {
     std::vector<PitchCorrectionSegment> filtered;
-    for (const auto& seg : segments) {
-        if (seg.endFrame <= rangeStartFrame || seg.startFrame >= rangeEndFrameExclusive)
-            continue;
-
-        const int clipStart = std::max(seg.startFrame, rangeStartFrame);
-        const int clipEnd = std::min(seg.endFrame, rangeEndFrameExclusive);
-        if (clipEnd <= clipStart)
-            continue;
-
-        filtered.push_back(sliceCorrectionSegment(seg, clipStart, clipEnd));
-    }
+    appendClippedSegments(segments.begin(), segments.end(),
+                          F0FrameRange{rangeStartFrame, rangeEndFrameExclusive}, filtered);
     return filtered;
+}
+
+// 写区的实际差分：候选写区里只有段内容真正变化的那些才成立。
+// 前提：beforeSegments/afterSegments 均按 startFrame 升序且互不重叠；writes 已归并、
+// 有序且互不重叠（mergeFrameRanges 输出）。不做运行期排序兜底。
+// 有序游标只前进到每个写区的重叠窗口，每个写区只裁剪一次（appendClippedSegments 是
+// 唯一裁剪规则），不整层扫描、不做 epsilon 容差。diff.writes 是 writes 的有序子集，
+// diff.segments 是保留写区内 after 切片的按序拼接，形状与 replaceSegmentsInFrameRanges
+// 的输入一致。
+struct SegmentWriteDiff
+{
+    std::vector<F0FrameRange> writes;
+    std::vector<PitchCorrectionSegment> segments;
+};
+
+inline SegmentWriteDiff changedSegmentWrites(
+    const std::vector<PitchCorrectionSegment>& beforeSegments,
+    const std::vector<PitchCorrectionSegment>& afterSegments,
+    const std::vector<F0FrameRange>& writes)
+{
+    SegmentWriteDiff diff;
+    std::size_t beforeCursor = 0;
+    std::size_t afterCursor = 0;
+    for (const auto& write : writes) {
+        while (beforeCursor < beforeSegments.size()
+               && beforeSegments[beforeCursor].endFrame <= write.startFrame)
+            ++beforeCursor;
+        std::size_t beforeEnd = beforeCursor;
+        while (beforeEnd < beforeSegments.size()
+               && beforeSegments[beforeEnd].startFrame < write.endFrameExclusive)
+            ++beforeEnd;
+
+        while (afterCursor < afterSegments.size()
+               && afterSegments[afterCursor].endFrame <= write.startFrame)
+            ++afterCursor;
+        std::size_t afterEnd = afterCursor;
+        while (afterEnd < afterSegments.size()
+               && afterSegments[afterEnd].startFrame < write.endFrameExclusive)
+            ++afterEnd;
+
+        std::vector<PitchCorrectionSegment> beforePieces;
+        appendClippedSegments(beforeSegments.begin() + beforeCursor,
+                              beforeSegments.begin() + beforeEnd, write, beforePieces);
+        std::vector<PitchCorrectionSegment> afterPieces;
+        appendClippedSegments(afterSegments.begin() + afterCursor,
+                              afterSegments.begin() + afterEnd, write, afterPieces);
+        if (std::equal(beforePieces.begin(), beforePieces.end(),
+                       afterPieces.begin(), afterPieces.end(), sameSegmentContent))
+            continue;
+        diff.writes.push_back(write);
+        diff.segments.insert(diff.segments.end(),
+                             std::make_move_iterator(afterPieces.begin()),
+                             std::make_move_iterator(afterPieces.end()));
+    }
+    return diff;
 }
 
 // 扩展帧区间使其完整覆盖相交的手工段：范围提交和撤销以整段替换，

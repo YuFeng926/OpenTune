@@ -8,6 +8,20 @@
 
 namespace OpenTune {
 
+namespace {
+
+Stage2RequestIdentity stage2IdentityForJob(const RenderJob& job)
+{
+    Stage2Request request;
+    request.contentKey = job.contentKey;
+    request.contentSnapshot = job.contentSnapshot;
+    request.audioBuffer = job.audioBuffer;
+    request.audioSampleRate = job.audioSampleRate;
+    return stage2RequestIdentity(request);
+}
+
+} // namespace
+
 RenderWorker::RenderWorker()
 {
     thread_ = std::thread([this] { loop(); });
@@ -30,14 +44,12 @@ void RenderWorker::stop()
     }
 
     stopping_.store(true);
-    Queue discarded;
+    std::vector<RenderJob> discarded;
     {
         std::lock_guard<std::mutex> lk(mutex_);
-        discarded = std::move(queue_);
-        stage1Index_.clear();
-        stage2Index_.clear();
+        clearQueueLocked(discarded);
+        stage2InFlight_.clear();
     }
-    // discarded 是唯一 owner，索引已随移出失效。
     for (const auto& job : discarded)
         if (job.kind == RenderJob::Kind::Stage1Render && job.renderCache != nullptr)
             job.renderCache->completeChunkRenderFailure(
@@ -80,15 +92,14 @@ void RenderWorker::notifyStateChanged() const
 
 void RenderWorker::revokeExecutionLease(void* owner)
 {
-    Queue discardedJobs;
+    std::vector<RenderJob> discardedJobs;
     {
         std::lock_guard<std::mutex> lk(mutex_);
         if (lease_.owner != owner)
             return;
         lease_ = RenderExecutionLease{};
-        discardedJobs = std::move(queue_);
-        stage1Index_.clear();
-        stage2Index_.clear();
+        clearQueueLocked(discardedJobs);
+        stage2InFlight_.clear();
     }
     // 撤租：CRS 已推进自己的 lease epoch 并唤醒域等待者，在途 chunk 以 Silent
     // 结算后 inFlight_ 才能归零。
@@ -189,8 +200,10 @@ void RenderWorker::syncStage1QueueLocked(
         }
         else
         {
-            queue_.erase(queuedIt->second);
-            queuedIt = stage1Index_.erase(queuedIt);
+            const auto node = queuedIt->second;
+            const auto nextQueued = std::next(queuedIt);
+            takeQueueNodeLocked(node);
+            queuedIt = nextQueued;
         }
     }
 
@@ -222,21 +235,20 @@ void RenderWorker::syncStage1QueueLocked(
 
 void RenderWorker::discardStage1Queue(RenderCache* cache)
 {
-    Queue discarded;
+    std::vector<RenderJob> discarded;
     {
         std::lock_guard<std::mutex> lk(mutex_);
-        for (auto it = queue_.begin(); it != queue_.end();)
+        // stage1Index_ 按 (cache, startSample) 有序：cache 非空时只遍历该 cache 区间，
+        // cache 为空时遍历全部 Stage1 项；不扫描混合队列中的 Stage2 项。
+        auto it = cache != nullptr
+            ? stage1Index_.lower_bound({cache, std::numeric_limits<int64_t>::min()})
+            : stage1Index_.begin();
+        while (it != stage1Index_.end() && (cache == nullptr || it->first.first == cache))
         {
-            const bool remove = it->kind == RenderJob::Kind::Stage1Render
-                && (cache == nullptr || it->renderCache.get() == cache);
-            if (!remove)
-            {
-                ++it;
-                continue;
-            }
-            stage1Index_.erase({it->renderCache.get(), it->startSample});
-            discarded.push_back(std::move(*it));
-            it = queue_.erase(it);
+            const auto node = it->second;
+            const auto next = std::next(it);
+            discarded.push_back(takeQueueNodeLocked(node));
+            it = next;
         }
     }
     for (const auto& job : discarded)
@@ -286,8 +298,10 @@ bool RenderWorker::enqueueLocked(RenderJob&& job)
 
 void RenderWorker::insertStage1Locked(RenderJob&& job)
 {
+    jassert(job.kind == RenderJob::Kind::Stage1Render && job.renderCache != nullptr);
     auto* cache = job.renderCache.get();
     const int64_t startSample = job.startSample;
+    jassert(stage1Index_.find({cache, startSample}) == stage1Index_.end());
     const auto next = stage1Index_.upper_bound({cache, startSample});
     const auto position = (next != stage1Index_.end() && next->first.first == cache)
         ? next->second
@@ -298,15 +312,57 @@ void RenderWorker::insertStage1Locked(RenderJob&& job)
 
 void RenderWorker::enqueueStage2Locked(RenderJob&& job)
 {
+    jassert(job.kind == RenderJob::Kind::Stage2Rebuild);
     const ContentKey key = job.contentKey;
+    const auto inFlight = stage2InFlight_.find(key);
+    if (inFlight != stage2InFlight_.end())
+    {
+        const auto identity = stage2IdentityForJob(job);
+        if (inFlight->second.identity == identity)
+            inFlight->second.latest.reset();
+        else
+            inFlight->second.latest = std::move(job);
+        return;
+    }
     const auto queued = stage2Index_.find(key);
     if (queued != stage2Index_.end())
     {
+        jassert(queued->second->kind == RenderJob::Kind::Stage2Rebuild
+                && queued->second->contentKey == key);
+        // 排队项与旧队列一致：同 key 新请求原位替换（替换与否不改变节点位置）。
         *queued->second = std::move(job);
         return;
     }
     queue_.push_back(std::move(job));
     stage2Index_.emplace(key, std::prev(queue_.end()));
+}
+
+RenderJob RenderWorker::takeQueueNodeLocked(QueueIt node)
+{
+    jassert(node != queue_.end());
+    RenderJob job = std::move(*node);
+    if (job.kind == RenderJob::Kind::Stage1Render)
+    {
+        const auto key = std::make_pair(job.renderCache.get(), job.startSample);
+        const auto indexed = stage1Index_.find(key);
+        jassert(indexed != stage1Index_.end() && indexed->second == node);
+        stage1Index_.erase(key);
+    }
+    else
+    {
+        const auto indexed = stage2Index_.find(job.contentKey);
+        jassert(indexed != stage2Index_.end() && indexed->second == node);
+        stage2Index_.erase(job.contentKey);
+    }
+    queue_.erase(node);
+    return job;
+}
+
+void RenderWorker::clearQueueLocked(std::vector<RenderJob>& discarded)
+{
+    while (!queue_.empty())
+        discarded.push_back(takeQueueNodeLocked(queue_.begin()));
+    jassert(stage1Index_.empty() && stage2Index_.empty());
 }
 
 // ============================================================
@@ -382,6 +438,7 @@ void RenderWorker::loop()
         RenderJob job;
         RenderExecutionLease leaseCopy;
         bool hasJob = false;
+        bool stage2Claimed = false;
 
         {
             std::unique_lock<std::mutex> lk(mutex_);
@@ -394,13 +451,7 @@ void RenderWorker::loop()
 
             if (!paused_ && !queue_.empty())
             {
-                const auto front = queue_.begin();
-                if (front->kind == RenderJob::Kind::Stage1Render)
-                    stage1Index_.erase({front->renderCache.get(), front->startSample});
-                else
-                    stage2Index_.erase(front->contentKey);
-                job = std::move(*front);
-                queue_.pop_front();
+                job = takeQueueNodeLocked(queue_.begin());
                 leaseCopy = lease_;
                 // 领取瞬间确定 lane 代际：撤租后到达的旧 job 不得用新代际冒充发布资格。
                 job.leaseEpochAtClaim = leaseCopy.crs != nullptr ? leaseCopy.crs->leaseEpoch() : 0;
@@ -421,6 +472,9 @@ void RenderWorker::loop()
                     }
                     else if (job.kind == RenderJob::Kind::Stage2Rebuild)
                     {
+                        stage2InFlight_.insert_or_assign(job.contentKey,
+                            Stage2InFlight{stage2IdentityForJob(job), std::nullopt});
+                        stage2Claimed = true;
                         hasJob = true;
                     }
                 }
@@ -463,6 +517,27 @@ void RenderWorker::loop()
                     "[RenderWorker] render callback threw unknown exception",
                     "Render callback threw an unknown exception");
             }
+        }
+
+        if (stage2Claimed)
+        {
+            bool enqueued = false;
+            {
+                std::lock_guard<std::mutex> lk(mutex_);
+                const auto it = stage2InFlight_.find(job.contentKey);
+                if (it != stage2InFlight_.end())
+                {
+                    auto latest = std::move(it->second.latest);
+                    stage2InFlight_.erase(it);
+                    if (latest && !stopping_.load() && lease_.isValid())
+                    {
+                        enqueueStage2Locked(std::move(*latest));
+                        enqueued = true;
+                    }
+                }
+            }
+            if (enqueued)
+                cv_.notify_one();
         }
     }
 }

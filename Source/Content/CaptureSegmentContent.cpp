@@ -132,9 +132,11 @@ void CaptureSegmentContent::applyDetectedKey(const DetectedKey& key)
 
 void CaptureSegmentContent::applySilentGaps(std::vector<SilentGap> silentGaps)
 {
-    if (content_.analysis.silentGaps == silentGaps)
+    // Capture 侧唯一提交者是对 canonical 音频完成检测的 publish 路径，结果即分析完成。
+    if (content_.analysis.silentGaps == silentGaps && content_.analysis.silentGapsAnalyzed)
         return;
     content_.analysis.silentGaps = std::move(silentGaps);
+    content_.analysis.silentGapsAnalyzed = true;
     ++content_.analysis.analysisRevision;
 }
 

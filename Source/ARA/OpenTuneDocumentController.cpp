@@ -176,15 +176,15 @@ bool editorRendererOwnsRegion(juce::ARAEditorRenderer* renderer,
     if (std::find(direct.begin(), direct.end(), region) != direct.end())
         return true;
 
-    for (auto* sequence : renderer->getRegionSequences<juce::ARARegionSequence>())
-    {
-        if (sequence == nullptr)
-            continue;
-        const auto& inSequence = sequence->getPlaybackRegions<juce::ARAPlaybackRegion>();
-        if (std::find(inSequence.begin(), inSequence.end(), region) != inSequence.end())
-            return true;
-    }
-    return false;
+    // 精确判据：region 当前所属 sequence 是否归该 renderer。归属是 renderer →
+    // sequence 的关系，直接命中即结论，无需再展开 sequence 内的 region 列表
+    //（那是随 region 规模增长的扫描）。
+    auto* sequence = region->getRegionSequence<juce::ARARegionSequence>();
+    if (sequence == nullptr)
+        return false;
+
+    const auto& owned = renderer->getRegionSequences<juce::ARARegionSequence>();
+    return std::find(owned.begin(), owned.end(), sequence) != owned.end();
 }
 
 } // namespace
@@ -358,7 +358,7 @@ void OpenTuneDocumentController::stopNotePitchAudition(uint64_t sessionId)
     notePitchAudition_.stopSession(sessionId);
 }
 
-void OpenTuneDocumentController::verifyActiveAuditionOwnership()
+void OpenTuneDocumentController::revokeAuditionIfOwnerLostTarget(juce::ARAPlaybackRegion* changedRegion)
 {
     JUCE_ASSERT_MESSAGE_THREAD
     const auto view = notePitchAudition_.suppressionView();
@@ -367,6 +367,16 @@ void OpenTuneDocumentController::verifyActiveAuditionOwnership()
         return;
 
     const auto activeRegionId = view.target.load(std::memory_order_acquire);
+
+    // 只有“归属可能缩减”的事件才需要核验：事件携带的 region 不是当前活动目标
+    // 时不可能影响该归属，直接返回，避免创建/迁移无关 region 变成全量核验。
+    if (changedRegion != nullptr)
+    {
+        const auto* changed = findPlaybackRegion(changedRegion);
+        if (changed == nullptr || changed->regionId != activeRegionId)
+            return;
+    }
+
     juce::ARAPlaybackRegion* activeRegion = nullptr;
     if (const auto it = playbackRegionsById_.find(activeRegionId); it != playbackRegionsById_.end())
         activeRegion = it->second;
@@ -736,7 +746,9 @@ void OpenTuneDocumentController::willDestroyAudioModification(juce::ARAAudioModi
 
 void OpenTuneDocumentController::didUpdatePlaybackRegionProperties(juce::ARAPlaybackRegion* playbackRegion)
 {
-    verifyActiveAuditionOwnership();
+    // 属性更新不是归属事件：归属只随 region 的 sequence 归属、或其 owner
+    // renderer 摘除而缩减，分别由 didAddPlaybackRegionToRegionSequence 与
+    // OpenTuneEditorRenderer 的移除回调核验。
     ensurePlaybackRegion(playbackRegion);
     publishLayoutChange();
 }
@@ -747,14 +759,12 @@ void OpenTuneDocumentController::willDestroyPlaybackRegion(juce::ARAPlaybackRegi
     publishLayoutChange();
 }
 
-void OpenTuneDocumentController::didAddPlaybackRegionToAudioModification(
-    juce::ARAAudioModification* /*audioModification*/,
+void OpenTuneDocumentController::didAddPlaybackRegionToRegionSequence(
+    juce::ARARegionSequence* /*regionSequence*/,
     juce::ARAPlaybackRegion* playbackRegion)
 {
-    // 归属 relationship 由 SDK object 持有，不再写 wrapper 缓存字段；
-    // 只保留 host pointer 生命周期索引。
-    ensurePlaybackRegion(playbackRegion);
-    publishLayoutChange();
+    // 换 sequence 的最终事实（模型已迁移）：归属核验的唯一新增入口。
+    revokeAuditionIfOwnerLostTarget(playbackRegion);
 }
 
 void OpenTuneDocumentController::didAddAudioSourceToDocument(juce::ARADocument* /*document*/, juce::ARAAudioSource* audioSource)
@@ -887,15 +897,6 @@ void OpenTuneDocumentController::didDeactivateAudioSourceForUndoHistory(juce::AR
     source.createReaderLease();
     if (!getDocumentController()->isHostEditingDocument())
         resumePendingSourceReads(&source);
-}
-
-void OpenTuneDocumentController::willRemovePlaybackRegionFromAudioModification(
-    juce::ARAAudioModification* audioModification,
-    juce::ARAPlaybackRegion* playbackRegion)
-{
-    juce::ignoreUnused(audioModification);
-    removePlaybackRegion(playbackRegion);
-    publishLayoutChange();
 }
 
 void OpenTuneDocumentController::willDestroyAudioSource(juce::ARAAudioSource* audioSource)

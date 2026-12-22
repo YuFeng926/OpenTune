@@ -1,9 +1,6 @@
 #pragma once
 
-#include "../Content/ContentKey.h"
-#include "../Content/EditableContentSnapshot.h"
-#include <juce_audio_basics/juce_audio_basics.h>
-#include <memory>
+#include "Stage2Request.h"
 
 namespace OpenTune {
 
@@ -20,13 +17,7 @@ class ContentRenderService;
  */
 struct Stage2TimeStretchRebuilder
 {
-    struct Request
-    {
-        ContentKey contentKey;
-        std::shared_ptr<const EditableContentSnapshot> contentSnapshot;
-        std::shared_ptr<const juce::AudioBuffer<float>> audioBuffer;
-        double audioSampleRate{0.0};
-    };
+    using Request = Stage2Request;
 
     /**
      * Execute a Stage2 rebuild from request-carried snapshot/audio.
@@ -38,7 +29,7 @@ struct Stage2TimeStretchRebuilder
      * @return        true on success (cache stored or identity-timegrid invalidated);
      *                false on missing/invalid request inputs.
      */
-    static bool rebuild(ContentRenderService& crs, const Request& request);
+    static bool rebuild(ContentRenderService& crs, const Stage2Request& request);
 };
 
 } // namespace OpenTune

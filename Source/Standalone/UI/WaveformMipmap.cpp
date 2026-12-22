@@ -5,7 +5,8 @@
 
 namespace OpenTune {
 
-void WaveformMipmap::setAudioSource(std::shared_ptr<const juce::AudioBuffer<float>> buffer)
+void WaveformMipmap::setAudioSource(std::shared_ptr<const juce::AudioBuffer<float>> buffer,
+                                    uint64_t audioRevision)
 {
     if (!buffer || buffer->getNumSamples() == 0)
     {
@@ -14,24 +15,17 @@ void WaveformMipmap::setAudioSource(std::shared_ptr<const juce::AudioBuffer<floa
     }
     
     audioBuffer_ = buffer;
+    audioRevision_ = audioRevision;
     numSamples_ = buffer->getNumSamples();
     numChannels_ = buffer->getNumChannels();
     
     initializeLevels();
 }
 
-bool WaveformMipmap::isSourceChanged(std::shared_ptr<const juce::AudioBuffer<float>> buffer) const noexcept
+bool WaveformMipmap::isSourceChanged(std::shared_ptr<const juce::AudioBuffer<float>> buffer,
+                                     uint64_t audioRevision) const noexcept
 {
-    if (audioBuffer_.get() != buffer.get())
-        return true;
-    
-    if (buffer)
-    {
-        if (numSamples_ != buffer->getNumSamples() || numChannels_ != buffer->getNumChannels())
-            return true;
-    }
-    
-    return false;
+    return audioBuffer_ != buffer || audioRevision_ != audioRevision;
 }
 
 void WaveformMipmap::initializeLevels()
@@ -500,6 +494,7 @@ PeakSample WaveformMipmap::scanPcmPeak(int64_t startSample, int64_t endSampleExc
 void WaveformMipmap::clear()
 {
     audioBuffer_.reset();
+    audioRevision_ = 0;
     numSamples_ = 0;
     numChannels_ = 0;
 
@@ -558,7 +553,8 @@ void WaveformMipmapCache::recomputeAllComplete()
 }
 
 bool WaveformMipmapCache::setAudioSource(ContentKey contentKey,
-                                        std::shared_ptr<const juce::AudioBuffer<float>> buffer)
+                                        std::shared_ptr<const juce::AudioBuffer<float>> buffer,
+                                        uint64_t audioRevision)
 {
     if (!buffer || buffer->getNumSamples() == 0)
     {
@@ -569,9 +565,9 @@ bool WaveformMipmapCache::setAudioSource(ContentKey contentKey,
     }
 
     auto& mipmap = getOrCreate(contentKey);
-    if (!mipmap.isSourceChanged(buffer))
+    if (!mipmap.isSourceChanged(buffer, audioRevision))
         return false;
-    mipmap.setAudioSource(std::move(buffer));
+    mipmap.setAudioSource(std::move(buffer), audioRevision);
     allMipmapsComplete_ = false;
     return true;
 }

@@ -971,7 +971,7 @@ bool testStandaloneSnapshotInvalidatedPerMutationEntry()
         ok = false;
 
     snap = expectInvalidated([&] {
-        clip.applySilentGaps({{10, 20, -60.0f}});
+        clip.applySilentGaps({{10, 20, -60.0f}}, true);
     });
     if (snap->silentGaps.size() != 1 || snap->silentGaps.front().startSample != 10)
         ok = false;
@@ -2193,10 +2193,10 @@ bool testStandaloneClipContentRevisionOwnership()
     if (!expectBumps([&] { clip.applyOriginalF0FailureReason("reason"); }, 0, 0, 0))
         return false;
 
-    // Silent gaps: equal vector does not bump.
-    if (!expectBumps([&] { clip.applySilentGaps({{1, 2, -30.0f}}); }, 1, 0, 0))
+    // Silent gaps: equal vector and analyzed flag do not bump.
+    if (!expectBumps([&] { clip.applySilentGaps({{1, 2, -30.0f}}, true); }, 1, 0, 0))
         return false;
-    if (!expectBumps([&] { clip.applySilentGaps({{1, 2, -30.0f}}); }, 0, 0, 0))
+    if (!expectBumps([&] { clip.applySilentGaps({{1, 2, -30.0f}}, true); }, 0, 0, 0))
         return false;
 
     // Pitch shift settings: equal value does not bump.

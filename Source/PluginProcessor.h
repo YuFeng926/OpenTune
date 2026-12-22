@@ -288,6 +288,8 @@ public:
         double canonicalSampleRate{0.0};
         int64_t canonicalFirstSample{0};
         std::vector<SilentGap> silentGaps;
+        // detectSilentGaps=true 时静音段分析已完成；false 时 silentGaps 为空且未分析。
+        bool silentGapsAnalyzed{false};
         SourceWindow sourceWindow;
     };
 

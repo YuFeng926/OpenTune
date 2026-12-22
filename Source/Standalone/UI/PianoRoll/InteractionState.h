@@ -93,25 +93,79 @@ struct NoteResizeState
     void clear();
 };
 
+// 草稿单次 resize 事件结果：before/after 仅含被改动的目标/让位邻居（≤3 个），供局部失效。
+struct NoteResizeDraftEdit
+{
+    bool changed = false;
+    double dirtyStartTime = 0.0;
+    double dirtyEndTime = 0.0;
+    std::vector<Note> beforeNotes;
+    std::vector<Note> afterNotes;
+};
+
 struct NoteInteractionDraft
 {
     bool active = false;
     uint64_t expectedNotesRevision = 0;
     uint64_t plannedContentRevision = 0;
+    // 草稿内容版本：begin/clear 与每次编辑入口调用都会推进（applyResizeEdit 有变化时；
+    // applyValueEdits 只要有有效索引即推进，即使值未变化），单调不归零。
+    uint64_t notesRevision = 0;
     // 手势基线唯一权威（不可变快照）：热路径复位与 W/N 前值都读 baselineSnapshot->notes。
     std::shared_ptr<const EditableContentSnapshot> baselineSnapshot;
     std::vector<Note> workingNotes;
-    // workingNotes 的读索引（命中查询唯一来源）。beginNoteDraft 取快照索引
-    // （pitch/mod/drift 拖拽不改 start/end）；任何改 start/end 或规模的路径
-    // 必须调用 rebuildNoteIndex()。空 = 无可查询索引（命中集为空，不扫全表）。
+    // workingNotes 的读索引（命中查询唯一来源）。begin 时共享快照只读索引；
+    // 首次改 start/end 时懒复制一份草稿独占副本，此后由唯一编辑入口增量更新。
     std::shared_ptr<const NoteIndex> noteIndex;
     // 当前事件唯一一份规划结果：预览与提交消费同一份。
     std::optional<ContentCorrectionRangesPlan> correctionPlan;
 
-    /** workingNotes 时间/规模改变后的唯一索引重建点。 */
-    void rebuildNoteIndex();
+    /** 草稿唯一建立入口：物化一次基线 workingNotes，索引共享只读快照（首次编辑懒复制）。 */
+    void begin(std::shared_ptr<const EditableContentSnapshot> snapshot);
+
+    /**
+     * 唯一 resize 编辑入口：每事件只把目标与相邻音符复位到基线并应用一条边界编辑，
+     * 增量更新 noteIndex（不重建整表），返回被改动音符用于局部失效。
+     */
+    NoteResizeDraftEdit applyResizeEdit(const std::vector<Note>& baselineNotes,
+                                        int resizeIndex,
+                                        NoteResizeEdge edge,
+                                        double clampedTime,
+                                        double minDuration);
+
+    /**
+     * 唯一音符值编辑入口（pitch/mod/drift）：indices 先复位到基线再就地应用值编辑；
+     * 不改 start/end，noteIndex 不变；每次调用推进 notesRevision。
+     */
+    template <typename ApplyFn>
+    void applyValueEdits(const std::vector<int>& indices,
+                         const std::vector<Note>& baseline,
+                         ApplyFn&& apply,
+                         std::vector<Note>& beforeNotes,
+                         std::vector<std::size_t>& changedPositions)
+    {
+        beforeNotes.clear();
+        changedPositions.clear();
+        beforeNotes.reserve(indices.size());
+        for (const int index : indices) {
+            if (index < 0 || index >= static_cast<int>(workingNotes.size())
+                || index >= static_cast<int>(baseline.size()))
+                continue;
+            const auto position = static_cast<std::size_t>(index);
+            beforeNotes.push_back(workingNotes[position]);
+            workingNotes[position] = baseline[position];
+        }
+        apply(workingNotes, changedPositions);
+        if (!beforeNotes.empty() || !changedPositions.empty())
+            ++notesRevision;
+    }
 
     void clear();
+
+private:
+    /** 草稿独占可变索引：首次边界编辑时从共享快照索引懒复制一次（快照必带索引）。 */
+    NoteIndex& mutableNoteIndex();
+    std::shared_ptr<NoteIndex> editableIndex_;
 };
 
 struct DrawingState
