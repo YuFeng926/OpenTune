@@ -9,6 +9,7 @@
 #include "DSP/AutoTunePeriodDetector.h"
 #include "DSP/AutoTunePitchShifter.h"
 #include "DSP/PitchShiftRateContract.h"
+#include "Utils/F0Timeline.h"
 
 #include <algorithm>
 #include <cmath>
@@ -2995,6 +2996,91 @@ void testSnapModeTrackKeepsNoteAuthorityOnOverlappingNotes()
                    "authored span: frames outside the span follow the notes");
 }
 
+// ---------------------------------------------------------------------------
+// Sample index -> F0 frame conversion: shared named function must be
+// bit-exact with the per-chunk legacy lambda.
+// ---------------------------------------------------------------------------
+void testAutoTuneFrameAtMatchesLegacyLambda()
+{
+    const auto legacyFrameAt = [](int sampleIndex, double firstSampleFramePhase,
+                                  double samplesPerF0Frame, int numF0Frames) {
+        return std::clamp(
+            static_cast<int>(std::floor(
+                firstSampleFramePhase
+                + static_cast<double>(sampleIndex) / samplesPerF0Frame)),
+            0, numF0Frames - 1);
+    };
+
+    const int frameCounts[] = {1, 2, 3, 16, 1000, 100000};
+    const double phases[] = {0.0, 0.5, 0.9999999999999999, 1.0, -0.5, 2.3, 123.4567};
+    const double samplesPerFrames[] = {882.0, 512.0, 960.0, 4096.0, 441.0,
+                                       1.0, 0.5, 1e-3, 1e6};
+
+    long long mismatches = 0;
+    auto compareAt = [&](int sampleIndex, double phase, double spf, int numFrames) {
+        const int expected = legacyFrameAt(sampleIndex, phase, spf, numFrames);
+        const int actual = OpenTune::autoTuneFrameAt(sampleIndex, phase, spf, numFrames);
+        if (actual != expected)
+            ++mismatches;
+    };
+
+    for (const int numFrames : frameCounts) {
+        for (const double phase : phases) {
+            for (const double spf : samplesPerFrames) {
+                for (int i = 0; i <= 2048; ++i)
+                    compareAt(i, phase, spf, numFrames);
+
+                const int edgeFrames[] = {0, 1, numFrames - 1, numFrames};
+                for (const int k : edgeFrames) {
+                    const double baseValue =
+                        (static_cast<double>(k) - phase) * spf;
+                    // 只对可表示的 int 样本索引取值（numFrames * 1e6 可超出 int 范围）。
+                    if (!(baseValue >= static_cast<double>(
+                              std::numeric_limits<int>::min() + 4)
+                          && baseValue <= static_cast<double>(
+                              std::numeric_limits<int>::max() - 4)))
+                        continue;
+                    const int base = static_cast<int>(baseValue);
+                    for (int delta = -2; delta <= 2; ++delta)
+                        compareAt(base + delta, phase, spf, numFrames);
+                }
+            }
+        }
+    }
+    expectTrue(mismatches == 0,
+               "autoTuneFrameAt: named function matches legacy lambda bit-exactly");
+}
+
+// ---------------------------------------------------------------------------
+// Inference frame count contract N // hop + 1, shared by FCPEExtractor and
+// imported-clip F0 diagnostics, must match both legacy expressions.
+// ---------------------------------------------------------------------------
+void testInferenceFrameCountForSamplesContract()
+{
+    const int64_t sampleCounts[] = {0, 1, 159, 160, 161, 320,
+                                    44100, 2646000, 3000000007LL};
+    const int hops[] = {80, 160, 441, 512};
+
+    for (const int64_t n : sampleCounts) {
+        for (const int hop : hops) {
+            const int expectedFromFcpe =
+                static_cast<int>(static_cast<int64_t>(n) / hop + 1);
+            const int expectedFromImport = static_cast<int>(
+                n / std::max(1, hop) + 1);
+            const int actual = OpenTune::inferenceFrameCountForSamples(n, hop);
+            expectTrue(actual == expectedFromFcpe,
+                       "inferenceFrameCountForSamples: matches FCPE N // hop + 1");
+            expectTrue(actual == expectedFromImport,
+                       "inferenceFrameCountForSamples: matches import N / max(1,hop) + 1");
+        }
+    }
+
+    expectTrue(OpenTune::inferenceFrameCountForSamples(16000, 160) == 101,
+               "inferenceFrameCountForSamples: 16000 samples at hop 160 gives 101 frames");
+    expectTrue(OpenTune::inferenceFrameCountForSamples(15999, 160) == 100,
+               "inferenceFrameCountForSamples: 15999 samples at hop 160 gives 100 frames");
+}
+
 } // namespace
 
 int main()
@@ -3050,6 +3136,8 @@ int main()
     testSnapModeTrackFramePredicateMatchesTargetF0();
     testSnapModeTrackFollowsAuthoredRetuneSpan();
     testSnapModeTrackKeepsNoteAuthorityOnOverlappingNotes();
+    testAutoTuneFrameAtMatchesLegacyLambda();
+    testInferenceFrameCountForSamplesContract();
 
     if (g_failures == 0) {
         std::printf("All AutoTunePitchShifter tests passed.\n");

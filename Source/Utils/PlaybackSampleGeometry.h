@@ -105,12 +105,36 @@ inline SampleSpan hostPlaybackSpan(const Placement& placement) noexcept
     return { placement.playbackBeginSample, placement.playbackEndSample };
 }
 
+/** canonical 44.1 kHz 源窗口的样本区间：两端各自按秒值取最近样本（半样本朝 +∞），
+ *  区间至少 1 个样本：begin = Q(start×rate)，end = max(begin + 1, Q(end×rate))。
+ *  这是"秒窗口 → canonical 样本窗口"的唯一入口；crop/归档的严格非零长度校验不属本几何。 */
+inline SampleSpan canonicalSampleSpan(double startSeconds, double endSeconds,
+                                      double sampleRate) noexcept
+{
+    const int64_t begin = TimeCoordinate::secondsToSamplesNearest(startSeconds, sampleRate);
+    return { begin, std::max(begin + 1, TimeCoordinate::secondsToSamplesNearest(endSeconds, sampleRate)) };
+}
+
 /**
  * host 播放样本地址到 prepared 地址的映射：preparedGlobalIndex = hostSampleIndex - D。
  */
 inline int64_t mapHostSampleToPrepared(const Placement& placement, int64_t hostSampleIndex) noexcept
 {
     return hostSampleIndex - placement.offsetSamples;
+}
+
+/** placement 内宿主样本位置 → 相对 placement 起点的秒：(i − A) / H，H = placement.playbackRate。 */
+inline double placementTimeAtHostSample(const Placement& placement, int64_t hostSampleIndex) noexcept
+{
+    return TimeCoordinate::samplesToSeconds(hostSampleIndex - placement.playbackBeginSample,
+                                            placement.playbackRate);
+}
+
+/** placement 内宿主样本的绝对输出秒：anchorSeconds + (i − A) / H。anchorSeconds 是发布侧给出的权威时间锚。 */
+inline double placementOutputSeconds(double anchorSeconds, const Placement& placement,
+                                     int64_t hostSampleIndex) noexcept
+{
+    return anchorSeconds + placementTimeAtHostSample(placement, hostSampleIndex);
 }
 
 } // namespace OpenTune::PlaybackSampleGeometry

@@ -1,6 +1,7 @@
 #include "AraSourceWorker.h"
 
 #include "../DSP/ResamplingManager.h"
+#include "../Utils/PlaybackSampleGeometry.h"
 #include "../Utils/TimeCoordinate.h"
 
 #include <algorithm>
@@ -11,13 +12,12 @@ namespace OpenTune {
 
 AraCanonicalWindow canonicalWindowForSeconds(double sourceStartSeconds, double sourceEndSeconds)
 {
+    const auto span = PlaybackSampleGeometry::canonicalSampleSpan(
+        sourceStartSeconds, sourceEndSeconds, TimeCoordinate::kRenderSampleRate);
     AraCanonicalWindow window;
-    window.firstCanonicalSample =
-        TimeCoordinate::secondsToSamplesNearest(sourceStartSeconds, TimeCoordinate::kRenderSampleRate);
-    window.canonicalEndSample = std::max(
-        window.firstCanonicalSample + 1,
-        TimeCoordinate::secondsToSamplesNearest(sourceEndSeconds, TimeCoordinate::kRenderSampleRate));
-    window.canonicalLength = window.canonicalEndSample - window.firstCanonicalSample;
+    window.firstCanonicalSample = span.begin;
+    window.canonicalEndSample = span.end;
+    window.canonicalLength = span.end - span.begin;
     return window;
 }
 

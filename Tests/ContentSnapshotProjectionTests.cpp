@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <memory>
 #include <thread>
 #include <vector>
@@ -766,6 +767,66 @@ bool testPlacementFadeUsesAbsoluteSeconds()
         && nearlyEqual(OpenTune::placementFadeGain(0.5, duration, fadeIn, fadeOut), 1.0)
         && nearlyEqual(OpenTune::placementFadeGain(0.875, duration, fadeIn, fadeOut), 0.5)
         && nearlyEqual(OpenTune::placementFadeGain(1.0, duration, fadeIn, fadeOut), 0.0);
+}
+
+// B7：旧 placementFadeGain 实现原样保留作参考实现，验证 placementHasFade 与早退
+// 不改变任何输入（含 NaN/inf）的返回值。
+float legacyPlacementFadeGain(double timeInPlacement, double placementDurationSeconds,
+                              double fadeInSeconds, double fadeOutSeconds)
+{
+    timeInPlacement = std::clamp(timeInPlacement, 0.0, placementDurationSeconds);
+    double gain = 1.0;
+    if (fadeInSeconds > 0.0 && timeInPlacement < fadeInSeconds)
+        gain *= timeInPlacement / fadeInSeconds;
+    if (fadeOutSeconds > 0.0
+        && timeInPlacement >= placementDurationSeconds - fadeOutSeconds)
+        gain *= (placementDurationSeconds - timeInPlacement) / fadeOutSeconds;
+    return static_cast<float>(gain);
+}
+
+bool testPlacementFadeInactiveReturnsUnity()
+{
+    const double fadeIns[] = {0.0, -1.0e-12, -1.0, 0.25,
+                              std::numeric_limits<double>::quiet_NaN(),
+                              std::numeric_limits<double>::infinity(),
+                              -std::numeric_limits<double>::infinity()};
+    const double fadeOuts[] = {0.0, -0.5, 0.25,
+                               std::numeric_limits<double>::quiet_NaN(),
+                               std::numeric_limits<double>::infinity(),
+                               -std::numeric_limits<double>::infinity()};
+    const double durations[] = {0.0, 1.0};
+    const double times[] = {-1.0, -1.0e-12, 0.0, 1.0e-9, 0.5, 1.0, 1.0000001, 1.0e9};
+    const double specialTimes[] = {
+        std::numeric_limits<double>::quiet_NaN(),
+        std::numeric_limits<double>::infinity(),
+        -std::numeric_limits<double>::infinity()};
+
+    for (double fadeIn : fadeIns) {
+        for (double fadeOut : fadeOuts) {
+            const bool hasFade = fadeIn > 0.0 || fadeOut > 0.0;
+            if (OpenTune::placementHasFade(fadeIn, fadeOut) != hasFade)
+                return false;
+            for (double duration : durations) {
+                for (double t : times) {
+                    if (OpenTune::placementFadeGain(t, duration, fadeIn, fadeOut)
+                        != legacyPlacementFadeGain(t, duration, fadeIn, fadeOut))
+                        return false;
+                    if (!hasFade
+                        && OpenTune::placementFadeGain(t, duration, fadeIn, fadeOut) != 1.0f)
+                        return false;
+                }
+                for (double t : specialTimes) {
+                    if (OpenTune::placementFadeGain(t, duration, fadeIn, fadeOut)
+                        != legacyPlacementFadeGain(t, duration, fadeIn, fadeOut))
+                        return false;
+                    if (!hasFade
+                        && OpenTune::placementFadeGain(t, duration, fadeIn, fadeOut) != 1.0f)
+                        return false;
+                }
+            }
+        }
+    }
+    return true;
 }
 
 // AutomationLane slice/merge 纯逻辑契约。容差 1e-3：fromSnapshot 归一化含 1e-4 简化阈值，
@@ -2613,6 +2674,12 @@ int main()
     if (!testPlacementFadeUsesAbsoluteSeconds())
     {
         std::fputs("FAIL: placement fade absolute-seconds contract\n", stderr);
+        return 1;
+    }
+
+    if (!testPlacementFadeInactiveReturnsUnity())
+    {
+        std::fputs("FAIL: placement fade inactive-unity contract\n", stderr);
         return 1;
     }
 

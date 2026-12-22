@@ -135,6 +135,22 @@ struct EditableContentSnapshot
             sink(sample, frameAt(sample), 0.0f);
         }
     }
+
+    // 单帧有效 F0：与 forEachEffectiveF0Span 同一规则（修正段取修正值，空档取
+    // 原始 F0 × 移调增益）；无曲线或曲线外返回 0。
+    float effectiveF0At(int frame) const
+    {
+        if (pitchCurve == nullptr || frame < 0 || frame >= static_cast<int>(pitchCurve->size()))
+            return 0.0f;
+        float value = 0.0f;
+        forEachEffectiveF0Span(frame, frame + 1,
+                               [&value](int, const float* values, int count, float gain)
+                               {
+                                   if (count > 0)
+                                       value = values[0] * gain;
+                               });
+        return value;
+    }
 };
 
 } // namespace OpenTune

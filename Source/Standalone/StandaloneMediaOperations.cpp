@@ -14,6 +14,7 @@
 #include "Utils/NoteGeneratorTypes.h"
 #include "Utils/PlacementFade.h"
 #include "Utils/PlaybackAudioReader.h"
+#include "Utils/PlaybackSampleGeometry.h"
 #include "Utils/TimeCoordinate.h"
 
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -615,7 +616,9 @@ bool renderExportPlacement(const StandaloneArrangement::PlaybackPlacement& place
         if (destination < 0 || destination >= outputLength)
             continue;
         const float gain = baseGain * placementFadeGain(
-            TimeCoordinate::samplesToSeconds(sample, sampleRate), placement.durationSeconds,
+            PlaybackSampleGeometry::placementTimeAtHostSample(
+                geometry, geometry.playbackBeginSample + sample),
+            placement.durationSeconds,
             mix.fadeInDuration, mix.fadeOutDuration);
         for (int channel = 0; channel < output.getNumChannels(); ++channel)
             output.addSample(channel, static_cast<int>(destination), placementAudio.getSample(channel, sample) * gain);

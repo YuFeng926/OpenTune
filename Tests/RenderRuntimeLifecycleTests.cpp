@@ -1999,21 +1999,16 @@ public:
         for (const auto& pending : pendingJobs)
             desired.emplace(pending.startSample, pending);
 
-        std::shared_ptr<RenderJob::VocoderF0> vocoderF0;
         queue_.erase(std::remove_if(queue_.begin(), queue_.end(),
-            [cache, &desired, &templateJob, &vocoderF0](const RenderJob& queued) {
+            [cache, &desired, &templateJob](const RenderJob& queued) {
                 if (queued.kind != RenderJob::Kind::Stage1Render || queued.renderCache.get() != cache)
                     return false;
-                if (queued.contentSnapshot == templateJob.contentSnapshot)
-                    vocoderF0 = queued.vocoderF0;
                 const auto pending = desired.find(queued.startSample);
                 return pending == desired.end()
                     || queued.endSampleExclusive != pending->second.endSampleExclusive
                     || queued.targetRevision != pending->second.targetRevision;
             }), queue_.end());
 
-        if (!vocoderF0 && pendingJobs.size() > 1)
-            vocoderF0 = std::make_shared<RenderJob::VocoderF0>();
         for (const auto& pending : pendingJobs)
         {
             auto queuedIt = std::find_if(queue_.begin(), queue_.end(),
@@ -2027,7 +2022,6 @@ public:
             if (queuedIt != queue_.end())
             {
                 queuedIt->contentSnapshot = templateJob.contentSnapshot;
-                queuedIt->vocoderF0 = vocoderF0;
                 queuedIt->contentRevision = templateJob.contentRevision;
                 queuedIt->audioBuffer = templateJob.audioBuffer;
                 queuedIt->audioSampleRate = templateJob.audioSampleRate;
@@ -2035,7 +2029,6 @@ public:
             }
 
             RenderJob queued = templateJob;
-            queued.vocoderF0 = vocoderF0;
             queued.startSample = pending.startSample;
             queued.endSampleExclusive = pending.endSampleExclusive;
             queued.targetRevision = pending.targetRevision;
@@ -2109,7 +2102,6 @@ struct QueueJobView
     const OpenTune::EditableContentSnapshot* contentSnapshot{nullptr};
     const juce::AudioBuffer<float>* audioBuffer{nullptr};
     double audioSampleRate{0.0};
-    int vocoderGroup{0};
 
     bool operator==(const QueueJobView& other) const
     {
@@ -2120,8 +2112,7 @@ struct QueueJobView
             && targetRevision == other.targetRevision
             && contentSnapshot == other.contentSnapshot
             && audioBuffer == other.audioBuffer
-            && audioSampleRate == other.audioSampleRate
-            && vocoderGroup == other.vocoderGroup;
+            && audioSampleRate == other.audioSampleRate;
     }
 };
 
@@ -2130,7 +2121,6 @@ std::vector<QueueJobView> collectQueueViews(
     const std::vector<RenderCache*>& caches)
 {
     std::vector<QueueJobView> views;
-    std::map<const RenderJob::VocoderF0*, int> vocoderGroups;
     forEachJob([&](const RenderJob& job) {
         QueueJobView view;
         view.kind = job.kind;
@@ -2144,12 +2134,6 @@ std::vector<QueueJobView> collectQueueViews(
         view.contentSnapshot = job.contentSnapshot.get();
         view.audioBuffer = job.audioBuffer.get();
         view.audioSampleRate = job.audioSampleRate;
-        if (job.vocoderF0 != nullptr)
-        {
-            const int nextGroup = static_cast<int>(vocoderGroups.size()) + 1;
-            const auto inserted = vocoderGroups.emplace(job.vocoderF0.get(), nextGroup);
-            view.vocoderGroup = inserted.first->second;
-        }
         views.push_back(view);
     });
     return views;
@@ -2264,7 +2248,7 @@ bool runLegacyRenderQueueOracleContract()
         worker.attachExecutionLease({&owner, nullptr, [&](RenderJob& job) {
             executed.push_back(QueueJobView{job.kind, -1, job.startSample,
                 job.endSampleExclusive, job.contentRevision, job.targetRevision,
-                job.contentSnapshot.get(), job.audioBuffer.get(), job.audioSampleRate, 0});
+                job.contentSnapshot.get(), job.audioBuffer.get(), job.audioSampleRate});
         }, [](const RenderJob&, const juce::String&) {}});
         worker.pause();
         LegacyRenderQueueOracle oracle;
@@ -2326,7 +2310,7 @@ bool runLegacyRenderQueueOracleContract()
         {
             legacyExecuted.push_back(QueueJobView{job.kind, -1, job.startSample,
                 job.endSampleExclusive, job.contentRevision, job.targetRevision,
-                job.contentSnapshot.get(), job.audioBuffer.get(), job.audioSampleRate, 0});
+                job.contentSnapshot.get(), job.audioBuffer.get(), job.audioSampleRate});
         }
         bool executionMatches = executed.size() == legacyExecuted.size();
         for (size_t i = 0; executionMatches && i < executed.size(); ++i)

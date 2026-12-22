@@ -1280,12 +1280,12 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
             const double canonicalRate = TimeCoordinate::kRenderSampleRate;
             // Owner initialization established the authoritative source window:
             // both canonical boundaries project from its absolute seconds.
-            const int64_t firstCanonicalSample =
-                TimeCoordinate::secondsToSamplesNearest(snapshot->sourceWindow.sourceStartSeconds,
-                                                        canonicalRate);
-            const int64_t canonicalEndSample = std::max(firstCanonicalSample + 1,
-                TimeCoordinate::secondsToSamplesNearest(snapshot->sourceWindow.sourceEndSeconds,
-                                                        canonicalRate));
+            const auto canonicalSpan = PlaybackSampleGeometry::canonicalSampleSpan(
+                snapshot->sourceWindow.sourceStartSeconds,
+                snapshot->sourceWindow.sourceEndSeconds,
+                canonicalRate);
+            const int64_t firstCanonicalSample = canonicalSpan.begin;
+            const int64_t canonicalEndSample = canonicalSpan.end;
 
             const int canonicalLength = static_cast<int>(canonicalEndSample - firstCanonicalSample);
             int64_t canonicalFirstSample = firstCanonicalSample;
@@ -2448,31 +2448,34 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
 
                 const int64_t samplesToCopy64 = overlap.end - overlap.begin;
                 const int64_t readStartSample = overlap.begin - geometry.offsetSamples;
-                const double outputStartSeconds = placement.outputAnchorSeconds
-                    + TimeCoordinate::samplesToSeconds(overlap.begin - geometry.playbackBeginSample, deviceSampleRate);
+                const double outputStartSeconds = PlaybackSampleGeometry::placementOutputSeconds(
+                    placement.outputAnchorSeconds, geometry, overlap.begin);
                 const int offsetInBlock = static_cast<int>(overlap.begin - blockStartSample);
                 const int samplesToCopy = static_cast<int>(samplesToCopy64);
 
                 const float placementGain = placementMix.gain * trackVolume;
                 const double fadeInSeconds = placementMix.fadeInDuration;
                 const double fadeOutSeconds = placementMix.fadeOutDuration;
+                const bool fadeActive = placementHasFade(fadeInSeconds, fadeOutSeconds);
 
                 const ::OpenTune::PlaybackReadRequest readRequest(
                     placement.source, readStartSample, deviceSampleRate,
                     samplesToCopy, outputStartSeconds);
 
-                clipReadScratch_.clear();
+                // readPlaybackAudio 在所有非零返回的路径上写满 [0, availableReadSamples)。
                 const int availableReadSamples = readPlaybackAudio(readRequest, clipReadScratch_, 0);
 
                 const auto* src = clipReadScratch_.getArrayOfReadPointers();
                 auto* dst = trackMixScratch_.getArrayOfWritePointers();
                 for (int s = 0; s < availableReadSamples; ++s) {
-                    const double fadeSeconds = TimeCoordinate::samplesToSeconds(
-                        overlap.begin + s - geometry.playbackBeginSample, deviceSampleRate);
-                    const float fade = placementFadeGain(fadeSeconds,
-                                                         placement.durationSeconds,
-                                                         fadeInSeconds,
-                                                         fadeOutSeconds);
+                    // 无淡变时 placementFadeGain 由 placementHasFade 早退返回 1.0f，
+                    // 不再在此复制 unity 返回值。
+                    const float fade = fadeActive
+                        ? placementFadeGain(PlaybackSampleGeometry::placementTimeAtHostSample(
+                                                geometry, overlap.begin + s),
+                                            placement.durationSeconds, fadeInSeconds, fadeOutSeconds)
+                        : placementFadeGain(0.0, placement.durationSeconds,
+                                            fadeInSeconds, fadeOutSeconds);
                     for (int ch = 0; ch < totalNumOutputChannels; ++ch)
                         dst[ch][offsetInBlock + s] += src[ch][s] * placementGain * fade;
                 }
@@ -4281,9 +4284,9 @@ bool OpenTuneAudioProcessor::prepareImport(juce::AudioBuffer<float>&& inBuffer,
     } else {
         ResamplingManager resampler;
         const int numChannels = nativeBuffer->getNumChannels();
-        const int canonicalLength = static_cast<int>(juce::jmax<int64_t>(
-            1,
-            TimeCoordinate::secondsToSamplesNearest(sourceDurationSeconds, canonicalRate)));
+        const auto canonicalSpan = PlaybackSampleGeometry::canonicalSampleSpan(
+            0.0, sourceDurationSeconds, canonicalRate);
+        const int canonicalLength = static_cast<int>(canonicalSpan.end - canonicalSpan.begin);
         auto canonicalBuffer = std::make_shared<juce::AudioBuffer<float>>(numChannels, canonicalLength);
         for (int ch = 0; ch < numChannels; ++ch) {
             const auto resampled = resampler.resampleRange(

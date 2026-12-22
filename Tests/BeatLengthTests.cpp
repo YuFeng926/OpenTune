@@ -8,8 +8,10 @@
 #include "../Source/Utils/PlaybackSampleGeometry.h"
 #include "../Source/Utils/F0Timeline.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 
 namespace {
 
@@ -188,6 +190,170 @@ int main()
                    "grid-ratio-first", 48000.0, 0);
         expectTrue(projectBoundaryToGrid(1840, 48000.0, 44100.0) == 1691,
                    "grid-48k-to-44k1-half", 48000.0, 0);
+    }
+
+    // 9c. B4 canonical 源窗口：旧内联式作参考实现，与 canonicalSampleSpan 逐值对拍。
+    {
+        using OpenTune::TimeCoordinate::secondsToSamplesNearest;
+        using OpenTune::PlaybackSampleGeometry::canonicalSampleSpan;
+
+        constexpr double kStarts[] = { -1.0, 0.0, 0.5, 1.0 / 44100.0, 12.3456789, 1.0 };
+        constexpr double kRates[] = { 44100.0, 48000.0, 96000.0, 8000.0, 44100.5 };
+        constexpr int64_t kFirstSamples[] = { 0, 17, -3 };
+
+        auto expectSpanPair = [](int64_t expectedFirst, int64_t expectedLast,
+                                 int64_t actualFirst, int64_t actualLast,
+                                 double start, double end, double rate, const char* label) {
+            if (expectedFirst == actualFirst && expectedLast == actualLast)
+                return;
+            ++gFailures;
+            std::fprintf(stderr,
+                         "FAIL %s start=%.17g end=%.17g rate=%.17g expected=(%lld,%lld) actual=(%lld,%lld)\n",
+                         label, start, end, rate,
+                         static_cast<long long>(expectedFirst), static_cast<long long>(expectedLast),
+                         static_cast<long long>(actualFirst), static_cast<long long>(actualLast));
+        };
+
+        for (const double rate : kRates)
+        {
+            const double kDurations[] = { 0.0, 1.0e-9, 1.0e-6, 1.0 / rate, 0.5, 1.0, 100.0 };
+            for (const double start : kStarts)
+            {
+                for (const double duration : kDurations)
+                {
+                    const double end = start + duration;
+                    // 旧 canonicalWindowForSeconds / owner 初始化式。
+                    const int64_t oldBegin = secondsToSamplesNearest(start, rate);
+                    const int64_t oldEnd = std::max(oldBegin + 1,
+                        secondsToSamplesNearest(end, rate));
+                    const auto span = canonicalSampleSpan(start, end, rate);
+                    expectSpanPair(oldBegin, oldEnd, span.begin, span.end, start, end, rate, "canonical-span");
+
+                    // 旧 ProjectSession::windowCanonicalAudio 平移式。
+                    for (const int64_t firstSample : kFirstSamples)
+                    {
+                        const int64_t oldShiftedBegin =
+                            secondsToSamplesNearest(start, rate) - firstSample;
+                        const int64_t oldShiftedEnd = std::max(oldShiftedBegin + 1,
+                            secondsToSamplesNearest(end, rate) - firstSample);
+                        expectSpanPair(oldShiftedBegin, oldShiftedEnd,
+                                       span.begin - firstSample, span.end - firstSample,
+                                       start, end, rate, "canonical-span-shifted");
+                    }
+                }
+                // end < start 的显式行。
+                const double reversedEnd = start - 0.5;
+                const int64_t oldBegin = secondsToSamplesNearest(start, rate);
+                const int64_t oldEnd = std::max(oldBegin + 1,
+                    secondsToSamplesNearest(reversedEnd, rate));
+                const auto span = canonicalSampleSpan(start, reversedEnd, rate);
+                expectSpanPair(oldBegin, oldEnd, span.begin, span.end, start, reversedEnd, rate,
+                               "canonical-span-reversed");
+            }
+
+            // 旧 import canonical 派生式：起点 0，至少 1 个样本。
+            for (const double duration : { 0.0, 1.0e-9, 1.0e-6, 1.0 / rate, 0.5, 1.0, 100.0 })
+            {
+                const int64_t oldLength = static_cast<int64_t>(std::max<int64_t>(
+                    1, secondsToSamplesNearest(duration, rate)));
+                const auto span = canonicalSampleSpan(0.0, duration, rate);
+                expectSpanPair(0, oldLength, span.begin, span.end - span.begin, 0.0, duration, rate,
+                               "canonical-import-length");
+            }
+        }
+    }
+
+    // 9d. B5 placement 内宿主样本时间：旧 samplesToSeconds 式作参考实现，逐位对拍。
+    {
+        using OpenTune::TimeCoordinate::samplesToSeconds;
+        using OpenTune::PlaybackSampleGeometry::Placement;
+        using OpenTune::PlaybackSampleGeometry::placementTimeAtHostSample;
+        using OpenTune::PlaybackSampleGeometry::placementOutputSeconds;
+
+        constexpr double kRates[] = { 44100.0, 48000.0, 16000.0, 192000.0, 44100.5 };
+        constexpr int64_t kFirstSamples[] = { 0, 1, 15, 4000000000LL };
+        constexpr double kAnchors[] = { 0.0, 1.234567890123, -0.5 };
+
+        for (const double rate : kRates)
+        {
+            for (const int64_t firstSample : kFirstSamples)
+            {
+                Placement placement;
+                placement.playbackRate = rate;
+                placement.playbackBeginSample = firstSample;
+                // 合法 Z：严格大于 A + 383。
+                placement.playbackEndSample = firstSample + 1000;
+
+                const int64_t indices[] = { firstSample,
+                                            firstSample + 1,
+                                            firstSample + 383,
+                                            placement.playbackEndSample - 1 };
+                for (const int64_t hostSample : indices)
+                {
+                    // 旧内联式：samplesToSeconds(i - A, rate) 与 anchor + 同式。
+                    const double oldRelative = samplesToSeconds(hostSample - firstSample, rate);
+                    const double newRelative = placementTimeAtHostSample(placement, hostSample);
+                    expectExact(oldRelative, newRelative, "placement-relative", rate, 0);
+
+                    for (const double anchor : kAnchors)
+                    {
+                        const double oldOutput = anchor + samplesToSeconds(hostSample - firstSample, rate);
+                        const double newOutput = placementOutputSeconds(anchor, placement, hostSample);
+                        if (oldOutput != newOutput)
+                        {
+                            ++gFailures;
+                            std::fprintf(stderr,
+                                         "FAIL placement-output A=%lld i=%lld rate=%.17g anchor=%.17g expected=%.17g actual=%.17g\n",
+                                         static_cast<long long>(firstSample),
+                                         static_cast<long long>(hostSample), rate, anchor,
+                                         oldOutput, newOutput);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 9e. B2 prepared chunk 边界淡变长度：旧 int 式作参考实现，与 TimeCoordinate 入口逐值对拍。
+    {
+        using OpenTune::TimeCoordinate::secondsToSamplesNearest;
+
+        auto oldFadeSamples = [](double rate) {
+            return static_cast<int64_t>(std::max(1, static_cast<int>(rate * 0.008 + 0.5)));
+        };
+        auto newFadeSamples = [](double rate) {
+            return std::max<int64_t>(1, secondsToSamplesNearest(0.008, rate));
+        };
+        auto expectFade = [&](double rate) {
+            const int64_t expected = oldFadeSamples(rate);
+            const int64_t actual = newFadeSamples(rate);
+            if (expected == actual)
+                return;
+            ++gFailures;
+            std::fprintf(stderr, "FAIL chunk-fade rate=%.17g expected=%lld actual=%lld\n",
+                         rate, static_cast<long long>(expected), static_cast<long long>(actual));
+        };
+
+        // 整数率 1..200000 全扫。
+        for (int rate = 1; rate <= 200000; ++rate)
+            expectFade(static_cast<double>(rate));
+
+        constexpr double kRates[] = { 22050.0, 32000.0, 44100.0, 48000.0,
+                                      88200.0, 96000.0, 176400.0, 192000.0 };
+        for (const double rate : kRates)
+            expectFade(rate);
+
+        // 每个 k 的 (k + 0.5) / 0.008 及其 nextafter 邻域。
+        for (int k = 0; k <= 2000; ++k)
+        {
+            const double boundary = (static_cast<double>(k) + 0.5) / 0.008;
+            expectFade(boundary);
+            expectFade(std::nextafter(boundary, -std::numeric_limits<double>::infinity()));
+            expectFade(std::nextafter(boundary, std::numeric_limits<double>::infinity()));
+        }
+
+        expectFade(44100.5);
+        expectFade(48000.25);
     }
 
     // 10. F0 帧时间：唯一入口与原点相位。

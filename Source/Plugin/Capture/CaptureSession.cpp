@@ -347,9 +347,8 @@ void CaptureSession::processBlock(juce::AudioBuffer<float>& buffer,
         const int destStart = static_cast<int>(overlap.begin - blockStart);
         const int overlapNumSamples = static_cast<int>(overlap.end - overlap.begin);
         const int64_t readStartSample = overlap.begin - replacement.placement.offsetSamples;
-        const double outputStartSeconds = replacement.outputAnchorSeconds
-            + TimeCoordinate::samplesToSeconds(
-                overlap.begin - replacement.placement.playbackBeginSample, hostSampleRate);
+        const double outputStartSeconds = PlaybackSampleGeometry::placementOutputSeconds(
+            replacement.outputAnchorSeconds, replacement.placement, overlap.begin);
         bindings_.replaceWithRendered(buffer, destStart, overlapNumSamples,
                                       replacement.source, readStartSample,
                                       outputStartSeconds, hostSampleRate);

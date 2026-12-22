@@ -174,9 +174,7 @@ void RenderWorker::syncStage1QueueLocked(
                            }));
 
     // 有序归并：cache 的 Stage1 队列项按 startSample 升序索引，pending 亦升序；
-    // 单次扫描删除过期项并收集沿用结果，仅在仍有同一内容快照的排队块时沿用
-    // 结果，重排 chunk 不改变 F0。
-    std::shared_ptr<RenderJob::VocoderF0> vocoderF0;
+    // 单次扫描删除过期项，并沿用匹配项的队列位置。
     auto queuedIt = stage1Index_.lower_bound({cache, std::numeric_limits<int64_t>::min()});
     auto pendingIt = pendingJobs.begin();
     while (queuedIt != stage1Index_.end() && queuedIt->first.first == cache)
@@ -186,9 +184,6 @@ void RenderWorker::syncStage1QueueLocked(
             ++pendingIt;
 
         const auto& queued = *queuedIt->second;
-        if (queued.contentSnapshot == templateJob.contentSnapshot)
-            vocoderF0 = queued.vocoderF0;
-
         const bool matches = pendingIt != pendingJobs.end()
             && pendingIt->startSample == startSample
             && queued.endSampleExclusive == pendingIt->endSampleExclusive
@@ -207,8 +202,6 @@ void RenderWorker::syncStage1QueueLocked(
         }
     }
 
-    if (!vocoderF0 && pendingJobs.size() > 1)
-        vocoderF0 = std::make_shared<RenderJob::VocoderF0>();
     for (const auto& pending : pendingJobs)
     {
         const auto existing = stage1Index_.find({cache, pending.startSample});
@@ -216,7 +209,6 @@ void RenderWorker::syncStage1QueueLocked(
         {
             auto& queuedJob = *existing->second;
             queuedJob.contentSnapshot = templateJob.contentSnapshot;
-            queuedJob.vocoderF0 = vocoderF0;
             queuedJob.contentRevision = templateJob.contentRevision;
             queuedJob.audioBuffer = templateJob.audioBuffer;
             queuedJob.audioSampleRate = templateJob.audioSampleRate;
@@ -224,7 +216,6 @@ void RenderWorker::syncStage1QueueLocked(
         }
 
         RenderJob queued = templateJob;
-        queued.vocoderF0 = vocoderF0;
         queued.startSample = pending.startSample;
         queued.endSampleExclusive = pending.endSampleExclusive;
         queued.targetRevision = pending.targetRevision;

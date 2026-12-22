@@ -1836,19 +1836,17 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
         auto conditioning = std::move(conditioningResult).value();
         const int actualFrames = static_cast<int>(conditioning.size() / conditioningConfig.nMels);
 
-        // 单块只用栈上的结果，多块共用本次渲染快照。先在局部完成填隙，
-        // 异常退出时不会把未完成的轨道留给后续块。
-        RenderJob::VocoderF0 localF0;
-        auto& track = coreJob.vocoderF0 ? *coreJob.vocoderF0 : localF0;
+        // 每个 job 只在请求窗口上物化有效 F0 并填隙，结果随 job 结束释放，
+        // 不跨块共享；帧号读取一律以 f0StartFrame 为窗口原点。
+        jassert(f0StartFrame >= 0
+                && f0StartFrame + numF0Frames <= static_cast<int>(pitchCurve->size()));
+        std::vector<float> vocoderPreFill = materializeEffectiveF0Range(
+            *contentSnap, f0StartFrame, f0StartFrame + numF0Frames);
+        std::vector<float> vocoderFilled = vocoderPreFill;
         const auto& erasedRanges = pitchCurve->getErasedRanges();
-        if (track.filled.empty())
-        {
-            auto preFill = materializeEffectiveF0Range(
-                *contentSnap, 0, static_cast<int>(pitchCurve->size()));
-            auto filled = preFill;
-            fillF0GapsForVocoder(filled, erasedRanges);
-            track = {std::move(preFill), std::move(filled)};
-        }
+        fillF0GapsForVocoder(vocoderFilled, f0StartFrame, erasedRanges,
+                             static_cast<int>(pitchCurve->size()),
+                             [&contentSnap](int frame) { return contentSnap->effectiveF0At(frame); });
 
         std::vector<float> vocoderF0(static_cast<size_t>(actualFrames), 0.0f);
         std::vector<float> vocoderUv(static_cast<size_t>(actualFrames), 0.0f);
@@ -1879,10 +1877,10 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
             if (erased != erasedRanges.end() && erased->startFrame <= globalIdx1)
                 continue;
 
-            const auto left = static_cast<size_t>(globalIdx0);
-            const auto right = static_cast<size_t>(globalIdx1);
-            const float f0_0 = track.filled[left];
-            const float f0_1 = track.filled[right];
+            const auto left = static_cast<size_t>(srcIdx0);
+            const auto right = static_cast<size_t>(srcIdx1);
+            const float f0_0 = vocoderFilled[left];
+            const float f0_1 = vocoderFilled[right];
             if (f0_0 > 0.0f && f0_1 > 0.0f)
                 vocoderF0[static_cast<size_t>(i)] =
                     static_cast<float>(std::exp(std::log(f0_0) * (1.0 - frac) + std::log(f0_1) * frac));
@@ -1891,7 +1889,7 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
             else if (f0_1 > 0.0f)
                 vocoderF0[static_cast<size_t>(i)] = f0_1;
 
-            if (track.preFill[left] > 0.0f || track.preFill[right] > 0.0f)
+            if (vocoderPreFill[left] > 0.0f || vocoderPreFill[right] > 0.0f)
                 vocoderUv[static_cast<size_t>(i)] = 1.0f;
         }
 

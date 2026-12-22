@@ -780,9 +780,9 @@ bool OpenTunePlaybackRenderer::processBlock(juce::AudioBuffer<float>& buffer,
             item.placement,
             overlap.begin);
 
-        const double outputStartSeconds = item.semanticAnchorSeconds
-            + TimeCoordinate::samplesToSeconds(overlap.begin - item.placement.playbackBeginSample,
-                                               planSampleRate);
+        jassert(item.placement.playbackRate == planSampleRate);
+        const double outputStartSeconds = PlaybackSampleGeometry::placementOutputSeconds(
+            item.semanticAnchorSeconds, item.placement, overlap.begin);
 
         const PlaybackReadRequest request{item.source,
                                           preparedGlobalIndex,

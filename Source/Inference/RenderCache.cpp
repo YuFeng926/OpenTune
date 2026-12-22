@@ -414,9 +414,17 @@ RenderCache::PreparedOwner RenderCache::buildPrepared(
 
                 // Real FIR support of the continuous canonical signal for this
                 // target chunk. Performance depends on the chunk and its filter
-                // support, never on the total source length.
-                const auto support = preparedResampler_.requiredInputRange(
-                    kSampleRate, targetSr, pc.startSample, pc.endSampleExclusive);
+                // support, never on the total source length. The support only
+                // depends on this chunk's target bounds and the rates, so a
+                // previous prepared chunk with identical bounds already holds
+                // the bit-identical support; skip rebuilding an r8b plan for it.
+                auto prevIt = previous.find(pc.startSample);
+                const bool sameChunkBounds = prevIt != previous.end()
+                    && prevIt->second->endSampleExclusive == pc.endSampleExclusive;
+                const auto support = sameChunkBounds
+                    ? prevIt->second->support
+                    : preparedResampler_.requiredInputRange(
+                        kSampleRate, targetSr, pc.startSample, pc.endSampleExclusive);
                 if (support.empty())
                     continue;
 
@@ -443,10 +451,7 @@ RenderCache::PreparedOwner RenderCache::buildPrepared(
                 // Reuse only when every value dependency of this target chunk is
                 // unchanged: canonical input identity/origin, native halo
                 // identity, and each intersecting edited chunk's PCM/range/version.
-                auto prevIt = previous.find(pc.startSample);
-                if (prevIt != previous.end()
-                    && prevIt->second->endSampleExclusive == pc.endSampleExclusive
-                    && prevIt->second->audio
+                if (sameChunkBounds && prevIt->second->audio
                     && prevIt->second->dependencies == dependencies)
                 {
                     pc.audio = prevIt->second->audio;
@@ -616,7 +621,9 @@ void RenderCache::overlayPreparedAudio(juce::AudioBuffer<float>& destination,
                     dst[destOffset + i] = srcData[i];
             }
         } else {
-            const int fadeSamples = std::max(1, static_cast<int>(targetSampleRate * 0.008 + 0.5));
+            constexpr double kChunkBoundaryFadeSeconds = 0.008;
+            const int64_t fadeSamples = std::max<int64_t>(
+                1, TimeCoordinate::secondsToSamplesNearest(kChunkBoundaryFadeSeconds, targetSampleRate));
             for (int ch = 0; ch < destinationChannels; ++ch) {
                 float* dst = destination.getWritePointer(ch);
                 for (int i = 0; i < copyLen; ++i) {

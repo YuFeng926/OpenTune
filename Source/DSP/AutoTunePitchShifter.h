@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <memory>
 #include <vector>
 
@@ -9,6 +10,18 @@
 #include "AutoTunePeriodDetector.h"
 
 namespace OpenTune {
+
+/// 块内样本索引 → F0 帧号，与旧内联式逐位一致：
+///   clamp(floor(firstSampleFramePhase + i / (sampleRate / f0FrameRate)), 0, numF0Frames - 1)
+/// samplesPerF0Frame 由调用方每块算一次。
+inline int autoTuneFrameAt(int sampleIndex, double firstSampleFramePhase,
+                           double samplesPerF0Frame, int numF0Frames) noexcept
+{
+    return std::clamp(
+        static_cast<int>(std::floor(
+            firstSampleFramePhase + static_cast<double>(sampleIndex) / samplesPerF0Frame)),
+        0, numF0Frames - 1);
+}
 
 /// Per-sample pitch correction with floating-point cycle resampling.
 ///

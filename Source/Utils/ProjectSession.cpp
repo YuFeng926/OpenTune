@@ -370,12 +370,10 @@ static WindowedCanonicalAudio windowCanonicalAudio(
     const double canonicalRate = prepared.canonicalSampleRate;
     // 与 prepareImport 保持相同的最小存储长度：正时长窗口至少保留一个
     // canonical 样本。全覆盖由 cropCanonicalRange 共享 prepared 存储；秒值保持原样。
-    const int64_t canonicalBegin =
-        TimeCoordinate::secondsToSamplesNearest(sourceWindow.sourceStartSeconds, canonicalRate)
-        - prepared.canonicalFirstSample;
-    const int64_t canonicalEnd = std::max(canonicalBegin + 1,
-        TimeCoordinate::secondsToSamplesNearest(sourceWindow.sourceEndSeconds, canonicalRate)
-        - prepared.canonicalFirstSample);
+    const auto canonicalSpan = PlaybackSampleGeometry::canonicalSampleSpan(
+        sourceWindow.sourceStartSeconds, sourceWindow.sourceEndSeconds, canonicalRate);
+    const int64_t canonicalBegin = canonicalSpan.begin - prepared.canonicalFirstSample;
+    const int64_t canonicalEnd = canonicalSpan.end - prepared.canonicalFirstSample;
     return {cropCanonicalRange(prepared.canonicalAudioBuffer, canonicalBegin, canonicalEnd),
             canonicalBegin};
 }

@@ -42,15 +42,6 @@ struct RenderJob
 
     // 领取瞬间的 lane 代际：撤租后到达的旧 job 不能用撤租后的新代际冒充合法发布。
     uint64_t leaseEpochAtClaim{0};
-
-    // 同一 Stage1 内容快照的多个块共享。仅该队列的单个 worker 在首次
-    // Vocoder 渲染时填入完整结果，之后只读，随最后一个 job 一起释放。
-    struct VocoderF0
-    {
-        std::vector<float> preFill;
-        std::vector<float> filled;
-    };
-    std::shared_ptr<VocoderF0> vocoderF0;
 };
 
 } // namespace OpenTune

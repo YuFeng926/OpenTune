@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 #include <cassert>
+#include <cstdint>
 
 namespace OpenTune {
 
@@ -43,6 +44,14 @@ inline std::vector<F0FrameRange> mergeFrameRanges(std::vector<F0FrameRange> rang
             merged.push_back(range);
     }
     return merged;
+}
+
+/** torchfcpe Wav2MelModule 的输出帧数契约：N // hop + 1（N 为推理采样率 16 kHz 下的样本数）。
+ *  FCPEExtractor 的 mel 行数规整与导入 F0 诊断的期望帧数共用此式；hop 必须是正的分析 hop。 */
+inline int inferenceFrameCountForSamples(int64_t sampleCount, int hopSize) noexcept
+{
+    assert(hopSize > 0);
+    return static_cast<int>(sampleCount / hopSize + 1);
 }
 
 class F0Timeline {
