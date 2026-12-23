@@ -1950,7 +1950,10 @@ void OpenTuneAudioProcessorEditor::timerCallback()
         &contentRoot_, appPreferences_,
         processorRef_.getProcessingPreferenceRuntimeOperations(),
         [this] { syncSharedAppPreferences(); },
-        processorRef_.takeOriginalF0FailureEvents());
+        processorRef_.takeOriginalF0FailureEvents(),
+        [processor = &processorRef_](const ContentKey& key) {
+            processor->retryOriginalF0(key);
+        });
 
     // 离散产品状态：唯一一次消费（processor 位 | 编辑器本地位）；稳态（无置位）零查询。
     const std::uint32_t dirty = processorRef_.consumeEditorDiscreteDirty()

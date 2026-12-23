@@ -360,6 +360,10 @@ public:
 
     bool requestContentRefresh(const ContentRefreshRequest& request);
 
+    /** 重试一次失败的原曲 F0：非 ARA 走 requestContentRefresh，ARA 回到
+        DocumentController 的 Read 入口。仅由用户确认切到 CPU 后调用。 */
+    bool retryOriginalF0(const ContentKey& contentKey);
+
 private:
     static BusesProperties makeBuses();
 

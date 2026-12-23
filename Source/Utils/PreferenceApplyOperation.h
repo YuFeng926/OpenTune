@@ -19,6 +19,7 @@ namespace OpenTune {
  * Message thread: construction, prepare, begin, advance and the static apply. The runtime completion
  * callback may come from any thread: it only records its fact in shared state and calls wake; it never
  * touches the preferences or the operation. Destroying the operation does not wait for that callback.
+ * The static apply forwards onRuntimeCompletion on the runtime's delivery thread.
  */
 class PreferenceApplyOperation
 {

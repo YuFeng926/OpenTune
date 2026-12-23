@@ -1,7 +1,17 @@
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN 1
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX 1
+#endif
+#endif
+
 #include "Audio/NotePitchAudition.h"
 #include "DSP/ResamplingManager.h"
 #include "Utils/NoteAudition.h"
 #include "Utils/TimeCoordinate.h"
+#include "CDSPResampler.h"
 
 #include <algorithm>
 #include <array>
@@ -9,10 +19,12 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <mutex>
 #include <new>
 #include <thread>
 #include <type_traits>
+#include <utility>
 
 namespace OpenTune {
 // The local route must read the prepared rate under controlMutex_; taking a plain
@@ -86,6 +98,151 @@ std::vector<float> render(const juce::AudioBuffer<float>& source, double origin,
                                             outputSampleRate, f0.data(),
                                             static_cast<int>(f0.size()),
                                             hop, f0SampleRate, origin);
+}
+
+void runSharedSrcCancellationContract()
+{
+    OpenTune::ResamplingManager resampler;
+    std::vector<float> input(48000, 0.25f);
+    std::atomic<bool> stop{true};
+    expect(resampler.resample(input.data(), input.size(), 48000.0, 44100.0, &stop).empty(),
+           "shared SRC cancellation must return empty before allocation");
+    stop.store(false, std::memory_order_release);
+    const auto output = resampler.resample(input.data(), input.size(), 48000.0, 44100.0, &stop);
+    const auto expectedLength = static_cast<size_t>(
+        OpenTune::TimeCoordinate::sampleRateProject(48000, 48000.0, 44100.0));
+    expect(!output.empty() && output.size() == expectedLength,
+           "shared SRC full-clip output length must equal projected samples");
+}
+
+// Reference copy of the private r8b implementation removed from NotePitchAudition.
+// Tests keep it only as the value-by-value oracle for the shared ResamplingManager.
+constexpr int kLegacyResampleInputBlockSamples = 4096;
+
+std::vector<float> legacyResampleMono(const float* input, size_t inputLength,
+                                      int inputSR, int targetSR,
+                                      const std::atomic<bool>* stopRequested)
+{
+    if (input == nullptr || inputLength == 0 || inputSR <= 0 || targetSR <= 0)
+        return {};
+    const auto cancelled = [stopRequested]() {
+        return stopRequested != nullptr
+            && stopRequested->load(std::memory_order_relaxed);
+    };
+    if (cancelled())
+        return {};
+    if (inputSR == targetSR)
+        return {input, input + inputLength};
+
+    int outputLength = static_cast<int>(std::min<int64_t>(
+        OpenTune::TimeCoordinate::sampleRateProject(static_cast<int64_t>(inputLength),
+                                                    static_cast<double>(inputSR),
+                                                    static_cast<double>(targetSR)),
+        static_cast<int64_t>(std::numeric_limits<int>::max())));
+    if (outputLength <= 0)
+        outputLength = 1;
+
+    r8b::CDSPResampler24 resampler(
+        static_cast<double>(inputSR), static_cast<double>(targetSR),
+        kLegacyResampleInputBlockSamples);
+    std::vector<double> inputBlock(static_cast<size_t>(kLegacyResampleInputBlockSamples));
+    std::vector<float> output(static_cast<size_t>(outputLength));
+    size_t inputOffset = 0;
+    int outputOffset = 0;
+
+    while (outputOffset < outputLength)
+    {
+        if (cancelled())
+            return {};
+
+        const int inputCount = inputOffset < inputLength
+            ? static_cast<int>(std::min<size_t>(
+                inputBlock.size(), inputLength - inputOffset))
+            : kLegacyResampleInputBlockSamples;
+        if (inputOffset < inputLength)
+        {
+            for (int i = 0; i < inputCount; ++i)
+                inputBlock[static_cast<size_t>(i)] =
+                    static_cast<double>(input[inputOffset + static_cast<size_t>(i)]);
+            inputOffset += static_cast<size_t>(inputCount);
+        }
+        else
+        {
+            std::fill(inputBlock.begin(), inputBlock.end(), 0.0);
+        }
+
+        double* resampled = nullptr;
+        const int resampledCount = resampler.process(
+            inputBlock.data(), inputCount, resampled);
+        if (cancelled())
+            return {};
+
+        const int copyCount = std::min(outputLength - outputOffset, resampledCount);
+        for (int i = 0; i < copyCount; ++i)
+        {
+            if ((i & 0xFFF) == 0 && cancelled())
+                return {};
+            output[static_cast<size_t>(outputOffset + i)] =
+                static_cast<float>(resampled[i]);
+        }
+        outputOffset += copyCount;
+    }
+
+    return output;
+}
+
+void runResampleOracleContract()
+{
+    const std::pair<int, int> rates[] = {
+        { 44100, 44100 }, { 44100, 48000 }, { 48000, 44100 }, { 16000, 44100 },
+        { 22050, 48000 }, { 44100, 16000 }, { 44100, 96000 }, { 96000, 44100 },
+        { 32000, 48000 }
+    };
+    const size_t lengths[] = { 1, 100, 4095, 4096, 4097, 8192, 10000, 44100 };
+
+    for (const auto& rate : rates)
+    {
+        for (const size_t length : lengths)
+        {
+            std::vector<float> input(length, 0.0f);
+            for (size_t i = 0; i < length; ++i)
+                input[i] = static_cast<float>(0.25 * std::sin(
+                    juce::MathConstants<double>::twoPi * 997.0 * static_cast<double>(i)
+                    / static_cast<double>(rate.first)));
+            if (length > 7)
+                input[length / 3] += 1.0f;
+
+            const auto reference = legacyResampleMono(
+                input.data(), input.size(), rate.first, rate.second, nullptr);
+            OpenTune::ResamplingManager manager;
+            const auto actual = manager.resample(
+                input.data(), input.size(), static_cast<double>(rate.first),
+                static_cast<double>(rate.second));
+
+            expect(reference.size() == actual.size(),
+                   "shared SRC output length must match the removed private implementation");
+            const size_t compared = std::min(reference.size(), actual.size());
+            float maxDiff = 0.0f;
+            for (size_t i = 0; i < compared; ++i)
+                maxDiff = std::max(maxDiff, std::abs(reference[i] - actual[i]));
+            expect(maxDiff == 0.0f,
+                   "shared SRC samples must match the removed private implementation");
+        }
+    }
+
+    {
+        std::vector<float> input(48000, 0.25f);
+        std::atomic<bool> stop{ true };
+        expect(legacyResampleMono(input.data(), input.size(), 48000, 44100, &stop).empty(),
+               "removed private implementation cancellation must return empty");
+        OpenTune::ResamplingManager manager;
+        expect(manager.resample(input.data(), input.size(), 48000.0, 44100.0, &stop).empty(),
+               "shared SRC cancellation must match the removed private implementation");
+        expect(legacyResampleMono(input.data(), input.size(), 48000, 48000, &stop).empty(),
+               "removed private implementation equal-rate cancellation must return empty");
+        expect(manager.resample(input.data(), input.size(), 48000.0, 48000.0, &stop).empty(),
+               "shared SRC equal-rate cancellation must match the removed private implementation");
+    }
 }
 } // namespace
 
@@ -821,6 +978,8 @@ void runNoteAuditionTests()
 int main()
 {
     runNoteAuditionTests();
+    runSharedSrcCancellationContract();
+    runResampleOracleContract();
 
     auto source = makeSineSource(8000);
 
@@ -860,6 +1019,31 @@ int main()
     const auto longSource = makeSineSource(16000);
     expect(render(longSource, 0, 63, 0.64, 0.70).empty(),
            "start past the F0 track end has no covering frame");
+
+    // Returned preview PCM is already at the target output rate; no callback-time
+    // conversion is needed.
+    {
+        constexpr double sourceRate = 44100.0;
+        constexpr double outputRate = 48000.0;
+        juce::AudioBuffer<float> previewSource(1, 44100);
+        for (int i = 0; i < previewSource.getNumSamples(); ++i) {
+            const double phase = juce::MathConstants<double>::twoPi * 200.0 * i / sourceRate;
+            previewSource.setSample(0, i, static_cast<float>(0.3 * std::sin(phase)));
+        }
+        std::array<float, 100> f0{};
+        f0[5] = 200.0f;
+        const auto preview = OpenTune::renderNotePitchPreview(
+            previewSource, sourceRate, 0.0, 1.0, 300.0f, outputRate,
+            f0.data(), static_cast<int>(f0.size()), 441, sourceRate, 0.0);
+        const auto expectedSamples = static_cast<size_t>(
+            OpenTune::TimeCoordinate::sampleRateProject(44100, sourceRate, outputRate));
+        expect(preview.size() == expectedSamples,
+               "target-rate preview PCM length must equal projected output samples");
+        expect(!preview.empty()
+                   && std::any_of(preview.begin(), preview.end(),
+                                  [](float sample) { return sample != 0.0f; }),
+               "target-rate preview PCM must contain non-zero samples");
+    }
 
     using Probe = OpenTune::AuditionRealtimeTestAccess;
     for (const bool playing : {false, true}) {

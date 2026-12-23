@@ -4684,6 +4684,38 @@ bool OpenTuneAudioProcessor::requestContentRefresh(const OpenTuneAudioProcessor:
     return true;
 }
 
+bool OpenTuneAudioProcessor::retryOriginalF0(const ContentKey& contentKey)
+{
+    jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
+    if (!contentKey.isValid())
+        return false;
+
+#if JucePlugin_Enable_ARA
+    if (contentKey.domainKind == DomainKind::ARAAudioModification)
+    {
+        auto* documentController = getDocumentController();
+        if (documentController == nullptr)
+            return false;
+
+        const auto projections =
+            documentController->getPlaybackRegionProjectionsForContentKey(contentKey);
+        for (const auto& projection : projections)
+        {
+            if (projection.playbackRegion == nullptr)
+                continue;
+            return documentController->requestReadAudioForPlaybackRegion(
+                projection.playbackRegion) >= 0;
+        }
+        return false;
+    }
+#endif
+
+    ContentRefreshRequest request;
+    request.contentKey = contentKey;
+    request.preserveCorrectionsOutsideChangedRange = true;
+    return requestContentRefresh(request);
+}
+
 void OpenTuneAudioProcessor::updateContentKeyFromOriginalF0(ContentKey key)
 {
     auto snap = getContentSnapshot(key);

@@ -2300,6 +2300,18 @@ if(OPENTUNE_BUILD_TESTS)
         juce::juce_core)
     add_test(NAME PreferenceApplyOperationTests COMMAND OpenTunePreferenceApplyOperationTests)
 
+    # GPU inference failure prompt policy: retry only after a live runtime switch.
+    add_executable(OpenTuneGpuInferenceFailurePromptTests
+        Tests/GpuInferenceFailurePromptTests.cpp
+    )
+    target_include_directories(OpenTuneGpuInferenceFailurePromptTests
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
+    target_link_libraries(OpenTuneGpuInferenceFailurePromptTests PRIVATE
+        OpenTune
+        OpenTuneResources
+        juce::juce_gui_basics)
+    add_test(NAME GpuInferenceFailurePromptTests COMMAND OpenTuneGpuInferenceFailurePromptTests)
+
     # Product-level project operation: the prepare/worker/commit/admission lifecycle shared by the editor
     # and the Control API's project jobs.
     add_executable(OpenTuneProjectOperationTests

@@ -2376,6 +2376,51 @@ bool testArrangementRevisionOwnership()
     return ok;
 }
 
+bool testRetryOriginalF0DispatchesStandaloneRefresh()
+{
+    using namespace OpenTune;
+    ProcessorFixture fixture;
+    auto& processor = fixture.processor;
+
+    const ContentKey invalid;
+    if (!expect(!processor.retryOriginalF0(invalid),
+                "retryOriginalF0 must reject an invalid content key")) return false;
+
+    auto* repository = processor.getStandaloneContentRepository();
+    if (!expect(repository != nullptr, "standalone content repository is available")) return false;
+    const auto key = repository->createClip();
+    auto* content = repository->findClip(key);
+    if (!expect(content != nullptr, "created standalone clip exists")) return false;
+    auto audio = std::make_shared<juce::AudioBuffer<float>>(1, 4410);
+    audio->clear();
+    content->applyAudioBuffer(audio, 44100.0);
+    content->applyOriginalF0State(OriginalF0State::Failed);
+
+    auto& extraction = PluginProcessorARALifecycleTestAccess::extraction(processor);
+    juce::WaitableEvent fenceStarted;
+    juce::WaitableEvent releaseFence;
+    const auto fence = extraction.submit(
+        { { DomainKind::StandaloneClip, 999, 0 } },
+        [&](const auto&) {
+            fenceStarted.signal();
+            releaseFence.wait();
+            return F0ExtractionService::Result{};
+        },
+        [](F0ExtractionService::Result&&) {});
+    if (!expect(fence == F0ExtractionService::SubmitResult::Accepted,
+                "enqueue F0 worker fence before retry")) return false;
+    fenceStarted.wait();
+
+    const bool retried = processor.retryOriginalF0(key);
+    const auto snapshot = processor.getContentSnapshot(key);
+    const bool extracting = snapshot && snapshot->originalF0State == OriginalF0State::Extracting;
+    extraction.cancel(F0RequestKey{key});
+    releaseFence.signal();
+
+    if (!expect(retried, "retryOriginalF0 must dispatch the standalone refresh path")) return false;
+    return expect(extracting, "retryOriginalF0 must enter Extracting synchronously");
+}
+
 } // namespace
 
 int main()
@@ -2416,7 +2461,8 @@ int main()
         && testProjectAnalysisFileAndSessionRoundTrip()
         && testProjectPersistencePitchOriginRoundTrip()
         && testProjectPersistenceLegacyPitchShiftBaseF0Migration()
-        && testProjectSwitchDropsQueuedF0Completion();
+        && testProjectSwitchDropsQueuedF0Completion()
+        && testRetryOriginalF0DispatchesStandaloneRefresh();
     if (!passed)
         std::cerr << "StandaloneArrangementMoveTests failed\n";
     return passed ? 0 : 1;

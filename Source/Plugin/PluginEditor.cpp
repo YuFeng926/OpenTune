@@ -947,7 +947,10 @@ void OpenTuneAudioProcessorEditor::showOriginalF0Failures(std::deque<OriginalF0F
     showOriginalF0FailureEvents(
         &contentRoot_, appPreferences_,
         processorRef_.getProcessingPreferenceRuntimeOperations(),
-        [this] { syncSharedAppPreferences(); }, events);
+        [this] { syncSharedAppPreferences(); }, events,
+        [processor = &processorRef_](const ContentKey& key) {
+            processor->retryOriginalF0(key);
+        });
 }
 
 #if JucePlugin_Enable_ARA
