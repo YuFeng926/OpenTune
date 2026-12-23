@@ -707,7 +707,7 @@ void F0ExtractionService::executeAraTask(F0InferenceService& inference, const Ar
     std::string actualBackend;
     auto extraction = inference.extractF0ForAnalysis(
         data.data(), data.size(), sampleRate, task.owner, config, frozen.model,
-        result.hopSize, result.f0SampleRate, actualBackend);
+        result.hopSize, result.f0SampleRate, actualBackend, &result.gpuInferenceFailed);
     if (!extraction.ok()) {
         result.errorMessage = extraction.error().fullMessage();
         if (extraction.error().code == ErrorCode::OperationCancelled)

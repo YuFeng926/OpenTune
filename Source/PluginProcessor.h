@@ -994,8 +994,10 @@ public:
                            juce::String description);
     bool setContentDetectedKey(ContentKey key, const DetectedKey& detectedKey);
     bool setContentOriginalF0State(ContentKey key, OriginalF0State state);
-    bool setContentOriginalF0FailureReason(ContentKey key, std::string reason);
-    void recordOriginalF0FailureEvent(ContentKey key, const juce::String& reason);
+    bool setContentOriginalF0FailureReason(ContentKey key, std::string reason,
+                                           bool gpuInferenceFailed = false);
+    void recordOriginalF0FailureEvent(ContentKey key, const juce::String& reason,
+                                      bool gpuInferenceFailed = false);
     std::deque<OriginalF0FailureEvent> takeOriginalF0FailureEvents();
     bool applyContentPitchShiftState(ContentKey key, const PitchShiftEditState& state);
     PitchShiftEditAction* commitPitchShiftEdit(

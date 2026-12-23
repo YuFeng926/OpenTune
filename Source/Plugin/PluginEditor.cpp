@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "Editor/ConfirmDialogContent.h"
+#include "Editor/GpuInferenceFailurePrompt.h"
 #include "Editor/AboutDialogContent.h"
 #include "Editor/Preferences/SharedPreferencePages.h"
 #include "Editor/Preferences/TabbedPreferencesDialog.h"
@@ -943,17 +944,10 @@ void OpenTuneAudioProcessorEditor::syncPresentedContentRevisions(ContentKey key,
 
 void OpenTuneAudioProcessorEditor::showOriginalF0Failures(std::deque<OriginalF0FailureEvent> events)
 {
-    for (const auto& event : events) {
-        const auto reason = event.reason.isNotEmpty() ? event.reason : LOC(kOriginalF0FailureReasonUnavailable);
-        const auto summary = Loc::format(LOC(kOriginalF0FailureDetail),
-            juce::String(static_cast<juce::int64>(event.contentKey.objectId)),
-            getDomainKindName(event.contentKey.domainKind), reason);
-        OpenTune::ConfirmDialogContent::showDiagnostic(
-            &contentRoot_, LOC(kOriginalF0FailureTitle), summary,
-            AppLogger::makeDiagnosticText("OriginalF0/FCPE domain="
-                + juce::String(getDomainKindName(event.contentKey.domainKind)) + " contentKey="
-                + juce::String(static_cast<juce::int64>(event.contentKey.objectId)), reason));
-    }
+    showOriginalF0FailureEvents(
+        &contentRoot_, appPreferences_,
+        processorRef_.getProcessingPreferenceRuntimeOperations(),
+        [this] { syncSharedAppPreferences(); }, events);
 }
 
 #if JucePlugin_Enable_ARA

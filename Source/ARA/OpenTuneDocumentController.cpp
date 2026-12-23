@@ -2387,7 +2387,8 @@ void OpenTuneDocumentController::commitF0Completion(const AraF0Target& target, c
     if (!result.errorMessage.empty())
     {
         mod->applyOriginalF0State(OriginalF0State::Failed);
-        applyOriginalF0FailureReasonToModification(target.key, result.errorMessage);
+        applyOriginalF0FailureReasonToModification(target.key, result.errorMessage,
+                                                   result.gpuInferenceFailed);
         AppLogger::error("ARA-F0: extraction failed reason=" + juce::String(result.errorMessage));
         return;
     }
@@ -3058,14 +3059,14 @@ bool OpenTuneDocumentController::applyOriginalF0StateToModification(const Conten
 }
 
 bool OpenTuneDocumentController::applyOriginalF0FailureReasonToModification(
-    const ContentKey& key, std::string reason)
+    const ContentKey& key, std::string reason, bool gpuInferenceFailed)
 {
     jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
     auto* mod = findAudioModificationByContentKey(key);
     if (mod == nullptr || !mod->hasContentState()) return false;
     mod->applyOriginalF0FailureReason(std::move(reason));
     pendingF0FailureEvents_.push_back({key,
-        juce::String(mod->content->analysis.originalF0FailureReason)});
+        juce::String(mod->content->analysis.originalF0FailureReason), gpuInferenceFailed});
     if (mod->audioModification != nullptr)
         mod->audioModification->notifyContentChanged(
             juce::ARAContentUpdateScopes::tuningIsAffected(), true);

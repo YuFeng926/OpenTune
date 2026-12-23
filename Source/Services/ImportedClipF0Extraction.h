@@ -103,7 +103,8 @@ inline bool extractOriginalF0ForImportedClip(F0InferenceService& f0Service,
         inferenceFrameCountForSamples(resampledSampleCount, hopSize);
 
     auto extraction = f0Service.extractF0(src, static_cast<size_t>(numSamples),
-                                          static_cast<int>(internalSampleRate), runOwnerState);
+                                          static_cast<int>(internalSampleRate), runOwnerState,
+                                          &out.gpuInferenceFailed);
     if (!extraction.ok()) {
         errorMessage = extraction.error().fullMessage();
         return false;

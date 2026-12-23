@@ -336,7 +336,8 @@ public:
     bool applyPitchShiftStateToModification(const ContentKey& key, const PitchShiftEditState& state);
     bool applyDetectedKeyToModification(const ContentKey& key, const DetectedKey& detectedKey);
     bool applyOriginalF0StateToModification(const ContentKey& key, const OriginalF0State& state);
-    bool applyOriginalF0FailureReasonToModification(const ContentKey& key, std::string reason);
+    bool applyOriginalF0FailureReasonToModification(const ContentKey& key, std::string reason,
+                                                    bool gpuInferenceFailed = false);
 
 private:
     PlaybackRegion* findPlaybackRegion(juce::ARAPlaybackRegion* playbackRegion);

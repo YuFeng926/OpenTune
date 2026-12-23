@@ -91,6 +91,7 @@ struct AraF0Result {
     std::vector<float> f0;
     std::vector<float> energy;
     std::string errorMessage;
+    bool gpuInferenceFailed{false};
 };
 
 // The flight index and the revocation set belong to one DC and are accessed
@@ -134,6 +135,7 @@ public:
         double firstVoicedTimeSeconds{-1.0};
         int firstVoicedFrame{-1};
         int expectedInferenceFrameCount{0};
+        bool gpuInferenceFailed{false};
     };
 
     using ExecuteFn = std::function<Result(const std::shared_ptr<F0RunOwnerState>&)>;

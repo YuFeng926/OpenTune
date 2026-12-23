@@ -59,7 +59,7 @@ ModelFactory::F0ExtractorResult ModelFactory::createF0Extractor(
     }
 
     try {
-        // Every session for this extraction, including the CPU retry, uses these same weights.
+        // The session for this extraction uses these weights.
         juce::MemoryBlock weights;
         if (!model.file.loadFileAsData(weights)) {
             return F0ExtractorResult::failure(ErrorCode::ModelLoadFailed,
@@ -89,34 +89,9 @@ ModelFactory::F0ExtractorResult ModelFactory::createF0Extractor(
         AppLogger::info("[ModelFactory] Loaded F0 model (" + backendStr + "): " + juce::String(modelPath));
 
         switch (type) {
-            case F0ModelType::FCPE: {
-                // One-shot CPU retry support for runtime DirectML Run failure
-                // (Windows only). Factory builds a pure-CPU session without
-                // recursing into GPU fallback (forceCpu = true), and preserves
-                // the existing CPU fallback on initial creation failure.
-                std::function<std::unique_ptr<Ort::Session>()> cpuSessionFactory;
-#if defined(_WIN32)
-                if (gpuMode) {
-                    cpuSessionFactory = [weights = std::move(weights), &env, type]() {
-                        bool cpuGpuMode = false;
-                        try {
-                            auto cpuOptions = createF0SessionOptions(type, cpuGpuMode, {});
-                            return std::make_unique<Ort::Session>(env, weights.getData(), weights.getSize(), cpuOptions);
-                        } catch (const std::exception& e) {
-                            AppLogger::error("[ModelFactory] CPU session factory failed: "
-                                + juce::String(e.what()));
-                            return std::unique_ptr<Ort::Session>(nullptr);
-                        } catch (...) {
-                            AppLogger::error("[ModelFactory] CPU session factory failed with unknown exception");
-                            return std::unique_ptr<Ort::Session>(nullptr);
-                        }
-                    };
-                }
-#endif
+            case F0ModelType::FCPE:
                 return F0ExtractorResult::success(
-                    std::make_unique<FCPEExtractor>(std::move(session), resampler,
-                                                    std::move(cpuSessionFactory), gpuMode));
-            }
+                    std::make_unique<FCPEExtractor>(std::move(session), resampler, gpuMode));
         }
 
         return F0ExtractorResult::failure(ErrorCode::InvalidModelType,

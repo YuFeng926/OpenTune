@@ -883,6 +883,7 @@ set(OPENTUNE_COMMON_SOURCES
         Source/Editor/OnboardingOverlayComponent.h
         Source/Editor/PitchShiftDialogContent.h
         Source/Editor/ConfirmDialogContent.h
+        Source/Editor/GpuInferenceFailurePrompt.h
         Source/Editor/AboutDialogContent.h
         Source/Editor/ShortcutCaptureDialogContent.h
         Source/Editor/ComponentListenerSubscription.h

@@ -40,6 +40,7 @@
 #include "Utils/PitchShiftEditAction.h"
 #include "Editor/PitchShiftDialogContent.h"
 #include "Editor/ConfirmDialogContent.h"
+#include "Editor/GpuInferenceFailurePrompt.h"
 #include "Editor/AboutDialogContent.h"
 #include "Editor/ComponentListenerSubscription.h"
 #include "StandaloneAudioDeviceSync.h"
@@ -1945,23 +1946,11 @@ void OpenTuneAudioProcessorEditor::timerCallback()
 // Playhead position: each component reads presented position from PlayHeadState projection
     transportBar_.setPositionSeconds(currentPositionSeconds);
 
-    for (const auto& f0FailureEvent : processorRef_.takeOriginalF0FailureEvents()) {
-        const auto reason = f0FailureEvent.reason.isNotEmpty()
-            ? f0FailureEvent.reason
-            : LOC(kOriginalF0FailureReasonUnavailable);
-        const auto summary = Loc::format(
-            LOC(kOriginalF0FailureDetail),
-            juce::String(static_cast<juce::int64>(f0FailureEvent.contentKey.objectId)),
-            getDomainKindName(f0FailureEvent.contentKey.domainKind), reason);
-        ConfirmDialogContent::showDiagnostic(
-            &contentRoot_, LOC(kOriginalF0FailureTitle), summary,
-            AppLogger::makeDiagnosticText(
-                "OriginalF0/FCPE domain="
-                    + juce::String(getDomainKindName(f0FailureEvent.contentKey.domainKind))
-                    + " contentKey="
-                    + juce::String(static_cast<juce::int64>(f0FailureEvent.contentKey.objectId)),
-                reason));
-    }
+    showOriginalF0FailureEvents(
+        &contentRoot_, appPreferences_,
+        processorRef_.getProcessingPreferenceRuntimeOperations(),
+        [this] { syncSharedAppPreferences(); },
+        processorRef_.takeOriginalF0FailureEvents());
 
     // 离散产品状态：唯一一次消费（processor 位 | 编辑器本地位）；稳态（无置位）零查询。
     const std::uint32_t dirty = processorRef_.consumeEditorDiscreteDirty()

@@ -11,7 +11,7 @@ namespace OpenTune {
  * 钢琴琴键试听 - 为 PianoRoll 组件提供按键预览声音。
  *
  * MIDI 21-108（88 键）每音对应一个 MP3 采样，从 BinaryData 加载，
- * 直接按索引播放，无需变调。音频混入 processBlock 的输出缓冲区。
+ * 按解码器真实采样率换算播放率后播放。音频混入 processBlock 的输出缓冲区。
  *
  * 线程安全：noteOn/noteOff 由消息线程调用，mixIntoBuffer 由音频线程调用。
  * 通过无锁 FIFO 传递事件，单生产者单消费者。
@@ -31,7 +31,6 @@ public:
     void mixIntoBuffer(juce::AudioBuffer<float>& output, int numSamples, double sampleRate);
 private:
     static constexpr int kMaxVoices = 8;
-    static constexpr double kSampleRate = 44100.0;
     static constexpr float kReleaseTimeSeconds = 0.05f;
     static constexpr int kEventBufferSize = 64;
     static constexpr int kMidiMin = 21;
@@ -40,6 +39,7 @@ private:
 
     struct Sample {
         juce::AudioBuffer<float> pcm;
+        double sourceSampleRate = 0.0;  // 解码器报告的真实采样率
         int onsetSample = 0;  // 首个有效振幅位置，跳过静音前导
     };
 

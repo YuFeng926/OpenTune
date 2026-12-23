@@ -37,6 +37,8 @@ void PianoKeyAudition::loadSamples()
 
         const int idx = midi - kMidiMin;
         auto& smp = samples_[static_cast<size_t>(idx)];
+        smp.sourceSampleRate = reader->sampleRate;
+        jassert(smp.sourceSampleRate > 0.0);
         smp.pcm.setSize(1, static_cast<int>(reader->lengthInSamples));
         reader->read(&smp.pcm, 0, static_cast<int>(reader->lengthInSamples), 0, true, true);
 
@@ -113,7 +115,7 @@ void PianoKeyAudition::startVoice(int midiNote, double sampleRate)
     target->midiNote = midiNote;
     target->sampleIndex = sampleIdx;
     target->position = static_cast<double>(smp.onsetSample);
-    target->playbackRate = kSampleRate / sampleRate;
+    target->playbackRate = smp.sourceSampleRate / sampleRate;
     target->gain = 0.7f;
     target->releasing = false;
     target->releaseGain = 1.0f;

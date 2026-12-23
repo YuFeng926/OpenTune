@@ -1177,7 +1177,7 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
                         const int numSamples = audio->getNumSamples();
                         auto extraction = f0Svc->extractF0(
                             src, static_cast<size_t>(numSamples),
-                            static_cast<int>(sr), runOwnerState);
+                            static_cast<int>(sr), runOwnerState, &result.gpuInferenceFailed);
                         if (!extraction.ok()) {
                             result.errorMessage = extraction.error().fullMessage();
                             return result;
@@ -1208,7 +1208,8 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
                                     segContentKey, nullptr,
                                     OriginalF0State::Failed,
                                     reason);
-                                recordOriginalF0FailureEvent(segContentKey, juce::String(reason));
+                                recordOriginalF0FailureEvent(segContentKey, juce::String(reason),
+                                    result.gpuInferenceFailed);
                                 scheduleCaptureAdvanceOnMessageThread();
                                 return;
                             }
@@ -1244,7 +1245,8 @@ void OpenTuneAudioProcessor::initializeRuntimeStateOnce()
                                 segContentKey, nullptr, OriginalF0State::Failed, reason);
                             scheduleCaptureAdvanceOnMessageThread();
                         }
-                        recordOriginalF0FailureEvent(segContentKey, juce::String(reason));
+                        recordOriginalF0FailureEvent(segContentKey, juce::String(reason),
+                            result.gpuInferenceFailed);
                     });
                 if (submitResult != F0ExtractionService::SubmitResult::Accepted
                     && submitResult != F0ExtractionService::SubmitResult::AlreadyInProgress
@@ -4538,7 +4540,8 @@ bool OpenTuneAudioProcessor::requestContentRefresh(const OpenTuneAudioProcessor:
                     capturedRequest.contentKey,
                     result.errorMessage.empty()
                         ? "F0 extraction failed without an error detail"
-                        : result.errorMessage);
+                        : result.errorMessage,
+                    result.gpuInferenceFailed);
                 return;
             }
 
@@ -4659,7 +4662,8 @@ bool OpenTuneAudioProcessor::requestContentRefresh(const OpenTuneAudioProcessor:
                 capturedRequest.contentKey,
                 result.errorMessage.empty()
                     ? "F0 completion dispatcher rejected the result without an error detail"
-                    : result.errorMessage);
+                    : result.errorMessage,
+                result.gpuInferenceFailed);
         });
 
     if (submitResult != F0ExtractionService::SubmitResult::Accepted) {
@@ -6055,7 +6059,8 @@ bool OpenTuneAudioProcessor::setContentOriginalF0State(ContentKey key, OriginalF
     return ok;
 }
 
-bool OpenTuneAudioProcessor::setContentOriginalF0FailureReason(ContentKey key, std::string reason)
+bool OpenTuneAudioProcessor::setContentOriginalF0FailureReason(ContentKey key, std::string reason,
+                                                               bool gpuInferenceFailed)
 {
 #if JucePlugin_Build_Standalone
     jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
@@ -6066,7 +6071,7 @@ bool OpenTuneAudioProcessor::setContentOriginalF0FailureReason(ContentKey key, s
         case DomainKind::StandaloneClip: {
             auto* clip = standaloneContentRepository_->findClip(key);
             if (!clip) return false;
-            recordOriginalF0FailureEvent(key, juce::String(reason));
+            recordOriginalF0FailureEvent(key, juce::String(reason), gpuInferenceFailed);
             clip->applyOriginalF0FailureReason(std::move(reason));
             ok = true;
             break;
@@ -6076,7 +6081,8 @@ bool OpenTuneAudioProcessor::setContentOriginalF0FailureReason(ContentKey key, s
         case DomainKind::ARAAudioModification: {
             auto* dc = getDocumentController();
             if (!dc) return false;
-            ok = dc->applyOriginalF0FailureReasonToModification(key, std::move(reason));
+            ok = dc->applyOriginalF0FailureReasonToModification(key, std::move(reason),
+                                                                gpuInferenceFailed);
             break;
         }
 #endif
@@ -6085,7 +6091,7 @@ bool OpenTuneAudioProcessor::setContentOriginalF0FailureReason(ContentKey key, s
             auto* session = getCaptureSession();
             auto* seg = session ? session->findSegmentByContentKey(key) : nullptr;
             if (!seg || !seg->content) return false;
-            recordOriginalF0FailureEvent(key, juce::String(reason));
+            recordOriginalF0FailureEvent(key, juce::String(reason), gpuInferenceFailed);
             seg->content->applyOriginalF0FailureReason(std::move(reason));
             ok = true;
             break;
@@ -6100,10 +6106,10 @@ bool OpenTuneAudioProcessor::setContentOriginalF0FailureReason(ContentKey key, s
 }
 
 void OpenTuneAudioProcessor::recordOriginalF0FailureEvent(
-    ContentKey key, const juce::String& reason)
+    ContentKey key, const juce::String& reason, bool gpuInferenceFailed)
 {
     jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
-    pendingF0FailureEvents_.push_back({key, reason});
+    pendingF0FailureEvents_.push_back({key, reason, gpuInferenceFailed});
 }
 
 std::deque<OriginalF0FailureEvent> OpenTuneAudioProcessor::takeOriginalF0FailureEvents()

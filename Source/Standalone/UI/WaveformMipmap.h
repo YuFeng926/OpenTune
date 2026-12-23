@@ -41,7 +41,6 @@ class WaveformMipmap
 {
 public:
     static constexpr int kNumLevels = 6;
-    static constexpr int kBaseSampleRate = 44100;
     
     static constexpr int kSamplesPerPeak[kNumLevels] = {
         32,     // Level 0: 每32采样一个峰值

@@ -57,7 +57,8 @@ struct F0ExtractionConfigSnapshot
  *   f0Min, f0Max) are fixed defaults applied to each extractor.
  * - Retain one successful extractor across calls with the same configuration
  *   and model version. The admitted worker replaces it on a mismatch and
- *   discards it on failure, cancellation or backend fallback.
+ *   discards it on failure or cancellation. A run never retries on another
+ *   backend; the next run uses the backend chosen before it starts.
  * - Serialize inference: DML contract allows only one Run() at a time;
  *   runMutex_ admission gate ensures serial execution.
  * - Run lease admission gate: waiters queue on runCv_; cancellation is per-owner
@@ -71,7 +72,7 @@ struct F0ExtractionConfigSnapshot
  *
  * Thread-safe: Yes (runMutex_ serializes all Runs; extractorMutex_ guards config)
  * Lifecycle: Ort::Env/service are process-level; only the admitted worker
- *   accesses the extractor, including its per-run retry callback.
+ *   accesses the extractor, including its session lifetime.
  */
 class F0InferenceService {
 public:
@@ -94,13 +95,18 @@ public:
      * @param length Number of samples
      * @param sampleRate Sample rate
      * @param ownerState Owner identity for run termination
+     * @param gpuInferenceFailed Optional; set false on entry, true only when a
+     *        non-CPU backend Run failed with a non-cancel ORT exception (caller
+     *        may offer CPU-first for subsequent runs). Never true for
+     *        cancellation or other failure kinds.
      * @return Result containing F0 vector
      */
     Result<std::vector<float>> extractF0(
         const float* audio,
         size_t length,
         int sampleRate,
-        std::shared_ptr<F0RunOwnerState> ownerState);
+        std::shared_ptr<F0RunOwnerState> ownerState,
+        bool* gpuInferenceFailed = nullptr);
 
     F0ExtractionConfigSnapshot snapshotExtractionConfig() const;
     Result<std::vector<float>> extractF0ForAnalysis(
@@ -112,7 +118,8 @@ public:
         const F0ModelVersion& model,
         int& actualHopSize,
         int& actualSampleRate,
-        std::string& actualBackend);
+        std::string& actualBackend,
+        bool* gpuInferenceFailed = nullptr);
 
     /**
      * Permanently close the given owner: set state->closed, flag all pending

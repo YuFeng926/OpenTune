@@ -2,8 +2,6 @@
 
 #include <onnxruntime_cxx_api.h>
 #include <memory>
-#include <functional>
-#include <stdexcept>
 #include <string>
 #include <vector>
 #include <cmath>
@@ -15,10 +13,11 @@ class ResamplingManager;
 
 class FCPEExtractor {
 public:
+    // dmlActive 表示该 session 使用 DirectML EP；Run 失败不在此重试，
+    // 由调用方返回 ModelInferenceFailed，之后由用户选择 CPU 优先。
     FCPEExtractor(
         std::unique_ptr<Ort::Session> session,
         std::shared_ptr<ResamplingManager> resampler,
-        std::function<std::unique_ptr<Ort::Session>()> cpuSessionFactory = nullptr,
         bool dmlActive = false
     );
     ~FCPEExtractor();
@@ -37,26 +36,7 @@ public:
     void setF0Min(float minHz) { f0Min_ = minHz; }
     void setF0Max(float maxHz) { f0Max_ = maxHz; }
 
-    // True if a DirectML Session::Run() failed this lifetime and the CPU
-    // fallback path was engaged (regardless of whether the retry succeeded).
-    bool didDmlRunFail() const { return dmlRunFailed_; }
     bool isGpuActive() const { return dmlActive_; }
-
-    // CPU 重试授权：由 F0InferenceService 在每次 lease 执行时注入。
-    // 回调必须在 runMutex_ 下确认该 lease 仍是 activeLease_ 且 ownerState
-    // 未关闭——这次锁内检查是 CPU 重试与 terminate 的线性化顺序。
-    // 返回 false 表示已被 terminate 取消，禁止建立 CPU session。
-    using RetryAuthorize = std::function<bool()>;
-    void setCpuRetryAuthorize(RetryAuthorize authorize) {
-        cpuRetryAuthorize_ = std::move(authorize);
-    }
-
-    // 授权回调拒绝重试（owner 已 terminate）时抛出，service 据此映射为
-    // OperationCancelled。
-    class RetryCancelled : public std::runtime_error {
-    public:
-        RetryCancelled() : std::runtime_error("F0 CPU retry denied: run terminated") {}
-    };
 
     struct PreflightResult {
         bool success = false;
@@ -102,12 +82,8 @@ private:
     float f0Max_ = F0_MAX_DEFAULT;
 
 
-    // DML run failure -> one-shot CPU retry support (Windows only).
-    std::function<std::unique_ptr<Ort::Session>()> cpuSessionFactory_;
-    bool dmlActive_ = false;    // current session uses DirectML EP
-    bool dmlRunFailed_ = false; // a DML Run() failed at least once
-    // 锁内重试授权回调（runMutex_ 下检查 lease 有效性），见上方注释。
-    RetryAuthorize cpuRetryAuthorize_;
+    // 当前 session 是否使用 DirectML EP（由构造时确定，不随后续 Run 改变）。
+    bool dmlActive_ = false;
 
     void initMelFilterbank();
     void initHannWindow();
