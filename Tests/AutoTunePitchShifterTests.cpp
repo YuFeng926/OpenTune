@@ -784,8 +784,7 @@ void testDetectorFixedSineValidPeriod()
         kFreq, kSampleRate, -kPrefix, kPrefix + kNumSamples, 0.5);
 
     const auto frames = OpenTune::AutoTunePeriodDetector::analyze(
-        stream.data(), kPrefix, stream.data() + kPrefix, kNumSamples,
-        static_cast<double>(kSampleRate));
+        stream.data(), kPrefix, stream.data() + kPrefix, kNumSamples);
 
     expectTrue(static_cast<int>(frames.size()) == kNumSamples,
                "detector sine: one result per input sample");
@@ -816,8 +815,7 @@ void testDetectorRejectsNoise()
         makeNoise(kPrefix + kNumSamples, 20240726u);
 
     const auto frames = OpenTune::AutoTunePeriodDetector::analyze(
-        stream.data(), kPrefix, stream.data() + kPrefix, kNumSamples,
-        static_cast<double>(kSampleRate));
+        stream.data(), kPrefix, stream.data() + kPrefix, kNumSamples);
 
     expectTrue(static_cast<int>(frames.size()) == kNumSamples,
                "detector noise: one result per input sample");
@@ -842,8 +840,7 @@ void testDetectorTracksLowAndHighTones()
         const std::vector<float> stream = makeSineSegment(
             frequency, kSampleRate, -kPrefix, kPrefix + kNumSamples, 0.5);
         const auto frames = OpenTune::AutoTunePeriodDetector::analyze(
-            stream.data(), kPrefix, stream.data() + kPrefix, kNumSamples,
-            static_cast<double>(kSampleRate));
+            stream.data(), kPrefix, stream.data() + kPrefix, kNumSamples);
 
         const double expectedPeriod = static_cast<double>(kSampleRate) / frequency;
         int validCount = 0;
@@ -887,8 +884,7 @@ void testDetectorDropsOutAcrossNoise()
               input.begin() + kToneSamples + kNoiseSamples);
 
     const auto frames = OpenTune::AutoTunePeriodDetector::analyze(
-        prefix.data(), kPrefix, input.data(), kNumSamples,
-        static_cast<double>(kSampleRate));
+        prefix.data(), kPrefix, input.data(), kNumSamples);
 
     bool invalidInNoise = false;
     for (int i = kToneSamples + kNoiseSamples / 4;
@@ -968,8 +964,7 @@ void testShortUvGapWithPositiveCorrectedF0()
     fullStream.insert(fullStream.end(), tail.begin() + kTailSamples, tail.end());
 
     const auto detected = OpenTune::AutoTunePeriodDetector::analyze(
-        fullStream.data(), kPrefix, input.data(), kNumSamples,
-        static_cast<double>(kSampleRate));
+        fullStream.data(), kPrefix, input.data(), kNumSamples);
     bool hasInvalidGapSample = false;
     for (int i = kLeadSamples; i < kLeadSamples + kGapSamples; ++i)
         hasInvalidGapSample = hasInvalidGapSample
@@ -1010,8 +1005,7 @@ void testDetectorRequiresCompleteHistory()
     const std::vector<float> input = makeSineSegment(
         220.0, kSampleRate, 0, kNumSamples, 0.5);
     const auto frames = OpenTune::AutoTunePeriodDetector::analyze(
-        prefix.data(), kPrefix, input.data(), kNumSamples,
-        static_cast<double>(kSampleRate));
+        prefix.data(), kPrefix, input.data(), kNumSamples);
 
     bool anyValid = false;
     for (const auto& frame : frames)
@@ -1039,8 +1033,7 @@ void testShifterUsesDetectorShadowSource()
         Shifter::kLookaheadSamples, 0.5);
 
     const auto frames = OpenTune::AutoTunePeriodDetector::analyze(
-        stream.data(), kPrefix, stream.data() + kPrefix, kNumSamples,
-        static_cast<double>(kSampleRate));
+        stream.data(), kPrefix, stream.data() + kPrefix, kNumSamples);
 
     // RMVPE originalF0 deliberately matches the tone here; the measured
     // period must come from the detector shadow either way.
@@ -1107,8 +1100,7 @@ void testShifterUsesDetectorValidityForUv()
     const std::vector<float> stream = makeSineSegment(
         kSourceFrequency, kSampleRate, -kPrefix, kPrefix + kNumSamples + kLook, 0.5);
     const auto detected = OpenTune::AutoTunePeriodDetector::analyze(
-        stream.data(), kPrefix, stream.data() + kPrefix, kNumSamples,
-        static_cast<double>(kSampleRate));
+        stream.data(), kPrefix, stream.data() + kPrefix, kNumSamples);
 
     // RMVPE's finalF0 is zero here, but the waveform is periodic and the
     // detector is valid. AutoTune must follow detector validity, not RMVPE UV.
@@ -1144,8 +1136,7 @@ void testDetectorMarksTrackingUpdateEvents()
     const std::vector<float> stream = makeSineSegment(
         kFreq, kSampleRate, -kPrefix, kPrefix + kNumSamples, 0.5);
     const auto frames = OpenTune::AutoTunePeriodDetector::analyze(
-        stream.data(), kPrefix, stream.data() + kPrefix, kNumSamples,
-        static_cast<double>(kSampleRate));
+        stream.data(), kPrefix, stream.data() + kPrefix, kNumSamples);
 
     expectTrue(static_cast<int>(frames.size()) == kNumSamples,
                "events: one result per input sample");
@@ -1312,8 +1303,7 @@ void testDetectorFullRateLagBounds()
         const std::vector<float> stream = makeSineSegment(
             frequency, kSampleRate, -kPrefix, kPrefix + kNumSamples, 0.5);
         return Detector::analyze(
-            stream.data(), kPrefix, stream.data() + kPrefix, kNumSamples,
-            static_cast<double>(kSampleRate));
+            stream.data(), kPrefix, stream.data() + kPrefix, kNumSamples);
     };
 
     // Periods hugging both limits from the inside: ~24.5 samples (1800 Hz,
@@ -1415,8 +1405,7 @@ void testDetectorTracksBoundaryCenterPeriods()
         const std::vector<float> stream = makeHoldGlideHoldSine(
             23.0, 17.0, kPrefix + kLeadIn, kGlide, kHold, 0.5);
         const auto frames = Detector::analyze(
-            stream.data(), kPrefix, stream.data() + kPrefix, kNumInput,
-            static_cast<double>(kSampleRate));
+            stream.data(), kPrefix, stream.data() + kPrefix, kNumInput);
 
         expectTrue(static_cast<int>(frames.size()) == kNumInput,
                    "boundary glide low: one result per input sample");
@@ -1460,8 +1449,7 @@ void testDetectorTracksBoundaryCenterPeriods()
         const std::vector<float> stream = makeHoldGlideHoldSine(
             866.0, 878.5, kPrefix + kLeadIn, kGlide, kHold, 0.5);
         const auto frames = Detector::analyze(
-            stream.data(), kPrefix, stream.data() + kPrefix, kNumInput,
-            static_cast<double>(kSampleRate));
+            stream.data(), kPrefix, stream.data() + kPrefix, kNumInput);
 
         expectTrue(static_cast<int>(frames.size()) == kNumInput,
                    "boundary glide high: one result per input sample");
@@ -1510,8 +1498,7 @@ void testDetectorShadowDoesNotRenderOctaveAtQuantizedBoundary()
 
     // ---- Detector period assertion ----
     const auto frames = OpenTune::AutoTunePeriodDetector::analyze(
-        stream.data(), kPrefix, stream.data() + kPrefix, kNumSamples,
-        static_cast<double>(kSampleRate));
+        stream.data(), kPrefix, stream.data() + kPrefix, kNumSamples);
 
     const double expectedPeriod = static_cast<double>(kSampleRate) / kFreq; // 44.1
     int validCount = 0;
@@ -1580,8 +1567,7 @@ void testDetectorShadowDoesNotHalvePeriod()
 
     // ---- Detector period assertion ----
     const auto frames = OpenTune::AutoTunePeriodDetector::analyze(
-        stream.data(), kPrefix, stream.data() + kPrefix, kNumSamples,
-        static_cast<double>(kSampleRate));
+        stream.data(), kPrefix, stream.data() + kPrefix, kNumSamples);
 
     const double expectedPeriod = static_cast<double>(kSampleRate) / kFreq; // 88.2
     int validCount = 0;
@@ -1662,8 +1648,7 @@ void testDetectorWeakFundamentalLocksToTruePeriod()
     }
 
     const auto frames = OpenTune::AutoTunePeriodDetector::analyze(
-        stream.data(), kPrefix, stream.data() + kPrefix, kNumSamples,
-        kSampleRate);
+        stream.data(), kPrefix, stream.data() + kPrefix, kNumSamples);
 
     expectTrue(static_cast<int>(frames.size()) == kNumSamples,
                "weak fundamental: one result per input sample");
@@ -1719,8 +1704,7 @@ void testDetectorResistsOctaveOnAmplitudeRamp()
     }
 
     const auto frames = OpenTune::AutoTunePeriodDetector::analyze(
-        stream.data(), kPrefix, stream.data() + kPrefix, kNumSamples,
-        static_cast<double>(kSampleRate));
+        stream.data(), kPrefix, stream.data() + kPrefix, kNumSamples);
 
     const double expectedPeriod = static_cast<double>(kSampleRate) / kFreq; // 44.1
     int validCount = 0;
@@ -1750,7 +1734,7 @@ void testDetectorResistsOctaveOnAmplitudeRamp()
     const std::vector<float> f0Hint(16, static_cast<float>(kFreq));
     const auto guidedFrames = OpenTune::AutoTunePeriodDetector::analyze(
         stream.data(), kPrefix, stream.data() + kPrefix, kNumSamples,
-        static_cast<double>(kSampleRate), f0Hint.data(),
+        f0Hint.data(),
         static_cast<int>(f0Hint.size()), 100.0);
     int guidedValidCount = 0;
     int guidedNearFundamental = 0;
@@ -1807,8 +1791,7 @@ void testDetectorPriorSelectsAndTracksWaveformOctaves()
     }
 
     const auto detector = OpenTune::AutoTunePeriodDetector::analyze(
-        stream.data(), kPrefix, stream.data() + kPrefix, kNumSamples,
-        static_cast<double>(kSampleRate));
+        stream.data(), kPrefix, stream.data() + kPrefix, kNumSamples);
     const double period = static_cast<double>(kSampleRate) / kFrequency;
 
     const auto averagePeriod = [](const auto& frames, int begin, int end,
@@ -1889,7 +1872,7 @@ void testDetectorPriorSelectsAndTracksWaveformOctaves()
 
     const auto guided = OpenTune::AutoTunePeriodDetector::analyze(
         stream.data(), kPrefix, stream.data() + kPrefix, kNumSamples,
-        static_cast<double>(kSampleRate), hints.data(), kNumHintFrames,
+        hints.data(), kNumHintFrames,
         kFrameRate, kFirstSampleFramePhase);
 
     // Global hint frames 4 and 8 begin between tracking updates. The held
@@ -1964,7 +1947,7 @@ void testDetectorTrackingConfirmsNeighboringHalfPeriod()
     // The final lookbehind sample uses the 2P hint; input[0] starts hint frame 1.
     const auto frames = Detector::analyze(
         stream.data(), kPrefix, stream.data() + kPrefix, kNumSamples,
-        kSampleRate, hints, 2, 100.0, 1.0);
+        hints, 2, 100.0, 1.0);
 
     const auto& first = frames[0];
     expectTrue(first.valid,

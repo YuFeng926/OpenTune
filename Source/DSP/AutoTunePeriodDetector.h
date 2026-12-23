@@ -22,6 +22,9 @@ public:
 
     /// Analyzes prefix (samples immediately preceding input[0]) + input and
     /// returns exactly numInputSamples results, one per input sample.
+    /// Input and lookbehind must be 44.1 kHz render-rate PCM
+    /// (TimeCoordinate::kRenderSampleRate); there is no other sample-rate
+    /// option. Lag grid, hint lookup and periodSamples all use that grid.
     /// @param fcpeF0Hint  Optional per-frame FCPE F0 array (Hz, >0 = voiced).
     ///                    Prioritizes the closest waveform-qualified period
     ///                    candidate. May be nullptr when no AI F0 is present.
@@ -32,7 +35,6 @@ public:
     static std::vector<DetectedPeriod> analyze(
         const float* lookbehind, int numLookbehindSamples,
         const float* input, int numInputSamples,
-        double sampleRate,
         const float* fcpeF0Hint = nullptr,
         int numF0HintFrames = 0,
         double f0HintFrameRate = 0.0,
@@ -44,7 +46,7 @@ public:
     static constexpr int kMinDecimLag = 2;
     static constexpr int kMaxDecimLag = 110;
 
-    /// Full-rate lag bounds for the 44.1 kHz reference sample grid.
+    /// Full-rate lag bounds for the 44.1 kHz render-rate sample grid.
     static constexpr int kMinFullLag = kMinDecimLag * kDecimFactor;
     static constexpr int kMaxFullLag = kMaxDecimLag * kDecimFactor;
 

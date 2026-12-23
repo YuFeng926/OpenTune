@@ -1,5 +1,7 @@
 #include "AutoTunePeriodDetector.h"
 
+#include "Utils/TimeCoordinate.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -22,7 +24,6 @@ constexpr int kTrackingUpdateInterval = 5;
 constexpr double kCoarseEpsilon = 0.4;
 constexpr double kPeriodicityEpsilon = 0.1;
 constexpr double kMinimumEnergy = 1.0e-6;
-constexpr double kReferenceSampleRate = 44100.0;
 // EH tie margin relative to candidate energy when waveform evidence is
 // indistinguishable at this scale.
 constexpr double kPeriodicityTieMargin = 0.005;
@@ -274,17 +275,14 @@ std::vector<AutoTunePeriodDetector::DetectedPeriod>
 AutoTunePeriodDetector::analyze(
     const float* lookbehind, int numLookbehindSamples,
     const float* input, int numInputSamples,
-    double sampleRate,
     const float* fcpeF0Hint,
     int numF0HintFrames,
     double f0HintFrameRate,
     double firstSampleFramePhase)
 {
-    // The lag grid is defined for a preferred 44.1 kHz sample rate.
-    // These constants are sample-domain values and are intentionally not
-    // rescaled for other rates.
-    (void)sampleRate;
-
+    // The detector works only on 44.1 kHz render-rate PCM
+    // (TimeCoordinate::kRenderSampleRate); there is no other sample-rate
+    // option. The lag grid is defined on that sample grid and is not rescaled.
     std::vector<DetectedPeriod> result(static_cast<size_t>(
         std::max(0, numInputSamples)));
     if (input == nullptr || numInputSamples <= 0)
@@ -308,16 +306,20 @@ AutoTunePeriodDetector::analyze(
         if (fcpeF0Hint == nullptr || numF0HintFrames <= 0
             || f0HintFrameRate <= 0.0)
             return 0.0;
-        const double samplePos =
-            static_cast<double>(endIndex - prefix);
+        const int samplePos = endIndex - prefix;
         const double framePos = firstSampleFramePhase
-            + samplePos / kReferenceSampleRate * f0HintFrameRate;
+            + TimeCoordinate::stepsForSeconds(
+                TimeCoordinate::samplesToSeconds(
+                    samplePos, TimeCoordinate::kRenderSampleRate),
+                f0HintFrameRate);
         if (framePos < 0.0
             || framePos >= static_cast<double>(numF0HintFrames))
             return 0.0;
         const int frame = static_cast<int>(framePos);
         const float f0 = fcpeF0Hint[frame];
-        return f0 > 0.0f ? kReferenceSampleRate / static_cast<double>(f0) : 0.0;
+        return f0 > 0.0f
+            ? TimeCoordinate::kRenderSampleRate / static_cast<double>(f0)
+            : 0.0;
     };
 
     std::array<EHValue, kTrackingLagCount> tracking{};

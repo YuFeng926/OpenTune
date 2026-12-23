@@ -1715,7 +1715,6 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
             detectorFrames = AutoTunePeriodDetector::analyze(
                 shifterLookbehind, shifterLookbehindSamples,
                 chunkAudio, detectorNumSamples,
-                RenderCache::kSampleRate,
                 originalF0Full.data(), originalF0Size, f0FrameRate,
                 static_cast<double>(f0StartFrame) + firstSampleFramePhase);
 
