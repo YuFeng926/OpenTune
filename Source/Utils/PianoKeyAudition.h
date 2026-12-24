@@ -37,10 +37,14 @@ private:
     static constexpr int kMidiMax = 108;
     static constexpr int kSampleCount = kMidiMax - kMidiMin + 1;
 
+    // 起音判定：相对整文件峰值的阈值，命中点再回退一段保住击键瞬态。
+    static constexpr float kOnsetPeakFraction = 0.05f;
+    static constexpr float kOnsetPrerollSeconds = 0.010f;
+
     struct Sample {
         juce::AudioBuffer<float> pcm;
         double sourceSampleRate = 0.0;  // 解码器报告的真实采样率
-        int onsetSample = 0;  // 首个有效振幅位置，跳过静音前导
+        int onsetSample = 0;  // 播放起点：相对峰值阈值的命中点回退一段
     };
 
     struct Voice {
@@ -74,6 +78,8 @@ private:
     int processEvents(double sampleRate);
     void startVoice(int midiNote, double sampleRate);
     void stopVoice(int midiNote, double sampleRate);
+
+    friend struct PianoKeyAuditionTestAccess;
 };
 
 static_assert(std::atomic<int>::is_always_lock_free,

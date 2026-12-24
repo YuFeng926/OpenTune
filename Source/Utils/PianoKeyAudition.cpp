@@ -42,15 +42,26 @@ void PianoKeyAudition::loadSamples()
         smp.pcm.setSize(1, static_cast<int>(reader->lengthInSamples));
         reader->read(&smp.pcm, 0, static_cast<int>(reader->lengthInSamples), 0, true, true);
 
-        // 计算 onset：首个振幅超过阈值的位置，跳过静音前导
-        smp.onsetSample = 0;
+        // 计算 onset：以整文件峰值为基准的相对阈值找第一个有效振幅，再回退一段保住击键瞬态。
+        // 样本是从长录音按固定 2 s 切片来的，击键起音（0.16–0.92 s）之前是一段带淡入的直流，
+        // 峰值 ≤ 0.012；旧的固定阈值 0.005 会落在前导段里。全零样本（22/23）峰值为 0，
+        // 阈值 0 在 s = 0 处命中，自然得到 onsetSample = 0。
         const float* d = smp.pcm.getReadPointer(0);
         const int len = smp.pcm.getNumSamples();
+
+        float peak = 0.0f;
+        for (int s = 0; s < len; ++s)
+            peak = juce::jmax(peak, std::fabs(d[s]));
+
+        const float threshold = peak * kOnsetPeakFraction;
+        const int prerollSamples = juce::roundToInt(smp.sourceSampleRate * kOnsetPrerollSeconds);
+
+        smp.onsetSample = 0;
         for (int s = 0; s < len; ++s)
         {
-            if (std::fabs(d[s]) > 0.005f)
+            if (std::fabs(d[s]) >= threshold)
             {
-                smp.onsetSample = s;
+                smp.onsetSample = juce::jmax(0, s - prerollSamples);
                 break;
             }
         }

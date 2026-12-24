@@ -1948,6 +1948,18 @@ if(OPENTUNE_BUILD_TESTS)
         OPENTUNE_AUDITION_TEST_HOOKS=1)
     add_test(NAME NotePitchAuditionTests COMMAND OpenTuneNotePitchAuditionTests)
 
+    add_executable(OpenTunePianoKeyAuditionTests
+        Tests/PianoKeyAuditionTests.cpp
+        Source/Utils/PianoKeyAudition.cpp
+    )
+    target_include_directories(OpenTunePianoKeyAuditionTests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/Source)
+    target_link_libraries(OpenTunePianoKeyAuditionTests PRIVATE
+        OpenTuneResources
+        juce::juce_audio_formats
+        juce::juce_audio_basics)
+    add_test(NAME PianoKeyAuditionTests COMMAND OpenTunePianoKeyAuditionTests)
+
     # 真实 include 生产 Note/PitchControlConfig/PitchUtils/AudioEditingScheme 的契约测试（纯标准库）：字段/常量漂移即编译失败
     add_executable(OpenTunePitchParameterContractTests
         Tests/PitchParameterContractTests.cpp
