@@ -1438,16 +1438,24 @@ OpenTuneAudioProcessor::~OpenTuneAudioProcessor() {
 #endif
 
 #if JucePlugin_Enable_ARA
-    // Before noteAudition_ goes away: clear the routing atomics the audio callback reads.
+    // Before noteAudition_ / pianoKeyAudition_ go away: clear the routing atomics the
+    // audio callback reads. Under ARA the editor view publishes its instances here
+    // while it is alive; when it exits they are withdrawn here, but the document
+    // controller still retains both objects, so an in-flight audio callback that
+    // already loaded the pointer stays safe.
     if (auto* route = auditionRoute_.load(std::memory_order_acquire))
     {
         auto* expected = noteAudition_.get();
         route->keyboardAudition.compare_exchange_strong(expected, nullptr,
                                                         std::memory_order_acq_rel,
                                                         std::memory_order_relaxed);
+        auto* expectedPiano = pianoKeyAudition_.get();
+        route->pianoKeyAudition.compare_exchange_strong(expectedPiano, nullptr,
+                                                        std::memory_order_acq_rel,
+                                                        std::memory_order_relaxed);
         // Release the mixer claim only when this instance owns it; clearing it
         // unconditionally would let another renderer claim and mix the same
-        // NoteAudition while the owner's audio callback is still draining.
+        // keyboard sources while the owner's audio callback is still draining.
         if (auto* editorRenderer = getEditorRenderer())
         {
             auto* expectedMixer = editorRenderer;
@@ -1786,7 +1794,7 @@ void OpenTuneAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBloc
                         getMainBusNumOutputChannels(),
                         getProcessingPrecision());
 #endif
-    pianoKeyAudition_.loadSamples();
+    pianoKeyAudition_->loadSamples();
 
     outputSpectrumAnalyzer_.prepare(sampleRate);
 
@@ -2034,11 +2042,15 @@ void OpenTuneAudioProcessor::didBindToARA() noexcept
         // CRS torn down above, the processor owns no render state at all when bound.
 
         if (isEditorView())
+        {
             dc->setKeyboardAuditionSource(noteAudition_);
+            dc->setPianoKeyAuditionSource(pianoKeyAudition_);
+        }
 
         // The route is only for keyboard audition. The editor view publishes
-        // and clears keyboardAudition; one editor renderer claims keyboardMixer
-        // and mixes that source. Only editor renderers publish transport.
+        // and clears keyboardAudition and pianoKeyAudition; one editor renderer
+        // claims keyboardMixer and mixes both sources. Only editor renderers
+        // publish transport.
         if (isEditorRenderer() || isEditorView())
             auditionRoute_.store(dc->getAuditionRoute(), std::memory_order_release);
         if (isEditorRenderer())
@@ -3700,16 +3712,18 @@ void OpenTuneAudioProcessor::mixDocumentAuditions(juce::AudioBuffer<float>& buff
     if (route == nullptr || editorRenderer == nullptr)
         return;
 
+    // One mixer per document: a second one would advance every source twice per block.
+    juce::ARAEditorRenderer* expected = nullptr;
+    route->keyboardMixer.compare_exchange_strong(expected, editorRenderer,
+                                                 std::memory_order_acq_rel,
+                                                 std::memory_order_relaxed);
+    if (route->keyboardMixer.load(std::memory_order_acquire) != editorRenderer)
+        return;
+
     if (auto* audition = route->keyboardAudition.load(std::memory_order_acquire))
-    {
-        // One mixer per document: a second one would advance the clip twice per block.
-        juce::ARAEditorRenderer* expected = nullptr;
-        route->keyboardMixer.compare_exchange_strong(expected, editorRenderer,
-                                                     std::memory_order_acq_rel,
-                                                     std::memory_order_relaxed);
-        if (route->keyboardMixer.load(std::memory_order_acquire) == editorRenderer)
-            audition->mixIntoBuffer(buffer, numSamples, sampleRate);
-    }
+        audition->mixIntoBuffer(buffer, numSamples, sampleRate);
+    if (auto* pianoAudition = route->pianoKeyAudition.load(std::memory_order_acquire))
+        pianoAudition->mixIntoBuffer(buffer, numSamples, sampleRate);
 #else
     juce::ignoreUnused(buffer, numSamples, sampleRate);
 #endif
@@ -3718,7 +3732,6 @@ void OpenTuneAudioProcessor::mixDocumentAuditions(juce::AudioBuffer<float>& buff
 void OpenTuneAudioProcessor::mixAuditions(juce::AudioBuffer<float>& buffer, int numSamples, double sampleRate,
                                          NotePitchAudition::LocalBlock* localAudition)
 {
-    pianoKeyAudition_.mixIntoBuffer(buffer, numSamples, sampleRate);
 #if JucePlugin_Enable_ARA
     if (isBoundToARA())
     {
@@ -3726,6 +3739,7 @@ void OpenTuneAudioProcessor::mixAuditions(juce::AudioBuffer<float>& buffer, int 
         return;
     }
 #endif
+    pianoKeyAudition_->mixIntoBuffer(buffer, numSamples, sampleRate);
     noteAudition_->mixIntoBuffer(buffer, numSamples, sampleRate);
     if (localAudition != nullptr)
         localAudition->mix(buffer, numSamples);

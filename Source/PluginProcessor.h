@@ -641,8 +641,9 @@ private:
     void analysisFinished(const ReferenceAnalysisService::AnalysisJobKey& jobKey,
                           const ReferenceFeatureSet& result);
 
-    /** 始终混入 pianoKeyAudition_。ARA 模式另混入文档键盘试听，移调试听由
-        OpenTuneEditorRenderer 负责。非 ARA 模式混入本地 noteAudition_，
+    /** ARA 绑定后只由 editor renderer 在 mixDocumentAuditions 里混文档级的
+        NoteAudition 与 PianoKeyAudition（移调试听由 OpenTuneEditorRenderer 负责）。
+        非 ARA 模式混入本地 pianoKeyAudition_ 与 noteAudition_，
         移调试听仅使用当前实时块已领取的租约。 */
     void mixAuditions(juce::AudioBuffer<float>& buffer, int numSamples, double sampleRate,
                       NotePitchAudition::LocalBlock* localAudition = nullptr);
@@ -1129,7 +1130,7 @@ public:
     const AppPreferences& getAppPreferences() const noexcept;
 
     UndoManager& getUndoManager() { return undoManager_; }
-    PianoKeyAudition& getPianoKeyAudition() { return pianoKeyAudition_; }
+    PianoKeyAudition& getPianoKeyAudition() { return *pianoKeyAudition_; }
     NoteAudition& getNoteAudition() { return *noteAudition_; }
     /** Message-thread terminal render notification (complete/failure/cancel). */
     using RenderTerminalCallback = std::function<void(ContentKey, bool)>;
@@ -1176,7 +1177,7 @@ private:
     void settleStandaloneHistory();
 #endif
     UndoManager undoManager_;
-    PianoKeyAudition pianoKeyAudition_;
+    std::shared_ptr<PianoKeyAudition> pianoKeyAudition_ = std::make_shared<PianoKeyAudition>();
     std::shared_ptr<NoteAudition> noteAudition_ = std::make_shared<NoteAudition>();
     std::unique_ptr<NotePitchAudition> localNotePitchAudition_;
     PlacementChangedCallback placementChangedCallback_;

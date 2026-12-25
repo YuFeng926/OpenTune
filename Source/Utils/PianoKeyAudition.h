@@ -20,7 +20,7 @@ class PianoKeyAudition {
 public:
     PianoKeyAudition();
 
-    /// 从 BinaryData 加载 88 个采样。构造后由消息线程调用一次。
+    /// 从 BinaryData 加载 88 个采样。可重复调用（宿主可再次 prepare），已加载时立即返回。
     void loadSamples();
 
     /// 由消息线程调用
@@ -73,7 +73,10 @@ private:
     std::array<Sample, kSampleCount> samples_{};
     std::array<Voice, kMaxVoices> voices_{};
     std::atomic<int> pressedNote_{-1};
-    bool samplesLoaded_ = false;
+    // Also the acquire gate that publishes samples_ to the editor renderer's
+    // audio thread: the editor view instance loads in prepareToPlay, a different
+    // instance mixes on the audio thread.
+    std::atomic<bool> samplesLoaded_{false};
 
     int processEvents(double sampleRate);
     void startVoice(int midiNote, double sampleRate);
@@ -84,5 +87,8 @@ private:
 
 static_assert(std::atomic<int>::is_always_lock_free,
               "PianoKeyAudition event indices must be lock-free");
+
+static_assert(std::atomic<bool>::is_always_lock_free,
+              "PianoKeyAudition sample publication gate must be lock-free");
 
 } // namespace OpenTune

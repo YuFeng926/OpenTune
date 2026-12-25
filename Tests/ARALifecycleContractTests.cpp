@@ -1720,6 +1720,84 @@ bool runPlaybackRendererLifecycleRegression(ARA::ARADocumentControllerRef docume
         controller->unsubscribeRenderTerminalCallback(dedupSubscription);
     }
 
+    // REAPER splits roles across instances: the editor view (playback + view roles)
+    // publishes the piano-key source, and the separate editor-renderer instance mixes
+    // it while the transport is paused.
+    {
+        auto& route = *controller->getAuditionRoute();
+        auto viewProcessor = std::make_unique<OpenTune::OpenTuneAudioProcessor>();
+        auto editorProcessor = std::make_unique<OpenTune::OpenTuneAudioProcessor>();
+        const auto allRoles = static_cast<ARA::ARAPlugInInstanceRoleFlags>(
+            ARA::kARAPlaybackRendererRole | ARA::kARAEditorRendererRole | ARA::kARAEditorViewRole);
+        const auto viewRoles = static_cast<ARA::ARAPlugInInstanceRoleFlags>(
+            ARA::kARAPlaybackRendererRole | ARA::kARAEditorViewRole);
+        const auto editorRoles =
+            static_cast<ARA::ARAPlugInInstanceRoleFlags>(ARA::kARAEditorRendererRole);
+        viewProcessor->setRateAndBufferSizeDetails(initialSampleRate, blockSize);
+        editorProcessor->setRateAndBufferSizeDetails(initialSampleRate, blockSize);
+        // A role that is unknown is created as well (ARAPlug.cpp:2758-2764), so the
+        // unassigned role must be declared known.
+        const auto* viewBound = viewProcessor->bindToARA(documentControllerRef, allRoles, viewRoles);
+        const auto* editorBound =
+            editorProcessor->bindToARA(documentControllerRef, allRoles, editorRoles);
+        if (expect(viewBound != nullptr && editorBound != nullptr
+                       && viewProcessor->isEditorView() && !viewProcessor->isEditorRenderer()
+                       && editorProcessor->isEditorRenderer() && !editorProcessor->isEditorView(),
+                   "piano_role_split_binding_failed"))
+        {
+            expect(route.pianoKeyAudition.load(std::memory_order_acquire)
+                       == &viewProcessor->getPianoKeyAudition(),
+                   "view_instance_did_not_publish_piano_key_source");
+            expect(&viewProcessor->getPianoKeyAudition() != &editorProcessor->getPianoKeyAudition(),
+                   "role_split_instances_unexpectedly_share_piano_engine");
+            viewProcessor->prepareToPlay(initialSampleRate, blockSize);
+            editorProcessor->prepareToPlay(initialSampleRate, blockSize);
+
+            juce::MidiBuffer midi;
+            viewProcessor->getPianoKeyAudition().noteOn(60);
+            float peak = 0.0f;
+            for (int block = 0; block < 20 && peak <= 0.1f; ++block)
+            {
+                juce::AudioBuffer<float> editorOut(1, blockSize);
+                editorOut.clear();
+                editorProcessor->processBlock(editorOut, midi);
+                peak = juce::jmax(peak, editorOut.getMagnitude(0, 0, blockSize));
+            }
+            expect(peak > 0.1f, "paused_piano_key_audition_not_mixed_by_editor_renderer");
+            expect(route.keyboardMixer.load(std::memory_order_acquire)
+                       == static_cast<juce::ARAEditorRenderer*>(editorProcessor->getEditorRenderer()),
+                   "editor_instance_did_not_claim_the_piano_mix");
+
+            // The view instance is a playback renderer too; it must not advance the
+            // shared piano source a second time.
+            juce::AudioBuffer<float> viewOut(1, blockSize);
+            viewOut.clear();
+            viewProcessor->processBlock(viewOut, midi);
+            expect(viewOut.getMagnitude(0, 0, blockSize) == 0.0f,
+                   "view_instance_mixed_the_shared_piano_source");
+        }
+        viewProcessor.reset();
+        expect(route.pianoKeyAudition.load(std::memory_order_acquire) == nullptr,
+               "view_teardown_kept_the_piano_source_published");
+        editorProcessor.reset();
+        expect(route.keyboardMixer.load(std::memory_order_acquire) == nullptr,
+               "piano_mixer_claim_survived_editor_instance_teardown");
+    }
+
+    // Unbound (non-ARA) routing: the local piano engine still mixes into processBlock.
+    {
+        auto processor = std::make_unique<OpenTune::OpenTuneAudioProcessor>();
+        processor->setRateAndBufferSizeDetails(initialSampleRate, 8192);
+        processor->prepareToPlay(initialSampleRate, 8192);
+        juce::MidiBuffer midi;
+        processor->getPianoKeyAudition().noteOn(60);
+        juce::AudioBuffer<float> output(1, 8192);
+        output.clear();
+        processor->processBlock(output, midi);
+        expect(output.getMagnitude(0, 0, 8192) > 0.1f,
+               "unbound_processor_did_not_mix_local_piano_audition");
+    }
+
     // Keyboard audition output-rate ownership: before any mixer claim all
     // prepared editor renderers must agree; a claimed mixer alone owns the rate.
     {

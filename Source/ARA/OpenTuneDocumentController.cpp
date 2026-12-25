@@ -5,6 +5,7 @@
 #include "OpenTunePlaybackRenderer.h"
 
 #include "../Utils/NoteAudition.h"
+#include "../Utils/PianoKeyAudition.h"
 
 #include "../Runtime/ProcessF0Runtime.h"
 #include "../Runtime/ProcessRenderRuntime.h"
@@ -231,6 +232,7 @@ OpenTuneDocumentController::~OpenTuneDocumentController()
     transportRelay_->revoke();
     renderTerminalRelay_->clear();
     auditionRoute_.keyboardAudition.store(nullptr, std::memory_order_release);
+    auditionRoute_.pianoKeyAudition.store(nullptr, std::memory_order_release);
     auditionRoute_.keyboardMixer.store(nullptr, std::memory_order_release);
     // Fence and stop the source worker before any reader lease or model member
     // is torn down; no source worker read can outlive this point.
@@ -406,11 +408,28 @@ void OpenTuneDocumentController::setKeyboardAuditionSource(std::shared_ptr<NoteA
     // Retained by keyboardAuditionSources_ for the document lifetime: an audio
     // callback that already loaded the pointer can finish without a lock.
     // Ownership of keyboardMixer is never reset here: the first editor renderer
-    // to observe a published source keeps mixing every later source, so two
-    // renderers can never mix the same NoteAudition concurrently. Ownership is
-    // released only by the owning renderer's destructor.
+    // to process a realtime block claims it and keeps mixing every later source
+    // from either keyboard source, so two renderers can never mix the same
+    // source concurrently. Ownership is released only by the owning renderer's
+    // destructor.
     auditionRoute_.keyboardAudition.store(
         keyboardAuditionSources_.empty() ? nullptr : keyboardAuditionSources_.back().get(),
+        std::memory_order_release);
+}
+
+void OpenTuneDocumentController::setPianoKeyAuditionSource(std::shared_ptr<PianoKeyAudition> source)
+{
+    JUCE_ASSERT_MESSAGE_THREAD
+    if (source != nullptr)
+        pianoKeyAuditionSources_.push_back(std::move(source));
+
+    // Retained by pianoKeyAuditionSources_ for the document lifetime: an audio
+    // callback that already loaded the pointer can finish without a lock.
+    // keyboardMixer is shared with the NoteAudition source and its claim is
+    // never reset here; ownership is released only by the owning renderer's
+    // destructor.
+    auditionRoute_.pianoKeyAudition.store(
+        pianoKeyAuditionSources_.empty() ? nullptr : pianoKeyAuditionSources_.back().get(),
         std::memory_order_release);
 }
 

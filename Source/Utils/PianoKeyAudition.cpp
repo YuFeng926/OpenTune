@@ -10,7 +10,7 @@ PianoKeyAudition::PianoKeyAudition() = default;
 // ---------------------------------------------------------------------------
 void PianoKeyAudition::loadSamples()
 {
-    if (samplesLoaded_)
+    if (samplesLoaded_.load(std::memory_order_acquire))
         return;
 
     juce::AudioFormatManager formatManager;
@@ -67,7 +67,7 @@ void PianoKeyAudition::loadSamples()
         }
     }
 
-    samplesLoaded_ = true;
+    samplesLoaded_.store(true, std::memory_order_release);
 }
 
 // ---------------------------------------------------------------------------
@@ -175,7 +175,7 @@ int PianoKeyAudition::processEvents(double sampleRate)
 // ---------------------------------------------------------------------------
 void PianoKeyAudition::mixIntoBuffer(juce::AudioBuffer<float>& output, int numSamples, double sampleRate)
 {
-    if (!samplesLoaded_)
+    if (!samplesLoaded_.load(std::memory_order_acquire))
         return;
 
     processEvents(sampleRate);

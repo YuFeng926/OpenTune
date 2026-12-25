@@ -36,13 +36,15 @@ namespace OpenTune {
 
 class OpenTuneEditorRenderer;
 class NoteAudition;
+class PianoKeyAudition;
 struct RenderJob;
 struct NoteGeneratorParams;
 
-// Only the keyboard source is shared. Its single mixer is claimed with a CAS.
+// Both keyboard sources are shared. Their single mixer is claimed with a CAS.
 struct AuditionRoute
 {
     std::atomic<NoteAudition*> keyboardAudition{nullptr};
+    std::atomic<PianoKeyAudition*> pianoKeyAudition{nullptr};
     std::atomic<juce::ARAEditorRenderer*> keyboardMixer{nullptr};
 };
 
@@ -289,10 +291,12 @@ public:
                                       double startSeconds, double endSeconds, float targetHz);
     void stopNotePitchAudition(uint64_t sessionId);
 
-    // Keyboard note audition. The editor view owns it, but as an item FX in REAPER that
-    // instance is a playback renderer and gets no audio blocks while stopped, so the
-    // realtime editor renderer of the document mixes it instead.
+    // Keyboard auditions (clicked notes and piano keys). The editor view owns them, but
+    // as an item FX in REAPER that instance is a playback renderer and gets no audio
+    // blocks while stopped, so the realtime editor renderer of the document mixes them
+    // instead.
     void setKeyboardAuditionSource(std::shared_ptr<NoteAudition> source);
+    void setPianoKeyAuditionSource(std::shared_ptr<PianoKeyAudition> source);
 
     /** Message thread: keyboard audition output rate. A claimed mixer owns it;
      *  otherwise all prepared editor renderers must agree. */
@@ -462,6 +466,7 @@ private:
 
     AuditionRoute auditionRoute_;
     std::vector<std::shared_ptr<NoteAudition>> keyboardAuditionSources_;
+    std::vector<std::shared_ptr<PianoKeyAudition>> pianoKeyAuditionSources_;
 
     // Render work-state signals are published and dispatched on the message
     // thread only; the relay snapshots its subscriptions independently of the
